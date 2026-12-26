@@ -11,6 +11,11 @@ For each queued path it holds a temporary root and the path's lock, then checks 
 keeps a collection from deleting files the pass is linking: a ``.links`` entry made for a deleted file keeps one
 name, and an automatic collection, which looks up only the entries of the files it deletes, never frees it.
 
+The pass waits while a build runs on the store, before each path and before each batch of files in the walk: both
+read one disk, and in run 30 the pass doubled the next build's 49 s unpack (nixidae/nixidae#2203). A running build
+already holds its outputs' locks, so it never waits for the lock of the path the pass holds. On a store that always
+builds, the pass links in the gaps between builds; until then the paths only take more room.
+
 A peer may pull an output as a delta before the pass reaches it: :meth:`StoreEngine.outgoing
 <pynixd_store.engine.StoreEngine.outgoing>` then hashes each file the index does not name yet, on the same disk.
 """
@@ -29,8 +34,10 @@ import structlog
 from . import native, optimise
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
+    from .active_builds import ActiveBuilds
     from .engine import StoreEngine
 
 log = structlog.get_logger(__name__)
@@ -42,7 +49,9 @@ _RECOVERED: Final = 100_000
 """Queued paths a start reads as left by the last run: more than any store holds."""
 
 
-def _link(real: Path, real_store_dir: Path, links_dir: Path, *, recovered: bool) -> tuple[optimise.OptimiseStats, int]:
+def _link(
+    real: Path, real_store_dir: Path, links_dir: Path, checkpoint: Callable[[], None], *, recovered: bool
+) -> tuple[optimise.OptimiseStats, int]:
     restored = optimise.restore_directories(real) if recovered else 0
     links_dir.mkdir(parents=True, exist_ok=True)
     stats = optimise.OptimiseStats()
@@ -52,9 +61,33 @@ def _link(real: Path, real_store_dir: Path, links_dir: Path, *, recovered: bool)
         links_dir=links_dir,
         stats=stats,
         threads=native.threads(),
-        checkpoint=anyio.from_thread.check_cancelled,
+        checkpoint=checkpoint,
     )
     return stats, restored
+
+
+async def _wait_for_builds(builds: ActiveBuilds, progress: OptimiseProgress) -> None:
+    if not builds.busy:
+        return
+    started = time.monotonic()
+    progress.waiting = True
+    try:
+        await builds.wait_idle()
+    finally:
+        progress.waiting = False
+        progress.wait_seconds += time.monotonic() - started
+
+
+def yield_to_builds(builds: ActiveBuilds, progress: OptimiseProgress) -> Callable[[], None]:
+    """The walk's checkpoint, called in its worker thread before each batch: cancellation, then a wait while a build
+    runs. Without a build it reads one flag and never enters the loop."""
+
+    def checkpoint() -> None:
+        anyio.from_thread.check_cancelled()
+        if builds.busy:
+            anyio.from_thread.run(_wait_for_builds, builds, progress)
+
+    return checkpoint
 
 
 @dataclass(slots=True)
@@ -70,7 +103,11 @@ class OptimiseProgress:
     files_linked: int = 0
     bytes_freed: int = 0
     link_seconds: float = 0.0
-    """Time spent linking paths, the waits for their locks left out."""
+    """Time spent linking paths, the waits for their locks and for builds left out."""
+    waiting: bool = False
+    """The pass waits for the store's builds to end."""
+    wait_seconds: float = 0.0
+    """Time the pass waited for builds."""
     drain_started_at: float | None = None
     drain_finished_at: float | None = None
     """``None`` while the first drain runs; a later drain leaves the last one's time until it ends."""
@@ -133,6 +170,8 @@ class DeferredOptimiser:
 
     async def _one(self, path: str) -> None:
         engine = self._engine
+        progress = self.progress
+        await _wait_for_builds(engine.active_builds, progress)
         roots = engine.temp_roots()
         try:
             if not await roots.add(path):
@@ -142,13 +181,16 @@ class DeferredOptimiser:
                 if not await engine.is_valid_path_uncached(path):
                     return
                 started = time.monotonic()
+                waited = progress.wait_seconds
                 layout = engine.layout
+                checkpoint = yield_to_builds(engine.active_builds, progress)
                 try:
                     stats, restored = await anyio.to_thread.run_sync(
                         lambda: _link(
                             layout.real_path(path),
                             layout.real_store_dir,
                             layout.links_dir,
+                            checkpoint,
                             recovered=path in self._recovered,
                         )
                     )
@@ -158,8 +200,7 @@ class DeferredOptimiser:
                     return
                 await engine.db.links.record(stats.created)
                 self._recovered.discard(path)
-                seconds = time.monotonic() - started
-                progress = self.progress
+                seconds = time.monotonic() - started - (progress.wait_seconds - waited)
                 progress.paths += 1
                 progress.files_linked += stats.files_linked
                 progress.bytes_freed += stats.bytes_freed

@@ -128,6 +128,9 @@ class DeferredOptimiseRow(_Model):
     files_linked: int = 0
     bytes_freed: int = 0
     link_seconds: float = 0.0
+    waiting: bool = False
+    """The pass waits for a build on the store to end."""
+    wait_seconds: float = 0.0
     drain_started_at: float | None = None
     """Wall clock."""
     drain_finished_at: float | None = None

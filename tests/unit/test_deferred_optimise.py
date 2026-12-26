@@ -7,15 +7,19 @@ the old content.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.from_thread
+import anyio.to_thread
 import pytest
 
 from pynixd_store import optimise
-from pynixd_store.deferred_optimise import DeferredOptimiser
+from pynixd_store.active_builds import ActiveBuild, ActiveBuilds
+from pynixd_store.deferred_optimise import DeferredOptimiser, yield_to_builds
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.utils import MTIME_STORE
 from tests.unit.test_import_off_loop import PATH, _engine, _info
@@ -160,6 +164,85 @@ async def test_a_pass_cut_short_leaves_no_writable_directory_after_recovery(tmp_
         st = (root / "left").lstat()
         assert stat.S_IMODE(st.st_mode) == 0o555
         assert int(st.st_mtime) == MTIME_STORE
+
+
+def _build_running(engine: StoreEngine) -> contextlib.AbstractContextManager[None]:
+    return engine.active_builds.running(ActiveBuild(os.getpid(), os.getuid(), None, 0, "x.drv"))
+
+
+async def test_the_pass_waits_while_a_build_runs_on_the_store(tmp_path: Path) -> None:
+    """The pass and a build share one disk: run 30 doubled the next build's unpack (nixidae/nixidae#2203)."""
+    async with _engine(tmp_path / "root") as engine, engine.roots:
+        root = _place(engine)
+        await _register(engine, root)
+        optimiser = DeferredOptimiser(engine)
+        async with anyio.create_task_group() as tg:
+            with _build_running(engine):
+                tg.start_soon(optimiser.drain)
+                await anyio.wait_all_tasks_blocked()
+                assert optimiser.progress.waiting
+                assert (root / "a").stat().st_nlink == 1
+            with anyio.fail_after(10):
+                await optimiser.settled()
+
+        assert (root / "a").stat().st_nlink == 3
+        assert not optimiser.progress.waiting
+        assert optimiser.progress.wait_seconds > 0
+
+
+class _Watched(ActiveBuilds):
+    """Says when a wait for the builds starts: the walk's thread reaches it at its own pace."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = anyio.Event()
+
+    async def wait_idle(self) -> None:
+        self.waited.set()
+        await super().wait_idle()
+
+
+async def test_a_build_that_starts_mid_tree_pauses_the_walk_at_its_next_batch(tmp_path: Path) -> None:
+    async with _engine(tmp_path / "root") as engine:
+        builds = _Watched()
+        checkpoint = yield_to_builds(builds, DeferredOptimiser(engine).progress)
+        passed = anyio.Event()
+
+        async def walk() -> None:
+            await anyio.to_thread.run_sync(checkpoint)
+            passed.set()
+
+        async with anyio.create_task_group() as tg:
+            with builds.running(ActiveBuild(os.getpid(), os.getuid(), None, 0, "x.drv")):
+                tg.start_soon(walk)
+                with anyio.fail_after(10):
+                    await builds.waited.wait()
+                await anyio.wait_all_tasks_blocked()
+                assert not passed.is_set()
+            with anyio.fail_after(10):
+                await passed.wait()
+
+
+async def test_the_walk_checkpoint_without_builds_does_not_enter_the_loop(tmp_path: Path) -> None:
+    """It runs before each batch of files, often in a pass of many small outputs."""
+    async with _engine(tmp_path / "root") as engine:
+        checkpoint = yield_to_builds(engine.active_builds, DeferredOptimiser(engine).progress)
+        calls: list[object] = []
+        original = anyio.from_thread.run
+
+        def counting(*args: object, **kwargs: object) -> object:
+            calls.append(args)
+            return original(*args, **kwargs)  # type: ignore[arg-type]
+
+        def walk() -> None:
+            for _ in range(100):
+                checkpoint()
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(anyio.from_thread, "run", counting)
+            await anyio.to_thread.run_sync(walk)
+
+        assert calls == []
 
 
 async def test_the_worker_links_a_path_once_woken(tmp_path: Path) -> None:

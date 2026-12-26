@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import anyio
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -156,6 +158,8 @@ class ActiveBuilds:
     def __init__(self) -> None:
         self._builds: dict[int, ActiveBuild] = {}
         self._serial = itertools.count(1)
+        # Made at the first wait: an event needs the running loop, and the engine is built before one.
+        self._idle: anyio.Event | None = None
 
     @contextlib.contextmanager
     def running(self, build: ActiveBuild) -> Iterator[None]:
@@ -166,6 +170,22 @@ class ActiveBuilds:
             yield
         finally:
             del self._builds[key]
+            if not self._builds and self._idle is not None:
+                self._idle.set()
+                self._idle = None
+
+    @property
+    def busy(self) -> bool:
+        """A build runs. Safe to read from a worker thread: one ``len`` of a dict."""
+        return bool(self._builds)
+
+    async def wait_idle(self) -> None:
+        """Return once no build runs."""
+        if not self._builds:
+            return
+        if self._idle is None:
+            self._idle = anyio.Event()
+        await self._idle.wait()
 
     def snapshot(self) -> tuple[ActiveBuild, ...]:
         return tuple(self._builds.values())

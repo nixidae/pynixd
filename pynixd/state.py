@@ -293,6 +293,8 @@ def _deferred_optimise_of(progress: OptimiseProgress | None) -> DeferredOptimise
         files_linked=progress.files_linked,
         bytes_freed=progress.bytes_freed,
         link_seconds=round(progress.link_seconds, 3),
+        waiting=progress.waiting,
+        wait_seconds=round(progress.wait_seconds, 3),
         drain_started_at=progress.drain_started_at,
         drain_finished_at=progress.drain_finished_at,
     )
