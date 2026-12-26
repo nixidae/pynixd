@@ -496,8 +496,8 @@ class StoreSpecBase(SettingsNotes):
     use holds every root it ever made. Zero turns the rule off. Issue #20.
     """
     priority: float = 1.0
-    """For a builder, a factor on its final score: 2 doubles it. Among substituters, the lowest number is asked
-    first."""
+    """For a builder, a factor on its final score: over 1 it gets more builds, under 1 fewer. Among substituters,
+    the lowest number is asked first."""
     trusted: bool = True
     """Import a substitute from this store without checking its signatures, as Nix's ``?trusted=1``.
 

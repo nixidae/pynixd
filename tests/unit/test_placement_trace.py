@@ -54,8 +54,23 @@ class TestTheScore:
         assert terms.herd_points == pytest.approx(-100.0)
         assert terms.load_score == pytest.approx(60 - 0.5 - 1.0 - 50 - 100 - 5)
         assert terms.transfer_points == pytest.approx(-30.0)
-        assert terms.final_score == pytest.approx((terms.load_score - 30.0) * 2.0)
+        # Under zero a priority of 2 halves the score, so the store ranks higher (nixidae/nixidae#2107).
+        assert terms.final_score == pytest.approx((terms.load_score - 30.0) / 2.0)
         assert not terms.passed
+
+    @pytest.mark.parametrize("utilization", [10.0, None], ids=["over zero", "under zero"])
+    def test_a_higher_priority_ranks_first(self, utilization: float | None) -> None:
+        """Two equal stores, idle or with no figures: 2 before 1, before 0.5, before 0. nixidae/nixidae#2107."""
+        stores = []
+        for priority in (0.5, 0.0, 2.0, 1.0):
+            store = FakeStore(StoreId(f"priority-{priority}"))
+            store.cpu_util = None if utilization is None else cpu(utilization)
+            store.priority = priority
+            stores.append(store)
+
+        ranked = TelemetryStoreRanker(StoreRankingSettings()).rank_stores(FakeBuild(), stores, {})
+
+        assert [candidate.store.priority for candidate in ranked] == [2.0, 1.0, 0.5, 0.0]
 
     def test_an_unmonitored_store_passes_with_its_penalty(self) -> None:
         terms = score_store(FakeStore(REMOTE), StoreRankingSettings(), 0, 0, None)

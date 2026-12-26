@@ -252,7 +252,7 @@ Builds that give way to the other work of a machine (`pressure.yield_cpu`, `pres
 A Kubernetes pod that does nothing and requests the memory that the builds on its node hold (`pressure.pod_request`, `pynixd/store/pod_request.py`). The scheduler counts the request. An ordinary pod that needs the room preempts the placeholder, not the builder.
 
 ### Store Priority (Float Multiplier)
-A per-store multiplier (`priority`, default `1.0`) applied to the telemetry score during ranking. On a positive score, a value > 1.0 makes a store more likely to be picked, and < 1.0 less likely. On a negative score the effect is the opposite (nixidae/nixidae#2107). A store without telemetry, or with a long transfer, can have a negative score. The `min_schedule_score` threshold is checked against the *raw* score before multiplication, so priority only reorders stores that are already capable. Set in store config:
+A per-store multiplier (`priority`, default `1.0`) applied to the telemetry score during ranking. A value > 1.0 makes a store more likely to be picked, and < 1.0 less likely. pynixd multiplies a positive score by it and divides a negative one. A busy store, one without telemetry, or one with a long transfer can have a negative score. The `min_schedule_score` threshold is checked against the *raw* score, before the priority, so priority only reorders stores that are already capable. Set in store config:
 ```nix
 {
   type = "ssh-subprocess";

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -254,9 +255,20 @@ def score_store(
         transfer_seconds=cost_seconds,
         transfer_points=cost_points,
         priority=store.priority,
-        final_score=(ordered_load + cost_points) * store.priority,
+        final_score=prefer(ordered_load + cost_points, store.priority),
         cpu_scale=cpu_scale,
     )
+
+
+def prefer(points: float, priority: float) -> float:
+    """*points* moved by a store's *priority*: over 1 is always more, under 1 always less, whatever the sign.
+
+    A product alone turns the priority round below zero, where a busy or unmonitored store is
+    (nixidae/nixidae#2107). A priority of 0 puts the store last.
+    """
+    if points >= 0:
+        return points * priority
+    return points / priority if priority > 0 else -math.inf
 
 
 @dataclass
