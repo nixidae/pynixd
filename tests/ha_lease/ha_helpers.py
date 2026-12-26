@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
 
 NODES = ("a", "b")
+STANDBY_START = 120
+"""Seconds a restarted instance may take to answer its probes: a loaded host starts Python slowly."""
 KNOB_CONFIG = "/run/pynixd-knob.json"
 KNOB_DROPIN = "/run/systemd/system/pynixd.service.d/knob.conf"
 
@@ -59,6 +61,21 @@ async def holder(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
     (active,) = found
     other = next(vms[name] for name in NODES if vms[name] is not active)
     return active, other
+
+
+async def pair(vms: Machines) -> tuple[Machine, Machine]:
+    """The holder and the standby, once the standby waits for the lease.
+
+    :func:`holder` alone says nothing of the other instance, and a phase may leave it starting. A takeover timed from
+    there times a process start: 18.6 s for a released lease on a loaded host.
+    """
+    active, standby = await holder(vms, takeover_bound(vms))
+
+    async def waits() -> bool:
+        return await probe(standby, vms, "/healthz") == HTTPStatus.OK
+
+    await until(waits, STANDBY_START)
+    return active, standby
 
 
 async def add_text(vm: Machine, name: str) -> str:

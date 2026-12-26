@@ -5,12 +5,12 @@ from __future__ import annotations
 import time
 
 from daemon_helpers import PYNIXD, stop_and_wait
-from ha_helpers import holder, lease_settings, takeover_bound
+from ha_helpers import holder, lease_settings, pair, takeover_bound
 from vivarium_runner import Machines
 
 
 async def test(vms: Machines) -> None:
-    active, standby = await holder(vms, takeover_bound(vms))
+    active, standby = await pair(vms)
     started = time.monotonic()
     await stop_and_wait(active, timeout=60)
     new, _old = await holder(vms, takeover_bound(vms))

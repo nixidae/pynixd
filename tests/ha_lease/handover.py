@@ -14,12 +14,12 @@ import time
 import anyio
 from cloud_helpers import until
 from daemon_helpers import PYNIXD
-from ha_helpers import NODES, add_text, holder, reads, ready, takeover_bound
+from ha_helpers import NODES, add_text, holder, pair, reads, ready, takeover_bound
 from vivarium_runner import Machines
 
 
 async def test(vms: Machines) -> None:
-    active, standby = await holder(vms, takeover_bound(vms))
+    active, standby = await pair(vms)
     path = await add_text(active, "before-handover")
     before = await active.units.main_pid(PYNIXD)
     both: list[float] = []

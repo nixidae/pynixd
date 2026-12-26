@@ -9,12 +9,12 @@ from __future__ import annotations
 import time
 
 from daemon_helpers import PYNIXD, kill_and_keep_down
-from ha_helpers import add_text, holder, reads, takeover_bound
+from ha_helpers import add_text, holder, pair, reads, takeover_bound
 from vivarium_runner import Machines
 
 
 async def test(vms: Machines) -> None:
-    active, standby = await holder(vms, takeover_bound(vms))
+    active, standby = await pair(vms)
     path = await add_text(active, "before-kill")
     await kill_and_keep_down(active)
     started = time.monotonic()

@@ -11,7 +11,7 @@ import shlex
 
 from cloud_helpers import until
 from daemon_helpers import stop_and_wait
-from ha_helpers import holder, port, probe, reset, takeover_bound
+from ha_helpers import holder, pair, port, probe, reset, takeover_bound
 from vivarium_runner import Machine, Machines
 
 MIGRATE_LOCK = 0x70796E697864
@@ -45,7 +45,7 @@ async def _migrate_waits(db: Machine) -> bool:
 
 async def test(vms: Machines) -> None:
     db = vms["db"]
-    active, standby = await holder(vms, takeover_bound(vms))
+    active, standby = await pair(vms)
     await db.succeed(
         f"systemd-run --unit=hold-migrate --collect {_psql(f'SELECT pg_advisory_lock({MIGRATE_LOCK}), pg_sleep({HOLD})')}"
     )

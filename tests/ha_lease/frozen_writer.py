@@ -14,7 +14,7 @@ import signal
 import anyio
 from cloud_helpers import until
 from daemon_helpers import PYNIXD
-from ha_helpers import exited_with, holder, lease_settings, reset, takeover_bound
+from ha_helpers import exited_with, holder, lease_settings, pair, reset, takeover_bound
 from vivarium_runner import Machine, Machines
 
 NAME = "frozen-writer"
@@ -51,7 +51,7 @@ async def test(vms: Machines) -> None:
     db = vms["db"]
     lease = lease_settings(vms)
     hold = lease["ttl"] + lease["grace"] + 10
-    active, standby = await holder(vms, takeover_bound(vms))
+    active, standby = await pair(vms)
     statement = f"BEGIN; LOCK TABLE validpaths IN SHARE MODE; SELECT pg_sleep({hold}); COMMIT"
     await db.succeed(f"systemd-run --unit={HOLD_UNIT} --collect {_psql(statement)}")
     await until(lambda: _table_locked(db), 30)
