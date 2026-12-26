@@ -109,6 +109,20 @@ LOCATION_FIELDS: Final = (
     "immutable",
 )
 
+#: The fields of :attr:`LocalSocketStoreSpec.bucket` that say which objects the store is, in either cache type. Not the
+#: whole spec, for the reason :data:`LOCATION_FIELDS` gives: a release that adds a tuning field, or moves its default,
+#: changes the dump of an unchanged configuration (nixidae/nixidae#2155).
+BUCKET_LOCATION_FIELDS: Final = (
+    "type",
+    "bucket",
+    "key",
+    "region",
+    "endpoint",
+    "endpoint_file",
+    "path",
+    "store_dir",
+)
+
 
 def local_store_key(settings: PynixdSettings) -> str:
     """Where the local store is, as text two processes compare: :data:`LOCATION_FIELDS`, ownership and the database.
@@ -119,7 +133,8 @@ def local_store_key(settings: PynixdSettings) -> str:
     spec = settings.stores.get(str(LOCAL_STORE_ID))
     if spec is None:
         return ""
-    fields: set[str] = set(LOCATION_FIELDS)
+    fields: dict[str, bool | set[str]] = dict.fromkeys(LOCATION_FIELDS, True)
+    fields["bucket"] = set(BUCKET_LOCATION_FIELDS)
     location: dict[str, object] = spec.model_dump(mode="python", include=fields)
     if isinstance(spec, LocalSocketStoreSpec):
         location["owned"] = spec.owned

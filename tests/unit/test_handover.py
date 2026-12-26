@@ -17,8 +17,9 @@ import pytest
 from anyio.abc import SocketStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 
-from pynixd.config import LocalSocketStoreSpec, PynixdSettings
+from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSettings, S3BinaryCacheSpec
 from pynixd.handover import (
+    BUCKET_LOCATION_FIELDS,
     LOCATION_FIELDS,
     Answer,
     Command,
@@ -287,6 +288,46 @@ def test_a_setting_that_moves_the_store_refuses(changed: dict[str, object]) -> N
 def test_each_location_field_is_a_field_of_the_local_store() -> None:
     """``model_dump(include=...)`` skips a name that is no field: a renamed field would stop being compared, silently."""
     assert set(LOCATION_FIELDS) - set(LocalSocketStoreSpec.model_fields) == set()
+
+
+_S3 = {"type": "s3-binary-cache", "bucket": "nars", "endpoint": "http://rgw", "secret_key": "/k"}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"compression": "xz"},
+        {"parts_in_flight": 2},
+        {"key_write_interval": 0.5},
+        {"gc_cold": True},
+        {"secret_key": "/other"},
+    ],
+    ids=["compression", "parts", "a-default-a-release-moves", "cold-tier", "signing-key"],
+)
+def test_a_bucket_setting_that_does_not_move_the_store_hands_over(changed: dict[str, object]) -> None:
+    """nixidae/nixidae#2155: the whole bucket spec in the key refused an unchanged configuration after a release."""
+    assert _key({"store_path": "/s", "bucket": _S3}) == _key({"store_path": "/s", "bucket": {**_S3, **changed}})
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"bucket": "other"}, {"key": "prefix"}, {"endpoint": "http://elsewhere"}, {"region": "eu-north-1"}],
+    ids=["bucket", "prefix", "endpoint", "region"],
+)
+def test_a_bucket_setting_that_moves_the_store_refuses(changed: dict[str, object]) -> None:
+    assert _key({"store_path": "/s", "bucket": _S3}) != _key({"store_path": "/s", "bucket": {**_S3, **changed}})
+
+
+def test_a_directory_bucket_that_moves_refuses() -> None:
+    cache = {"type": "local-binary-cache", "path": "/cache", "secret_key": "/k"}
+    moved = {**cache, "path": "/elsewhere"}
+    assert _key({"store_path": "/s", "bucket": cache}) != _key({"store_path": "/s", "bucket": moved})
+
+
+def test_each_bucket_location_field_is_a_field_of_a_bucket() -> None:
+    """``model_dump(include=...)`` skips a name that is no field, so a renamed one would stop being compared."""
+    fields = set(S3BinaryCacheSpec.model_fields) | set(LocalBinaryCacheSpec.model_fields)
+    assert set(BUCKET_LOCATION_FIELDS) - fields == set()
 
 
 def test_listener_names_are_the_wire_names() -> None:
