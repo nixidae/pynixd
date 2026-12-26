@@ -502,7 +502,9 @@ def _references(db: Path) -> dict[str, set[str]]:
     """Each valid path of the store database at *db*, and the paths it references (`schema.sql:13`)."""
     if not db.exists():
         return {}
-    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+    # The last connection of a `nix-daemon` worker locks readers out while it closes the WAL: over SQLite's default
+    # 5 s on a loaded disk.
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)) as conn:
         rows = conn.execute(
             "SELECT a.path, b.path FROM Refs JOIN ValidPaths a ON a.id = Refs.referrer"
             " JOIN ValidPaths b ON b.id = Refs.reference"
