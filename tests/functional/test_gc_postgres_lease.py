@@ -27,8 +27,9 @@ from tests.functional.test_gc_max_age import MAX_AGE, STALE_AGE, _freeze_tracker
 if TYPE_CHECKING:
     from pathlib import Path
 
-LEASE = LeaseSpec(holder="collector", ttl=60.0, renew=20.0, grace=10.0, bucket_seconds=5.0)
-"""A renew comes only after the test: the take below must reach the collector's write, not the renew."""
+LEASE = LeaseSpec(holder="collector", ttl=600.0, renew=200.0, grace=10.0, bucket_seconds=5.0)
+"""A renew comes only after the test: the take below must reach the collector's write, not the renew. On a loaded
+host a test takes over 20 s."""
 
 
 def _postgres(conninfo: str) -> PostgresSpec:
