@@ -17,7 +17,8 @@ WaitReason = Literal["unwanted", "local_slot", "pressure", "no_store", "scheduli
 WAITS_FOR: dict[str, str] = {
     "unwanted": "nothing: every request that wanted it gave up, the next pass cancels it",
     "local_slot": "a local slot: each request that wants it runs its max-jobs of local builds",
-    "pressure": "a build limit: each store it can build on runs as many builds as its host takes now (#98)",
+    "pressure": "room: each store it can build on runs as many builds as its host takes now, or has too little free "
+    "memory for it (#98)",
     "no_store": "a store: none can take it now, and a builder for its system may still register",
     "scheduling": "a scheduling pass or a free compatible store",
 }

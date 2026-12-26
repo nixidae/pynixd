@@ -191,7 +191,7 @@ def pending_reason(scheduler: Scheduler, build: QueuedBuild, wanters: set[Reques
         return "unwanted"
     if wanters and not any(scheduler.request_has_a_local_slot(r) for r in wanters):
         return "local_slot"
-    if build.build_id in scheduler.held_by_pressure:
+    if build.build_id in scheduler.held_by_pressure or build.build_id in scheduler.waits_after_kill:
         return "pressure"
     if build.build_id in scheduler.no_candidate:
         return "no_store"

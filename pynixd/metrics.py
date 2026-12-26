@@ -87,7 +87,7 @@ POOL_SLOT_WAIT = Counter(
 
 BUILDS_WAITING = Gauge(
     "pynixd_builds_waiting",
-    "Pending builds by what they wait for: local_slot, unwanted or scheduling (#92)",
+    "Pending builds by what they wait for: the waits_for of pynixd state (#92)",
     ["reason"],
 )
 

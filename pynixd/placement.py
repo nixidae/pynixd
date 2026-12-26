@@ -608,6 +608,9 @@ class Placer[S: PlacedStore]:
         self.held_by_pressure: set[BuildId] = set()
         """Builds the last pass left pending because each candidate store
         was at its build limit."""
+        self.waits_after_kill: set[BuildId] = set()
+        """Builds the last pass left pending because no store had the memory they need after a kill
+        (:func:`takes_after_kill`). Apart from :attr:`held_by_pressure`, which a provisioner launches machines for."""
         self.no_candidate: set[BuildId] = set()
         """Builds the last pass left pending because no store could take
         them at all: what a provisioner launches a builder for."""
@@ -634,6 +637,7 @@ class Placer[S: PlacedStore]:
         assigned_this_pass: dict[StoreId, int] = {}
         reserved = reserved_memory(self.queue.by_id.values())
         self.held_by_pressure = set()
+        self.waits_after_kill = set()
         self.no_candidate = set()
         self.next_wake = None
         self._claimed = {}
@@ -830,6 +834,7 @@ class Placer[S: PlacedStore]:
                     )
                 ]
                 if not roomy:
+                    self.waits_after_kill.add(build.build_id)
                     text = (
                         f"ran out of memory: waits for {build.needs_room_bytes // 2**20} MiB free, "
                         f"at most {ROOM_WAIT / 60:.0f} minutes"

@@ -14,7 +14,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from pynixd import state as state_collector
 from pynixd.config import PressureSettings, PynixdSettings
 from pynixd.context import PynixdContext
-from pynixd.monitor import GenericResourcePoller
+from pynixd.monitor import DummyResourceMonitor, GenericResourcePoller
 from pynixd.pressure import BuildLimit, LimitReason
 from pynixd.psi import MemInfo, PsiMetric, PsiSnapshot, SystemHealth
 from pynixd.scheduler import Scheduler
@@ -190,6 +190,26 @@ async def test_a_store_at_its_limit_holds_the_build_and_says_why() -> None:
     builds = state_collector.collect(ctx, ["builds"]).builds
     assert builds is not None
     assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
+
+
+async def test_a_build_killed_for_memory_waits_for_room_and_says_why() -> None:
+    """It is no demand for a machine of a pool: that is `held_by_pressure`, which the provisioner reads."""
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    store.monitor = DummyResourceMonitor(PressureSettings(), store.on_pressure_sample)
+    store.monitor.health = _health(available_gib=1.0)
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    build_id, _ = await scheduler.queue.enqueue(
+        _request("1"), from_goal_path=True, goal_request_id=RequestId(7), options=_options(4)
+    )
+    scheduler.queue.by_id[build_id].was_killed_for_room(1024**3)
+
+    await scheduler.schedule()
+
+    builds = state_collector.collect(ctx, ["builds"]).builds
+    assert builds is not None
+    assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
+    assert scheduler.held_by_pressure == set()
 
 
 async def test_reads_never_wait_for_the_build_limit() -> None:

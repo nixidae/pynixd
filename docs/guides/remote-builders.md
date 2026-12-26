@@ -149,8 +149,8 @@ $ sudo pynixd state --section builds --json
 
 | `waits_for` | the build waits for |
 | --- | --- |
-| `scheduling` | the next round of the scheduler, or more free memory after the build was killed for memory |
-| `pressure` | room under the build limit of a store, or memory that other programs use |
+| `scheduling` | the next round of the scheduler |
+| `pressure` | room under the build limit of a store, memory that other programs use, or more free memory after the build was killed for memory |
 | `local_slot` | another build of the same client: it reached its `max-jobs` |
 | `no_store` | a store that can take it: each one has too few points, too little disk, no connection, or a Kubernetes node that takes no pods |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |

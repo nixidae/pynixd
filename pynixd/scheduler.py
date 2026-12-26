@@ -354,6 +354,11 @@ class Scheduler:
         return self.placer.held_by_pressure
 
     @property
+    def waits_after_kill(self) -> set[BuildId]:
+        """Builds the last pass left pending because no store had the memory they need after a kill."""
+        return self.placer.waits_after_kill
+
+    @property
     def no_candidate(self) -> set[BuildId]:
         """Builds the last pass left pending because no store could take them."""
         return self.placer.no_candidate
@@ -778,6 +783,7 @@ class Scheduler:
             self.builds_waiting = False
             self.placer.no_candidate = set()
             self.placer.held_by_pressure = set()
+            self.placer.waits_after_kill = set()
             self._update_store_metrics()
             self._passed()
             return
