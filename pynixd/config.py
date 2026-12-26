@@ -126,9 +126,6 @@ def _feature_matrix_from_config(
 class StoreRankingSettings(BaseModel):
     """Configurable weights for the telemetry-driven store ranking algorithm."""
 
-    locality_weight: float = 500.0
-    """Points for data locality: (common_paths / total_paths) * locality_weight."""
-
     cpu_idle_weight: float = 100.0
     """Points for CPU availability: (1.0 - cpu_utilization) * cpu_idle_weight."""
 
@@ -140,9 +137,6 @@ class StoreRankingSettings(BaseModel):
 
     concurrency_penalty: float = 50.0
     """Penalty per running build: -(running_builds * concurrency_penalty)."""
-
-    predicted_load_penalty_per_min: float = 10.0
-    """Penalty per expected minute of in-flight work: -(predicted_mins * load_penalty)."""
 
     thundering_herd_penalty: float = 100.0
     """Penalty per build assigned in current scheduling pass: -(assigned * penalty)."""
@@ -2945,8 +2939,6 @@ class PynixdSettings(BaseSettings):
     ``stalled-download-timeout``. A 2 s deadline under load made pynixd build glibc's bootstrap chain
     from source instead of substituting it. nixidae/nixidae#1265.
     """
-    substitution_import_timeout: float = 300.0
-    """Seconds that the import of one path from a substituter may take."""
     untrusted_request_bytes: int = Field(default=256 * 1024 * 1024, ge=0)
     """The bytes that the strings of one request may take, from a client that is not trusted; 0 is no limit.
 

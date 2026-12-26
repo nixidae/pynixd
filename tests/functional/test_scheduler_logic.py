@@ -180,7 +180,6 @@ async def test_scheduler_proactive_transfer() -> None:
     remote_idle = MockStore("idle", feature_matrix={"x86_64-linux": set()})
 
     # Saturate 'busy' store
-    # With locality_weight=500 and cpu_idle_weight=100, we need > (500+100)/50 = 12 conns
     remote_busy.transfer_pool.active_connections = 13
 
     drv_path = StorePath("/nix/store/00000000000000000000000000000001-test.drv")
