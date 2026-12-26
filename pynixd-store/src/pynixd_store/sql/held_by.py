@@ -23,6 +23,7 @@ class HeldBySql:
     by ``id``. Nix's ``ValidPaths.id`` is ``AUTOINCREMENT``, so a path registered later has a larger id."""
     uncovered_of: str
     """``paths``, ``stores`` (path sets): the valid paths of ``paths`` none of the stores holds, by ``id``."""
+    newest_row: str = "SELECT max(id) FROM ValidPaths"
 
 
 SQLITE = HeldBySql(

@@ -227,6 +227,8 @@ class ColdUploader:
         self._workers = workers
         self._poll = poll
         self._last_row = 0
+        self._newest_row = 0
+        """The newest valid path at the last fill. Every row up to it is committed by the next one."""
         self._staged: dict[str, StagedNar] = {}
         self._wake = anyio.Event()
         self._backoff = 0.0
@@ -250,9 +252,13 @@ class ColdUploader:
 
     async def refill(self) -> int:
         """Queue each uncovered path registered since the last fill; answers how many are new."""
-        rows = await self.tier._db().held_by.uncovered(self.tier.keys, self._last_row)
-        if rows:
-            self._last_row = rows[-1][0]
+        held_by = self.tier._db().held_by
+        newest = await held_by.newest_row()
+        rows = await held_by.uncovered(self.tier.keys, self._last_row)
+        # Where every path is covered no row comes back, and the next fill would read the whole table again. One fill
+        # behind: PostgreSQL can commit a row after one with a larger id.
+        self._last_row = max(self._last_row, self._newest_row, rows[-1][0] if rows else 0)
+        self._newest_row = newest
         added = self.queue.add(path for _, path in rows)
         if added:
             log.info("cold_queue_filled", added=added, **self.queue.depth())

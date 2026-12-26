@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 
 class HeldByTables:
+    """A read takes a connection and no transaction: a transaction takes SQLite's write lock, and :meth:`uncovered` can
+    read every valid path."""
+
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
 
@@ -37,8 +40,7 @@ class HeldByTables:
     async def recorded_of_hashes(self, store: str, bases: Collection[str], before: int) -> set[str]:
         """The paths *store* holds by the record whose store path starts with one of *bases*, recorded before *before*.
 
-        A base is a store path cut after its hash part. No transaction: it takes the write lock, and most calls find
-        nothing.
+        A base is a store path cut after its hash part.
         """
         if not bases:
             return set()
@@ -53,7 +55,7 @@ class HeldByTables:
         """The paths of *paths* that any of *stores* holds."""
         if not stores or not paths:
             return set()
-        async with self._db.transaction() as session:
+        async with self._db.connection() as session:
             codec = session.sql.codec
             rows = await session.fetchall(
                 session.sql.held_by.held,
@@ -63,7 +65,7 @@ class HeldByTables:
 
     async def uncovered(self, stores: Collection[str], after: int = 0) -> list[tuple[int, str]]:
         """``(id, path)`` of each valid path above row *after* that none of *stores* holds, oldest first."""
-        async with self._db.transaction() as session:
+        async with self._db.connection() as session:
             rows = await session.fetchall(
                 session.sql.held_by.uncovered,
                 {"after": after, "stores": session.sql.codec.path_set(sorted(stores))},
@@ -74,10 +76,16 @@ class HeldByTables:
         """The valid paths of *paths* that none of *stores* holds, oldest first."""
         if not paths:
             return []
-        async with self._db.transaction() as session:
+        async with self._db.connection() as session:
             codec = session.sql.codec
             rows = await session.fetchall(
                 session.sql.held_by.uncovered_of,
                 {"paths": codec.path_set(sorted(paths)), "stores": codec.path_set(sorted(stores))},
             )
         return [str(row[0]) for row in rows]
+
+    async def newest_row(self) -> int:
+        """The id of the path registered last, or 0."""
+        async with self._db.connection() as session:
+            row = await session.fetchone(session.sql.held_by.newest_row)
+        return 0 if row is None or row[0] is None else int(row[0])

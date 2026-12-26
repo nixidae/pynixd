@@ -27,6 +27,9 @@ class _HeldBy:
         self.refusals = refusals
         self.asked: list[int] = []
 
+    async def newest_row(self) -> int:
+        return 7
+
     async def uncovered(self, _stores: set[str], after: int) -> list[tuple[int, str]]:
         self.asked.append(after)
         if self.refusals:
