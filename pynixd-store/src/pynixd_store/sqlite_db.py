@@ -43,6 +43,9 @@ _AIOSQLITE_CLOSED = frozenset({"no active connection", "Connection closed"})
 # five seconds is too short.
 _POOL_BUSY_S = 30.0
 _CHECKPOINT_BUSY_MS = 1000
+# Nix's own interval (`openDB`, `local-store.cc:586`), not SQLite's 1000: the first write after a checkpoint starts the
+# WAL again and syncs its header with the write lock held. On a loaded disk that held it for up to 0.4 s.
+_AUTOCHECKPOINT_PAGES = 40_000
 _SNAPSHOT_BUSY_MS = 30_000
 # A thread's write waits behind the daemon's writers instead of failing at once: a reconcile that gives up leaves
 # the roots stale for that interval.
@@ -211,10 +214,13 @@ class SqliteSyncSession:
 class SqliteDatabase:
     """The :class:`Database` of one ``db.sqlite``."""
 
-    def __init__(self, db_path: Path, sql: Statements = SQLITE, *, immutable: bool = False) -> None:
+    def __init__(
+        self, db_path: Path, sql: Statements = SQLITE, *, immutable: bool = False, synchronous: str | None = None
+    ) -> None:
         self.db_path = db_path
         self.sql = sql
         self.immutable = immutable
+        self.synchronous = synchronous
 
     @asynccontextmanager
     async def snapshot(self) -> AsyncIterator[Session]:
@@ -244,6 +250,9 @@ class SqliteDatabase:
         try:
             session = SqliteSyncSession(conn, self.sql, self.db_path)
             session.execute(f"PRAGMA busy_timeout = {_THREAD_BUSY_MS}")
+            if write:
+                for pragma in _writer_pragmas(self.synchronous):
+                    session.execute(pragma)
             yield session
         finally:
             conn.close()
@@ -383,7 +392,7 @@ class SqliteBackend:
         self.synchronous: str | None = None
         """``pragma synchronous`` for a writing connection: ``NORMAL``, or ``OFF`` without ``fsync-metadata``
         (``local-store.cc:536``). ``None`` until the engine reads its settings; SQLite's default stands until then."""
-        self._synchronous_of: dict[aiosqlite.Connection, str] = {}
+        self._pragmas_of: dict[aiosqlite.Connection, tuple[str, ...]] = {}
 
         self._all_conns: list[aiosqlite.Connection] = []
         self._idle_conns: list[aiosqlite.Connection] = []
@@ -413,7 +422,7 @@ class SqliteBackend:
                 conn = await aiosqlite.connect(uri, uri=True, timeout=_POOL_BUSY_S)
                 async with self._pool_lock:
                     self._all_conns.append(conn)
-            await self._apply_synchronous(conn)
+            await self._apply_writer_pragmas(conn)
 
             yield conn
             clean = True
@@ -425,12 +434,15 @@ class SqliteBackend:
                     await self._checkin(conn, clean=clean)
                 self._sem.release()
 
-    async def _apply_synchronous(self, conn: aiosqlite.Connection) -> None:
-        """The pragma is the connection's own, so each writing connection takes it once."""
-        if self.read_only or self.synchronous is None or self._synchronous_of.get(conn) == self.synchronous:
+    async def _apply_writer_pragmas(self, conn: aiosqlite.Connection) -> None:
+        """The pragmas are the connection's own, so each writing connection takes them once."""
+        pragmas = _writer_pragmas(self.synchronous)
+        if self.read_only or self._pragmas_of.get(conn) == pragmas:
             return
-        await conn.execute(f"PRAGMA synchronous = {self.synchronous}")
-        self._synchronous_of[conn] = self.synchronous
+        for pragma in pragmas:
+            async with conn.execute(pragma):
+                pass
+        self._pragmas_of[conn] = pragmas
 
     async def _checkin(self, conn: aiosqlite.Connection, *, clean: bool) -> None:
         """Pool *conn* when it is provably idle; otherwise close it.
@@ -458,7 +470,7 @@ class SqliteBackend:
         async with self._pool_lock:
             with suppress(ValueError):
                 self._all_conns.remove(conn)
-            self._synchronous_of.pop(conn, None)
+            self._pragmas_of.pop(conn, None)
         with suppress(Exception):
             await conn.interrupt()
         try:
@@ -474,7 +486,7 @@ class SqliteBackend:
                 yield SqliteSession(conn, self.sql, self.db_path)
 
     def database(self) -> SqliteDatabase:
-        return SqliteDatabase(self.db_path, self.sql, immutable=self.immutable)
+        return SqliteDatabase(self.db_path, self.sql, immutable=self.immutable, synchronous=self.synchronous)
 
     def sync_reader(self) -> SyncReader:
         return SyncReader(self.db_path, self.sql.nix, immutable=self.immutable)
@@ -549,6 +561,9 @@ class SqliteBackend:
                 await conn.execute(f"PRAGMA busy_timeout = {_CHECKPOINT_BUSY_MS}")
                 if self.synchronous is not None:
                     await conn.execute(f"PRAGMA synchronous = {self.synchronous}")
+                # TRUNCATE copies the WAL with the write lock held; PASSIVE copies it without, and leaves little to copy.
+                async with conn.execute("PRAGMA wal_checkpoint(PASSIVE)") as cursor:
+                    await cursor.fetchone()
                 async with conn.execute("PRAGMA wal_checkpoint(TRUNCATE)") as cursor:
                     row = await cursor.fetchone()
         except aiosqlite.Error:
@@ -584,6 +599,12 @@ class SqliteBackend:
                     await db.close()
             self._all_conns.clear()
             self._idle_conns.clear()
+
+
+def _writer_pragmas(synchronous: str | None) -> tuple[str, ...]:
+    """What Nix sets on its own connection. SQLite's default, ``FULL``, syncs each commit with the write lock held."""
+    pragmas = (f"PRAGMA wal_autocheckpoint = {_AUTOCHECKPOINT_PAGES}",)
+    return pragmas if synchronous is None else (*pragmas, f"PRAGMA synchronous = {synchronous}")
 
 
 def _size_or_none(path: Path) -> int | None:
