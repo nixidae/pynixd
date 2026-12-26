@@ -25,6 +25,8 @@ FALLBACK = "fallback"
 """A step's `to` for the daemonless system's specialisation with nix-daemon alone (`services.pynixd.fallback`)."""
 FALLBACK_NAME = "nix-daemon"
 PYNIXD_HOLDS_DEFAULT = frozenset({"replace", "daemonless"})
+DEFERRED_RESTART = "restarting pynixd.service instead"
+"""What ``pynixd handover`` prints when it falls back to a restart (``restart_instead``)."""
 
 
 class Step(TypedDict):
@@ -49,6 +51,12 @@ def is_pynixd(line: str) -> bool:
     return "pynixd" in line or "python" in line
 
 
+async def _restarted(vm: Machine, before: str) -> str | None:
+    info = await vm.units.info("pynixd.service")
+    moved = info["MainPID"] not in ("0", before) and info["ActiveState"] == "active"
+    return info["MainPID"] if moved else None
+
+
 async def build(vm: Machine, settings: Mapping[str, str], job: str, store: str | None = None) -> str:
     drv = await instantiate(vm, settings, job)
     where = f" --store {shlex.quote(store)}" if store else ""
@@ -64,6 +72,8 @@ async def test(vms: Machines) -> None:
     mode = step["mode"]
     problems: list[str] = []
     probes_before = set(await probes(vm))
+    pid_before = (await vm.units.info("pynixd.service"))["MainPID"]
+    refusals_before = len(await vm.units.messages(pattern=DEFERRED_RESTART))
 
     if mode == "daemonless":
         # As NixOS mounts it, which a vivarium guest does not: pynixd must remount it for itself.
@@ -86,8 +96,12 @@ async def test(vms: Machines) -> None:
         if done.returncode != 0:
             problems.append(f"switch-to-configuration exited {done.returncode}:\n{done.stdout}\n{done.stderr}")
 
-    # A refused hand-over restarts pynixd with `--no-block` after the switch returns (nixidae/nixidae#1525), so the
-    # restart may still be queued here.
+    # A refused hand-over restarts pynixd from a timer after the reload (nixidae/nixidae#1525), so the restart may
+    # still be ahead here, with no job queued yet, and the old pynixd serves on with the old settings. On beside to
+    # replace the switch meanwhile starts the new pynixd.socket, which systemd refuses while the old pynixd runs, and
+    # the restart then starts it (nixidae/nixidae#2126).
+    if len(await vm.units.messages(pattern=DEFERRED_RESTART)) > refusals_before:
+        await vm.until("the deferred restart of pynixd", lambda: _restarted(vm, pid_before), 120)
     await vm.wait_until_succeeds('test -z "$(systemctl list-jobs --no-legend)"', timeout=120)
     failed = (await vm.succeed("systemctl --failed --no-legend --plain")).stdout.strip()
     if failed:
