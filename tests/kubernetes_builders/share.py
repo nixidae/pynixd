@@ -151,7 +151,7 @@ async def test(vms: Machines) -> None:
             continue
         await fresh(api, settings["image"])
         before = {name: restarts for name, (restarts, _reason) in (await pods(api)).items()}
-        kills = int((await cp.succeed("grep oom_kill /proc/vmstat")).stdout.split()[1])
+        kills = (await cp.memory.counters())["oom_kill"]
         since = await uptime(cp)
         unit, log = f"builders-share-{kind or 'none'}", f"{WATCH}-{kind or 'none'}"
         await cp.succeed(
@@ -177,7 +177,7 @@ async def test(vms: Machines) -> None:
             "built": built,
             "wanted": BUILDS if kind else 0,
             "seconds": round(took, 1),
-            "oom_kills": int((await cp.succeed("grep oom_kill /proc/vmstat")).stdout.split()[1]) - kills,
+            "oom_kills": (await cp.memory.counters())["oom_kill"] - kills,
             "builds_held_mean_mib": round(sum(held) / len(held)),
             "builds_held_max_mib": max(held),
             "share_of_the_room": round(sum(held) / max(1, sum(room)), 2),

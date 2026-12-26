@@ -56,7 +56,7 @@ async def test(vms: Machines) -> None:
         # What the host pays for this guest's RAM now, after its suite. The
         # measurement that tells the two backends apart: UML returns freed
         # pages to the host, and `memory` is a ceiling, not a cost.
-        host_kib = vm.host_memory_kib()
+        host_kib = vm.memory.host_kib()
         print(f"[test] {name}: {len(before)} processes before, {len(after)} after; host pays {host_kib // 1024} MiB")
         for p in mine:
             print(f"[test] {name}: LEAKED {p['pid']} (parent {p['ppid']}) {p['cmdline'][:120]}")

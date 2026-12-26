@@ -88,7 +88,7 @@ async def test(vms: Machines) -> None:
         )
         await vm.succeed("dd if=/dev/zero of=/mnt/slow/fill bs=1M count=256 status=none")
         await vm.succeed(f"systemd-run --collect --unit=read-load sh -c '{READ_LOAD}'")
-        available = (await _meminfo(vm))["MemAvailable"]
+        available = (await vm.memory.info())["MemAvailable"]
         hog = HOG.format(kb=available - HOG_HEADROOM_KB)
         await vm.succeed(f"systemd-run --collect --unit=hog {hog}")
         await vm.succeed("sleep 3")
@@ -169,19 +169,10 @@ def _stall(result: dict[str, object]) -> float:
     return float(value)
 
 
-async def _meminfo(vm: Machine) -> dict[str, int]:
-    """/proc/meminfo in kB, the lines that carry a number."""
-    fields = {}
-    for line in (await vm.files.read_text("/proc/meminfo")).splitlines():
-        name, _, value = line.partition(":")
-        fields[name] = int(value.split()[0])
-    return fields
-
-
 async def _check_squeezed(vm: Machine) -> None:
     """The model's own control: the hog runs and holds the memory, or the phase measures nothing."""
     assert await vm.units.state("hog") == "active"
-    meminfo = await _meminfo(vm)
+    meminfo = await vm.memory.info()
     available, total = meminfo["MemAvailable"], meminfo["MemTotal"]
     if available > total * SQUEEZED:
         raise AssertionError(f"pressure: {available} of {total} kB still available; the hog holds too little")

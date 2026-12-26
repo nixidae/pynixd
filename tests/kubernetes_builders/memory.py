@@ -123,7 +123,7 @@ async def test(vms: Machines) -> None:
     rows = []
     for kind in KINDS:
         before = {name: restarts for name, (restarts, _reason) in (await pods(api)).items()}
-        kills = int((await cp.succeed("grep oom_kill /proc/vmstat")).stdout.split()[1])
+        kills = (await cp.memory.counters())["oom_kill"]
         unit = f"builders-watch-{kind}"
         await cp.succeed(
             f"systemd-run --collect --unit={unit} --property=OOMScoreAdjust=-900"
@@ -135,7 +135,7 @@ async def test(vms: Machines) -> None:
         await anyio.sleep(15)
         await cp.units.stop(unit, wait=120)
         watched = [json.loads(line) for line in (await cp.files.read_text(f"{WATCH}-{kind}")).splitlines()]
-        kills = int((await cp.succeed("grep oom_kill /proc/vmstat")).stdout.split()[1]) - kills
+        kills = (await cp.memory.counters())["oom_kill"] - kills
         hurt = await harmed(api, before)
         again: float | str
         try:

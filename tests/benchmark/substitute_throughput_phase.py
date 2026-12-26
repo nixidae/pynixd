@@ -79,7 +79,7 @@ async def _phase(vm: Machine, name: str, compression: str, settings: dict[str, o
     paths = " ".join(str(path) for path in settings["paths"])  # type: ignore[attr-defined]  # a list in the settings
     file_bytes, nar_bytes, count = await _sizes(vm, cache)
     print(f"{name}: {count} paths, {file_bytes / MB:.0f} MB compressed, {nar_bytes / MB:.0f} MB as NARs")
-    await vm.drop_caches()
+    await vm.memory.drop_caches()
 
     if not pumps:
         seconds = await _timed(vm, f"for f in {cache}/nar/*; do curl -sf -o /dev/null {url}/nar/$(basename $f); done")
