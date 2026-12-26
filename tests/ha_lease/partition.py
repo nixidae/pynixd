@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 
 from cloud_helpers import until
-from daemon_helpers import PYNIXD
+from daemon_helpers import restart_to_new_process
 from ha_helpers import exited_with, holder, lease_settings, ready, reset, set_knobs, takeover_bound
 from vivarium_runner import Machines
 
@@ -19,10 +19,10 @@ async def test(vms: Machines) -> None:
     active, standby = await holder(vms, takeover_bound(vms))
     if control:
         await set_knobs(active, local_deadline=False)
-        await active.units.restart(PYNIXD)
+        await restart_to_new_process(active)
         active, standby = await holder(vms, takeover_bound(vms))
         await set_knobs(active, local_deadline=False)
-        await active.units.restart(PYNIXD)
+        await restart_to_new_process(active)
         active, standby = await holder(vms, takeover_bound(vms))
     fleet = vms.segment("fleet")
     # The holder still answers its own probes: the cut is between it and PostgreSQL, not the agent channel.

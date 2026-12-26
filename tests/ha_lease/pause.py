@@ -10,7 +10,7 @@ import signal
 
 import anyio
 from cloud_helpers import until
-from daemon_helpers import PYNIXD
+from daemon_helpers import PYNIXD, restart_to_new_process
 from ha_helpers import exited_with, holder, reset, set_knobs, takeover_bound
 from vivarium_runner import Machines
 
@@ -22,10 +22,10 @@ async def test(vms: Machines) -> None:
     active, standby = await holder(vms, takeover_bound(vms))
     await set_knobs(active, local_deadline=False, fence_database=not control)
     # A restart releases the lease: the standby takes it, and the knobs reach the instance that waits next.
-    await active.units.restart(PYNIXD)
+    await restart_to_new_process(active)
     active, standby = await holder(vms, takeover_bound(vms))
     await set_knobs(active, local_deadline=False, fence_database=not control)
-    await active.units.restart(PYNIXD)
+    await restart_to_new_process(active)
     active, standby = await holder(vms, takeover_bound(vms))
     print(
         f"[test] {active.name} holds the lease with its local deadline off, database fence {'off' if control else 'on'}"

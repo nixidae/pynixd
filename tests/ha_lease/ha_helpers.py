@@ -8,7 +8,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from cloud_helpers import until
-from daemon_helpers import PYNIXD
+from daemon_helpers import PYNIXD, restart_to_new_process
 from vivarium_runner import MachineError
 
 if TYPE_CHECKING:
@@ -133,5 +133,5 @@ async def reset(vms: Machines) -> None:
     """Both instances without knobs again, one holder: a phase that set knobs leaves no instance that runs them."""
     for name in NODES:
         await clear_knobs(vms[name])
-        await vms[name].units.restart(PYNIXD)
+        await restart_to_new_process(vms[name])
     await holder(vms, takeover_bound(vms))

@@ -46,8 +46,12 @@ async def start_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 12
     await vm.units.wait(unit, timeout)
 
 
-async def restart_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
-    """Restart *unit* and wait until a new process is active, as a blocking ``systemctl restart``."""
+async def restart_to_new_process(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
+    """Restart *unit* and wait until a new process replaced the old one, active or not.
+
+    For a unit that may stay activating, such as a pynixd that waits for the lease. ``units.restart`` alone returns
+    while the old process still serves, and a probe then takes that process for the new one.
+    """
     before = await vm.units.main_pid(unit)
     await vm.units.restart(unit)
 
@@ -55,6 +59,11 @@ async def restart_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 
         return True if await vm.units.main_pid(unit) not in (0, before) else None
 
     await vm.until(f"a new process of {unit}", new, timeout)
+
+
+async def restart_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
+    """Restart *unit* and wait until a new process is active, as a blocking ``systemctl restart``."""
+    await restart_to_new_process(vm, unit, timeout=timeout)
     await vm.units.wait(unit, timeout)
 
 
