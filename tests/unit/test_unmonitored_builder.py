@@ -31,13 +31,24 @@ class _ExecOnly(asyncssh.SSHServer):
         return False
 
 
-def _exec_in(home: Path) -> Any:
-    """Run each command in a local shell in *home*, as sshd runs it in the login's home."""
+def _exec_in(home: Path, ended: list[anyio.Event]) -> Any:
+    """Run each command in a local shell in *home*, as sshd runs it in the login's home.
+
+    *ended* gets an event per command, set when its process is gone: a closed server does not wait for them.
+    """
 
     async def handle(process: asyncssh.SSHServerProcess[bytes]) -> None:
         if process.command is None:
             process.exit(1)  # the SFTP subsystem, refused
             return
+        done = anyio.Event()
+        ended.append(done)
+        try:
+            await run(process)
+        finally:
+            done.set()
+
+    async def run(process: asyncssh.SSHServerProcess[bytes]) -> None:
         async with await anyio.open_process(
             str(process.command), cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as local:
@@ -63,12 +74,13 @@ async def test_the_agent_goes_up_over_exec_when_sftp_is_refused(tmp_path: Path) 
     binary = shutil.which("pynixd-agent")
     assert binary is not None, "pynixd-agent is not on PATH"
     agent = Path(binary).resolve()
+    ended: list[anyio.Event] = []
     server = await asyncssh.create_server(
         _ExecOnly,
         "127.0.0.1",
         0,
         server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
-        process_factory=_exec_in(tmp_path),
+        process_factory=_exec_in(tmp_path, ended),
         encoding=None,
     )
     store = SimpleNamespace(
@@ -88,6 +100,9 @@ async def test_the_agent_goes_up_over_exec_when_sftp_is_refused(tmp_path: Path) 
     finally:
         server.close()
         await server.wait_closed()
+        with anyio.fail_after(10):
+            for done in ended:
+                await done.wait()
 
     assert hello.startswith(AGENT_HELLO)
     assert (tmp_path / AGENT_DIR / agent.parent.parent.name).is_file()

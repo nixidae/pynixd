@@ -6,7 +6,8 @@ the worker that runs then, and did not run when the test began, has outlived wha
 `nix-daemon`, an `ssh`, a builder. A session fixture that a test asks for starts its children during
 that test, so it names them with `outlives_tests`.
 
-A zombie is not counted: it has exited, and only its reaping waits on the loop.
+A zombie is not counted: it has exited, and only its reaping waits on the loop. Nor is a process just before
+that state: the kernel has taken its memory, so it runs no more code.
 """
 
 from __future__ import annotations
@@ -23,6 +24,12 @@ Process = tuple[int, int]
 """A pid and its start time (field 22 of `/proc/PID/stat`): the kernel gives a pid again, never both (#1689)."""
 
 _SESSION_LIVED: set[Process] = set()
+
+
+def exited(stat: str) -> bool:
+    """Whether a `/proc/PID/stat` is of a zombie, or of a process whose memory is gone (`vsize`, field 23, is 0)."""
+    fields = stat.rsplit(")", 1)[1].split()
+    return fields[0] == "Z" or fields[20] == "0"
 
 
 def _started(stat: str) -> tuple[str, int, int]:
@@ -48,12 +55,13 @@ def _children(parent: int) -> dict[Process, str]:
         if not entry.name.isdigit():
             continue
         try:
-            stat = (entry / "stat").read_text()
+            # `stat` last: an exit between the two reads then shows in it.
             cmdline = (entry / "cmdline").read_bytes()
+            stat = (entry / "stat").read_text()
         except OSError:
             continue  # it exited while we read
-        state, ppid, start = _started(stat)
-        if ppid == parent and state != "Z":
+        _, ppid, start = _started(stat)
+        if ppid == parent and not exited(stat):
             found[int(entry.name), start] = cmdline.replace(b"\0", b" ").decode(errors="replace").strip()
     return found
 
