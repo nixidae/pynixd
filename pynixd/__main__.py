@@ -9,6 +9,7 @@ Subcommands::
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import tracemalloc
@@ -46,6 +47,10 @@ async def async_daemon_main() -> None:
 
     server = Server(stores=stores, settings=settings, inherited=inherited)
     async with serving(server) as stop:
+        # What the start made lives as long as the process: about 150,000 objects, which a full collection of Python's
+        # memory collector then skips. It stops the loop for 60 ms to visit them (nixidae/nixidae#2169).
+        gc.collect()
+        gc.freeze()
         # After every listener is bound: in `replace` mode the daemon
         # socket is one, and `Type=notify` holds back what is ordered
         # after us. A successor takes the main pid in the same message.
