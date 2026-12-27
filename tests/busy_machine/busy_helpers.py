@@ -31,14 +31,16 @@ async def gated_drvs(vm: Machine, settings: Mapping[str, str], count: int) -> li
 
 
 async def open_gate(vm: Machine, settings: Mapping[str, str]) -> None:
-    await vm.succeed(f"touch {settings['gate']}/open")
+    await vm.files.append_text(f"{settings['gate']}/open", "")
 
 
 async def start_builds(vm: Machine, unit: str, paths: Sequence[str]) -> None:
     """Build *paths* as tester in the unit *unit*, all at once as far as the client goes."""
-    await vm.succeed(
-        f"systemd-run --quiet --unit={unit} --uid=tester --setenv=PATH=/run/current-system/sw/bin"
-        f" nix-store --realise --max-jobs {len(paths)} {' '.join(paths)}"
+    await vm.units.run(
+        unit,
+        ["nix-store", "--realise", "--max-jobs", str(len(paths)), *paths],
+        env={"PATH": "/run/current-system/sw/bin"},
+        user="tester",
     )
 
 
@@ -52,8 +54,7 @@ async def waits(vm: Machine) -> Counter[str]:
 
 async def cpu_pressure(vm: Machine) -> float:
     """PSI ``cpu some avg10``, in percent."""
-    some = (await vm.succeed("cat /proc/pressure/cpu")).stdout.splitlines()[0]
-    return float(dict(part.split("=") for part in some.split()[1:])["avg10"])
+    return (await vm.proc.pressure("cpu"))["some"]["avg10"]
 
 
 async def built(vm: Machine, outputs: Sequence[str]) -> bool:
@@ -65,7 +66,7 @@ async def every_core_busy(vm: Machine, settings: Mapping[str, str]) -> AsyncIter
     """Two busy loops for each processor, once the guest's own pressure figure shows them."""
     loops = [f"busy-{number}" for number in range(2 * int(settings["cores"]))]
     for loop in loops:
-        await vm.succeed(f"systemd-run --quiet --unit={loop} {settings['busybox']}/bin/sh -c 'while :; do :; done'")
+        await vm.units.run(loop, [f"{settings['busybox']}/bin/sh", "-c", "while :; do :; done"])
 
     async def busy() -> bool:
         return await cpu_pressure(vm) >= BUSY_CPU_PRESSURE
@@ -74,4 +75,5 @@ async def every_core_busy(vm: Machine, settings: Mapping[str, str]) -> AsyncIter
         await until(busy, 90)
         yield
     finally:
-        await vm.succeed(f"systemctl stop {' '.join(loops)}")
+        for loop in loops:
+            await vm.units.stop(loop, wait=30)
