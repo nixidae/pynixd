@@ -105,14 +105,13 @@ then looks for the path again.
 
 A small change to a large package gives a new store path, and Nix sends all of it.
 Between two pynixd stores, a path of 64 MiB or more can cross as a *delta*: only
-the files that the other store lacks. Both machines need this:
+the files that the other store lacks. On both machines pynixd must
+[manage the store](no-daemon.md), as it does with `mode = "replace"`, and both need this:
 
 ```nix
-services.pynixd.settings.stores.local.managed = true;
 nix.settings.auto-optimise-store = true;
 ```
 
-- `managed` changes who writes the store: read [Run without nix-daemon](no-daemon.md) first.
 - pynixd must log in to the builder as a user that the builder trusts. A
   [reverse builder](reverse-builder.md) works too.
 - Run `nix store optimise` once on each machine. It indexes the files that are in

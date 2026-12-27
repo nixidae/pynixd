@@ -11,7 +11,7 @@ person.
 This page follows one build in pynixd's own sandbox on Linux. It starts when
 pynixd has chosen this machine, and ends when the outputs are valid in the store.
 pynixd uses this sandbox for a **managed store**, a store that belongs to pynixd
-alone. On a **relay**, the default for `/nix/store`, the `nix-daemon` behind pynixd
+alone. On a **relay**, the `nix-daemon` behind pynixd
 builds, and its sandbox follows the same rules. [How pynixd works](index.md)
 compares the two.
 

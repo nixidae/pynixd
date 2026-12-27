@@ -1,13 +1,16 @@
 # Run without nix-daemon
 
 pynixd can *manage* the store of the machine: it reads and writes the store itself,
-and builds in a sandbox of its own. No nix-daemon runs. On NixOS, with
-`mode = "replace"`, this is the recommended setup.
+and builds in a sandbox of its own. No nix-daemon runs. On NixOS, this is what
+`mode = "replace"` does.
 
-The default is a *relay*: nix-daemon does the work on the store, and pynixd passes
-each write and each build to it. You can stay with that setup.
+pynixd can also be a *relay*: nix-daemon does the work on the store, and pynixd passes
+each write and each build to it. [Keep nix-daemon behind pynixd](#keep-nix-daemon-behind-pynixd)
+shows how.
 
-The switch changes who writes `/nix/store`, so read the page before you start.
+A managed store changes who writes `/nix/store`, so read the page before you start. When
+you upgrade a pynixd from before 28 December 2026, read
+[When pynixd starts to manage the store](upgrades.md#when-pynixd-starts-to-manage-the-store) too.
 
 ## What you get
 
@@ -21,16 +24,20 @@ The switch changes who writes `/nix/store`, so read the page before you start.
 
 ## What changes
 
-- pynixd runs the builds, so the limits of `nix-daemon.service` no longer
-  apply. Put memory limits on `pynixd.service`.
+- pynixd runs the builds, so the limits and the environment of `nix-daemon.service` do
+  not apply. Put memory limits on `pynixd.service`
+  ([nixidae#2328](https://github.com/nixidae/nixidae/issues/2328)).
+- pynixd does not read proxy variables such as `https_proxy`
+  ([nixidae#2327](https://github.com/nixidae/nixidae/issues/2327)). If the machine reaches
+  the internet only through a proxy, use the relay.
 - A new configuration does not stop the builds: pynixd
   [hands over](upgrades.md) to a new process, as it does with nix-daemon. The
-  switch to `managed` itself restarts pynixd.
+  switch between a relay and a managed store restarts pynixd.
 - A few operations of nix-daemon have no answer. They fail with the text `runs no
   Nix daemon`. [The inventory](../design/daemonless.md) lists them.
 - pynixd does not run a `pre-build-hook`, and gives no error
   ([nixidae#1370](https://github.com/nixidae/nixidae/issues/1370)). If your `nix.conf`
-  sets one, stay with the relay.
+  sets one, use the relay.
 - `nix.conf` still counts. pynixd reads the sandbox, the build users, the
   substituters and the keys from there.
 
@@ -96,13 +103,27 @@ The [settings](../settings.md) have the details.
 
 `fallback` adds a second system without pynixd to the closure. It is your way back.
 
-After the switch, a build must work, and `managed` must be in this list of the
-settings that differ from the default:
+After the switch, a build must work, and the store `local` must have
+`"managed": true` in this list:
 
 ```console
 $ nix build --no-link nixpkgs#hello --rebuild
-$ sudo pynixd state --section experiments
+$ sudo pynixd state --section stores --json
 ```
+
+With `mode = "beside"`, and in the nix-darwin module, `stores.local.managed` has no
+default: set it, or the system does not build.
+
+(keep-nix-daemon-behind-pynixd)=
+
+## Keep nix-daemon behind pynixd
+
+```nix
+services.pynixd.settings.stores.local.managed = false;
+```
+
+pynixd still takes the commands of every user, plans the builds and chooses the machine
+for each one. nix-daemon does the work on the store and the builds on this machine.
 
 ## Get paths from nixkube in a pod
 
@@ -132,5 +153,5 @@ $ sudo /run/current-system/specialisation/nix-daemon/bin/switch-to-configuration
 nix-daemon then serves the same store. `test` does not change the boot entry: the
 next boot runs pynixd again. The boot menu shows both.
 
-To stay on nix-daemon, remove `stores.local.managed` from the configuration and
-switch.
+To stay on nix-daemon alone, remove pynixd from the configuration and switch. To keep
+pynixd in front of it, [set `managed = false`](#keep-nix-daemon-behind-pynixd).

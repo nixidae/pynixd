@@ -1,10 +1,9 @@
 # pynixd
 
 A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client.
-Beside the machine's nix-daemon, it relays store operations to it and
-schedules builds across machines. On a store of its own, it is the whole
+It schedules builds across machines. On a store that it manages, it is the whole
 daemon: store database, sandbox, builds and garbage collection, with no
-nix-daemon.
+nix-daemon. It can also relay store operations to a nix-daemon.
 
 The guides configure the NixOS module. On macOS, import the
 nix-darwin module `nix/darwin` from the source of pynixd: it has the same options,

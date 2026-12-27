@@ -24,7 +24,7 @@ shows how pynixd gets the inputs in the right order. Ready does not always mean
 - **System** and **feature**: what a derivation needs from a machine, such as
   `aarch64-linux`, or `kvm` for virtual machines.
 - **Relay** and **managed store**: the two kinds of store that pynixd can have. On
-  a relay, a `nix-daemon` does the work on the store, and this is the default. A
+  a relay, a `nix-daemon` does the work on the store. A
   managed store belongs to pynixd alone. [How pynixd works](index.md) compares them.
 - **BuildDerivation**: the request "run this one derivation" of the protocol that
   a Nix client and a Nix daemon speak. The text of the derivation is in it.

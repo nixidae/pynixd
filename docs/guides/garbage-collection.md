@@ -7,7 +7,7 @@ and deletes the paths that nobody used for a long time.
 
 The collector needs a store that pynixd manages. Do
 [Run without nix-daemon](no-daemon.md) first, and add this page's settings to it.
-With nix-daemon behind pynixd, use the collector of Nix.
+With a nix-daemon behind pynixd, use the collector of Nix.
 
 ## What it deletes
 
