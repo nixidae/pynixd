@@ -38,6 +38,10 @@ so it takes them along, and a pass counts their size too.
 - `gc_max_age` is the age in seconds. Without it, the collector deletes only what
   a store with `gc_defer = true`, or the [cold tier](s3.md#a-cold-tier), also
   holds.
+- `gc_min_life` protects what you used a short time ago. Without it, a large path can go
+  minutes after its last use, because size counts as much as age. With it, a path that
+  is younger counts for less, and the youngest count for least. It is not a promise: when
+  the older paths free too little, young ones go too. It is not longer than `gc_max_age`.
 - `gc_target_usage` ends a pass. Below this share of the disk, a pass deletes
   nothing. Leave it out to delete every old path in each pass. A pass can also end
   above the target, when too few paths may go. When pynixd cannot read the usage, a

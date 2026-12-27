@@ -103,6 +103,7 @@ class FakeLocal(NotAStore):
 
     layout: FakeLayout | None = None
     gc_max_age: int | None = None
+    gc_min_life: int | None = None
     gc_allow_execute: bool = True
     gc_defer: bool = False
     gc_target_usage: float | None = None

@@ -40,6 +40,15 @@ def test_a_store_pynixd_manages_runs_no_daemon(fields: dict[str, Any]) -> None:
     assert type(spec.to_store("cell")).__name__ == "LocalEngineStore"
 
 
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [({"gc_min_life": 60}, "needs gc_max_age"), ({"gc_min_life": 61, "gc_max_age": 60}, "must not be over gc_max_age")],
+)
+def test_a_minimum_life_that_protects_nothing_is_refused(fields: dict[str, Any], reason: str) -> None:
+    with pytest.raises(ValidationError, match=reason):
+        _spec(managed=True, **fields)
+
+
 @pytest.mark.parametrize("fields", [{"gc_max_age": -1}, {"gc_target_usage": 0}, {"gc_target_usage": -0.5}])
 def test_a_limit_that_would_empty_the_store_is_refused(fields: dict[str, Any]) -> None:
     """A negative age makes every dead path old, and no usage is under a target of zero."""

@@ -18,7 +18,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from heapq import heappop, heappush
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from anyio.to_thread import run_sync
@@ -95,6 +95,10 @@ def behind_referrers(ordered: Sequence[str], references: Mapping[str, set[str]])
             opened.add(path)
             stack.extend(referrer for referrer in referrers.get(path, ()) if referrer not in opened)
     return list(placed)
+
+
+YOUNG_HALVINGS: Final = 4
+"""How often :meth:`SqlPlan.favour_young` halves the minimum life: a path under a 16th of it has a 1024th of its score."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +182,17 @@ class SqlPlan:
         self.size, self.spared = int(row[0]), int(row[1])
         self.uncovered = before - self.size
         return self.uncovered
+
+    async def favour_young(self, min_life: int, now: int) -> None:
+        """Lower the score of each path used in the last *min_life* seconds, by 4 for each time its age halves.
+
+        Not every older path first: on dynhetz (239,000 dead paths, a pass of 32 GB, a life of 6 hours) that takes
+        122,000 mostly tiny paths, half an hour of deletes on a full disk. This takes 6,800, and 1.1 GB of what was
+        used in the last hour, where the plain order takes 17.8 GB. Call it once, after :meth:`cover`.
+        """
+        for step in range(YOUNG_HALVINGS, -1, -1):
+            # From the youngest: a path keeps the first rank it gets.
+            await self._session.execute(self._sql.load_young, {"since": now - (min_life >> step), "rank": step + 1})
 
     def whole(self, batch: list[str]) -> bool:
         """Whether *batch* is every planned path the veto left.

@@ -26,7 +26,7 @@ class GcSql:
     is dead unless the mirror is wrong, so the filter only guards that case."""
     counts: str
     weighed: str
-    """:func:`by_weight`'s order: formatted with the ``{score}`` of a :class:`DeleteOrder` in this dialect.
+    """:func:`by_weight`'s order, with a score divided by 4 for each rank of ``gc_young``: formatted with the ``{score}`` of a :class:`DeleteOrder` in this dialect.
     ``before`` is what the rows ahead of this one free, which is what
     :func:`take_until_below_target` tests before it takes a row."""
     score: Callable[[DeleteOrder], str]
@@ -46,6 +46,11 @@ class GcSql:
     """Drops each uncovered planned path and everything it references: Nix refuses to delete a
     reference while its referrer stays (``gc.cc:653``). What remains is still closed under referrers."""
     planned_counts: str
+    load_young: str
+    """Ranks each planned path used after ``since``, and all it refers to, that has no rank yet: deleting a reference
+    takes its referrers along, so it is as young as the youngest of them. The veto's paths are no such referrers.
+    The ``+`` keeps SQLite from probing the index of ``Refs`` once per planned path for each young one: over 100 s on
+    dynhetz's 239,000 dead paths."""
 
 
 SQLITE = GcSql(
@@ -56,6 +61,7 @@ SQLITE = GcSql(
         "CREATE TEMP TABLE gc_planned(id INTEGER PRIMARY KEY)",
         "CREATE TEMP TABLE gc_batch(id INTEGER PRIMARY KEY)",
         "CREATE TEMP TABLE gc_covered(id INTEGER PRIMARY KEY)",
+        "CREATE TEMP TABLE gc_young(id INTEGER PRIMARY KEY, rank INTEGER NOT NULL)",
     ),
     load_ids="INSERT OR IGNORE INTO {table} SELECT id FROM ValidPaths WHERE path IN (SELECT value FROM json_each(?))",
     load_dead=f"""
@@ -85,11 +91,11 @@ SELECT
 """,
     weighed="""
 WITH w AS (
-    SELECT d.path, d.size, CASE WHEN d.seen IS NULL THEN 0 ELSE max(0, :now - d.seen) END AS age
-    FROM gc_planned p JOIN gc_dead d USING (id)
+    SELECT d.path, d.size, CASE WHEN d.seen IS NULL THEN 0 ELSE max(0, :now - d.seen) END AS age, COALESCE(y.rank, 0) AS rank
+    FROM gc_planned p JOIN gc_dead d USING (id) LEFT JOIN gc_young y USING (id)
     WHERE p.id NOT IN (SELECT id FROM gc_veto)
 ), scored AS (
-    SELECT w.path, w.size, w.age, {score} AS score FROM w
+    SELECT w.path, w.size, w.age, {score} / (1 << 2 * w.rank) AS score FROM w
 ), ordered AS (
     SELECT path, size, age, score,
         COALESCE(
@@ -153,6 +159,17 @@ DELETE FROM gc_planned WHERE id IN (
     planned_counts="""
 SELECT (SELECT count(*) FROM gc_planned), (SELECT count(*) FROM gc_planned WHERE id IN (SELECT id FROM gc_veto))
 """,
+    load_young="""
+INSERT OR IGNORE INTO gc_young
+WITH RECURSIVE young(id) AS (
+    SELECT p.id FROM gc_planned p JOIN gc_dead d USING (id)
+    WHERE (d.seen IS NULL OR d.seen > :since) AND p.id NOT IN (SELECT id FROM gc_veto)
+    UNION
+    SELECT r.reference FROM young y JOIN Refs r ON r.referrer = y.id
+    WHERE +r.reference IN (SELECT id FROM gc_planned) AND r.reference NOT IN (SELECT id FROM gc_young)
+)
+SELECT id, :rank FROM young
+""",
 )
 
 
@@ -166,6 +183,7 @@ POSTGRES = GcSql(
         "CREATE TEMP TABLE gc_planned(id BIGINT PRIMARY KEY)",
         "CREATE TEMP TABLE gc_batch(id BIGINT PRIMARY KEY)",
         "CREATE TEMP TABLE gc_covered(id BIGINT PRIMARY KEY)",
+        "CREATE TEMP TABLE gc_young(id BIGINT PRIMARY KEY, rank BIGINT NOT NULL)",
     ),
     load_ids=("INSERT INTO {table} SELECT id FROM ValidPaths WHERE path = ANY(%s) ON CONFLICT DO NOTHING"),
     load_dead=f"""
@@ -195,11 +213,11 @@ SELECT
 """,
     weighed="""
 WITH w AS (
-    SELECT d.path, d.size, CASE WHEN d.seen IS NULL THEN 0 ELSE greatest(0, %(now)s::bigint - d.seen) END AS age
-    FROM gc_planned p JOIN gc_dead d USING (id)
+    SELECT d.path, d.size, CASE WHEN d.seen IS NULL THEN 0 ELSE greatest(0, %(now)s::bigint - d.seen) END AS age, COALESCE(y.rank, 0) AS rank
+    FROM gc_planned p JOIN gc_dead d USING (id) LEFT JOIN gc_young y USING (id)
     WHERE p.id NOT IN (SELECT id FROM gc_veto)
 ), scored AS (
-    SELECT w.path, w.size, w.age, {score} AS score FROM w
+    SELECT w.path, w.size, w.age, {score} / (1 << (2 * w.rank)::int) AS score FROM w
 ), ordered AS (
     SELECT path, size, age, score,
         COALESCE(
@@ -263,5 +281,17 @@ DELETE FROM gc_planned WHERE id IN (
 """,
     planned_counts="""
 SELECT (SELECT count(*) FROM gc_planned), (SELECT count(*) FROM gc_planned WHERE id IN (SELECT id FROM gc_veto))
+""",
+    load_young="""
+INSERT INTO gc_young
+WITH RECURSIVE young(id) AS (
+    SELECT p.id FROM gc_planned p JOIN gc_dead d USING (id)
+    WHERE (d.seen IS NULL OR d.seen > %(since)s::bigint) AND p.id NOT IN (SELECT id FROM gc_veto)
+    UNION
+    SELECT r.reference FROM young y JOIN Refs r ON r.referrer = y.id
+    WHERE r.reference IN (SELECT id FROM gc_planned) AND r.reference NOT IN (SELECT id FROM gc_young)
+)
+SELECT id, %(rank)s::bigint FROM young
+ON CONFLICT DO NOTHING
 """,
 )

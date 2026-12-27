@@ -91,6 +91,7 @@ class FakeLocal(NotAStore):
     layout: Any = None
     db: Any = None
     gc_max_age: int | None = 86400
+    gc_min_life: int | None = None
     gc_allow_execute: bool = True
     calls: list[str] = field(default_factory=list)
 

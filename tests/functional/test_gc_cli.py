@@ -24,6 +24,7 @@ from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.gc import GarbagePlanner
 from tests.conftest import CLIENT_BIN, NIX_BIN, make_test_spec, run_subproc
+from tests.functional.test_gc_max_age import _freeze_tracker, backdate_in
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -62,6 +63,7 @@ async def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         no_probe=True,
         postgres=None,
         gc_max_age=10**9,
+        gc_min_life=6 * 3600,
         gc_target_usage=0.5,
         gc_allow_execute=True,
     )
@@ -193,3 +195,26 @@ async def test_a_draining_pynixd_roots_what_its_sessions_named(daemon: tuple[Ser
         roots = local.layout.state_dir / "temproots"
         held = "".join([file.read_text() for file in roots.glob("*-pynixd-*")])
     assert path in held
+
+
+async def test_a_large_path_in_its_minimum_life_outlives_small_older_ones(
+    daemon: tuple[Server, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """By size times idle time the large path leads: 5 MiB for 5.9 hours against 4 MiB for 7."""
+    server, socket = daemon
+    local = server.ctx.local_store
+    assert isinstance(local, EngineStore)
+    local.engine.asked.hold_seconds = 0
+    _freeze_tracker(server)
+    old = {str(path) for path in await local.engine.query_all_valid_paths()}
+    source = anyio.Path(tmp_path, "dead-large")
+    await source.write_bytes(b"large" * (1 << 20))
+    await run_subproc([CLIENT_BIN, "store", "add-path", "--store", f"unix://{socket}", str(source)], verbose=False)
+    (large,) = {str(path) for path in await local.engine.query_all_valid_paths()} - old
+    await backdate_in(local.db, old, 7 * 3600)
+    await backdate_in(local.db, {large}, 59 * 360)
+
+    await _gc(socket, execute=True)
+
+    assert json.loads(capsys.readouterr().out)["paths"] == COUNT
+    assert {str(path) for path in await local.engine.query_all_valid_paths()} == {large}

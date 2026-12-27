@@ -588,6 +588,14 @@ class StoreSpecBase(SettingsNotes):
     them. The same age deletes the derivation plugins' state when no target
     applies to it (``docs/glossary.md``, Plugin State).
     """
+    gc_min_life: int | None = Field(default=None, gt=0)
+    """Seconds since last reference during which a pass over :attr:`gc_target_usage` avoids a dead path.
+
+    ``None`` orders a pass by bytes times idle time alone, which takes a large path minutes after its last use. With
+    a number, a younger path counts for a 4th of that, and for 4 times less each time its age halves, down to a
+    1024th. It is no promise: a full disk stops every build, so a young path still goes when the older ones free too
+    little. A path counts as young when a young path refers to it. It needs :attr:`gc_max_age`, and is not longer.
+    """
     gc_target_usage: float | None = Field(default=None, gt=0)
     """Disk usage fraction at which a collection pass stops early: the low watermark.
 
@@ -626,6 +634,17 @@ class StoreSpecBase(SettingsNotes):
     """
     no_schedule: bool = False
     """Send no build to this store. It still serves paths."""
+
+    @model_validator(mode="after")
+    def _min_life_within_the_age(self) -> Self:
+        if self.gc_min_life is None:
+            return self
+        if self.gc_max_age is None:
+            raise ValueError("gc_min_life needs gc_max_age: only the age rule orders paths by their last use")
+        if self.gc_min_life > self.gc_max_age:
+            raise ValueError("gc_min_life must not be over gc_max_age: a path that old may go at any time")
+        return self
+
     probe: bool | None = None
     """Whether to find the store's systems and features with probe builds. ``None`` probes when the configuration names
     none."""

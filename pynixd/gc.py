@@ -14,6 +14,7 @@ dead path is planned, the way ``nix store gc --max-freed`` plans. Every
 pass deletes in a :class:`DeleteOrder`, by default bytes times idle seconds
 (:data:`SPACE_TIME`). :attr:`gc_target_usage` bounds a pass by pressure instead of
 emptying the plan at once: pressure decides how much goes, never the order.
+:attr:`gc_min_life` lowers the score of the paths used most recently.
 
 After the paths, the same rules delete the derivation plugins' state
 (:meth:`_reclaim_plugin_state`, nixidae/nixidae#1946).
@@ -582,6 +583,7 @@ class Collector:
             nar_bytes=nar_bytes,
             batch=len(head),
             planned=len(rows),
+            youngest_s=min((age for _, _, age in head), default=None),
         )
         freeing = nar_bytes if counted is None else counted
         if freeing >= need:
@@ -676,6 +678,8 @@ class Collector:
         live = await self._live_paths(local)
         async with SqlPlan.open(db) as plan:
             await plan.plan(live=live, vetoed=vetoed, cutoff=None)
+            if local.gc_min_life:
+                await plan.favour_young(local.gc_min_life, int(time.time()))
             rows = await plan.weighed(order=self.order, now=int(time.time()), bound=None, limit=None)
             window: list[str] = []
             total = 0
@@ -753,6 +757,8 @@ class Collector:
             if tier is not None:
                 kept = await plan.cover(tier.keys)
                 log.info("gc_plan_cold", store_id=tier.cold.store_id, kept_uncovered=kept, droppable=plan.size)
+            if local.gc_min_life:
+                await plan.favour_young(local.gc_min_life, int(time.time()))
             yield plan
 
     async def _mirror_live(self) -> set[str] | None:

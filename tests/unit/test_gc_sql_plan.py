@@ -23,7 +23,7 @@ from pynixd_store import gc_sql
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
 from pynixd_store.gc import SPACE_TIME, by_weight, take_until_below_target
-from pynixd_store.gc_sql import Bound, SqlPlan, behind_referrers, referrer_first
+from pynixd_store.gc_sql import YOUNG_HALVINGS, Bound, SqlPlan, behind_referrers, referrer_first
 from pynixd_store.postgres_db import PostgresBackend, PostgresDatabase
 from pynixd_store.sql import POSTGRES, SQLITE
 from pynixd_store.sqlite_db import SqliteDatabase
@@ -183,6 +183,31 @@ async def test_the_plan_and_its_order_match_python(
     assert counts.reclaimable_bytes == sum(store.size[path] for path in set(store.paths) - store.live - store.vetoed)
     assert [path for path, _, _ in rows] == by_weight(weights, SPACE_TIME)
     assert {path: (size, age) for path, size, age in rows} == weights
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("seed", SEEDS)
+async def test_a_minimum_life_lowers_the_score_of_the_young_and_what_they_need(
+    tmp_path: Path, conninfo: str | None, seed: int
+) -> None:
+    store = await _store(tmp_path, seed, conninfo)
+    planned = _python_plan(store, None) - store.vetoed
+    age = {path: max(0, NOW - store.seen[path]) for path in planned}
+    # A path is as young as the youngest planned path that needs it.
+    young = {path: min(age[user] for user in _up(store.refs, {path}) & planned) for path in planned}
+    rank = {path: sum(young[path] < MAX_AGE >> step for step in range(YOUNG_HALVINGS + 1)) for path in planned}
+    score = {path: float(store.size[path]) * float(age[path]) / 4 ** rank[path] for path in planned}
+    assert len(set(rank.values())) > 1, "every path has the same rank, so this proves nothing"
+
+    async with SqlPlan.open(store.database) as plan:
+        await plan.plan(live=store.live, vetoed=store.vetoed, cutoff=None)
+        await plan.favour_young(MAX_AGE, NOW)
+        rows = await plan.weighed(order=SPACE_TIME, now=NOW, bound=None, limit=None)
+
+    assert [path for path, _, _ in rows] == sorted(planned, key=lambda path: (-score[path], -store.size[path], path))
+    assert {path: (size, idle) for path, size, idle in rows} == {
+        path: (store.size[path], age[path]) for path in planned
+    }
 
 
 # (size, age) rows past what an int64 product holds, and pairs whose products differ as integers
