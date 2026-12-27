@@ -15,7 +15,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.store import local_store_for
-from tests._conftest import abandoned_probe, asyncgen_probe, invariants, loop_audit
+from tests._conftest import abandoned_probe, asyncgen_probe, invariants, loop_audit, slow
 from tests._conftest.constants import (
     _NO_PROBE_FEATURE_MATRIX,
     SESSION_NIX_CONFIG,
@@ -80,6 +80,7 @@ def pytest_configure(config: pytest.Config) -> None:
     asyncgen_probe.install()
     abandoned_probe.install(config)
     loop_audit.register(config)
+    slow.register(config)
     # Off by default, so on here: every build of every suite then runs the
     # trace's path through the scheduler. nixidae/nixidae#1070.
     os.environ.setdefault("PYNIXD_PLACEMENT_TRACE", '{"enabled": true}')

@@ -121,6 +121,11 @@ vivariumLib.mkTest (
       default = "";
       description = "1 profiles every test with pyinstrument, to pyinstrument.txt in the test's log directory";
     };
+    knobs.slow = {
+      env = "PYNIXD_SLOW";
+      default = "";
+      description = "1 also runs the tests of tests/slow.toml, which a run that names no test leaves out; check fails too on a slow test the file lacks";
+    };
     backend = config.resolved.backend.value;
 
     # Every path `settings` names is one the guests read.
@@ -235,6 +240,8 @@ vivariumLib.mkTest (
         PYNIXD_LOOP_AUDIT = config.resolved.loopAudit.value;
         # `tests/_conftest/fixtures.py`, `profiler`.
         PYNIXD_PROFILE = config.resolved.profile.value;
+        # `tests/_conftest/slow.py`.
+        PYNIXD_SLOW = config.resolved.slow.value;
       }
       // lib.optionalAttrs (nixFunctionalTests != [ ]) {
         NIX_FUNCTIONAL_TESTS = lib.concatStringsSep ":" nixFunctionalTests;
