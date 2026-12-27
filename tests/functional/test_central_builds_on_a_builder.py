@@ -67,7 +67,8 @@ def _central(
     bucket: S3BinaryCacheSpec | LocalBinaryCacheSpec | None = None
     with ExitStack() as stack:
         if kind is Central.BUCKET_DIR:
-            bucket = LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key)
+            # Not xz, the default: it takes a minute to compress the closure of Nix.
+            bucket = LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key, compression="zstd")
         elif kind is Central.BUCKET_S3:
             server = stack.enter_context(s3_bucket(monkeypatch, tmp_path / "xdg-cache", buckets=("cache",)))
             bucket = S3BinaryCacheSpec(
