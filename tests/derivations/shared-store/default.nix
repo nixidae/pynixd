@@ -48,8 +48,12 @@ let
 
   phases = [
     "beside"
-    "asked"
     "together"
+    "churn"
+    "killed"
+    "optimised"
+    "min-free"
+    "asked"
   ];
 in
 vivariumLib.mkTest {
@@ -86,6 +90,9 @@ vivariumLib.mkTest {
     # The two sockets let every user in; the phases build as one.
     nix.settings = {
       experimental-features = [ "nix-command" ];
+      # Every path that any of the four adds is linked into `.links` while others sweep it. Not a pass over the whole
+      # store: the guest's overlay refuses, to Nix too, a rename over a file of its lower layer.
+      auto-optimise-store = true;
       substituters = lib.mkForce [ ];
     };
     networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];

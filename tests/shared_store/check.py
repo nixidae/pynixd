@@ -61,6 +61,13 @@ async def temporary_roots(vm: Machine, path: str) -> list[str]:
     return done.stdout.split()
 
 
+async def dead_roots_files(vm: Machine) -> list[str]:
+    """The files of temporary roots that no process holds: each is a dead one's, and the next collection takes it."""
+    # `flock` makes a file that is not there, so an empty directory must give it no name.
+    each = "for f in $(find /nix/var/nix/temproots -type f); do flock --nonblock $f true && echo $f; done; true"
+    return (await vm.succeed(each)).stdout.split()
+
+
 async def on_disk(vm: Machine, path: str) -> bool:
     """Whether *path* is in the store directory, read without asking a server: an answer may hold the path."""
     return await vm.files.exists(path)
@@ -136,8 +143,9 @@ async def asked(vm: Machine, _settings: Mapping[str, str], problems: list[str]) 
         if await until(lambda unit=unit, path=path: _says(vm, unit, path), 60) is None:
             problems.append(f"the client of {collector} got no answer: {await read(vm, f'/tmp/{unit}.out')}")
             continue
-        if files := await temporary_roots(vm, path):
-            problems.append(f"a temporary root names the path, so its case proves nothing: {files}")
+        # The client adds no root of its own, so the one file is of what its session named.
+        if len(files := await temporary_roots(vm, path)) != 1:
+            problems.append(f"the path that the client of {collector} asked for is in these roots files: {files}")
         if collector.startswith("pass of "):
             # `gc_max_age` is 1 s: the paths must be older.
             await vm.succeed("sleep 2")
@@ -185,15 +193,205 @@ async def together(vm: Machine, settings: Mapping[str, str], problems: list[str]
     await intact(vm, [drv, out], problems)
 
 
-PHASES = {"beside": beside, "asked": asked, "together": together}
+CHURN_ROUNDS = 12
+
+
+def churn_loop(server: str, settings: Mapping[str, str]) -> str:
+    """Builds through *server*, each with an input that only the evaluation made: one of its own a round, and one that
+    all four servers build at once. A line ``built <path>`` or ``FAILED <round>`` for each."""
+    expression = (
+        "{ name, busybox, system }: let bb = builtins.storePath busybox;"
+        ' dep = builtins.toFile "dep-${name}" "${name}\\n"; in derivation {'
+        ' inherit name dep system; builder = "${bb}/bin/sh";'
+        ' args = [ "-c" "read -r line < $dep; echo $line > $out" ]; }'
+    )
+    given = " ".join(f"--argstr {name} {settings[name]}" for name in ("busybox", "system"))
+    build = f"{NIX}/nix-build --store {SERVERS[server]} --no-out-link --expr {shlex.quote(expression)} {given} --argstr name"
+    return (
+        f"for i in $({NIX}/seq {CHURN_ROUNDS}); do for name in churn-{server}-$i churn-all-$i; do"
+        f' if out=$({build} "$name"); then echo "built $out"; else echo "FAILED $name"; fi; done; done'
+    )
+
+
+async def start_collecting(vm: Machine) -> None:
+    """Every server collects again and again until :func:`stop_collecting`."""
+    await vm.files.remove("/tmp/collect.stop")
+    for server, url in SERVERS.items():
+        collects = (
+            f"n=0; while [ ! -e /tmp/collect.stop ]; do {NIX}/nix-store --store {url} --gc || echo FAILED;"
+            f" n=$((n+1)); done; echo collections $n"
+        )
+        await background(vm, f"collect-{server}", collects)
+
+
+async def stop_collecting(vm: Machine, problems: list[str]) -> None:
+    await vm.files.write_text("/tmp/collect.stop", "")
+    for server in SERVERS:
+        rc, tail = await client_outcome(vm, f"collect-{server}", 120)
+        out = await read(vm, f"/tmp/collect-{server}.out")
+        rounds = re.findall(r"^collections (\d+)$", out, re.MULTILINE)
+        print(f"[test] {server} collected {rounds} times: rc {rc}: {tail}")
+        if rc != "0" or "FAILED" in out:
+            problems.append(f"a collection of {server} failed: rc {rc}: {_errors(out)}")
+
+
+async def churn(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
+    """Every server builds small derivations while every server collects, without a pause: no build loses an input."""
+    await start_collecting(vm)
+    for server in SERVERS:
+        user = None if server == "root" else "tester"
+        await background(vm, f"churn-{server}", churn_loop(server, settings), user=user)
+    made: set[str] = set()
+    for server in SERVERS:
+        rc, tail = await client_outcome(vm, f"churn-{server}", 400)
+        out = await read(vm, f"/tmp/churn-{server}.out")
+        built = re.findall(r"^built (\S+)$", out, re.MULTILINE)
+        made.update(built)
+        print(f"[test] {server}: rc {rc}, {len(built)} builds")
+        if len(built) != 2 * CHURN_ROUNDS:
+            problems.append(f"{server} made {len(built)} of {2 * CHURN_ROUNDS} builds: {_errors(out)} | {tail}")
+    await stop_collecting(vm, problems)
+    await intact(vm, sorted(made), problems)
+
+
+def _errors(out: str) -> str:
+    return " | ".join(line.strip() for line in out.splitlines() if "error" in line or "FAILED" in line)[:800]
+
+
+async def killed(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """pynixd A dies in the middle of an import: the others add the same path, and A starts again beside them."""
+    asked_for = await add(vm, "nix-daemon", "asked-of-the-dead")
+    await vm.files.write_bytes("/tmp/asker-dead.in", asks_for(asked_for), mode=0o644)
+    client = f"{NIX}/tail -c +1 -f /tmp/asker-dead.in | {NIX}/nix-store --store {SERVERS['pynixd-a']} --serve"
+    await background(vm, "asker-dead", client, user="tester")
+    if await until(lambda: _says(vm, "asker-dead", asked_for), 60) is None:
+        problems.append(f"the asking client got no answer: {await read(vm, '/tmp/asker-dead.out')}")
+    # In memory: the disk has room for the part that the dead process leaves and for the whole path.
+    await vm.succeed("head -c 150M /dev/urandom > /dev/shm/large")
+    # In the guest, because an import of this size ends within a few calls from the host.
+    part = "find /nix/store -maxdepth 2 -size +1M -newer /dev/shm/large ! -path '/nix/store/.links*'"
+    kills = f'until [ -n "$({NIX}/{part})" ]; do :; done; {NIX}/systemctl kill --signal=KILL pynixd-a.service'
+    await background(vm, "killer", f"PATH={NIX}; {kills}")
+    await background(vm, "import-large", f"{NIX}/nix-store --store {SERVERS['pynixd-a']} --add /dev/shm/large")
+    rc, tail = await client_outcome(vm, "import-large", 60)
+    print(f"[test] the client of the killed pynixd: rc {rc}: {tail}")
+    if rc == "0":
+        problems.append("the import ended before the kill: the case proves nothing")
+    dead = await dead_roots_files(vm)
+    if not set(dead) & set(await temporary_roots(vm, asked_for)):
+        problems.append(f"the killed process left no roots file for the path its client asked for: {dead}")
+    # The path is not valid, whatever is left of it: this one replaces it, and the collection takes the rest.
+    path = await add(vm, "pynixd-b", "large-copy")
+    large = (await vm.succeed(f"nix-store --store {SERVERS['nix-daemon']} --add /dev/shm/large")).stdout.strip()
+    await vm.files.link("/nix/var/nix/gcroots/large", large)
+    await start_and_wait(vm, "pynixd-a.service")
+    for server in SERVERS:
+        await collect(vm, server, problems)
+    if dead := await dead_roots_files(vm):
+        problems.append(f"the collections left the roots files of a dead process: {dead}")
+    if await on_disk(vm, asked_for):
+        problems.append("the collections kept a path that only a client of the killed process asked for")
+    await vm.units.kill("asker-dead.service", signal.SIGTERM)
+    if not await on_disk(vm, large):
+        problems.append("a collection deleted the rooted path that the killed process had begun")
+    if left := (await vm.execute("ls -d /nix/store/tmp-* /nix/store/.tmp-*")).stdout.split():
+        problems.append(f"the killed import left {left}")
+    if await on_disk(vm, path):
+        problems.append("the collections kept a path with no root")
+    await intact(vm, [large], problems)
+    await vm.files.remove("/nix/var/nix/gcroots/large")
+    await vm.files.remove("/dev/shm/large")
+
+
+async def optimised(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """Every server links the files of what it adds while every server sweeps ``.links``: a kept path stays whole."""
+    await vm.succeed(
+        "rm -rf /tmp/twin-*; mkdir /tmp/twin-0; for i in $(seq 100); do echo twin $i > /tmp/twin-0/$i; done;"
+        " for t in $(seq 60); do cp -r /tmp/twin-0 /tmp/twin-$t; echo $t > /tmp/twin-$t/own; done"
+    )
+    servers = list(SERVERS)
+    kept: list[str] = []
+
+    async def keep(index: int) -> None:
+        url = SERVERS[servers[index % 4]]
+        path = (await vm.succeed(f"nix-store --store {url} --add /tmp/twin-{index}")).stdout.strip()
+        await vm.files.link(f"/nix/var/nix/gcroots/twin-{index}", path)
+        kept.append(path)
+
+    for index in range(4):
+        await keep(index)
+    await start_collecting(vm)
+    for index, (server, url) in enumerate(SERVERS.items()):
+        twins = " ".join(f"/tmp/twin-{t}" for t in range(8 + index, 61, 4))
+        adds = f"for t in {twins}; do {NIX}/nix-store --store {url} --add $t || echo FAILED $t; done"
+        await background(vm, f"link-{server}", adds)
+    for server in SERVERS:
+        rc, tail = await client_outcome(vm, f"link-{server}", 300)
+        out = await read(vm, f"/tmp/link-{server}.out")
+        print(f"[test] {server} added its twins: rc {rc}: {tail}")
+        if rc != "0" or "FAILED" in out:
+            problems.append(f"{server} did not add every twin: rc {rc}: {_errors(out)}")
+    await stop_collecting(vm, problems)
+    for index in range(4, 8):
+        await keep(index)
+    inodes = (await vm.succeed("stat --format %i " + " ".join(f"{path}/7" for path in kept))).stdout.split()
+    if len(set(inodes)) != 1:
+        problems.append(f"the equal files of the kept paths have the inodes {inodes}: a sweep lost a used link")
+    await intact(vm, kept, problems)
+    for index in range(8):
+        await vm.files.remove(f"/nix/var/nix/gcroots/twin-{index}")
+
+
+async def min_free(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
+    """A build that finds too little free space collects (``autoGC``), and keeps what a build of another server needs."""
+    for index, (server, url) in enumerate(SERVERS.items()):
+        other = "pynixd-b" if server == "pynixd-a" else "pynixd-a"
+        job = f"needs-{index}"
+        needed, _out = await long_drv(vm, settings, job, held=True)
+        await background(vm, job, f"{NIX}/nix-store --store {SERVERS[other]} --realise {needed}", user="tester")
+        if await until(lambda job=job: builder_alive(vm, job), 60) is None:
+            problems.append(f"the build through {other} never started: {await read(vm, f'/tmp/{job}.out')}")
+            continue
+        garbage = await add(vm, "nix-daemon", f"garbage-{index}")
+        small, _out = await long_drv(vm, settings, f"small-{index}", 3)
+        # Root is trusted, so the daemon takes the settings of its client.
+        options = "--option min-free 1000000000000 --option min-free-check-interval 0"
+        done = await vm.execute(f"nix-store --store {url} {options} --realise {small} 2>&1", timeout=120)
+        print(f"[test] {server} builds with min-free: exit {done.returncode}\n{done.stdout[-600:]}")
+        if done.returncode != 0:
+            problems.append(f"the build of {server} failed: {done.stdout[-400:]}")
+        if await until(lambda garbage=garbage: _gone(vm, garbage), 30) is None:
+            problems.append(f"the build of {server} collected nothing: its case proves nothing")
+        if not await on_disk(vm, needed):
+            problems.append(f"the automatic collection of {server} deleted the derivation of a build of {other}")
+        await release([vm], job)
+        rc, tail = await client_outcome(vm, job, 60)
+        if rc != "0":
+            problems.append(f"the build through {other} failed beside {server}: rc {rc}: {tail}")
+
+
+async def _gone(vm: Machine, path: str) -> bool:
+    return not await on_disk(vm, path)
+
+
+PHASES = {
+    "beside": beside,
+    "asked": asked,
+    "together": together,
+    "churn": churn,
+    "killed": killed,
+    "optimised": optimised,
+    "min-free": min_free,
+}
 
 
 async def test(vms: Machines) -> None:
     [vm] = vms.values()
     problems: list[str] = []
+    before = {unit: len(await vm.units.messages(unit)) for unit in PYNIXDS}
     await PHASES[vms.phase or ""](vm, vms.settings, problems)
     for unit in PYNIXDS:
-        for line in (await journal(vm, unit)).splitlines():
+        for line in (await vm.units.messages(unit))[before[unit] :]:
             if "Traceback" in line or "database is locked" in line:
                 problems.append(f"{unit}: {shlex.quote(line[:300])}")
     if problems:
