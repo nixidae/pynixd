@@ -24,7 +24,7 @@ from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
 from pynixd.connection import Connection
 from pynixd.serde import BuildResultStatus
-from pynixd.store import SSHSubprocessStore, local_store_for
+from pynixd.store import SSHSubprocessStore, local_engine_store, local_store_for
 from pynixd.store.base import get_current_system
 from pynixd.store.probe import probe_request
 from pynixd.unix_socket import open_unix_connection
@@ -182,6 +182,21 @@ async def test_a_store_whose_nix_conf_lowers_the_sandbox_does_not_start(tmp_path
         ):
             pass
     assert "enforce_sandbox" in str(raised.value)
+
+
+async def test_a_store_that_requires_its_own_proc_does_not_start_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def masked(_scratch: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(local_engine_store, "fresh_proc_here", masked)
+    store = local_store_for(make_test_spec(store_path=tmp_path / "local", no_probe=True, require_own_proc=True))
+    with pytest.raises(BaseException, match="require_own_proc"):
+        async with Server(
+            stores={StoreId("local"): store}, unix_path=tmp_path / "pynixd.sock", ssh_port=None, http_port=None
+        ):
+            pass
 
 
 async def test_a_build_fails_when_the_kernel_makes_no_sandbox(tmp_path: Path) -> None:

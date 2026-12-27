@@ -148,6 +148,13 @@ def test_a_sandbox_in_a_container_that_masks_proc_binds_the_container_s(
     assert spec["pid_namespace"] is own
 
 
+@pytest.mark.parametrize("fresh_proc", [True, False])
+def test_a_store_that_requires_its_own_proc_refuses_the_container_s(fresh_proc: bool) -> None:
+    refused = HostSite(chroot=True, fresh_proc=fresh_proc, require_own_proc=True).refusal()
+    assert (refused is None) is fresh_proc
+    assert HostSite(chroot=True, fresh_proc=fresh_proc).refusal() is None
+
+
 @pytest.mark.parametrize(
     ("parents", "keep", "left"),
     [

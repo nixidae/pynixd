@@ -1166,6 +1166,8 @@ async def build(
                 files = await anyio.to_thread.run_sync(_network_files, settings, spec["binds"])
                 spec["binds"] = [*spec["binds"], *await anyio.to_thread.run_sync(site.host_files, paths.root, files)]
             await site.start(stack, paths)
+            if (refused := site.refusal()) is not None:
+                return LocalBuildResult(BuildResultStatus.MISC_FAILURE, refused)
             cgroup = await stack.enter_async_context(build_cgroup.build_cgroup())
             spec["cgroup"] = None if cgroup is None else str(cgroup)
             if id_range and user is not None:

@@ -1182,6 +1182,13 @@ class LocalSocketStoreSpec(StoreSpecBase):
     A tuple with a plain default, not ``default_factory=list``: :func:`experiments.active` reads every store's default on
     the event loop, and pydantic finds a builtin factory's signature by parsing it (:func:`ast.parse`), which the loop
     audit refuses."""
+    require_own_proc: bool = False
+    """Refuse a build when the sandbox cannot have a process namespace and a ``/proc`` of its own.
+
+    A container can mask parts of its ``/proc``, and the kernel then refuses a new one. pynixd's sandbox takes the
+    container's in its place, and a build sees the container's processes. With this setting no such build runs, and the
+    store does not start there. nixidae/nixidae#2310.
+    """
     enforce_sandbox: bool = False
     """Build in the sandbox or not at all, for every client, a trusted one included.
 
@@ -1275,6 +1282,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "sibling_sandbox": self.sibling_sandbox is not None,
             "runner_sandbox": self.runner_sandbox is not None,
             "enforce_sandbox": self.enforce_sandbox,
+            "require_own_proc": self.require_own_proc,
         }
         if named := [name for name, set_ in served.items() if set_]:
             raise ValueError(

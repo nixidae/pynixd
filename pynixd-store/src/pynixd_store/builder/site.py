@@ -18,7 +18,7 @@ import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.to_thread
@@ -219,6 +219,11 @@ class BuildSite(ABC):
         """What the build used, once it has ended."""
 
 
+NO_OWN_PROC: Final = (
+    "the sandbox can have no process namespace and /proc of its own here ('require_own_proc'): this container masks parts "
+    "of its /proc"
+)
+
 _fresh_proc: bool | None = None
 
 
@@ -255,6 +260,7 @@ class HostSite(BuildSite):
     samples_on_host: bool = True
     fresh_proc: bool = True
     """A sandbox here may mount a ``/proc`` of its own; :meth:`start` asks."""
+    require_own_proc: bool = False
 
     async def endpoint(
         self,
@@ -286,6 +292,10 @@ class HostSite(BuildSite):
     async def start(self, stack: contextlib.AsyncExitStack, paths: BuildPaths) -> None:
         if self.chroot and sys.platform == "linux":
             self.fresh_proc = await fresh_proc_here(paths.top.parent)
+
+    def refusal(self) -> str | None:
+        """What only :meth:`start` finds out, so the build asks again after it."""
+        return NO_OWN_PROC if self.require_own_proc and self.chroot and not self.fresh_proc else None
 
     def configure(self, spec: ChildSpec, sample_seconds: float) -> None:
         """The job keeps :func:`build`'s cgroup and samples nothing: the parent samples the host cgroup itself."""
@@ -702,7 +712,7 @@ def choose_site(
 
     *darwin_sandbox*: a darwin build that uses the sandbox, whose outputs are *outputs*.
     """
-    host = HostSite(chroot=chroot)
+    host = HostSite(chroot=chroot, require_own_proc=settings.require_own_proc)
     if vm is None:
         return host, None
     if isinstance(vm, RunnerSandbox):

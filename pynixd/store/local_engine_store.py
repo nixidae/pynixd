@@ -6,9 +6,13 @@ route: the engine store answers every operation itself, and its sandbox builds i
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, final
 
+import anyio
+
 from pynixd_store.builder.settings import enforcement_error
+from pynixd_store.builder.site import NO_OWN_PROC, fresh_proc_here
 
 from .abilities import (
     LocalBuildStore,
@@ -24,8 +28,6 @@ from .sandbox_builder import PostBuildHook, SandboxBuilder
 from .wire_methods import WireIndex, WireWrites
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from ..config import LocalSocketStoreSpec
     from ..serde import StorePath
 
@@ -59,9 +61,13 @@ class LocalEngineStore(
 
     async def start(self, sync_paths: bool = True) -> None:
         """Open the store, unless Nix's settings for it contradict ``enforce_sandbox``: nix.conf and ``NIX_CONFIG``
-        count too, which the spec does not show."""
+        count too, which the spec does not show. Nor where ``require_own_proc`` would refuse every build."""
         if self.enforce_sandbox and (error := enforcement_error(await self.engine.nix_config())):
             raise ValueError(f"store {self.store_id}: {error}")
+        if self.sandbox_builder.require_own_proc:
+            async with anyio.TemporaryDirectory(prefix="pynixd-proc-") as scratch:
+                if not await fresh_proc_here(Path(scratch)):
+                    raise ValueError(f"store {self.store_id}: {NO_OWN_PROC}")
         await super().start(sync_paths=sync_paths)
 
     def files_of(self, path: StorePath) -> Path:

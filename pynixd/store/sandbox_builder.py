@@ -138,6 +138,7 @@ class SandboxBuilder:
         #: The labels this machine registers with at a controller, which places builds here by them.
         self.registered_labels: frozenset[str] = frozenset()
         self.enforce_sandbox = spec.enforce_sandbox
+        self.require_own_proc = spec.require_own_proc
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
             BuildVm.from_environment(
@@ -248,7 +249,7 @@ class SandboxBuilder:
         if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
             nix_bin, extra_env = self._nix_version_command
             self._nix_version = await read_nix_version(nix_bin, nix_environment(self.target.engine.layout, extra_env))
-        return self._with_own_features(
+        return self._with_own_settings(
             build_settings(
                 await self.target.engine.nix_config(),
                 options,
@@ -264,12 +265,17 @@ class SandboxBuilder:
             return frozenset()
         return self.plugins.features
 
-    def _with_own_features(self, settings: BuildSettings) -> BuildSettings:
-        """*settings* with the plugins' features and the registered labels: each grants a feature, as nix.conf does."""
+    def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
+        """*settings* with what pynixd's own settings say: the features of the plugins and the registered labels, each
+        granted as nix.conf grants one, and ``require_own_proc``."""
         granted = self.plugin_features | self.registered_labels
-        if not granted:
+        if not granted and not self.require_own_proc:
             return settings
-        return dataclasses.replace(settings, system_features=settings.system_features | granted)
+        return dataclasses.replace(
+            settings,
+            system_features=settings.system_features | granted,
+            require_own_proc=self.require_own_proc,
+        )
 
     def register_labels(self, features: Iterable[str]) -> None:
         """Accept the labels among *features*, which this machine registers with. A label says nothing of the sandbox;
@@ -566,7 +572,7 @@ class SandboxBuilder:
         (:meth:`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
         and failed each in 0.33 s, as its sandbox could not mount ``/proc``.
         """
-        settings = self._with_own_features(
+        settings = self._with_own_settings(
             build_settings(await self.target.engine.nix_config(), None, enforce_sandbox=self.enforce_sandbox)
         )
         systems = {settings.system, *settings.extra_platforms}

@@ -206,6 +206,8 @@ class BuildSettings:
     enforce_sandbox: bool = False
     """The store's own, from pynixd's settings and never from Nix's: a build that would run outside the sandbox
     is refused, whatever the other settings say."""
+    require_own_proc: bool = False
+    """The store's own too: a build is refused where its sandbox would take the container's ``/proc``."""
 
     @classmethod
     def from_nix_config(
