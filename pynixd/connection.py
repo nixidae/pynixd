@@ -218,6 +218,8 @@ class Connection:
         conn_id: str,
         store_path: Path | None = None,
         store_id: str | None = None,
+        *,
+        delegates: bool = True,
     ) -> None:
         """Wrap a reader/writer pair as a daemon protocol connection.
 
@@ -227,7 +229,10 @@ class Connection:
             conn_id: Unique identifier for this connection (e.g. store name).
             store_path: Optional store root path for local Nix stores.
             store_id: The store this connection reaches, for ``pynixd_upstream_ops_total``.
+            delegates: Name :data:`DELEGATION_FEATURE` in the handshake: a build sent here is one this pynixd
+                delegates, and the daemon's loop guard reads that.
         """
+        self.delegates = delegates
         self.id: str = conn_id
         self.store_id: str | None = store_id
         self.store_path: Path | None = store_path
@@ -490,7 +495,7 @@ class Connection:
             get_extension_features()
             | set(wire.SUPPORTED_STANDARD_FEATURES)
             | set(wire.PYNIXD_FEATURES)
-            | {DELEGATION_FEATURE},
+            | ({DELEGATION_FEATURE} if self.delegates else set()),
         )
         if self.version < wire.MINIMUM_PROTOCOL:
             msg = (

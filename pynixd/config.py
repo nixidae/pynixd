@@ -1502,6 +1502,27 @@ class ReverseStoreSpec(StoreSpecBase):
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
 
 
+class SuccessorStoreSpec(StoreSpecBase):
+    """The pynixd that took over at a hand-over, as a builder of the draining process (docs/design/handover-queue.md).
+
+    :meth:`Server.drain <pynixd.instance.Server.drain>` makes one; no configuration names it.
+    """
+
+    type: Literal["successor"] = "successor"
+    socket_path: Path
+    """The daemon socket, which the successor serves once the draining process closed its listener."""
+    probe: bool | None = False
+    """The successor names its feature matrix in the handshake."""
+    gc_enabled: bool = False
+    reconnect: bool = False
+    """The socket reaches only the successor; nothing else may answer it later."""
+    unreachable_wait: float = 0.0
+    """A build that cannot reach the successor goes back to placement at once, which then passes the successor by."""
+
+    def to_store(self, store_id: str) -> DaemonStore:
+        raise NotImplementedError("The successor store is made at a drain, not from config")
+
+
 class ReapiSettings(BaseModel):
     """The Remote Execution API server (nixidae/nixidae#1599)."""
 
