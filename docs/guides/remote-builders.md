@@ -153,6 +153,7 @@ $ sudo pynixd state --section builds --json
 | `scheduling` | the next round of the scheduler |
 | `pressure` | room under the build limit of a store, memory that other programs use, or more free memory after the build was killed for memory |
 | `local_slot` | another build of the same client: it reached its `max-jobs` |
+| `memory` | memory on the local store: a `preferLocalBuild` build of a client on this machine expects a peak over 1 GiB (`ranking.memory_headroom_bytes`), and the free memory less what the running builds may still grow by is smaller |
 | `no_store` | a store that can take it: each one has too little disk, no connection, a Kubernetes node that takes no pods, or fewer points than `ranking.min_schedule_score` |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |
 

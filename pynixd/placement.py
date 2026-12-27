@@ -614,6 +614,9 @@ class Placer[S: PlacedStore]:
         self.no_candidate: set[BuildId] = set()
         """Builds the last pass left pending because no store could take
         them at all: what a provisioner launches a builder for."""
+        self.short_of_memory: set[BuildId] = set()
+        """``preferLocalBuild`` builds the last pass left pending because the local store, the one store they may
+        take, has too little memory for their expected peak (:func:`fit_memory`)."""
         self.next_wake: float | None = None
         """When, as :func:`time.monotonic`, the earliest wait of the last pass for an unhealthy store ends:
         the scheduler runs a pass then (:meth:`_used_up_or_unreachable`)."""
@@ -639,6 +642,7 @@ class Placer[S: PlacedStore]:
         self.held_by_pressure = set()
         self.waits_after_kill = set()
         self.no_candidate = set()
+        self.short_of_memory = set()
         self.next_wake = None
         self._claimed = {}
 
@@ -842,7 +846,12 @@ class Placer[S: PlacedStore]:
                     notes.end(Outcome.WAITING, text)
                     await build.tell_wait(text)
                     return True
-            fit = fit_memory(roomy, build.memory_model.peak(1) if build.memory_model else None, reserved)
+            fit = fit_memory(
+                roomy,
+                build.memory_model.peak(1) if build.memory_model else None,
+                reserved,
+                small_bytes=self.settings.memory_headroom_bytes,
+            )
             roomy = fit.stores
             notes.short_of_memory = fit.short
             notes.local_slot_full = local_slot_is_full(
@@ -866,6 +875,12 @@ class Placer[S: PlacedStore]:
                 else None,
             )
             if rs is None:
+                if prefer_local and (short := fit.short.get(self.local_id)) is not None:
+                    self.short_of_memory.add(build.build_id)
+                    notes.end(Outcome.WAITING, f"preferLocalBuild: waits for memory on the local store, {short}")
+                    # Without the free figure, which moves each pass: a client hears each new reason once.
+                    await build.tell_wait("preferLocalBuild: waits for memory on the local store")
+                    return True
                 notes.end(
                     Outcome.WAITING,
                     "preferLocalBuild: the local slot is expected sooner than a delegation pays"

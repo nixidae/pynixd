@@ -364,6 +364,11 @@ class Scheduler:
         return self.placer.no_candidate
 
     @property
+    def short_of_memory(self) -> set[BuildId]:
+        """``preferLocalBuild`` builds the last pass left pending for memory on the local store."""
+        return self.placer.short_of_memory
+
+    @property
     def stores(self) -> dict[StoreId, Builder]:
         """The builders of the stores that serve now, by id; a builder whose store is gone is dropped."""
         builders = {
@@ -782,6 +787,7 @@ class Scheduler:
         if not pending:
             self.builds_waiting = False
             self.placer.no_candidate = set()
+            self.placer.short_of_memory = set()
             self.placer.held_by_pressure = set()
             self.placer.waits_after_kill = set()
             self._update_store_metrics()

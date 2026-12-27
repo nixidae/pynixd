@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-WaitReason = Literal["unwanted", "local_slot", "pressure", "no_store", "scheduling"]
+WaitReason = Literal["unwanted", "local_slot", "pressure", "memory", "no_store", "scheduling"]
 """What a pending build waits for. :data:`WAITS_FOR` words each one."""
 
 WAITS_FOR: dict[str, str] = {
@@ -19,6 +19,8 @@ WAITS_FOR: dict[str, str] = {
     "local_slot": "a local slot: each request that wants it runs its max-jobs of local builds",
     "pressure": "room: each store it can build on runs as many builds as its host takes now, or has too little free "
     "memory for it (#98)",
+    "memory": "memory on the local store: a preferLocalBuild build for a client on this machine expects a larger "
+    "peak than the free memory less what the running builds may still grow by (#2335)",
     "no_store": "a store: none can take it now, and a builder for its system may still register",
     "scheduling": "a scheduling pass or a free compatible store",
 }

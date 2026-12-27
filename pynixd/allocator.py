@@ -541,8 +541,21 @@ class MemoryFit[S: Candidate]:
     """Set when no candidate fits and the most room decides instead."""
 
 
+def small_build(expected_peak_bytes: int, small_bytes: int) -> bool:
+    """Whether a build is small enough that the reservations of other builds do not hold it back.
+
+    The one place that decides "small": at most the headroom placement keeps free beside a build. A rule from
+    the build history replaces it (nixidae/nixidae#2336).
+    """
+    return expected_peak_bytes <= small_bytes
+
+
 def fit_memory[S: Candidate](
-    ranked: list[RankedStore[S]], expected_peak_bytes: int | None, reserved: Mapping[StoreId, int]
+    ranked: list[RankedStore[S]],
+    expected_peak_bytes: int | None,
+    reserved: Mapping[StoreId, int],
+    *,
+    small_bytes: int = 0,
 ) -> MemoryFit[S]:
     """Leave out each candidate whose room is below the build's expected peak.
 
@@ -550,10 +563,15 @@ def fit_memory[S: Candidate](
     hold a build back. When no candidate fits, every candidate stays, the
     most room first, so a build never waits on an estimate. User's design,
     nixidae/nixidae#1187.
+
+    A build that peaks at most *small_bytes* needs only the free memory: the reservations of the running builds
+    are what they may still grow by, and a guest test reserved more than its host had free, so builds expected
+    at 0 and 104 MiB waited for it for minutes (nixidae/nixidae#2335). A larger build counts them.
     """
     if not expected_peak_bytes:
         return MemoryFit(ranked, {})
-    room = {c.store_id: memory_room(c.store, reserved.get(c.store_id, 0)) for c in ranked}
+    counted = {} if small_build(expected_peak_bytes, small_bytes) else reserved
+    room = {c.store_id: memory_room(c.store, counted.get(c.store_id, 0)) for c in ranked}
     fits = [c for c in ranked if (free := room[c.store_id]) is None or free >= expected_peak_bytes]
     if fits:
         return MemoryFit(

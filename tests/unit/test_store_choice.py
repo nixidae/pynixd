@@ -35,7 +35,7 @@ from pynixd.allocator import (
 from pynixd.build_queue import BuildQueue
 from pynixd.config import StoreRankingSettings
 from pynixd.connection import ClientConn
-from pynixd.placement import MissingInputs, missing_input_bytes
+from pynixd.placement import MissingInputs, Placer, missing_input_bytes
 from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
@@ -580,6 +580,7 @@ async def test_a_retry_goes_to_a_store_the_build_has_not_failed_on() -> None:
 
 
 GIB = 1024 * 1024 * 1024
+MIB = 1024 * 1024
 
 
 def _with_memory(store_id: StoreId, available: int | None) -> RankedStore[FakeStore]:
@@ -615,6 +616,30 @@ class TestTheMemoryFit:
         ranked = [_with_memory(REMOTE, 1 * GIB), _with_memory(OTHER, 8 * GIB)]
 
         assert fit_memory(ranked, None, {}).stores == ranked
+
+    def test_a_small_build_needs_only_the_free_memory(self) -> None:
+        """What running builds reserve is what they may still grow by; a build under the headroom is within it."""
+        fit = fit_memory(
+            [_with_memory(REMOTE, 4 * GIB), _with_memory(OTHER, 2 * GIB)],
+            104 * MIB,
+            {REMOTE: 20 * GIB},
+            small_bytes=GIB,
+        )
+
+        assert [c.store_id for c in fit.stores] == [REMOTE, OTHER]
+        assert fit.short == {}
+
+    def test_a_small_build_still_needs_its_peak_free(self) -> None:
+        fit = fit_memory([_with_memory(REMOTE, 64 * MIB), _with_memory(OTHER, 4 * GIB)], 104 * MIB, {}, small_bytes=GIB)
+
+        assert [c.store_id for c in fit.stores] == [OTHER]
+
+    def test_a_large_build_counts_the_reservations(self) -> None:
+        fit = fit_memory(
+            [_with_memory(REMOTE, 4 * GIB), _with_memory(OTHER, 8 * GIB)], 2 * GIB, {REMOTE: 3 * GIB}, small_bytes=GIB
+        )
+
+        assert [c.store_id for c in fit.stores] == [OTHER]
 
     def test_with_no_fit_the_most_room_goes_first(self) -> None:
         """A build never waits on an estimate."""
@@ -789,6 +814,48 @@ class TestAPreferLocalBuildNeverSentToTheStore:
         spawned = await _assign_prefer_local(measured=True, from_this_machine=True)
 
         assert spawned.stores == []
+
+
+async def _beside_a_reservation(peak_bytes: int) -> tuple[Placer[FakeStore], Spawned, BuildId]:
+    """A `preferLocalBuild` build for a client on this machine, while a guest test that reserved 20 GiB runs on a
+    local store with 15 GiB free, beside a remote with no memory figure: dynhetz on 2026-12-27."""
+    queue = BuildQueue()
+    running_id, _ = await queue.enqueue(_request(2))
+    running = queue.by_id[running_id]
+    running.assigned_store_id = LOCAL_STORE_ID
+    running.worker = anyio.CancelScope()
+    running.started_at = time.monotonic()
+    running.expected_peak_bytes = 20 * GIB
+    client = ClientConn(w=cast("NixWriter", None))
+    client.on_this_machine = True
+    build_id, _ = await queue.enqueue(_request(1, {"preferLocalBuild": "1"}), askers=[client])
+    queue.by_id[build_id].memory_model = MemoryModel(float(peak_bytes), 0.0)
+    local, remote = _with_memory(LOCAL_STORE_ID, 15 * GIB), _with_memory(REMOTE, None)
+    spawned = Spawned()
+    placer = fake_placer(queue, FixedRanking(lambda _build: [local, remote]), spawned, local=local.store)
+
+    await placer.assign([queue.by_id[build_id]], {LOCAL_STORE_ID: 1})
+
+    return placer, spawned, build_id
+
+
+class TestAPreferLocalBuildBesideAReservation:
+    """13 builds expected at 0 to 104 MiB waited 6 minutes and more for a guest test. nixidae/nixidae#2335."""
+
+    @pytest.mark.anyio
+    async def test_a_small_build_starts_on_the_local_store(self) -> None:
+        placer, spawned, _ = await _beside_a_reservation(104 * MIB)
+
+        assert spawned.stores == [LOCAL_STORE_ID]
+        assert placer.short_of_memory == set()
+
+    @pytest.mark.anyio
+    async def test_a_large_build_waits_for_memory_and_says_so(self) -> None:
+        """A vivarium guest run is `preferLocalBuild` too, and needs GiB: two must not start on too little memory."""
+        placer, spawned, build_id = await _beside_a_reservation(4 * GIB)
+
+        assert spawned.stores == []
+        assert placer.short_of_memory == {build_id}
 
 
 class LocalShortOfDisk(FixedRanking):

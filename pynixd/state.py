@@ -193,6 +193,8 @@ def pending_reason(scheduler: Scheduler, build: QueuedBuild, wanters: set[Reques
         return "local_slot"
     if build.build_id in scheduler.held_by_pressure or build.build_id in scheduler.waits_after_kill:
         return "pressure"
+    if build.build_id in scheduler.short_of_memory:
+        return "memory"
     if build.build_id in scheduler.no_candidate:
         return "no_store"
     return "scheduling"
