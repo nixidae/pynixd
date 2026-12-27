@@ -120,6 +120,7 @@ class FakeStore:
         self.builds_here = store_id == LOCAL_STORE_ID if builds_here is None else builds_here
         """As :class:`pynixd.builders.Builder`'s; by default the local store's builder alone."""
         self.records_its_builds = False
+        self.queues_builds = False
         self.pool = pool
         self.own_pods = own_pods
         self.node_wait: str | None = None

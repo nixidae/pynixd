@@ -201,6 +201,9 @@ class Placed(Named, Protocol):
     builds_here: bool
     """Whether it builds into the served store (:class:`pynixd.builders.Builder`)."""
 
+    @property
+    def queues_builds(self) -> bool: ...
+
 
 class Builder(Placed, Protocol):
     """What execution reads of a builder (``pynixd/builders.py``)."""

@@ -17,6 +17,7 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.logs import LogNext, LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
+from nix_daemon_protocol.protocol import ActivityType
 from pynixd_store.build_stats import BuildObservation
 from pynixd_store.store_path import StorePath
 from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
@@ -156,6 +157,10 @@ class Builder:
     @property
     def records_its_builds(self) -> bool:
         return self.store.records_its_builds
+
+    @property
+    def queues_builds(self) -> bool:
+        return self.store.queues_builds
 
     @property
     def cores(self) -> int | None:
@@ -320,6 +325,13 @@ class PodBuilder(Builder):
         log.info("build_pod_fixed_seconds", store_id=self.store_id, pod=fixed, store=self.setup_seconds)
 
 
+def start(build: QueuedBuild, now: float) -> None:
+    """*build* starts to build at *now* (:func:`time.monotonic`)."""
+    build.started_at = now
+    if build.wait_time is not None:
+        metrics.QUEUE_WAIT_DURATION.observe(build.wait_time)
+
+
 class _OutputClock:
     """The log sink of a build on a builder: each message goes to the build's log as it arrives.
 
@@ -328,8 +340,11 @@ class _OutputClock:
 
     options = None
 
-    def __init__(self, build: QueuedBuild) -> None:
+    def __init__(self, build: QueuedBuild, *, starts_on_activity: bool = False) -> None:
         self._build = build
+        self._starts_on_activity = starts_on_activity
+        """The build starts at the builder's first build activity, not when the request went: a builder with a queue of
+        its own (a hand-over's successor) may keep it waiting, and a client's ``timeout`` counts from the start."""
         self.traceparent = build.trace.traceparent()
         """The build's own span, so a pynixd builder's trace of it joins this one (nixidae/nixidae#1570)."""
         self.log_file: bytearray | None = bytearray() if keeps_build_log(build) else None
@@ -341,7 +356,14 @@ class _OutputClock:
         """The builder's activity id, and the id this daemon gave it."""
 
     async def send(self, msg: LogMessage) -> None:
-        self._build.last_output_at = time.monotonic()
+        now = self._build.last_output_at = time.monotonic()
+        if (
+            self._starts_on_activity
+            and self._build.started_at is None
+            and isinstance(msg, LogStartActivity)
+            and msg.type == ActivityType.BUILD
+        ):
+            start(self._build, now)
         local = self._local(msg)
         if local is None:
             return
@@ -453,7 +475,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                 observation.inputs_ms = ms_since(inputs_started)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
-                    resp, log_file = await self._execute(build, target, options, conn)
+                    resp, log_file = await self._execute(build, target, options, conn, queues=charged.queues_builds)
                 if check is not None:
                     resp = await check(resp)
                 if build.started_at is not None:
@@ -561,20 +583,22 @@ class RemoteBuild[T: Talks, L: Answers]:
         await add_temp_roots(conn, inputs | known.keys())
 
     async def _execute(
-        self, build: QueuedBuild, store: T, options: SetOptionsRequest | None, conn: BuildConn
+        self, build: QueuedBuild, store: T, options: SetOptionsRequest | None, conn: BuildConn, *, queues: bool = False
     ) -> tuple[BuildDerivationResponse, bytes | None]:
         """Call the backend daemon; return the response and the text of the log the local store keeps.
+
+        *queues*: the builder is a pynixd with a queue of its own, so the build starts at its first build activity.
 
         :class:`_OutputClock` posts each message to the build's log as it arrives. The response keeps only the
         terminating :class:`LogError`, which is never streamed.
         """
         log.debug("build_executing", build_id=build.build_id, store_id=store.store_id)
-        build.started_at = build.last_output_at = time.monotonic()
-        if build.wait_time is not None:
-            metrics.QUEUE_WAIT_DURATION.observe(build.wait_time)
+        build.last_output_at = time.monotonic()
+        if not queues:
+            start(build, build.last_output_at)
 
-        start = int(time.time())
-        clock = _OutputClock(build)
+        sent_at = int(time.time())
+        clock = _OutputClock(build, starts_on_activity=queues)
         call = functools.partial(
             conn.call,
             build.request,
@@ -588,7 +612,7 @@ class RemoteBuild[T: Talks, L: Answers]:
             with anyio.CancelScope(shield=True):
                 await clock.stop_open_activities()
             raise
-        resp = marked_raised(without_error_prefix(with_build_times(resp, start, int(time.time()))))
+        resp = marked_raised(without_error_prefix(with_build_times(resp, sent_at, int(time.time()))))
         for msg in resp.logs.messages:
             await build.post_log(msg)
         # **A failure of the build itself gets no log line here.** The message

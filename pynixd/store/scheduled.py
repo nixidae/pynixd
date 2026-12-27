@@ -65,6 +65,10 @@ class ScheduledStore(Store):
     runs_daemon: bool = False
     """Whether a Nix daemon answers this store; :class:`DaemonStore` sets it."""
 
+    queues_builds: bool = False
+    """Whether a build sent here may wait behind limits of the store's own before it starts, so it starts at the
+    store's first build activity: a successor of a hand-over runs a scheduler of its own."""
+
     records_its_builds: bool = False
     """Whether the store writes each build's observation into this pynixd's records itself, so pynixd writes none
     for a build there: a successor of a hand-over shares the database (``docs/design/handover-queue.md``)."""

@@ -21,6 +21,7 @@ class SuccessorStore(DaemonStore):
     """
 
     records_its_builds = True
+    queues_builds = True
     MAX_CONNECTIONS = 256
     """Each build connection holds one build that waits or runs in the successor, under the successor's limits."""
 
@@ -44,7 +45,6 @@ class SuccessorStore(DaemonStore):
             UnixNixReader(link, identifier=conn_id),
             UnixNixWriter(link, identifier=conn_id),
             conn_id,
-            store_path=self.store_path,
             store_id=self.store_id,
             # A build the successor already runs for a client of its own is joined, not refused as a loop.
             delegates=False,
