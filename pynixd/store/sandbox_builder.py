@@ -134,6 +134,8 @@ class SandboxBuilder:
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
         self.settings_override: Callable[[BuildSettings], BuildSettings] | None = None
+        #: The labels this machine registers with at a controller, which places builds here by them.
+        self.registered_labels: frozenset[str] = frozenset()
         self.enforce_sandbox = spec.enforce_sandbox
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
@@ -244,7 +246,7 @@ class SandboxBuilder:
         if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
             nix_bin, extra_env = self._nix_version_command
             self._nix_version = await read_nix_version(nix_bin, nix_environment(self.target.engine.layout, extra_env))
-        return self._with_plugins(
+        return self._with_own_features(
             build_settings(
                 await self.target.engine.nix_config(),
                 options,
@@ -260,11 +262,18 @@ class SandboxBuilder:
             return frozenset()
         return self.plugins.features
 
-    def _with_plugins(self, settings: BuildSettings) -> BuildSettings:
-        """*settings* with the plugins' features: loading a plugin grants its feature, as nix.conf grants one."""
-        if not self.plugin_features:
+    def _with_own_features(self, settings: BuildSettings) -> BuildSettings:
+        """*settings* with the plugins' features and the registered labels: each grants a feature, as nix.conf does."""
+        granted = self.plugin_features | self.registered_labels
+        if not granted:
             return settings
-        return dataclasses.replace(settings, system_features=settings.system_features | self.plugin_features)
+        return dataclasses.replace(settings, system_features=settings.system_features | granted)
+
+    def register_labels(self, features: Iterable[str]) -> None:
+        """Accept the labels among *features*, which this machine registers with. A label says nothing of the sandbox;
+        any other feature needs what the sandbox or Nix's settings give, so naming it does not grant it."""
+        labels = {f for f in features if capabilities.kind_of(f) is capabilities.FeatureKind.LABEL}
+        self.registered_labels |= labels
 
     def _plugin_unsupported(self, request: BuildDerivationRequest) -> str | None:
         """Why the plugins refuse *request* before it starts: it requires the features of two, or one is off here."""
@@ -555,7 +564,7 @@ class SandboxBuilder:
         (:meth:`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
         and failed each in 0.33 s, as its sandbox could not mount ``/proc``.
         """
-        settings = self._with_plugins(
+        settings = self._with_own_features(
             build_settings(await self.target.engine.nix_config(), None, enforce_sandbox=self.enforce_sandbox)
         )
         systems = {settings.system, *settings.extra_platforms}

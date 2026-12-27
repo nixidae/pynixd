@@ -276,6 +276,42 @@ async def test_delegated_build_runs_on_the_builder(tmp_path: Path) -> None:
             rmtree_robust(STORE_PREFIX / "delegation-controller")
 
 
+_LABEL = "reverse-builder-label"
+
+_LABELLED_EXPR = f"""with import <nixpkgs> {{}}; runCommand "pynixd-label-probe" {{
+  requiredSystemFeatures = [ "{_LABEL}" ];
+}} "echo labelled > $out"
+"""
+
+
+async def test_a_builder_builds_what_requires_a_label_it_registered_with(tmp_path: Path) -> None:
+    """The builder's nix.conf does not name the label. nixidae/nixidae#2320."""
+    builder_store_id = "labelled-builder"
+    builder_priv, builder_pub = _keypair(tmp_path, "builder")
+    ctrl_settings, ctrl_local = _controller_without_local_builds(tmp_path, builder_pub)
+    async with Server(stores={StoreId("local"): ctrl_local}, settings=ctrl_settings) as controller:
+        assert controller.reverse_acceptor is not None
+        port = controller.reverse_acceptor.get_port()
+        builder_settings, builder_local = _builder_settings(tmp_path, port, builder_priv, builder_store_id)
+        builder_settings.reverse_initiator.system_features = [_LABEL, "kvm"]
+        try:
+            async with Server(stores={StoreId("local"): builder_local}, settings=builder_settings):
+                await _wait_for_builder(controller, builder_store_id)
+                expr_path = tmp_path / "labelled.nix"
+                expr_path.write_text(_LABELLED_EXPR)  # noqa: ASYNC240 -- test setup
+                uri = f"unix://{ctrl_settings.unix_path}?root={_CONTROLLER_STORE}"
+                command = [str(CLIENT_BIN), "build", "--file", str(expr_path), "--store", uri, "--no-link", "--impure"]
+                rc, _stdout, stderr, _both = await run_subproc(
+                    [*command, "--print-out-paths", "--print-build-logs"], expected_retcode=None
+                )
+                assert rc == 0, stderr
+                assert f"building on {builder_store_id}" in stderr
+                assert builder_local.sandbox_builder.registered_labels == {_LABEL}, "kvm is not a label"
+        finally:
+            rmtree_robust(STORE_PREFIX / builder_store_id)
+            rmtree_robust(_CONTROLLER_STORE)
+
+
 async def test_unbuildable_without_a_builder_fails_fast(tmp_path: Path) -> None:
     """No compatible store is a fast error, never a silent wait. Issue #79."""
     _builder_priv, builder_pub = _keypair(tmp_path, "builder")

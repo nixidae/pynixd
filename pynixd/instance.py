@@ -1486,6 +1486,8 @@ class Server:
         if (sandbox := local_store.sandbox_builder) is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
             sandbox.recursive = RecursiveNix(self.ctx)
+            for registration in s.reverse_initiators:
+                sandbox.register_labels(registration.system_features)
         if isinstance(local_store, EngineStore):
             local_store.predecessor_runs = inherited is not None
             await self._take_lease(local_store)

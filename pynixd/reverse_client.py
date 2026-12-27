@@ -182,7 +182,7 @@ class ReverseInitiator:
 
         store_id = settings.store_id or f"builder-{id(self):x}"
         systems = settings.systems or sorted(self._ctx.local_store.daemon_client.systems or [])
-        # A plugin grants its feature as nix.conf grants one (`SandboxBuilder._with_plugins`), so the controller
+        # A plugin grants its feature as nix.conf grants one (`SandboxBuilder._with_own_features`), so the controller
         # places those builds here whether or not the settings repeat it.
         local = self._ctx.stores.get(LOCAL_STORE_ID)
         sandbox = local.sandbox_builder if local is not None else None
