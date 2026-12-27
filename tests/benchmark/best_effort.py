@@ -78,7 +78,6 @@ RESERVED_MIB: Final = 3200
 requests, hard for all together, and again soft for the burstable ones."""
 PROGRAM_MIB: Final = 300
 """The file that the node's service reads all the time, as it does its own program."""
-PODS_RECLAIM: Final = KUBEPODS / "memory.reclaim"
 SWAPPINESS: Final = Path("/proc/sys/vm/swappiness")
 LRU_GEN: Final = Path("/sys/kernel/mm/lru_gen/enabled")
 SAVED: Final = Path("/run/best-effort-swappiness")
@@ -304,7 +303,7 @@ async def _ask_the_machine() -> None:
         short = FLOOR_MIB * MIB - memory_floor.meminfo_bytes(Path("/proc/meminfo").read_text(), "MemFree")
         if short > 0:
             with contextlib.suppress(BlockingIOError):  # it frees less than that
-                memory_floor.RECLAIM.write_text(f"{short} swappiness=0")
+                (ROOT / "memory.reclaim").write_text(f"{short} swappiness=0")
         await anyio.sleep(memory_floor.SAMPLE_SECONDS)
 
 
@@ -316,8 +315,7 @@ async def _builder(cpu: bool, frees: Frees, floor: bool, hold_swap: bool, store:
             if frees is Frees.MACHINE:
                 tg.start_soon(_ask_the_machine)
             else:
-                reclaim = PODS_RECLAIM if frees is Frees.PODS else None
-                tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, None, reclaim)
+                tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, KUBEPODS if frees is Frees.PODS else None)
         if hold_swap:
             tg.start_soon(swap_hold.keep, SWAPPINESS, LRU_GEN, SAVED)
         if store:

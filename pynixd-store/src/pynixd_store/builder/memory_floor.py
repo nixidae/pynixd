@@ -44,8 +44,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 MEMINFO: Final = Path("/proc/meminfo")
-RECLAIM: Final = cgroup.ROOT / "memory.reclaim"
-"""Frees memory of the whole machine, for a process that sees the machine's own cgroups."""
 MIB: Final = 1024 * 1024
 SAMPLE_SECONDS: Final = 0.1
 """Seconds between two moves while a build runs. ``MemAvailable`` gives no event, and a PSI trigger fires only once tasks
@@ -127,6 +125,7 @@ def available_bytes(meminfo: str) -> int:
 
 
 def _limited(path: Path) -> tuple[int, Held] | None:
+    """The limit of a cgroup and what it holds; ``None`` without a limit."""
     limit = (path / "memory.max").read_text().strip()
     return None if limit == "max" else (int(limit), held(path))
 
@@ -277,23 +276,24 @@ class Ahead:
         return self._floor - meminfo_bytes(MEMINFO.read_text(), "MemFree")
 
 
-async def keep(floor: int, shared: Path | None, reclaim: Path | None = RECLAIM) -> None:
+async def keep(floor: int, others: Path | None) -> None:
     """Move the limit of every build of this process until cancelled; return at once where builds get no cgroup.
 
-    *shared* is a directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup above this
-    process that its cgroup namespace hides. *reclaim* is the ``memory.reclaim`` of a cgroup with other work, beside its
-    ``memory.stat``; ``None``: only the page cache of pynixd and its builds goes ahead of the kernel's choice, which may
-    be to swap.
+    *others* is a cgroup with other work, or a directory with its files. The floor stays free below its ``memory.max``, and
+    its page cache goes ahead of the kernel's choice, which may be to swap. ``None``: only that of pynixd and its builds does.
     """
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None:
         _log.warning("memory_floor_off", reason="no delegated cgroup with a memory controller")
         return
     await anyio.to_thread.run_sync(_no_swap, builds)
+    # The machine's root has no limit, and in a container that path is the container's own cgroup, one of the ancestors.
+    shared = None if others == cgroup.ROOT else others
     if shared is not None and not await anyio.Path(shared / "memory.max").exists():
         _log.warning("memory_floor_shared_limit_missing", path=str(shared))
         shared = None
     _log.info("memory_floor_on", cgroup=str(builds), floor_bytes=floor, shared=str(shared) if shared else None)
+    reclaim = None if others is None else others / "memory.reclaim"
     if reclaim is not None and (reason := await anyio.to_thread.run_sync(swapless, reclaim)) is not None:
         _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
         reclaim = None

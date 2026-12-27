@@ -103,7 +103,7 @@ def test_a_hidden_cgroup_is_read_from_its_mount(builds: Path, tmp_path: Path) ->
 async def test_the_floor_goes_with_its_store(builds: Path) -> None:
     """A stopped pynixd's `KillMode=mixed` children, and a successor in the same unit, get no stale limit."""
     async with anyio.create_task_group() as tg:
-        tg.start_soon(keep, 4 * GIB, None, None)
+        tg.start_soon(keep, 4 * GIB, None)
         with anyio.fail_after(5):
             # A file has no event to wait on.
             while not (builds / "memory.max").exists():
@@ -111,6 +111,24 @@ async def test_the_floor_goes_with_its_store(builds: Path) -> None:
         tg.cancel_scope.cancel()
     assert (builds / "memory.max").read_text() == "max"
     assert (builds / "memory.swap.max").read_text() == "0"
+
+
+@pytest.mark.parametrize(("pods", "limit"), [(True, 4 * GIB), (False, 28 * GIB)])
+async def test_the_floor_stays_free_below_the_limit_of_named_other_work(
+    builds: Path, tmp_path: Path, *, pods: bool, limit: int
+) -> None:
+    """In a container the default is its own cgroup, whose limit counts as an ancestor's does already."""
+    others = tmp_path / "kubepods" if pods else tmp_path
+    others.mkdir(exist_ok=True)
+    _reclaim(others)
+    (others / "memory.current").write_text(f"{20 * GIB}\n")
+    (others / "memory.max").write_text(f"{(26 if pods else 1000) * GIB}\n")
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(keep, 4 * GIB, others)
+        with anyio.fail_after(5):
+            while not (builds / "memory.max").exists() or (builds / "memory.max").read_text() != str(limit):
+                await anyio.sleep(0.01)
+        tg.cancel_scope.cancel()
 
 
 def test_page_cache_makes_room_and_nothing_is_swapped(builds: Path, tmp_path: Path) -> None:

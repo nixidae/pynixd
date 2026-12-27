@@ -182,7 +182,7 @@ let
           pressure =
             lib.optionalAttrs (kind != "node") {
               memory_floor_mb = floorMb;
-              shared_cgroup = "/sys/fs/cgroup/kubepods.slice";
+              others_cgroup = "/sys/fs/cgroup/kubepods.slice";
             }
             // lib.optionalAttrs (kind == "ds") {
               pod_request = {

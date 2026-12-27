@@ -76,6 +76,12 @@ remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When builds leave memory free
+
+From 27 December 2026, `pressure.others_cgroup` replaces `pressure.shared_cgroup` and `pressure.reclaim_file`. An old
+name is now an unknown setting. Name the cgroup itself: `/sys/fs/cgroup/kubepods.slice`, not its `memory.reclaim`. The
+default is all of the machine, as before. nixkube sets it for its node builders, so there you only delete the old lines.
+
 ## When a busy machine gets more builds
 
 From 26 December 2026, `ranking.min_schedule_score` has no default. Before, it was 0, and

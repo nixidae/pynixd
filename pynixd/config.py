@@ -410,15 +410,20 @@ class PressureSettings(BaseModel):
     runs again with fewer cores, then on another store. pynixd's own limits, such as a pod's, count too. It needs a
     delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
 
-    reclaim_file: Path | None = Path("/sys/fs/cgroup/memory.reclaim")
-    """The ``memory.reclaim`` of a cgroup with other work, beside its ``memory.stat``, for :attr:`memory_floor_mb`;
-    ``None``: no other work gives way.
+    others_cgroup: Path | None = Path("/sys/fs/cgroup")
+    """The cgroup of the machine's other work, for :attr:`memory_floor_mb`; ``None``: other work gives nothing way, and only
+    the limits that pynixd sees count. The default is all of the machine.
 
-    Other work's page cache counts as free for builds. pynixd drops page cache ahead of them until the floor is free, so
-    that the kernel need not swap out other work to make room: that of its builds first, then its own, then that of this
-    cgroup. While other work reads back at once what it lost, pynixd waits, and :attr:`swap_hold` alone keeps it out of
-    swap. It needs Linux 6.9, and a file that pynixd may write: a container sees its own cgroup there, and nixkube mounts
-    that of all pods. nixidae/nixidae#1544, nixidae/nixidae#2276."""
+    The floor stays free below the ``memory.max`` of this cgroup too. And its page cache counts as free for builds, so pynixd
+    drops page cache ahead of them until the floor is free, and the kernel need not swap out other work to make room: that
+    of its builds first, then its own, then that of this cgroup. While other work reads back at once what it lost, pynixd
+    waits, and :attr:`swap_hold` alone keeps it out of swap. It needs Linux 6.9, and to write the ``memory.reclaim``.
+
+    Name a slice here when the machine protects one with ``MemoryMin=`` or ``MemoryLow=``: a request above it takes from
+    what is not protected alone. In a container, a directory with the ``memory.max``, ``memory.current``, ``memory.stat``
+    and ``memory.reclaim`` of a cgroup that it cannot see. The kubelet limits all pods together to the node's memory less
+    what it reserves for the system, and at that limit the kernel takes the builder's whole container. nixkube's NRI plugin
+    mounts the four files of all pods at ``/run/nixkube/kubepods``. nixidae/nixidae#1544, nixidae/nixidae#2276."""
 
     swap_hold: SwapHoldSettings | None = None
     """Have the kernel swap only as its last resort while builds run; ``None``: its settings stay. Else a build that writes
@@ -456,14 +461,6 @@ class PressureSettings(BaseModel):
     yield_disk_least_ios: int = Field(default=20, ge=1)
     """The I/Os each second that builds keep in the same way, for reads and for writes. A build that syncs many small
     files, as a database's test does, gets about one file for each."""
-
-    shared_cgroup: Path | None = None
-    """A directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup that holds the builds and
-    other work, and that pynixd cannot see. :attr:`memory_floor_mb` stays free below its limit too.
-
-    The kubelet limits all pods together to the node's memory less what it reserves for the system. A container with no
-    privilege does not see that limit, and at it the kernel takes the builder's whole container, every build included.
-    nixkube's NRI plugin mounts the three files at ``/run/nixkube/kubepods``. nixidae/nixidae#1544."""
 
     pod_request: PodRequestSettings | None = None
     """In a Kubernetes pod that builds: keep a placeholder pod's memory request at what the builds hold, so the

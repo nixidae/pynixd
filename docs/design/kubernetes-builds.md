@@ -184,7 +184,7 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
   without a request has. So pynixd moves `cpu.max` of all builds (`pressure.yield_cpu`).
 - **Swap.** `MemAvailable` counts page cache, and to use it the kernel swaps out idle work too. So pynixd drops page cache
   ahead of the builds, with `memory.reclaim` and `swappiness=0`: that of the builds, then its own, then that of all pods
-  (`pressure.reclaim_file`). It also has the kernel swap only as its last resort while builds run (`pressure.swap_hold`).
+  (`pressure.others_cgroup`). It also has the kernel swap only as its last resort while builds run (`pressure.swap_hold`).
 - **Not the root's `memory.reclaim`.** The kubelet can give `kubepods.slice` a `memory.min` as large as all requests
   (`memoryReservationPolicy: TieredReservation`). A request at the root then takes from the node's services alone, and
   containerd and the kubelet read their programs from the disk again and again (nixidae/nixidae#2276). A request that
@@ -246,7 +246,7 @@ Three limits have to hold together. Each was missing in a run, and the node paid
 - **The limit of all pods.** The kubelet gives pods the node's memory less what it reserves for the system. A container without
   privilege does not see that limit. On a node that reserves 10 GiB, the host still has memory free when the pods meet their limit, and
   there the kernel takes the builder's whole container. nixkube's NRI plugin shows the builder three files with these numbers
-  (`shared_cgroup`), and the floor stays free below this limit too.
+  (`pressure.others_cgroup`), and the floor stays free below this limit too.
 - **The build pods.** Central gives a build that the DaemonSet ended to a build pod. Without a limit, that pod did what the DaemonSet
   had prevented: the limit of all pods killed containers of other pods, and the kubelet evicted one. With `limit_memory` a
   build pod's request is its limit, so it holds what the scheduler gave it. A killed build gets a pod of twice the size, and at the
@@ -342,7 +342,7 @@ It does not get these:
   another thing.
 
 On a machine without Kubernetes, pynixd asks at the root of the cgroups. An administrator who protects a slice with `MemoryMin=` or
-`MemoryLow=` names that slice in `pressure.reclaim_file`. pynixd does not search for it, for the reasons above.
+`MemoryLow=` names that slice in `pressure.others_cgroup`. pynixd does not search for it, for the reasons above.
 
 ## The questions of the brief
 
