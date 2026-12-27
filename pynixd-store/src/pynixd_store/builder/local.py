@@ -85,7 +85,7 @@ from .usage import USAGE_NAME
 from .vm import BuildVm
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -557,6 +557,7 @@ def _binds(
     sandbox_closure: set[StorePath],
     settings: BuildSettings,
     sandboxed: bool,
+    required_features: Collection[str],
 ) -> list[tuple[str, str, bool]]:
     """``pathsInChroot``: ``sandbox-paths`` and the closure of its store paths, the build directory, the input
     closure and ``/dev`` (``enterChroot``).
@@ -566,6 +567,13 @@ def _binds(
     translates only the inputs (``unix/build/chroot-derivation-builder.cc:54``).
     In a store at ``?root=`` the source is absent and the build fails. pynixd
     binds the real path, as for the inputs; Lillecarl/nix#392 holds the report.
+
+    NIX-DEVIATION (#27): ``linux-derivation-builder.cc:755`` binds ``/dev/kvm`` into every build of a store that has
+    the feature ``kvm``. pynixd binds it only into a build that requires ``kvm``: whoever opens the device reaches
+    the kernel's KVM code, and one builder serves many clients. The cost: a build that uses KVM and does not say so
+    runs without it. ``extra-sandbox-paths = /dev/kvm`` gives it to every build again. To reverse: a package set
+    whose builds need the device and do not require the feature.
+    ``tests/unit/test_sandbox_kvm.py`` holds the rule.
     """
     root = paths.root
     if root is None:
@@ -579,7 +587,7 @@ def _binds(
     if "/dev" not in binds:
         for name in DEV_FILES:
             binds.setdefault(name, (name, False))
-        if "kvm" in settings.system_features:
+        if "kvm" in settings.system_features and "kvm" in required_features:
             if Path(KVM_DEVICE).exists():
                 binds.setdefault(KVM_DEVICE, (KVM_DEVICE, False))
             else:
@@ -916,7 +924,16 @@ async def build(
             "chroot": chroot,
             "root": "" if paths.root is None else str(paths.root),
             "binds": (
-                await anyio.to_thread.run_sync(_binds, engine, paths, inputs, sandbox_closure, settings, not networked)
+                await anyio.to_thread.run_sync(
+                    _binds,
+                    engine,
+                    paths,
+                    inputs,
+                    sandbox_closure,
+                    settings,
+                    not networked,
+                    drv.required_system_features,
+                )
                 if chroot
                 else []
             ),
