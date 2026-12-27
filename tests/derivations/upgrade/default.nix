@@ -169,8 +169,12 @@ let
     };
   };
 
-  # Two connections leave the local store one build slot and one transfer slot (`ScheduledStore._pool_sizes`).
-  oneSlot.services.pynixd.settings.stores.local.max_connections = 2;
+  oneSlot.services.pynixd.settings = {
+    # Two connections leave the local store one build slot and one transfer slot (`ScheduledStore._pool_sizes`).
+    stores.local.max_connections = 2;
+    # The phase reads `drain_hands_off`.
+    log_level = "INFO";
+  };
 
   # The process that keeps its idle clients, as one that predates the move does: the `stay` phases.
   stays.services.pynixd.settings.drain_moves_sessions = false;

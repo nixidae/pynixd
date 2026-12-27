@@ -299,6 +299,7 @@ async def queued(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
         problems.append("the second build started beside the first: the store has more than one slot")
         await release([vm], "queued-first")
         return
+    mark = len(await journal(vm))
     old, new = await switch(vm, "q2", problems)
     if new == old:
         await release([vm], "queued-first")
@@ -324,6 +325,12 @@ async def queued(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
             problems.append(f"the build {job} started {count} times")
     if await until(lambda: gone(vm, old), 60) is None:
         problems.append(f"the old process {old} still runs after its build")
+    since = (await journal(vm))[mark:]
+    if "drain_hands_off" not in since:
+        problems.append("the old process never made the successor its hand-off target")
+    # Both processes serve one store: the inputs and the outputs are valid for both, and nothing is copied.
+    if "served_store_builder_copied" in since:
+        problems.append("a build on the successor copied its inputs or outputs")
 
 
 PHASES = {
