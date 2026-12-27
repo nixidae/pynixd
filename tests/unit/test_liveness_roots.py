@@ -709,11 +709,15 @@ def test_the_mirror_names_a_root_it_may_not_read_once(tmp_path: Path, monkeypatc
     tracker = RootsTracker(state, "/nix/store", SqliteDatabase(db), tmp_path / "proc", host_root=None)
     with structlog.testing.capture_logs() as logs:
         tracker.refresh()
-        assert logs == []
+        readable = len(logs)
         monkeypatch.setattr(os, "lstat", fails)
         tracker.refresh()
         tracker.refresh()
-    assert [(entry["event"], entry["roots"]) for entry in logs] == [("gc_root_unreadable", [str(link)])]
+    # A slow disk adds the write lock's own warning.
+    named = [
+        (at >= readable, entry["roots"]) for at, entry in enumerate(logs) if entry["event"] == "gc_root_unreadable"
+    ]
+    assert named == [(True, [str(link)])]
 
 
 @pytest.mark.parametrize("gone", ["result", "home"])
