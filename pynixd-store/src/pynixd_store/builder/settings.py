@@ -200,10 +200,18 @@ class BuildSettings:
     allowed_impure_host_deps: tuple[str, ...] = ()
     """``allowed-impure-host-deps``: the prefixes a derivation's ``__impureHostDeps`` may name (darwin)."""
     darwin_log_sandbox_violations: bool = False
+    enforce_sandbox: bool = False
+    """The store's own, from pynixd's settings and never from Nix's: a build that would run outside the sandbox
+    is refused, whatever the other settings say."""
 
     @classmethod
     def from_nix_config(
-        cls, config: Mapping[str, Any], overrides: Mapping[str, str], *, nix_version: str = ""
+        cls,
+        config: Mapping[str, Any],
+        overrides: Mapping[str, str],
+        *,
+        nix_version: str = "",
+        enforce_sandbox: bool = False,
     ) -> BuildSettings:
         def value(name: str, default: Any = None, alias: str | None = None) -> Any:
             if name in overrides:
@@ -318,7 +326,19 @@ class BuildSettings:
             external_builders_feature="external-builders" in features,
             allowed_impure_host_deps=tuple(words(value("allowed-impure-host-deps", ()))),
             darwin_log_sandbox_violations=boolean(value("darwin-log-sandbox-violations", False)),
+            enforce_sandbox=enforce_sandbox,
         )
+
+
+def enforcement_error(config: Mapping[str, Any]) -> str | None:
+    """Why ``enforce_sandbox`` contradicts *config*, the store's ``nix config show --json``, or ``None``."""
+    sandbox = _own(config, "sandbox", True)
+    if sandbox not in (True, "true"):
+        text = sandbox if isinstance(sandbox, str) else "false"
+        return f"enforce_sandbox needs Nix's sandbox = true, and this store's Nix has sandbox = {text}"
+    if _own(config, "external-builders", ()):
+        return "enforce_sandbox takes no external-builders: such a program builds outside pynixd's sandbox"
+    return None
 
 
 def _own(config: Mapping[str, Any], name: str, default: Any) -> Any:

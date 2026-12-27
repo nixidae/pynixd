@@ -198,6 +198,26 @@ def unsupported(
     return None
 
 
+def _enforcement_refusal(
+    drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings, *, use_sandbox: bool, external: bool
+) -> str | None:
+    """Why ``enforce_sandbox`` refuses the build, or ``None``.
+
+    It reads what the build would do, not the settings that led there: a way around the sandbox that no other check
+    knows ends here.
+    """
+    if not settings.enforce_sandbox:
+        return None
+    rule = f"this store builds only in the sandbox ('{magenta('enforce_sandbox')}')"
+    if external:
+        return f"derivation '{magenta(drv_path)}' has an external builder, and {rule}"
+    if bool_attr(drv.env, "__noChroot", default=False):
+        return f"derivation '{magenta(drv_path)}' has '__noChroot' set, and {rule}"
+    if not use_sandbox:
+        return f"derivation '{magenta(drv_path)}' would build outside the sandbox, and {rule}"
+    return None
+
+
 def _builder_refusal(
     drv_path: StorePath,
     drv: BasicDerivation,
@@ -838,6 +858,9 @@ async def build(
             settled = True
             return LocalBuildResult(BuildResultStatus.ALREADY_VALID, paths=known)
         # `tryToBuild` finds the outputs invalid first, then `makeDerivationBuilder` and `startBuild` throw.
+        refused = _enforcement_refusal(drv_path, drv, settings, use_sandbox=use_sandbox, external=external is not None)
+        if refused is not None:
+            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(refused))
         if external is not None:
             refused = None if settings.external_builders_feature else missing_feature("external-builders")
         else:

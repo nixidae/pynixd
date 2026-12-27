@@ -182,7 +182,13 @@ class FakeProxy:
         self.standard_features: frozenset[str] = frozenset()
         self.local_store = FakeStore()
         self.client = ClientConn(BytesWriter("client"))
-        self.ctx = SimpleNamespace(trust=TrustPolicy(), settings=PynixdSettings(), daemon_header=DaemonHeader())
+        self.ctx = SimpleNamespace(
+            trust=TrustPolicy(),
+            settings=PynixdSettings(),
+            daemon_header=DaemonHeader(),
+            # A relay: its daemon builds, so no sandbox of pynixd's closes a setting.
+            local_store=SimpleNamespace(sandbox_builder=None),
+        )
 
     @property
     def read_context(self) -> ReadContext:

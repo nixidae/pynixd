@@ -140,13 +140,44 @@ are what keeps the build program in.
 
 - **No sandbox**: with the Nix setting `sandbox = false`, the build program is a
   normal process that sees the machine. A store in another place than `/` always
-  uses the sandbox.
+  uses the sandbox. [Only in the sandbox](#only-in-the-sandbox) turns this off for
+  every client.
 - **macOS** has no namespaces. The kernel gets a list of the files that the build
   program may use.
 - **A small virtual machine** can hold the build, with a kernel of its own. This is
   an option for Linux and for macOS.
 - **In a Kubernetes pod**, a container of the pod can be the sandbox. See
   [Build pods](../design/build-pod-isolation.md).
+
+## Only in the sandbox
+
+Nix trusts some clients as much as the administrator. Such a client may turn the
+sandbox off for its own builds, or show them more of the machine. When that is too
+much, set `enforce_sandbox` on the store. Then the rule holds for every client:
+
+- **pynixd reads only harmless settings from a client**: the number of cores and
+  jobs, the time and log limits, `keep-going`, `keep-failed`, `fallback` and
+  `substitute`. It ignores all others for a build here, and warns the client about
+  one that would change the build, such as `sandbox`, `sandbox-paths` or
+  `post-build-hook`.
+- **pynixd refuses a build that would leave the sandbox**: a derivation with
+  `__noChroot`, or an external builder.
+- **pynixd refuses each machine that a client names in `builders`.** An address can
+  lead back to this machine, and the client chooses the program that runs there.
+  A client can still name your provisioning pools, or say that no other machine
+  may build.
+- **The store does not start when its own Nix settings say the opposite**, with
+  `sandbox = false`, `sandbox = relaxed` or `external-builders`.
+- **A build fails when the machine cannot make the sandbox.** This is so without
+  the setting too.
+
+What the administrator sets stays: `sandbox-paths`, the hooks and the derivation
+plugins. A plugin can give a build the network, so name only plugins that you want.
+A relay does not take the setting, because the `nix-daemon` behind it builds.
+
+The promise is about builds, and not about all that a trusted client may do. Such a
+client still names its own substituters, and a `secret-key-files` that pynixd reads
+to sign a path. Make a client trusted only when you would trust it with the machine.
 
 [The builder](../design/builder.md) has the details of each, and what pynixd takes
 from Nix's own sandbox. [One build, from the queue to its
@@ -174,4 +205,6 @@ The `builder` directory is `pynixd-store/src/pynixd_store/builder`.
 | 10: valid | `pynixd-store/src/pynixd_store/engine.py` | `StoreEngine.register_valid_paths` |
 | The network files of a download | `builder/local.py` | `_network_files` |
 | Other places | `builder/site.py` | `choose_site` |
+| Only in the sandbox: a client's settings | `pynixd/store/sandbox_builder.py` | `build_settings` |
+| Only in the sandbox: the refusals | `builder/local.py` | `_enforcement_refusal` |
 | macOS | `builder/darwin.py` | `profile` |

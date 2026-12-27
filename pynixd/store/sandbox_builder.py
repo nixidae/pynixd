@@ -12,7 +12,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.to_thread
@@ -31,7 +31,7 @@ from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.plugin import PluginContext, PluginError
 from pynixd_store.builder.runner import RunnerSandbox
-from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
+from pynixd_store.builder.settings import BuildSettings, NotBuiltHere, SandboxPath
 from pynixd_store.builder.sibling import SiblingSandbox
 from pynixd_store.builder.vm import BuildVm
 from pynixd_store.drv_parser import from_basic_derivation
@@ -49,7 +49,7 @@ from ..session import current
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
@@ -73,6 +73,48 @@ _PROBE_SECONDS = 60.0
 # keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
 _NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-sock"}) | KEPT_FROM_THE_DAEMON
 
+ENFORCED_MAY_SET = frozenset(
+    {
+        "build-keep-log",
+        "build-max-log-size",
+        "build-timeout",
+        "cores",
+        "fallback",
+        "keep-build-log",
+        "keep-failed",
+        "keep-going",
+        "log-lines",
+        "max-build-log-size",
+        "max-jobs",
+        "max-silent-time",
+        "substitute",
+        "timeout",
+    }
+)
+"""What a client may set for a build under ``enforce_sandbox``. A list of what is open, so a new setting is closed.
+
+A setting stays out when it moves the sandbox's wall (``sandbox-paths``) or when it names a program or a file that
+pynixd uses outside it (``post-build-hook``, ``diff-hook``, ``netrc-file``, ``secret-key-files``)."""
+
+_WARNED = frozenset(
+    {
+        "allow-new-privileges",
+        "allowed-impure-host-deps",
+        "build-dir",
+        "diff-hook",
+        "external-builders",
+        "extra-impure-env",
+        "extra-sandbox-paths",
+        "filter-syscalls",
+        "impure-env",
+        "post-build-hook",
+        "sandbox",
+        "sandbox-paths",
+    }
+)
+"""The settings whose loss changes what a build sees or does, so the client hears of it. A client sends every setting
+its nix.conf changes, and a warning for each would hide these."""
+
 
 class SandboxBuilder:
     """pynixd's sandbox for *target*: what builds there, the build, and what Nix does after it."""
@@ -92,6 +134,7 @@ class SandboxBuilder:
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
         self.settings_override: Callable[[BuildSettings], BuildSettings] | None = None
+        self.enforce_sandbox = spec.enforce_sandbox
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
             BuildVm.from_environment(
@@ -202,8 +245,11 @@ class SandboxBuilder:
             nix_bin, extra_env = self._nix_version_command
             self._nix_version = await read_nix_version(nix_bin, nix_environment(self.target.engine.layout, extra_env))
         return self._with_plugins(
-            BuildSettings.from_nix_config(
-                await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
+            build_settings(
+                await self.target.engine.nix_config(),
+                options,
+                enforce_sandbox=self.enforce_sandbox,
+                nix_version=self._nix_version or "",
             )
         )
 
@@ -232,8 +278,16 @@ class SandboxBuilder:
 
     async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
         """The systems the target's external builders take under the session's settings, the daemon's or pynixd's."""
-        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
+        settings = build_settings(await self.target.engine.nix_config(), options, enforce_sandbox=self.enforce_sandbox)
         return frozenset().union(*(builder.systems for builder in settings.external_builders))
+
+    async def closed_settings(self, options: SetOptionsRequest) -> list[str]:
+        """The settings of *options* that ``enforce_sandbox`` keeps from a build here, and whose loss the client
+        would notice: not one that repeats the store's own value."""
+        if not self.enforce_sandbox:
+            return []
+        config = await self.target.engine.nix_config()
+        return sorted(name for name in _WARNED & options.overrides.keys() if _differs(config, options, name))
 
     @property
     def builds_here(self) -> bool:
@@ -502,7 +556,7 @@ class SandboxBuilder:
         and failed each in 0.33 s, as its sandbox could not mount ``/proc``.
         """
         settings = self._with_plugins(
-            BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(None))
+            build_settings(await self.target.engine.nix_config(), None, enforce_sandbox=self.enforce_sandbox)
         )
         systems = {settings.system, *settings.extra_platforms}
         features = capabilities.offered(settings, self.sandbox)
@@ -575,6 +629,7 @@ class PostBuildHook:
     def __init__(self, target: EngineStore, spec: LocalSocketStoreSpec) -> None:
         self.target = target
         self._nix_command = (spec.nix_bin, spec.environment)
+        self._enforce_sandbox = spec.enforce_sandbox
 
     async def after(
         self,
@@ -587,15 +642,17 @@ class PostBuildHook:
 
         The daemon of the target store never sees that build, so pynixd runs the hook whatever the route.
         """
-        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
+        settings = await self._settings(options)
         if not settings.post_build_hook:
             return None
         return await self.run(settings, request.drv_path, out_paths, on_log)
 
     async def configured(self, options: SetOptionsRequest | None) -> bool:
         """Whether :meth:`after` runs a hook for a client with *options*."""
-        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
-        return bool(settings.post_build_hook)
+        return bool((await self._settings(options)).post_build_hook)
+
+    async def _settings(self, options: SetOptionsRequest | None) -> BuildSettings:
+        return build_settings(await self.target.engine.nix_config(), options, enforce_sandbox=self._enforce_sandbox)
 
     async def run(
         self,
@@ -686,6 +743,33 @@ def _stall(us: int | None) -> OptMicroseconds:
 def _aws_credentials(profile: str | None) -> AwsCredentials | None:
     """botocore takes ~90 ms to import, so :mod:`s3_binary_cache` loads with the first ``s3://`` fetch, not at start."""
     return store_package.resolve_aws_credentials(profile)
+
+
+def build_settings(
+    config: Mapping[str, Any], options: SetOptionsRequest | None, *, enforce_sandbox: bool, nix_version: str = ""
+) -> BuildSettings:
+    """The store's *config* under the session's *options*: every one, or :data:`ENFORCED_MAY_SET` alone."""
+    overrides = build_overrides(options)
+    if enforce_sandbox:
+        overrides = {name: value for name, value in overrides.items() if name in ENFORCED_MAY_SET}
+    return BuildSettings.from_nix_config(config, overrides, nix_version=nix_version, enforce_sandbox=enforce_sandbox)
+
+
+def _differs(config: Mapping[str, Any], options: SetOptionsRequest, name: str) -> bool:
+    """Whether the session's value of *name* is another one than the store's own.
+
+    An ``extra-`` name adds, so any value does. Nix prints ``sandbox-paths`` as a map and a client sends words.
+    """
+    asked = options.overrides[name].split()
+    entry = config.get(name)
+    own = entry["value"] if entry is not None else None
+    if name == "sandbox-paths":
+        return set(SandboxPath.parse_all(asked)) != set(SandboxPath.parse_all(own))
+    if isinstance(own, bool):
+        return asked != [str(own).lower()]
+    if isinstance(own, list):
+        return asked != [str(word) for word in own]
+    return asked != (own.split() if isinstance(own, str) else [])
 
 
 def build_overrides(options: SetOptionsRequest | None) -> dict[str, str]:

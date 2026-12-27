@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
+from pynixd_store.builder.settings import enforcement_error
+
 from .abilities import (
     LocalBuildStore,
     LogStore,
@@ -54,6 +56,13 @@ class LocalEngineStore(
         #: Nix's post-build hook, after a build into this store here or elsewhere.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
         self.sandbox_builder: SandboxBuilder = SandboxBuilder(self, spec, self.post_build_hook)
+
+    async def start(self, sync_paths: bool = True) -> None:
+        """Open the store, unless Nix's settings for it contradict ``enforce_sandbox``: nix.conf and ``NIX_CONFIG``
+        count too, which the spec does not show."""
+        if self.sandbox_builder.enforce_sandbox and (error := enforcement_error(await self.engine.nix_config())):
+            raise ValueError(f"store {self.store_id}: {error}")
+        await super().start(sync_paths=sync_paths)
 
     def files_of(self, path: StorePath) -> Path:
         return self.engine.files_of(path)

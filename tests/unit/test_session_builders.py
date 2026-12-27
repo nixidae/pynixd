@@ -157,7 +157,9 @@ def test_outside_the_session_names_why() -> None:
 class Server:
     """What `SessionBuilders` reads of the server: the stores it opened and closed, the sessions and the queue."""
 
-    def __init__(self, tmp_path: Path, *, linger: float = 60.0, pools: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self, tmp_path: Path, *, linger: float = 60.0, pools: tuple[str, ...] = (), enforce_sandbox: bool = False
+    ) -> None:
         self.added: list[Any] = []
         self.removed: list[StoreId] = []
         self.values: list[str] = []
@@ -174,6 +176,7 @@ class Server:
             self.remove_store,
             lambda: self.values,
             self.pending_builders,
+            enforce_sandbox=enforce_sandbox,
         )
 
     async def add_store(self, store: Any) -> bool:
@@ -293,6 +296,39 @@ async def test_a_pool_line_opens_no_store(tmp_path: Path) -> None:
     mixed = await server.builders.stores_for(f"pynixd-pool://spot ; {tmp_path}/m2 - - 1 1")
     assert mixed is not None
     assert (len(mixed.stores), mixed.pools) == (1, frozenset({"spot"}))
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/t/other",
+        "local?root=/t/other",
+        "ssh-ng://localhost",
+        "ssh-ng://localhost?remote-store=/t/other",
+        "ssh-ng://user@localhost",
+        "ssh-ng://localhost:22",
+        "ssh-ng://127.0.0.1?remote-program=/evil",
+        "ssh-ng://[::1]",
+        "ssh-ng://builder?ssh-key=/etc/ssh/ssh_host_ed25519_key",
+        "ssh-ng://builder",
+    ],
+)
+async def test_under_enforce_sandbox_a_client_names_no_machine(uri: str, tmp_path: Path) -> None:
+    """No list of names tells which SSH address leads back to this machine, so a foreign builder is refused too."""
+    server = Server(tmp_path, pools=("spot",), enforce_sandbox=True)
+    for line in (f"{uri} - - 1 1", f"pynixd-pool://spot ; {uri} - - 1 1"):
+        with pytest.raises(SessionBuilderError, match="enforce_sandbox"):
+            await server.builders.stores_for(line)
+    assert server.added == []
+    # The control: without the setting pynixd opens a store for it.
+    control = Server(tmp_path)
+    assert await control.builders.stores_for(f"{uri} - - 1 1") is not None
+    assert len(control.added) == 1
+
+
+async def test_under_enforce_sandbox_a_client_still_names_a_pool(tmp_path: Path) -> None:
+    server = Server(tmp_path, pools=("spot",), enforce_sandbox=True)
+    assert await server.builders.stores_for("pynixd-pool://spot") == SessionTarget(frozenset(), frozenset({"spot"}))
 
 
 async def test_an_unknown_pool_is_refused(tmp_path: Path) -> None:

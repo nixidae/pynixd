@@ -171,6 +171,8 @@ class SessionBuilders:
         remove_store: Callable[[StoreId], Awaitable[None]],
         live_values: Callable[[], Iterable[str]],
         pending_builders: Callable[[], Awaitable[Iterable[frozenset[StoreId] | None]]],
+        *,
+        enforce_sandbox: bool = False,
     ) -> None:
         self.settings = settings
         self.nix_bin = nix_bin
@@ -178,6 +180,7 @@ class SessionBuilders:
         self._remove_store = remove_store
         self._live_values = live_values
         self._pending_builders = pending_builders
+        self._enforce_sandbox = enforce_sandbox
         self._by_value: dict[str, SessionTarget] = {}
         self._open: dict[StoreId, Store] = {}
         self._last_needed: dict[StoreId, float] = {}
@@ -213,6 +216,13 @@ class SessionBuilders:
                 if machine.reference.scheme == POOL_SCHEME:
                     pools |= self.named_pools([machine.reference.authority])
                     continue
+                if self._enforce_sandbox:
+                    # Whichever machine it names: an SSH address may lead back to this one, and the client chooses
+                    # the program that runs there (`remote-program`).
+                    raise SessionBuilderError(
+                        f"pynixd does not build on '{machine.store_uri}': its store builds only in the sandbox "
+                        "('enforce_sandbox'), so a client names no builder but this pynixd's own pools"
+                    )
                 spec = builder_spec(machine, self.settings, self.nix_bin)
                 if spec.store_id is None:
                     raise SessionBuilderError(f"no store id for '{machine.store_uri}'")

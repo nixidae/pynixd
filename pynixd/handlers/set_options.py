@@ -69,4 +69,17 @@ class SetOptionsHandler(Handler):
         if client.options is not None:
             options = options.model_copy(update={"overrides": {**client.options.overrides, **options.overrides}})
         client.options = options
+        sandbox = pynixd.local_store.sandbox_builder
+        if sandbox is not None and (closed := await sandbox.closed_settings(kept.options)):
+            logger.info("client_settings_closed", names=closed)
+            if req.verbosity >= Verbosity.WARN:
+                for name in closed:
+                    resp.logs.add(
+                        LogNext(
+                            text=warning_text(
+                                f"ignoring the setting '{name}' for builds on this pynixd's own store, "
+                                "which builds only in the sandbox ('enforce_sandbox')"
+                            )
+                        )
+                    )
         return resp

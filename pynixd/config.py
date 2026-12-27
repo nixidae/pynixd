@@ -31,6 +31,7 @@ from pydantic_settings import (
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
+from pynixd_store.builder.settings import enforcement_error
 from pynixd_store.developer import Subsystem
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
@@ -1178,6 +1179,23 @@ class LocalSocketStoreSpec(StoreSpecBase):
     A tuple with a plain default, not ``default_factory=list``: :func:`experiments.active` reads every store's default on
     the event loop, and pydantic finds a builtin factory's signature by parsing it (:func:`ast.parse`), which the loop
     audit refuses."""
+    enforce_sandbox: bool = False
+    """Build in the sandbox or not at all, for every client, a trusted one included.
+
+    As in Nix, a trusted client may change the sandbox of its own builds. With this setting it may change only what does
+    not touch the sandbox: ``cores``, ``max-jobs``, the time and log limits, ``keep-going``, ``keep-failed``,
+    ``fallback`` and ``substitute``. pynixd ignores every other setting of a client for a build here, and warns the client about
+    one such as ``sandbox``, ``sandbox-paths`` or ``post-build-hook``. It refuses a derivation with ``__noChroot``, and each machine that
+    a client names in ``builders``: an SSH address may lead back to this machine. The provisioning pools stay open.
+
+    This is a promise about builds. A trusted client still names its own substituters, and a ``secret-key-files``
+    that pynixd reads to sign a path.
+
+    The store does not start when its own Nix settings have ``sandbox = false``, ``sandbox = relaxed`` or
+    ``external-builders``. What you set yourself stays: ``sandbox-paths``, the hooks, and each of
+    :attr:`derivation_plugins`, which may open the network to a build. Only a store pynixd manages takes it: a Nix
+    daemon reads its clients' settings itself.
+    """
     postgres: Annotated[
         PostgresSpec | None,
         Experiment(
@@ -1252,6 +1270,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "darwin_build_vm": self.darwin_build_vm is not None,
             "sibling_sandbox": self.sibling_sandbox is not None,
             "runner_sandbox": self.runner_sandbox is not None,
+            "enforce_sandbox": self.enforce_sandbox,
         }
         if named := [name for name, set_ in served.items() if set_]:
             raise ValueError(
@@ -1262,6 +1281,13 @@ class LocalSocketStoreSpec(StoreSpecBase):
     @model_validator(mode="after")
     def _check_the_combinations(self) -> LocalSocketStoreSpec:
         read_only = self.storage.read_only
+        if self.enforce_sandbox and self.nix_config is not None:
+            named = {
+                "sandbox": self.nix_config.sandbox or True,
+                "external-builders": self.nix_config.external_builders,
+            }
+            if error := enforcement_error({name: {"value": value} for name, value in named.items()}):
+                raise ValueError(error)
         if read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
         if self.postgres is not None:
