@@ -17,6 +17,16 @@ let
   suites = lib.filterAttrs (
     _: suite: (suite.extended or false) && (suite.user or "tester") != "root"
   ) (builtins.fromTOML (builtins.readFile ../../tests/suites.toml));
+
+  # The step output holds a failed test's name and nothing else.
+  keepLogs =
+    job:
+    ghalib.steps.uploadArtifact {
+      name = "Keep the per-test logs of a red run";
+      artifactName = "pynixd-logs-${job}";
+      path = "/tmp/pynixd-logs";
+      cond = "failure()";
+    };
 in
 {
   name = "extended";
@@ -102,6 +112,7 @@ in
         name = "Functional tests on PostgreSQL with a lease";
         run = "nix develop --impure --file shell.nix --command env PYNIXD_STORE_DATABASE=postgres-lease pytest tests/functional";
       }
+      (keepLogs "postgres-lease")
     ];
   };
 
@@ -131,6 +142,7 @@ in
           run = "nix develop --impure --file . internal.laneShells.${lane} --command pytest ${suite.path} -m extended";
         }) (suite.lanes or [ ])
       ) suites
-    );
+    )
+    ++ [ (keepLogs "extended") ];
   };
 }
