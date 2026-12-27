@@ -38,8 +38,36 @@ SWAPPINESS: Final = "swappiness"
 LRU_GEN: Final = "lru_gen"
 HELD: Final = {SWAPPINESS: 1, LRU_GEN: 0}
 """What each setting is while builds run."""
+MOST: Final = {SWAPPINESS: 200, LRU_GEN: 7}
+"""The highest value that the kernel takes for each setting. The lowest is 0."""
+SAVED_BYTES: Final = 4096
+"""More than :class:`SwapHold` ever writes to its file."""
 
 _log = structlog.get_logger(__name__)
+
+
+def saved_values(saved: Path) -> dict[str, int]:
+    """The settings in *saved*, without what no :class:`SwapHold` wrote there.
+
+    Whoever ran in an earlier builder could write the file, and an error here would end each later one.
+    """
+    with saved.open("rb") as file:
+        text = file.read(SAVED_BYTES)
+    if not text:
+        return {}
+    try:
+        values = json.loads(text)
+    except (ValueError, RecursionError):
+        values = None
+    if not isinstance(values, dict):
+        _log.warning("swap_hold_saved_unreadable", path=str(saved))
+        return {}
+    good = {
+        name: values[name] for name, most in MOST.items() if type(values.get(name)) is int and 0 <= values[name] <= most
+    }
+    if good != values:
+        _log.warning("swap_hold_saved_refused", path=str(saved), kept=good)
+    return good
 
 
 class SwapHold:
@@ -59,7 +87,7 @@ class SwapHold:
         self._own: dict[str, int] = {}
         """What to write back."""
         if saved is not None and saved.exists():
-            self._own = json.loads(saved.read_text() or "{}")
+            self._own = saved_values(saved)
 
     def _read(self, name: str) -> int:
         return int(self._files[name].read_text(), 0)  # `lru_gen/enabled` is hexadecimal

@@ -106,6 +106,60 @@ def test_the_next_pynixd_that_builds_restores_them_too(node: Node) -> None:
     assert node.values() == OWN
 
 
+@pytest.mark.parametrize(
+    "left",
+    [
+        b"{",
+        b"\xff\xfe",
+        b"[60, 7]",
+        b'"60"',
+        b'{"swappiness": "60"}',
+        b'{"swappiness": 201}',
+        b'{"swappiness": -1, "lru_gen": 8}',
+        b'{"lru_gen": true}',
+        b'{"other": 1}',
+        b"[" * 100_000,
+        b"9" * 5000,
+    ],
+    ids=[
+        "cut",
+        "not-text",
+        "list",
+        "string",
+        "text-value",
+        "too-high",
+        "both-out-of-range",
+        "bool",
+        "other-name",
+        "deep",
+        "long-number",
+    ],
+)
+def test_the_next_pynixd_starts_whatever_the_file_holds(node: Node, left: bytes) -> None:
+    """It takes no value from it that the kernel's setting cannot have, and holds as with an empty one.
+
+    nixidae/security#87.
+    """
+    node.saved.write_bytes(left)
+    hold = node.hold()
+    hold.lift()
+    assert node.values() == OWN
+    node.builds_run(running=True)
+    hold.step()
+    assert node.values() == HELD
+    hold.lift()
+    assert node.values() == OWN
+    assert not node.saved.read_text()
+
+
+def test_a_good_value_beside_a_bad_one_comes_back(node: Node) -> None:
+    node.saved.write_text('{"swappiness": 60, "lru_gen": 99}')
+    node.swappiness.write_text("1\n")
+    node.lru_gen.write_text("0x0000\n")
+    node.hold().lift()
+    assert node.values() == (60, 0)
+
+
 def test_an_admins_zero_stays(node: Node) -> None:
     """Nothing is swapped then, so the other setting stays too."""
     node.swappiness.write_text("0\n")
