@@ -15,6 +15,7 @@ from structlog.testing import capture_logs
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.ahead import Ahead, AheadKind, Tally
+from pynixd.build_job import Job
 from pynixd.config import (
     BuiltinPluginSpec,
     GhaSettings,
@@ -102,6 +103,7 @@ class _World:
         derivation_plugins: list[BuiltinPluginSpec] | None = None,
         fetch_fixed_inputs_from: int | None = None,
         deferred_optimise: bool = False,
+        enforce_sandbox: bool = False,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -141,6 +143,7 @@ class _World:
             self._remove,
             controller_key="ssh-ed25519 AAAA controller",
             clock=lambda: self.now,
+            enforce_sandbox=enforce_sandbox,
         )
 
     async def _remove(self, store_id: StoreId) -> None:
@@ -606,10 +609,9 @@ async def test_a_builder_fetches_fixed_inputs_as_its_pool_says(tmp_path: Path) -
     assert joined.fetch_fixed_inputs_from == 1 << 20
 
 
-@pytest.mark.parametrize("deferred", [True, False])
-async def test_a_ticket_carries_deferred_optimise_only_when_its_pool_turns_it_on(
-    tmp_path: Path, deferred: bool
-) -> None:
+@pytest.mark.parametrize("field", ["deferred_optimise", "enforce_sandbox"])
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_ticket_carries_an_optional_field_only_when_it_is_on(tmp_path: Path, field: str, *, on: bool) -> None:
     """An installer older than the field forbids an unknown key, so a pool without it sends a ticket without it."""
     layout = StoreLayout.chroot(tmp_path)
     os.close(open_local_store(layout, {}, "2.35.0"))
@@ -618,15 +620,23 @@ async def test_a_ticket_carries_deferred_optimise_only_when_its_pool_turns_it_on
     ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
     ctx.scheduler = scheduler = Scheduler(ctx)
     async with db:
-        world = _World(db, scheduler, _Provider(), deferred_optimise=deferred)
+        world = _World(
+            db,
+            scheduler,
+            _Provider(),
+            deferred_optimise=on and field == "deferred_optimise",
+            enforce_sandbox=on and field == "enforce_sandbox",
+        )
         scheduler.add_dynamic_feature("aarch64-linux")
         await world.wait_for("1")
         await world.provisioner.step()
         [launched] = world.provider.machines_.values()
 
     user_data = json.loads(world.provider.user_data[launched.provider_id])
-    assert ("deferred_optimise" in user_data) is deferred
-    assert world.ticket(launched.provider_id).deferred_optimise is deferred
+    assert (field in user_data) is on
+    ticket = world.ticket(launched.provider_id)
+    assert getattr(ticket, field) is on
+    assert (field in json.loads(Job(ticket=ticket).model_dump_json())["ticket"]) is on, "a build pod's job"
 
 
 def test_a_pools_plugins_add_their_features_and_appear_once() -> None:

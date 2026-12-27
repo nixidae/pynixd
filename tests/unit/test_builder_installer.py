@@ -5,6 +5,7 @@ Both are scripts in `nix/installer`, outside any package, so they load by path.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import sys
@@ -69,10 +70,27 @@ def test_a_ticket_s_deferred_optimise_reaches_the_local_store() -> None:
     ).deferred_optimise
 
 
+@pytest.mark.parametrize("darwin", [False, True])
+def test_a_ticket_s_enforce_sandbox_reaches_the_store_and_nix_conf(*, darwin: bool) -> None:
+    """The store refuses to start when Nix's own `sandbox` is not true, and darwin's default is false. The pool's own
+    lines may not lower it either: a later line wins."""
+    bundle = install.Bundle(*[Path("/nix/store/x")] * len(dataclasses.fields(install.Bundle)))
+    for enforce in (True, False):
+        settings = install.builder_settings(JoinTicket(token="t", enforce_sandbox=enforce))
+        assert settings.enforce_sandbox is enforce
+        conf = install.pynixd_conf(False, settings.initiator, enforce_sandbox=settings.enforce_sandbox)
+        assert _local(conf).enforce_sandbox is enforce
+        text = install.nix_conf(
+            bundle, [], "sandbox = false", darwin=darwin, case_sensitive=True, enforce_sandbox=enforce
+        )
+        named = [line for line in text.splitlines() if line.startswith("sandbox =")]
+        assert named[-1] == ("sandbox = true" if enforce else "sandbox = false")
+
+
 def test_the_installer_reads_the_ticket_the_initiator_names(tmp_path: Path) -> None:
     """A provider's bootstrap writes the ticket before the installer runs, so its store settings need no flag."""
     path = tmp_path / "join-ticket.json"
-    path.write_text(JoinTicket(token="t", deferred_optimise=True).text())
+    path.write_text(JoinTicket(token="t", deferred_optimise=True).model_dump_json())
     ticket = install.initiator_ticket({"join_ticket": str(path)})
     assert ticket is not None
     assert ticket.deferred_optimise

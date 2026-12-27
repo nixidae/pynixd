@@ -1186,7 +1186,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     not touch the sandbox: ``cores``, ``max-jobs``, the time and log limits, ``keep-going``, ``keep-failed``,
     ``fallback`` and ``substitute``. pynixd ignores every other setting of a client for a build here, and warns the client about
     one such as ``sandbox``, ``sandbox-paths`` or ``post-build-hook``. It refuses a derivation with ``__noChroot``, and each machine that
-    a client names in ``builders``: an SSH address may lead back to this machine. The provisioning pools stay open.
+    a client names in ``builders``: an SSH address may lead back to this machine. The provisioning pools stay open:
+    each of their machines takes the setting too, and one that does not confirm it gets no build.
 
     This is a promise about builds. A trusted client still names its own substituters, and a ``secret-key-files``
     that pynixd reads to sign a path.

@@ -60,7 +60,7 @@ class LocalEngineStore(
     async def start(self, sync_paths: bool = True) -> None:
         """Open the store, unless Nix's settings for it contradict ``enforce_sandbox``: nix.conf and ``NIX_CONFIG``
         count too, which the spec does not show."""
-        if self.sandbox_builder.enforce_sandbox and (error := enforcement_error(await self.engine.nix_config())):
+        if self.enforce_sandbox and (error := enforcement_error(await self.engine.nix_config())):
             raise ValueError(f"store {self.store_id}: {error}")
         await super().start(sync_paths=sync_paths)
 

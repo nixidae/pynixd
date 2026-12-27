@@ -166,6 +166,9 @@ much, set `enforce_sandbox` on the store. Then the rule holds for every client:
   lead back to this machine, and the client chooses the program that runs there.
   A client can still name your provisioning pools, or say that no other machine
   may build.
+- **Each machine of a provisioning pool takes the rule too.** pynixd sends it with the
+  join ticket. A machine that does not confirm the rule when it joins gets no build,
+  and pynixd ends it.
 - **The store does not start when its own Nix settings say the opposite**, with
   `sandbox = false`, `sandbox = relaxed` or `external-builders`.
 - **A build fails when the machine cannot make the sandbox.** This is so without

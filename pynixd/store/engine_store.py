@@ -110,6 +110,7 @@ class EngineStore(Store):
         super().__init__(spec)
         #: Whether the storage may change (``pynixd/store_mode.py``).
         self.storage = spec.storage
+        self.enforce_sandbox = spec.enforce_sandbox
         self.host = NoDaemonStore(spec)
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache

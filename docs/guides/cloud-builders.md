@@ -167,7 +167,7 @@ The volume also keeps [build caches](../design/impure-cache.md). The
 The default log level hides most of these events. Set `log_level = "INFO"`, then:
 
 ```console
-$ journalctl --unit pynixd --grep 'provisioning_|store_volume_'
+$ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_refused'
 ```
 
 | event | meaning | what to do |
@@ -177,6 +177,7 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_'
 | `provisioning_ending`, `launch-timeout` | the machine did not join in `launch_timeout`, 180 seconds by default | check `acceptor_host`, the firewall and the way out |
 | `provisioning_ending`, `gone` | the machine ended by itself, often because its set-up failed | read the console output of the instance in AWS |
 | `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network; AWS can also have taken the machine back |
+| `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings |
 | `provisioning_pool_narrowed` | a machine joined without a system or feature that the pool names | correct the pool |
 
 After a launch that failed, pynixd tries again in 30 seconds. After a machine that ended

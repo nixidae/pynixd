@@ -67,6 +67,11 @@ vivariumLib.mkTest {
       mode = "replace";
       inherit package;
       settings = {
+        # A machine that did not take the rule from its ticket would get no build.
+        stores.local = {
+          managed = true;
+          enforce_sandbox = true;
+        };
         # The guest's store is smaller than the 2 GiB floor.
         ranking.min_free_bytes = 0;
         reverse_acceptor = {

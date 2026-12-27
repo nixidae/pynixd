@@ -344,7 +344,6 @@ class Server:
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
         sessions = self.ctx.sessions
-        sandbox = self.ctx.local_store.sandbox_builder
         self.ctx.session_builders = SessionBuilders(
             settings,
             self.ctx.local_store.nix_bin,
@@ -357,7 +356,7 @@ class Server:
                 and (value := proxy.client.options.overrides.get("builders")) is not None
             ],
             self._pending_builders,
-            enforce_sandbox=sandbox is not None and sandbox.enforce_sandbox,
+            enforce_sandbox=self.ctx.local_store.enforce_sandbox,
         )
         metrics.watch_client_ops(lambda: [p.current_op[1] for p in sessions.proxies() if p.current_op is not None])
 
@@ -713,6 +712,7 @@ class Server:
             self.ctx.scheduler,
             self.remove_store,
             controller_key,
+            enforce_sandbox=self.ctx.local_store.enforce_sandbox,
         )
 
     def _spawn(self, fn: Callable[..., Awaitable[object]], *args: object) -> None:

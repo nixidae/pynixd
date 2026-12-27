@@ -19,7 +19,7 @@ from nacl.bindings import (
     crypto_aead_xchacha20poly1305_ietf_KEYBYTES,
     crypto_aead_xchacha20poly1305_ietf_NPUBBYTES,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
 SEALED_PREFIX: Final = "pynixd-ticket-v1:"
 LEASE_COMMAND: Final = "pynixd-lease"
@@ -27,6 +27,8 @@ LEASE_COMMAND: Final = "pynixd-lease"
 KEY_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_KEYBYTES
 _NONCE_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
 _TAG_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_ABYTES
+_SENT_WHEN_ON: Final = ("deferred_optimise", "enforce_sandbox")
+"""The fields of a :class:`JoinTicket` that an off value leaves out of its JSON."""
 
 
 class JoinTicket(BaseModel):
@@ -51,13 +53,18 @@ class JoinTicket(BaseModel):
     JSON, so that this module stays free of pynixd's configuration and the installer of pydantic models."""
     deferred_optimise: bool = False
     """The pool's :attr:`ProvisioningPoolSettings.deferred_optimise`: the installer reads it from the ticket file and
-    sets the builder's store. The controller sends it only when on (:meth:`text`)."""
+    sets the builder's store. The controller sends it only when on."""
+    enforce_sandbox: bool = False
+    """The controller's own :attr:`LocalSocketStoreSpec.enforce_sandbox <pynixd.config.LocalSocketStoreSpec.enforce_sandbox>`:
+    the installer sets the builder's store. Sent only when on. A builder that does not know the field then refuses the
+    ticket and never registers, which is right: it could not keep the rule."""
 
-    def text(self) -> str:
-        """The ticket as a builder reads it. :attr:`deferred_optimise` stays out when off: an installer older than the
-        field forbids an unknown key, and a pool that does not use it then sets up an old builder too. Not
-        ``exclude_defaults``: the EC2 bootstrap reads ``system_features`` even when it is empty."""
-        return self.model_dump_json(exclude=None if self.deferred_optimise else {"deferred_optimise"})
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_off(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:  # Any: JSON
+        """A builder older than a field forbids it as an unknown key, and one that does not use it needs no newer
+        builder. Not ``exclude_defaults``: the EC2 bootstrap reads ``system_features`` even when it is empty."""
+        data = handler(self)
+        return {name: value for name, value in data.items() if value or name not in _SENT_WHEN_ON}
 
 
 class Lease(BaseModel):

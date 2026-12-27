@@ -406,6 +406,17 @@ async def start_reverse_acceptor(
                 log.warning("reverse_builder_refused", store_id=store_id, reason="the builder names no system")
                 conn.abort()
                 return
+            enforced = server.ctx.local_store.enforce_sandbox
+            if admitted.pool is not None and enforced and reg.get("enforce_sandbox") is not True:
+                # Closing the connection ends the machine: `Provisioner.left`, which also backs off its pool.
+                log.warning(
+                    "reverse_builder_refused",
+                    store_id=store_id,
+                    pool=admitted.pool,
+                    reason="this pynixd's store has enforce_sandbox, and the builder does not say that its own has",
+                )
+                conn.abort()
+                return
             spec = reverse_spec(
                 reg, store_id, admitted.mandatory_features, admitted.pool, admitted.fetch_fixed_inputs_from
             )

@@ -197,6 +197,7 @@ class ReverseInitiator:
             "nix_bin": settings.nix_bin,
             "max_jobs": settings.max_jobs or os.process_cpu_count() or 1,
             "cores": None,
+            "enforce_sandbox": local is not None and local.enforce_sandbox,
         }
         if settings.node_tolerations is not None:
             if node := os.environ.get("KUBE_NODE_NAME"):

@@ -120,6 +120,8 @@ class Provisioner:
         remove_store: Callable[[StoreId], Awaitable[None]],
         controller_key: str | None,
         clock: Callable[[], float] = time.time,
+        *,
+        enforce_sandbox: bool = False,
     ) -> None:
         self._settings = settings
         self._providers = {provider.name: provider for provider in providers}
@@ -132,6 +134,8 @@ class Provisioner:
         self._controller_key = controller_key
         self._clock = clock
         """Wall clock: the rows outlive the process."""
+        self._enforce_sandbox = enforce_sandbox
+        """The local store's setting, which each machine's store takes too; the acceptor refuses one without it."""
         self._predicted = {pool.name: pool_of(pool) for pool in settings.pools}
         """Each pool as its settings predict it."""
         self._unproven: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
@@ -475,10 +479,11 @@ class Provisioner:
             max_jobs=pool.slots,
             derivation_plugins=self._plugins[pool_name],
             deferred_optimise=self._deferred_optimise[pool_name],
+            enforce_sandbox=self._enforce_sandbox,
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
         try:
-            machine = await provider.launch(self._templates[pool_name], tags, ticket.text())
+            machine = await provider.launch(self._templates[pool_name], tags, ticket.model_dump_json())
         except NoCapacity as error:
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
             await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())

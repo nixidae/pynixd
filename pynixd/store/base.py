@@ -169,6 +169,9 @@ class Store(ABC):
     """The far end opened this store's connection and opens it again when it closes: a reverse builder."""
     sandbox_builder: SandboxBuilder | None = None
     """pynixd's sandbox, which builds into this store; only a store whose files are on this machine has one."""
+    enforce_sandbox: bool = False
+    """:attr:`~pynixd.config.LocalSocketStoreSpec.enforce_sandbox`. Of the store and not of its :attr:`sandbox_builder`:
+    a store that builds nothing itself still says which builders a client may name."""
     post_build_hook: PostBuildHook | None = None
     """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
     managed: bool | None = None

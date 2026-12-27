@@ -44,6 +44,9 @@ async def test(vms: Machines) -> None:
     assert await builder.proc.count("nix-daemon") == 0, "a nix-daemon runs on the builder"
     conf = await builder.files.read_text("/etc/nix/nix.conf")
     assert "auto-optimise-store = true" in conf.splitlines(), conf
+    assert "sandbox = true" in conf.splitlines(), conf
+    pynixd = json.loads(await builder.files.read_text("/etc/pynixd/pynixd.json"))
+    assert pynixd["stores"]["local"]["enforce_sandbox"] is True, "the controller's rule did not reach the builder"
     print(f"[test] {launched['id']} booted with no Nix, installed pynixd from the tarball and built it")
 
     assert (await builder.files.stat("/etc/pynixd/join-ticket.json"))["mode"] == 0o600

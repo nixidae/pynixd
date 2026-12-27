@@ -60,6 +60,7 @@ def test_the_builder_declares_its_plugins_features() -> None:
 
     class _Local:
         sandbox_builder = _Sandbox()
+        enforce_sandbox = False
 
     class _WithPlugins(_Ctx):
         stores: ClassVar[dict[str, object]] = {"local": _Local()}
