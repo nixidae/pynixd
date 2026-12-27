@@ -382,12 +382,16 @@ def _enter_chroot(spec: ChildSpec) -> None:
         (root / "dev/shm").mkdir(parents=True, exist_ok=True)
         _mount("none", str(root / "dev/shm"), "tmpfs", 0, f"size={spec['shm_size']}")
     pts = root / "dev/pts"
-    if Path("/dev/pts/ptmx").exists() and not (root / "dev/ptmx").exists():
+    asked = any(target == "/dev/pts" for target, _, _ in spec["binds"])
+    if Path("/dev/pts/ptmx").exists() and not (root / "dev/ptmx").exists() and not asked:
         pts.mkdir(parents=True, exist_ok=True)
         if _libc.mount(b"none", os.fsencode(pts), b"devpts", 0, b"newinstance,mode=0620") == 0:
             (root / "dev/ptmx").symlink_to("/dev/pts/ptmx")
             (pts / "ptmx").chmod(0o666)
+        elif (err := ctypes.get_errno()) != errno.EINVAL:
+            raise SetupError(f"mounting /dev/pts: {os.strerror(err)}")
         else:
+            # A kernel with one instance for all (``linux-derivation-builder.cc:892``).
             _bind("/dev/pts", root, "dev/pts", False)
             _bind("/dev/ptmx", root, "dev/ptmx", False)
 
@@ -839,7 +843,9 @@ def run(spec_path: str, status_fd: int, control: socket.socket | None, *, parent
                 flags |= os.CLONE_NEWPID
             if spec["private_network"]:
                 flags |= os.CLONE_NEWNET
-            if spec["id_range"] and spec["cgroup"] is not None:
+            if spec["cgroup"] is not None:
+                # The build reads `/` as its cgroup, not a name that changes with each build
+                # (`linux-derivation-builder.cc:919`).
                 flags |= os.CLONE_NEWCGROUP
             os.unshare(flags)
             if mapper is not None:

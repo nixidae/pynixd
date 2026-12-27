@@ -15,6 +15,7 @@ import pytest
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.store_path import StorePath
+from pynixd_store.builder import site
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.local import unsupported
 from pynixd_store.builder.outputs import BuildFailure
@@ -312,3 +313,18 @@ def test_a_darwin_vm_build_ends_as_its_helper_did_or_names_why_the_vm_stopped(tm
     assert failure.message.endswith("stopped: QEMU exited with 1 before the guest answered")
     (tmp_path / "vm-exit").write_text("signal 9\n")
     assert site.ended(paths, DRV, 0) == BuilderFailed(f"failed due to signal 9 ({signal.strsignal(9)})")
+
+
+async def test_a_build_directory_that_stays_is_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deletion that fails leaves nothing that a build user can reach (`cleanupBuild`, `unix-derivation-builder.cc:988`)."""
+    top = tmp_path / "top"
+    (top / "build").mkdir(parents=True)
+    top.chmod(0o711)
+
+    def fails(_path: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(site, "delete_path", fails)
+    with pytest.raises(OSError, match="busy"):
+        await BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None).remove(None)
+    assert top.stat().st_mode & 0o777 == 0

@@ -856,7 +856,10 @@ async def build(
         for lock in floating:
             await anyio.to_thread.run_sync(delete_path, lock.path)
         inputs = await engine.query_closure(sorted(str(p) for p in drv.input_srcs))
-        # An invalid path drops out of the closure, as Nix ignores `InvalidPath` here.
+        # NIX-DEFECT (#23): `build/derivation-building-goal.cc:979` catches `InvalidPath`, but `computeFSClosure` has put
+        # the path in the closure by then, so Nix binds a store path that is not valid in this store: its own shell's,
+        # in a store at `?root=`. pynixd binds valid paths alone; `/bin/sh` itself is there in both
+        # (nixidae/nixidae#2294).
         sandbox_closure = await engine.query_closure(sorted(_sandbox_store_paths(settings, store_dir)))
         try:
             exported = await _export_references(engine, export_requests(drv.env, store_dir), inputs)

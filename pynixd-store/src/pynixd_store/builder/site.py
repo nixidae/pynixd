@@ -98,11 +98,17 @@ class BuildPaths:
     """The chroot's root; ``None`` for a build without the chroot."""
 
     async def remove(self, helpers: Helpers | None) -> None:
+        await anyio.to_thread.run_sync(self._close)
         paths = [path for path in (self.chroot_parent, self.top) if path is not None]
         if helpers is not None and self.chroot_parent is not None and await helpers.remove(paths):
             return
         for path in paths:
             await anyio.to_thread.run_sync(delete_path, path)
+
+    def _close(self) -> None:
+        """No build user passes through the top directory again, even when its deletion fails (``cleanupBuild``,
+        ``unix-derivation-builder.cc:988``)."""
+        self.top.chmod(0)
 
     def keep(self) -> None:
         """``cleanupBuild(false)`` with ``keep-failed`` (``derivation-builder.cc:1697``): the chroot goes, the build
