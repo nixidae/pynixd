@@ -278,12 +278,61 @@ async def move(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -
         problems.append(f"{held} is not valid after the control")
 
 
+async def queued(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
+    """A build that waits for the old process's only slot at the switch starts in the successor.
+
+    docs/design/handover-queue.md, step 1 (nixidae/nixidae#2253). Configuration ``q1`` gives the local store one build
+    slot. A held build takes it; a second client's build waits; the switch to ``q2`` hands over. The waiting build
+    must start in the successor while the held one still runs in the old process: its cgroup names the successor's
+    pid. Today it waits in the old process until the held build ends.
+    """
+    await switch(vm, "q1", problems)
+    first, first_out = await long_drv(vm, settings, "queued-first", held=True)
+    await client_build(vm, "client-queued-first", first)
+    if await until(lambda: builder_alive(vm, "queued-first"), 90) is None:
+        problems.append(f"the first build never started: {await read(vm, '/tmp/client-queued-first.out')}")
+        return
+    waiting, waiting_out = await long_drv(vm, settings, "queued-waiting", 5)
+    await client_build(vm, "client-queued-waiting", waiting)
+    # The precondition: one slot, so the second build waits. Without it the check after the switch proves nothing.
+    if await until(lambda: builder_alive(vm, "queued-waiting"), 10) is not None:
+        problems.append("the second build started beside the first: the store has more than one slot")
+        await release([vm], "queued-first")
+        return
+    old, new = await switch(vm, "q2", problems)
+    if new == old:
+        await release([vm], "queued-first")
+        return
+    if await until(lambda: builder_alive(vm, "queued-waiting"), 60) is None:
+        problems.append("the waiting build did not start in the successor while the old process's build ran")
+    else:
+        cgroups = await build_cgroups(vm, "queued-waiting")
+        print(f"[test] waiting build's cgroups: {cgroups}")
+        if not any(f"/build-{new}-" in cgroup for cgroup in cgroups):
+            problems.append(f"the waiting build does not run in the successor {new}: {cgroups}")
+    if not await alive(vm, old):
+        problems.append("the old main died before its build ended")
+    await release([vm], "queued-first")
+    for unit, out in (("client-queued-first", first_out), ("client-queued-waiting", waiting_out)):
+        rc, tail = await client_outcome(vm, unit, 120)
+        print(f"[test] {unit}: rc {rc}: {tail}")
+        if rc != "0" or not await valid(vm, out):
+            problems.append(f"{unit} failed across the switch: rc {rc}: {tail}")
+    for job in ("queued-first", "queued-waiting"):
+        count = (await read(vm, f"/tmp/client-{job}.out")).count(f"tick {job} 0\n")
+        if count != 1:
+            problems.append(f"the build {job} started {count} times")
+    if await until(lambda: gone(vm, old), 60) is None:
+        problems.append(f"the old process {old} still runs after its build")
+
+
 PHASES = {
     "move": move,
     "owned-handover": handover,
     "owned-idle": idle,
     "owned-policy": policy,
     "owned-stay": stay,
+    "owned-queued": queued,
 }
 
 

@@ -103,6 +103,7 @@ let
     "owned-idle"
     "owned-policy"
     "owned-stay"
+    "owned-queued"
   ];
 
   # The same phases on a managed store whose database is on PostgreSQL, with no lease: one node, as dynhetz may run.
@@ -158,8 +159,18 @@ let
         upgrade.tag = "stay";
       };
       e.upgrade.tag = "E";
+      # `owned-queued`: one build slot, so a second build waits at the switch.
+      q1 = oneSlot // {
+        upgrade.tag = "Q1";
+      };
+      q2 = oneSlot // {
+        upgrade.tag = "Q2";
+      };
     };
   };
+
+  # Two connections leave the local store one build slot and one transfer slot (`ScheduledStore._pool_sizes`).
+  oneSlot.services.pynixd.settings.stores.local.max_connections = 2;
 
   # The process that keeps its idle clients, as one that predates the move does: the `stay` phases.
   stays.services.pynixd.settings.drain_moves_sessions = false;
@@ -399,6 +410,8 @@ vivariumLib.mkTest {
           "c2"
           "stay"
           "e"
+          "q1"
+          "q2"
         ]
         (_: {
           services.pynixd.settings.stores.local.postgres.conninfo =
