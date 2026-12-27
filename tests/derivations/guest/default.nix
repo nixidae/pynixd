@@ -116,6 +116,11 @@ vivariumLib.mkTest (
       default = "gate";
       description = "gate fails a suite on a file call pynixd makes on the event loop that no exemption names; record only reports it under sessions in invariants.json; off";
     };
+    knobs.profile = {
+      env = "PYNIXD_PROFILE";
+      default = "";
+      description = "1 profiles every test with pyinstrument, to pyinstrument.txt in the test's log directory";
+    };
     backend = config.resolved.backend.value;
 
     # Every path `settings` names is one the guests read.
@@ -228,6 +233,8 @@ vivariumLib.mkTest (
         PYNIXD_TEST_LOG_DIR = "/artifacts/${name}-logs";
         # `tests/_conftest/loop_audit.py`.
         PYNIXD_LOOP_AUDIT = config.resolved.loopAudit.value;
+        # `tests/_conftest/fixtures.py`, `profiler`.
+        PYNIXD_PROFILE = config.resolved.profile.value;
       }
       // lib.optionalAttrs (nixFunctionalTests != [ ]) {
         NIX_FUNCTIONAL_TESTS = lib.concatStringsSep ":" nixFunctionalTests;

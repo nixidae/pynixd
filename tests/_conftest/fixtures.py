@@ -115,12 +115,9 @@ def _fixed_test_ts() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def profiler(request: pytest.FixtureRequest, test_logging: Path) -> Generator[Profiler | None]:
-    """Profile every test and save to a .pyinstrument file."""
-    if not HAS_PYINSTRUMENT:
-        yield None
-        return
-
-    if request.node.get_closest_marker("no_profile"):
+    """Profile a test to ``pyinstrument.txt`` in its log directory, with ``PYNIXD_PROFILE=1`` or in a benchmark."""
+    wanted = os.environ.get("PYNIXD_PROFILE") == "1" or "benchmark" in request.path.parent.parts
+    if not HAS_PYINSTRUMENT or not wanted or request.node.get_closest_marker("no_profile"):
         yield None
         return
 
