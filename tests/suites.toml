@@ -45,8 +45,9 @@ args = ["--async-test-timeout=600"]
 # full generation.
 [client]
 path = "tests/client"
-# The statistics say which operations a run reached and how each one ended.
-args = ["--async-test-timeout=600", "--hypothesis-show-statistics"]
+# The statistics say which operations a run reached and how each one ended. Workers: the drawn cases take CPU
+# in one process, and each worker has stores of its own (`CLIENT_PREFIX`).
+args = ["--async-test-timeout=600", "--hypothesis-show-statistics", "--numprocesses=auto", "--dist=worksteal"]
 extended = true
 # The extended run repeats the suite once per lane, in a guest of its own: huggorm's bindings of that
 # lane against `nix daemon` of the same Nix (`laneNix` in `default.nix`). `client` itself is the default

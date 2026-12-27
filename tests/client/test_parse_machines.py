@@ -22,7 +22,7 @@ from pynixd.store_url import StoreURLError
 from tests.client.parsers import ANSI, EXTENDED, STANDARD, Accepted, Refused, mutated, text_of
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    pass
 
 type Row = tuple[Any, ...]
 """One machine: the store URL rendered by Nix, then each column, then the parameters of the complete reference."""
@@ -71,10 +71,9 @@ _FILES = ["@/nonexistent/x", "@", "@ ", "@/", f"@{_EMPTY}", f"@{_EMPTY}/x"]
 
 
 @pytest.fixture(autouse=True, scope="module")
-def _empty_file() -> Iterator[None]:
+def _empty_file() -> None:
+    """It stays after the module: another worker may still read it, and its path is in the test ids."""
     _EMPTY.touch()
-    yield
-    _EMPTY.unlink()
 
 
 @st.composite
