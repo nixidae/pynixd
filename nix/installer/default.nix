@@ -220,9 +220,11 @@ let
         ln -s ${idleGuard}/bin/pynixd-idle-guard top/nix/.pynixd/idle-guard
         ln -s ${push}/bin/pynixd-push top/nix/.pynixd/push
         mkdir -p $out
+        # A store path has no write bit, and a program that packs one reads the mode: with 0644 here,
+        # nix2container's digest of a layer differed from the one another machine gave the same paths.
         tar -c \
           --sort=name \
-          --owner=0 --group=0 --numeric-owner --mode=u+rw,uga+r \
+          --owner=0 --group=0 --numeric-owner --mode=a-w \
           --mtime='@1' \
           --hard-dereference \
           -C top nix/.pynixd \

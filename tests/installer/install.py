@@ -79,6 +79,8 @@ async def work(vms: Machines, vm: Machine) -> None:
         "/nix/.pynixd/install --trusted-user tester --record-built --extra-conf /tmp/extra.conf", timeout=300
     )
     print("[test] installed")
+    if writable := (await vm.succeed("find /nix/store/*-* ! -type l -perm /222 | head -3")).stdout:
+        raise AssertionError(f"the tarball put writable paths in the store: {writable}")
 
     for unit in ("pynixd.service", "pynixd.socket"):
         assert await vm.units.state(unit) == "active", f"{unit} is not active"
