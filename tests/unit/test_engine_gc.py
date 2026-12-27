@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import anyio.from_thread
 import anyio.lowlevel
+import anyio.to_thread
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
@@ -39,6 +40,7 @@ from pynixd_store.collect import (
 from pynixd_store.db_migrations import LINK_TABLE, SchemaState
 from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import PynixdError
+from pynixd_store.gc import GarbagePlanner
 from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.optimise import OptimiseStats, link_name, optimise_path
@@ -141,7 +143,7 @@ class _Store:
 @asynccontextmanager
 async def _engine(store: _Store) -> AsyncIterator[StoreEngine]:
     engine = StoreEngine(store.layout, writes=True, read_config=_no_config, on_change=lambda _: None, name="test")
-    async with await LocalStoreDB.open(store.layout) as engine.db:
+    async with await LocalStoreDB.open(store.layout) as engine.db, engine.roots:
         yield engine
 
 
@@ -963,6 +965,68 @@ async def test_a_delete_of_a_path_another_session_holds_is_refused(tmp_path: Pat
         with pytest.raises(PynixdError, match="in use by a connected client"):
             await engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
     assert store.valid(A)
+
+
+async def test_another_process_keeps_what_a_session_holds_until_it_ends(tmp_path: Path) -> None:
+    """It reads `temproots` and nothing else of this process (nixidae/nixidae#2317)."""
+    store = _Store(tmp_path)
+    store.add(B)
+    store.add(A, refs=(B,))
+    store.add(C)
+    options = GCOptions(GCAction.DELETE_DEAD, spare=Spare.ASKED)
+    async with _engine(store) as told, _engine(store) as other:
+        await told.asked.note({A}, "client")
+        first = await other.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+        assert first.paths == {C}
+        with pytest.raises(PynixdError, match="in use by"):
+            await other.collect_garbage(
+                GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A})), settings=GCSettings(), report=_Lines().report
+            )
+
+        told.asked.release("client")
+        # Behind the close in the same queue.
+        await told.temp_roots().close()
+        second = await other.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+    assert second.paths == {A, B}
+
+
+async def test_a_plan_leaves_the_roots_files_of_its_own_sessions_to_the_memory(tmp_path: Path) -> None:
+    store = _Store(tmp_path)
+    for path in (A, B, C):
+        store.add(path)
+    async with _engine(store) as engine, _engine(store) as other:
+        engine.asked.hold_seconds = 0
+        noted = await engine.asked.note({A, C}, "client")
+        engine.asked.forget({C}, noted)
+        await other.asked.note({B}, "client")
+        planner = GarbagePlanner(store.layout, engine.db, asked=engine.asked)
+        volatile = await anyio.to_thread.run_sync(planner.volatile_roots)
+        assert volatile & {A, B, C} == {B}
+        assert planner.asked_paths() == {A}
+        live = await planner.live()
+        assert live is not None
+        assert live & {A, B, C} == {B}
+
+
+async def test_a_question_about_a_path_makes_it_no_root_in_the_answer(tmp_path: Path) -> None:
+    """`nix-store -q --roots PATH` names PATH itself, and Nix answers with no such root."""
+    store = _Store(tmp_path)
+    store.add(A)
+    store.add(B)
+    async with _engine(store) as engine, _engine(store) as other:
+        await engine.asked.note({A}, "client")
+        await other.asked.note({B}, "client")
+        listed = {path for _link, path in await engine.find_roots(tidy=False)}
+    assert listed & {A, B} == {B}
+
+
+async def test_an_engine_that_deletes_nothing_writes_no_roots(tmp_path: Path) -> None:
+    store = _Store(tmp_path)
+    async with _engine(store) as engine:
+        engine.writes = False
+        await engine.asked.note({A}, "client")
+        assert engine.asked.file_of("client") is None
+        assert engine.asked.holds(A)
 
 
 async def test_a_dead_named_path_with_an_unnamed_referrer_stays(tmp_path: Path) -> None:

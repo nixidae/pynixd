@@ -48,6 +48,8 @@ from .nar_parse import MAX_DEPTH
 from .temp_roots import pynixd_roots_file
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
+
     from .database import Database
 
 log = structlog.get_logger(__name__)
@@ -498,8 +500,8 @@ def walk_temp_roots_grouped(
     return grouped, reaped
 
 
-def _walk_temp_roots(state_dir: Path, roots: set[str]) -> int:
-    """Every path named by the temporary roots files, reaping the stale ones.
+def _walk_temp_roots(state_dir: Path, roots: set[str], *, but: Collection[str] = ()) -> int:
+    """Every path named by the temporary roots files except those of *but*, reaping the stale ones.
 
     One file per process, its held paths NUL-separated (``gc.cc:163``), the
     owner holding a write lock from creation (``gc.cc:62-65``). A file whose
@@ -521,8 +523,9 @@ def _walk_temp_roots(state_dir: Path, roots: set[str]) -> int:
     on those; the mirror neither seeds nor reaps what it cannot attribute.
     """
     grouped, reaped = walk_temp_roots_grouped(state_dir)
-    for seeds in grouped.values():
-        roots.update(seeds)
+    for name, seeds in grouped.items():
+        if name not in but:
+            roots.update(seeds)
     return len(reaped)
 
 
@@ -597,8 +600,10 @@ def walk_stable(
     return found
 
 
-def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None) -> set[str]:
-    """The living roots: processes and temporary roots, fresh every pass.
+def walk_volatile(
+    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, but: Collection[str] = ()
+) -> set[str]:
+    """The living roots: processes and temporary roots, fresh every pass. *but* names temporary-roots files to skip.
 
     Never stored: they change constantly, and writing them would churn the
     table for no reader. They join each closure query as a parameter.
@@ -606,7 +611,7 @@ def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None)
     labeled: Labeled = {}
     _walk_runtime_roots(proc_dir if proc_dir is not None else Path("/proc"), labeled, store_dir)
     targets = set(labeled)
-    _walk_temp_roots(state_dir, targets)
+    _walk_temp_roots(state_dir, targets, but=but)
     return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
 
 
@@ -697,9 +702,18 @@ class RootWalk:
 
 
 def walk_root_sources(
-    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
+    state_dir: Path,
+    store_dir: str,
+    proc_dir: Path | None = None,
+    *,
+    reap: bool = True,
+    host_root: Path | None,
+    but: Collection[str] = (),
 ) -> RootWalk:
-    """``findRootsNoTemp`` and ``findTempRoots`` (``gc.cc:310``, ``:162``), with no validity check: the caller has the database."""
+    """``findRootsNoTemp`` and ``findTempRoots`` (``gc.cc:310``, ``:162``), with no validity check: the caller has the database.
+
+    *but* names temporary-roots files to skip.
+    """
     unreadable: list[str] = []
     stable = {
         link: path for link, (path, _kind) in walk_stable(state_dir, store_dir, unreadable, host_root=host_root).items()
@@ -713,14 +727,20 @@ def walk_root_sources(
     temporary: Labeled = {}
     grouped, reaped = walk_temp_roots_grouped(state_dir, every_name=True, reap=reap)
     for name, seeds in grouped.items():
-        for seed in seeds:
+        for seed in () if name in but else seeds:
             if _store_path_of(seed, store_dir) == seed:
                 temporary.setdefault(seed, set()).add(f"{{temp:{name}}}")
     return RootWalk(stable, runtime, temporary, reaped, unreadable)
 
 
 def walk_roots(
-    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
+    state_dir: Path,
+    store_dir: str,
+    proc_dir: Path | None = None,
+    *,
+    reap: bool = True,
+    host_root: Path | None,
+    but: Collection[str] = (),
 ) -> tuple[Labeled, Labeled]:
     """``(checked, temporary)``: each store path a root names, with its links, as ``findRoots(false)`` does.
 
@@ -728,9 +748,10 @@ def walk_roots(
     store path is valid (``gc.cc:235``, ``:362``); that check is the caller's,
     against the store database. A temporary root needs none (``gc.cc:225``)
     and is labelled ``{temp:<file name>}``. *reap* unlinks a dead process's
-    file, as Nix does; the answer is the same without it.
+    file, as Nix does; the answer is the same without it. *but* names
+    temporary-roots files to skip.
     """
-    walk = walk_root_sources(state_dir, store_dir, proc_dir, reap=reap, host_root=host_root)
+    walk = walk_root_sources(state_dir, store_dir, proc_dir, reap=reap, host_root=host_root, but=but)
     checked: Labeled = {}
     for link, path in walk.stable.items():
         checked.setdefault(path, set()).add(link)
@@ -824,8 +845,11 @@ class RootsTracker:
         settings: GCSettings | None = None,
         *,
         host_root: Path | None,
+        but: Callable[[], Collection[str]] = tuple,
     ) -> None:
         self.state_dir = state_dir
+        #: The temporary-roots files that keep nothing live (:func:`walk_volatile`), asked for at each walk.
+        self.but = but
         self.host_root = host_root
         self.store_dir = store_dir
         self.db = db
@@ -850,7 +874,7 @@ class RootsTracker:
         stable = walk_stable(self.state_dir, self.store_dir, unreadable, host_root=self.host_root)
         self._name_unreadable(unreadable)
         dirty = refresh_roots(self.db, stable)
-        volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir)
+        volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir, but=self.but())
         fingerprint = db_fingerprint(self.db)
         if not dirty and volatile == self.last_volatile and fingerprint == self.fingerprint and self.live:
             return self.live
@@ -868,5 +892,5 @@ class RootsTracker:
         still in the table keeps its paths until the next :meth:`refresh`.
         """
         stable = walk_stable(self.state_dir, self.store_dir, host_root=self.host_root)
-        volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir)
+        volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir, but=self.but())
         return query_live_set(self.db, volatile | {target for target, _kind in stable.values()}, self.settings)

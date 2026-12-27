@@ -1649,7 +1649,9 @@ class Server:
                 self._spawn_singleton(_optional.cold_tier.LossWatch(tier, self.cold_uploader).run)
             liveness_interval = self.ctx.settings.gc_liveness_interval
             if liveness_interval is not None:
-                watch = LivenessWatch.of(self.ctx.local_store.layout, self.ctx.db)
+                served = self.ctx.local_store
+                asked = served.engine.asked if isinstance(served, EngineStore) else None
+                watch = LivenessWatch.of(served.layout, self.ctx.db, asked)
                 if watch is None:
                     log.warning("gc_liveness_watch_unavailable")
                 else:

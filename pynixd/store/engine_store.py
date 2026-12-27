@@ -1023,6 +1023,9 @@ class EngineStore(Store):
     def held_by(self, holder: Hashable) -> frozenset[str]:
         return self.engine.asked.held_by(holder)
 
+    def holds_file(self, holder: Hashable) -> str | None:
+        return self.engine.asked.file_of(holder)
+
     def release_holds(self, holder: Hashable) -> None:
         self.engine.asked.release(holder)
 

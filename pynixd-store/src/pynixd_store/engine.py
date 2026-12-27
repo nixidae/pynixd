@@ -119,7 +119,7 @@ class StoreEngine:
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
         #: What clients were told of (:attr:`GCOptions.spare <collect.GCOptions>`).
-        self.asked = AskedPaths()
+        self.asked = AskedPaths(new_file=self._asked_file)
 
     @property
     def name(self) -> str:
@@ -448,13 +448,16 @@ class StoreEngine:
 
         With *tidy*, the walk removes stale automatic roots and dead temporary
         roots files, as Nix does. The answer is the same either way.
+
+        Without :attr:`asked`: the client that asks for the roots of a path names it, and Nix lists no such root.
         """
         state_dir, store_dir = self.layout.state_dir, str(self.layout.store_dir)
+        but = self.asked.files()
 
         def walk() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
             if tidy:
                 unlink_stale_auto_roots(state_dir, store_dir, host_root=self.layout.host_root)
-            return walk_roots(state_dir, store_dir, reap=tidy, host_root=self.layout.host_root)
+            return walk_roots(state_dir, store_dir, reap=tidy, host_root=self.layout.host_root, but=but)
 
         checked, temporary = await anyio.to_thread.run_sync(walk)
         valid = await self.query_valid_paths(sorted(checked))
@@ -486,6 +489,10 @@ class StoreEngine:
     def temp_roots(self) -> TempRoots:
         """A roots file of its own, for an import no client session holds."""
         return self.roots.session()
+
+    def _asked_file(self) -> TempRoots | None:
+        """The roots file of one session's :attr:`asked` paths; none where no other process can delete a path."""
+        return self.temp_roots() if self.writes and self.keeps_files and not self.read_only else None
 
     def check_signatures(
         self, info: ValidPathInfo, settings: add.ImportSettings, overrides: Mapping[str, str], warnings: list[str]

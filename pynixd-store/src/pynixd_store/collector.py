@@ -139,8 +139,10 @@ class Collection:
             stale = partial(unlink_stale_auto_roots, state_dir, store_dir, host_root=layout.host_root)
             for link, target in await anyio.to_thread.run_sync(stale):
                 await self.report(Verbosity.INFO, f'removing stale link from "{link}" to "{target}"')
+        # Not this process's own holds: :meth:`_spares` answers for them, and knows whose they are.
+        but = self.engine.asked.files()
         walk = await anyio.to_thread.run_sync(
-            partial(walk_root_sources, state_dir, store_dir, reap=True, host_root=layout.host_root)
+            partial(walk_root_sources, state_dir, store_dir, reap=True, host_root=layout.host_root, but=but)
         )
         if permanent:
             await self._permanent_roots(walk)

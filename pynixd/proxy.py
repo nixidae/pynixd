@@ -1008,9 +1008,10 @@ class DaemonProxy:
         return self._temp_roots
 
     @property
-    def temp_roots_name(self) -> str | None:
-        """The name of this session's file under ``temproots``; ``None`` before its first root."""
-        return None if self._temp_roots is None else self._temp_roots.path.name
+    def temp_roots_names(self) -> list[str]:
+        """This session's files under ``temproots``: of the roots it added, and of the paths it named (:meth:`hold`)."""
+        own = None if self._temp_roots is None else self._temp_roots.path.name
+        return [name for name in (own, self.local_store.holds_file(self.session)) if name is not None]
 
     async def hold(self, paths: Collection[str]) -> None:
         """Keep *paths*, which the client named, from every collection until it disconnects (:mod:`pynixd_store.asked`)."""
@@ -1019,7 +1020,7 @@ class DaemonProxy:
     async def root_held_paths(self) -> None:
         """Write what this session was told of (:mod:`pynixd_store.asked`) to its roots file.
 
-        The hold is in this process's memory, and after a hand-over the successor collects: it reads the file.
+        The hold ends with this process's session, and a hand-over gives the successor that one file.
         """
         held = self.local_store.held_by(self.session)
         new = held - self._rooted

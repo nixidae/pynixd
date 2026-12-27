@@ -461,6 +461,11 @@ class Store(ABC):
         del holder
         return frozenset()
 
+    def holds_file(self, holder: Hashable) -> str | None:
+        """The name of the file under ``temproots`` with what :meth:`held_by` answers; ``None`` when there is none."""
+        del holder
+        return None
+
     def release_holds(self, holder: Hashable) -> None:
         """*holder* reads no path it was told of any more."""
         del holder

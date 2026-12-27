@@ -44,6 +44,8 @@ not read them.
 - pynixd writes its temporary roots as Nix does: a file for each client in
   `/nix/var/nix/temproots`, which pynixd holds locked. The garbage collector of a
   nix-daemon on the same store reads them, and keeps the paths that pynixd's clients use.
+  pynixd also writes the paths that a client only asks about. So `nix-collect-garbage` as
+  root, which does not ask pynixd, keeps them until that client disconnects.
 
 More than one daemon on one store has known gaps
 ([nixidae#2317](https://github.com/nixidae/nixidae/issues/2317)). Until they are closed,

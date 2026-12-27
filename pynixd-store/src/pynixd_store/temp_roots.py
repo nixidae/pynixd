@@ -45,6 +45,7 @@ the writer's 2.7 ms.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import enum
 import fcntl
@@ -92,8 +93,8 @@ and a limit of 10 s failed the evaluation that sent the root
 cancellation ends it.
 """
 
-WAIT_REPORTED_AFTER = 5.0
-"""A root that waits this long for the collector logs it once."""
+WAIT_REPORTED_AFTER = 1.0
+"""A root that waits this long for the collector logs it once, with the process that holds the lock."""
 
 SHUTDOWN_SECONDS: Final = 30.0
 """How long the writer's owner waits for queued jobs at exit; a frozen filesystem can hold them for longer."""
@@ -112,6 +113,31 @@ def pynixd_roots_file(name: str) -> bool:
     """Whether *name* is one of pynixd's own temporary-roots files, in either form."""
     pid, infix, number = name.partition(PYNIXD_TEMP_ROOTS_INFIX)
     return (bool(infix) and pid.isdigit() and number.isdigit()) or name.startswith(PID_LESS_TEMP_ROOTS_PREFIX)
+
+
+def flock_writers(path: Path) -> list[str]:
+    """The processes that hold ``flock(LOCK_EX)`` on *path*, each as ``<pid> (<command>)``, for a log line.
+
+    ``/proc/locks`` leaves out a process of another pid namespace. The match is on the inode number alone: on btrfs
+    the device there is not the ``st_dev`` of the file.
+    """
+    writers: list[str] = []
+    with contextlib.suppress(OSError):
+        inode = str(os.stat(path).st_ino)
+        with open("/proc/locks", encoding="ascii") as locks:
+            for line in locks:
+                match line.split():
+                    case [_, "FLOCK", _, "WRITE", pid, file, *_] if file.rpartition(":")[2] == inode:
+                        writers.append(f"{pid} ({_command(pid)})")
+    return writers
+
+
+def _command(pid: str) -> str:
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as comm:
+            return comm.read().strip()
+    except OSError:
+        return "?"
 
 
 class Outcome(enum.Enum):
@@ -144,6 +170,7 @@ class _Job:
     kind: Kind
     roots: list[str]
     done: anyio.Event
+    awaited: bool = True
     outcome: Outcome | None = None
     error: BaseException | None = None
 
@@ -178,6 +205,11 @@ class RootWriter:
     @property
     def thread_ident(self) -> int | None:
         return self._run.thread.ident if self._run is not None else None
+
+    @property
+    def running(self) -> bool:
+        """Whether the last run's thread is still alive."""
+        return self._run is not None and self._run.thread.is_alive()
 
     def join(self) -> None:
         """Block until the last run's thread ends; for a worker thread, never the loop."""
@@ -245,21 +277,28 @@ class RootWriter:
         still runs: a root written after its session gave up stays held until that session's
         close, which runs after it.
         """
-        run = self._run
-        if run is None:
-            # Nothing would ever take the job, and its caller would wait forever.
-            raise RuntimeError(f"the temporary roots writer of {self.state} runs outside `async with`")
         job = _Job(owner, kind, roots, anyio.Event())
-        with run.accepting:
-            if run.closed:
-                raise WriterClosedError(f"the temporary roots writer of {self.state} has stopped")
-            run.jobs.put(job)
+        self._put(job)
         await job.done.wait()
         if job.error is not None:
             raise RootWriteError(f"{kind.value} of {len(roots)} temporary roots failed") from job.error
         if job.outcome is None:
             raise RuntimeError(f"the writer finished a {kind.value} job with no outcome")
         return job.outcome
+
+    def close_soon(self, owner: TempRoots) -> None:
+        """Queue the close of *owner*'s file, and wait for nothing. A failure is logged."""
+        self._put(_Job(owner, Kind.CLOSE, [], anyio.Event(), awaited=False))
+
+    def _put(self, job: _Job) -> None:
+        run = self._run
+        if run is None:
+            # Nothing would ever take the job, and its caller would wait forever.
+            raise RuntimeError(f"the temporary roots writer of {self.state} runs outside `async with`")
+        with run.accepting:
+            if run.closed:
+                raise WriterClosedError(f"the temporary roots writer of {self.state} has stopped")
+            run.jobs.put(job)
 
     # ── The thread ────────────────────────────────────────────────────
 
@@ -374,6 +413,8 @@ def _join(thread: threading.Thread) -> None:
 def _set_all(jobs: list[_Job]) -> None:
     for job in jobs:
         job.done.set()
+        if job.error is not None and not job.awaited:
+            log.warning("temp_roots_not_closed", temp_roots_file=str(job.owner.path), exc_info=job.error)
 
 
 class TempRoots:
@@ -453,6 +494,7 @@ class TempRoots:
                     "temp_root_waits_for_collector",
                     root=root,
                     waited_s=round(waited, 1),
+                    lock_held_by=await anyio.to_thread.run_sync(flock_writers, self.state / GC_LOCK_FILE),
                     detail="a process holds gc.lock for writing and its roots socket does not answer",
                 )
             await anyio.sleep(RETRY_DELAY)
@@ -475,6 +517,17 @@ class TempRoots:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(self._writer.join)
                 await anyio.to_thread.run_sync(self.close_now)
+
+    def close_soon(self) -> None:
+        """:meth:`close` for a caller that cannot wait: the file goes after every write that this session queued."""
+        if self._released:
+            return
+        try:
+            self._writer.close_soon(self)
+        except WriterClosedError:
+            # A thread that still runs is inside a write that a frozen filesystem holds: the file ends with the process.
+            if not self._writer.running:
+                self.close_now()
 
     def handing(self) -> int | None:
         """The descriptor a successor adopts with :meth:`RootWriter.adopt`; ``None`` holds no root yet.

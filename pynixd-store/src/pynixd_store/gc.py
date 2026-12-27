@@ -314,11 +314,15 @@ class GarbagePlanner:
 
         ``/proc`` and ``temproots`` move constantly and no watch covers them,
         so every pass reads them fresh just before planning. A store
-        without a layout has no state to read, and vetoes nothing.
+        without a layout has no state to read, and vetoes nothing. The roots
+        files of :attr:`asked` are left out: :meth:`asked_paths` has their paths.
         """
         if self.layout is None:
             return set()
-        return walk_volatile(self.layout.state_dir, str(self.layout.store_dir))
+        return walk_volatile(self.layout.state_dir, str(self.layout.store_dir), but=self._asked_files())
+
+    def _asked_files(self) -> frozenset[str]:
+        return frozenset() if self.asked is None else self.asked.files()
 
     async def live(self, settings: GCSettings | None = None) -> set[str] | None:
         """The tracker's live set over the edges *settings* keep, refreshed just now, or ``None`` with no mirror.
@@ -345,6 +349,7 @@ class GarbagePlanner:
                 db,
                 settings=settings,
                 host_root=self.layout.host_root,
+                but=self._asked_files,
             )
             return await run_sync(answer, tracker)
         except Exception:
@@ -488,8 +493,10 @@ class LivenessWatch:
         self.tracker = tracker
 
     @classmethod
-    def of(cls, layout: StoreLayout | None, db: LocalStoreDB) -> LivenessWatch | None:
+    def of(cls, layout: StoreLayout | None, db: LocalStoreDB, asked: AskedPaths | None = None) -> LivenessWatch | None:
         """A watch over the store at *layout*, or ``None`` when it cannot host a mirror.
+
+        What *asked* holds is no evidence of use: a session names paths that it never reads.
 
         The mirror lives in the store's own database beside Nix's tables,
         and reads the store's own roots directories: without a layout or a
@@ -498,7 +505,8 @@ class LivenessWatch:
         """
         if layout is None or not db.active:
             return None
-        return cls(RootsTracker(layout.state_dir, str(layout.store_dir), db, host_root=layout.host_root))
+        but = tuple if asked is None else asked.files
+        return cls(RootsTracker(layout.state_dir, str(layout.store_dir), db, host_root=layout.host_root, but=but))
 
     async def refresh(self) -> set[str]:
         """Refresh the mirror without asking Nix anything.

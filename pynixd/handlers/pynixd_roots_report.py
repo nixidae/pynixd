@@ -97,12 +97,11 @@ def temp_root_holders(sessions: ClientSessions) -> dict[str, Holder]:
     now, monotonic = time.time(), time.monotonic()
     holders: dict[str, Holder] = {}
     for proxy in sessions.proxies():
-        if proxy.temp_roots_name is None:
-            continue
         pid = "" if proxy.pid is None else f" pid {proxy.pid}"
         op = "idle" if proxy.current_op is None else proxy.current_op[0]
         since = int(now - (monotonic - proxy.connected_at))
-        holders[proxy.temp_roots_name] = Holder(f"{proxy.transport} client {proxy.username}{pid}, {op}", since)
+        holder = Holder(f"{proxy.transport} client {proxy.username}{pid}, {op}", since)
+        holders |= dict.fromkeys(proxy.temp_roots_names, holder)
     return holders
 
 

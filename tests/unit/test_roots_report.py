@@ -287,9 +287,9 @@ async def test_a_temporary_root_names_its_client() -> None:
     now = time.monotonic()
     fields: dict[str, Any] = {"transport": "unix", "username": "u", "connected_at": now - 60, "pid": 7}
     for client in (
-        SimpleNamespace(temp_roots_name="1-pynixd-3", current_op=("BuildPaths", now), **fields),
-        SimpleNamespace(temp_roots_name="1-pynixd-4", current_op=None, **{**fields, "pid": None}),
-        SimpleNamespace(temp_roots_name=None, current_op=None, **fields),
+        SimpleNamespace(temp_roots_names=["1-pynixd-3", "1-pynixd-5"], current_op=("BuildPaths", now), **fields),
+        SimpleNamespace(temp_roots_names=["1-pynixd-4"], current_op=None, **{**fields, "pid": None}),
+        SimpleNamespace(temp_roots_names=[], current_op=None, **fields),
     ):
         sessions.track(client)  # type: ignore[arg-type]  # a fake proxy
 
@@ -297,6 +297,7 @@ async def test_a_temporary_root_names_its_client() -> None:
 
     assert {name: holder.detail for name, holder in holders.items()} == {
         "1-pynixd-3": "unix client u pid 7, BuildPaths",
+        "1-pynixd-5": "unix client u pid 7, BuildPaths",
         "1-pynixd-4": "unix client u, idle",
     }
     since = holders["1-pynixd-3"].since

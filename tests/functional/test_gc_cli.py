@@ -192,8 +192,10 @@ async def test_a_draining_pynixd_roots_what_its_sessions_named(daemon: tuple[Ser
     async with _client(socket) as client:
         await client.call(QueryPathInfoRequest(path=StorePath(path)))
         await server._root_held_paths()
-        roots = local.layout.state_dir / "temproots"
-        held = "".join([file.read_text() for file in roots.glob("*-pynixd-*")])
+        [proxy] = server.ctx.sessions.proxies()
+        # The other file, of what the session named, ends with it.
+        handed = next(name for name in proxy.temp_roots_names if name != local.holds_file(proxy.session))
+        held = (local.layout.state_dir / "temproots" / handed).read_text()
     assert path in held
 
 

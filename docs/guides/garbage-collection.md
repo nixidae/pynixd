@@ -29,6 +29,19 @@ Large paths that waited for a long time go first: the order is the size
 multiplied by the idle time. A path cannot go before the paths that refer to it,
 so it takes them along, and a pass counts their size too.
 
+### Other collectors of the same store
+
+root's `nix-collect-garbage`, a nix-daemon and a second pynixd can collect the store too.
+Only one of them collects at a time. Each keeps every path that a connected client of
+pynixd named. They do not know the 15 minutes after a client disconnects, the age, or the
+target: they delete what is dead. So let pynixd alone collect on a schedule. Set no
+`nix.gc.automatic`, and set `gc_enabled = false` on every other pynixd.
+
+When a client asks about a path while another process collects, pynixd tells that process
+first, and then answers. If the process does not listen, the answer waits until it is
+done. After one second pynixd logs `temp_root_waits_for_collector`, with the process that
+holds the lock.
+
 ## Configure it
 
 ```{literalinclude} garbage-collection.nix
