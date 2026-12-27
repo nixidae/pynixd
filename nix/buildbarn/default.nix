@@ -60,6 +60,8 @@ let
       patch = "${bb-storage-src}/patches/org_golang_x_oauth2/injectable-clock.diff";
     }
   ];
+  # The derivation that downloads the modules inherits `preBuild`, and has no vendor/ to patch yet.
+  noVendorPatch = _: { preBuild = ""; };
 in
 {
   inherit go;
@@ -72,6 +74,7 @@ in
     subPackages = [ "cmd/bb_storage" ];
     nativeBuildInputs = [ patchutils ];
     preBuild = patchVendor storagePatches;
+    overrideModAttrs = noVendorPatch;
     meta = {
       description = "Storage daemon for the Remote Execution API";
       homepage = "https://github.com/buildbarn/bb-storage";
@@ -101,6 +104,7 @@ in
     preBuild = patchVendor (
       lib.filter (p: p.module == "github.com/grpc-ecosystem/go-grpc-prometheus") storagePatches
     );
+    overrideModAttrs = noVendorPatch;
     meta = {
       description = "Scheduler, worker and runner for the Remote Execution API";
       homepage = "https://github.com/buildbarn/bb-remote-execution";
