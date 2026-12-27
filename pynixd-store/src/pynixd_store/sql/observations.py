@@ -34,14 +34,16 @@ class ObservationSql:
     ``qemu-root-image`` made the median 0, and one remote pull of 8.6 GB took 322 s. nixidae/nixidae#1259."""
 
 
+# `+id`, here and below, keeps SQLite off the index on `(storeId, id)`. That one saves the sort, so SQLite prefers it and
+# walks every build of the store: 47 ms against 0.04 ms, with 115,000 rows. PostgreSQL takes the identity's index itself.
 _SQLITE_PRUNED_OBSERVATIONS = f"""
     SELECT id FROM {BUILD_OBSERVATION_TABLE}
     WHERE name = :name AND system = :system AND shape = :shape AND storeId = :store AND id NOT IN (
         SELECT id FROM {BUILD_OBSERVATION_TABLE}
         WHERE name = :name AND system = :system AND shape = :shape AND storeId = :store
-        ORDER BY id DESC LIMIT :kept
+        ORDER BY +id DESC LIMIT :kept
     ) AND id IS NOT (
-        SELECT max(id) FROM {BUILD_OBSERVATION_TABLE}
+        SELECT max(+id) FROM {BUILD_OBSERVATION_TABLE}
         WHERE name = :name AND system = :system AND shape = :shape AND storeId = :store AND status = 0
     )
 """
@@ -76,7 +78,7 @@ ORDER BY id DESC LIMIT ?
     build_ms_of_shape_on_store=f"""
 SELECT buildMs FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = ? AND system = ? AND shape = ? AND storeId = ? AND status = 0 AND buildMs IS NOT NULL
-ORDER BY id DESC LIMIT ?
+ORDER BY +id DESC LIMIT ?
 """,
     build_ms_of_name=f"""
 SELECT buildMs FROM {BUILD_OBSERVATION_TABLE}
@@ -115,7 +117,7 @@ ORDER BY id DESC LIMIT ?
     inputs_bytes=f"""
 SELECT inputsBytes FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = ? AND system = ? AND shape = ? AND storeId = ? AND inputsBytes IS NOT NULL
-ORDER BY id DESC LIMIT ?
+ORDER BY +id DESC LIMIT ?
 """,
     pull_bytes=f"""
 SELECT pullBytes FROM {BUILD_OBSERVATION_TABLE}

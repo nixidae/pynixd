@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.build_resources import ResourceSample
@@ -15,7 +16,9 @@ from pynixd_store.build_stats import (
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
 from pynixd_store.instance_state import OBSERVATIONS_KEPT, InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.sql import SQLITE
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.engines import sqlite_store
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -108,6 +111,33 @@ async def test_the_history_keeps_its_newest_rows_and_its_newest_built_row(store_
         )
     assert await _count(store_db, BUILD_OBSERVATION_TABLE) == OBSERVATIONS_KEPT + 1
     assert await InstanceState(store_db).expected_build_ms(HELLO) == 1
+
+
+async def test_a_statement_over_one_identity_never_walks_the_history_of_a_store(tmp_path: Path) -> None:
+    """The index on ``(storeId, id)`` has the order of ``ORDER BY id``, and the rows of every other build.
+
+    With 115,000 local rows that walk took 47 ms for each build a pass priced, and 90 ms of the write lock for each
+    build that ended. nixidae/nixidae#2337.
+    """
+    db = sqlite_store(tmp_path)
+    plans: dict[str, list[str]] = {}
+    try:
+        assert (await db.backend.migrate()).usable
+        for name, statement in dataclasses.asdict(SQLITE.observations).items():
+            if "name = " not in statement:
+                continue
+            named = dict.fromkeys(("name", "system", "shape", "store", "kept"))
+            params = named if ":name" in statement else (None,) * statement.count("?")
+            rows = await db.fetchall(f"EXPLAIN QUERY PLAN {statement}", params)
+            plans[name] = [str(row[3]) for row in rows]
+    finally:
+        await db.close_db_pool()
+
+    assert {"build_ms_of_shape_on_store", "inputs_bytes", "prune_build_observations"} <= plans.keys()
+    assert all(any("idx_pynixd_build_observation_identity" in step for step in plan) for plan in plans.values())
+    assert not {
+        name: plan for name, plan in plans.items() if any("idx_pynixd_build_observation_store" in step for step in plan)
+    }
 
 
 async def test_the_cores_a_build_kept_busy_are_its_cpu_time_over_its_build_time(store_db: LocalStoreDB) -> None:
