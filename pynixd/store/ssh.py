@@ -12,7 +12,7 @@ import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 import anyio.to_thread
@@ -39,7 +39,7 @@ from ..constants import (
 )
 from ..monitor import DummyResourceMonitor, GenericResourcePoller, ResourceMonitor
 from ..psi import DiskSpace
-from ..ssh_known_hosts import FirstUseClient, match_name, read_known_hosts, record_file, settle
+from ..ssh_known_hosts import FirstUseClient, KnownHosts, read_known_hosts, record_file, settle
 from ..wire import SSHNixReader, SSHNixWriter
 from .daemon import SSHD_DEFAULT_MAX_SESSIONS, DaemonStore
 
@@ -69,6 +69,8 @@ class OpenSSHConfig:
     known_hosts: tuple[str, ...]
     identity_files: tuple[str, ...] | None
     """``None`` when no file sets ``IdentityFile``: :mod:`asyncssh` then tries ``~/.ssh/id_*``, as OpenSSH does."""
+    host_key_algorithms: bool = False
+    """Whether a file sets ``HostKeyAlgorithms``, which :mod:`asyncssh` applies."""
     strict: bool = False
     """``StrictHostKeyChecking yes``: a host no known-hosts entry names is refused, not trusted on first use."""
 
@@ -122,9 +124,47 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
             ]
         ),
         identity_files=None if identity is None else _present(named("IdentityFile", ())),
+        host_key_algorithms=config.get("HostKeyAlgorithms") is not None,
         # Any other value keeps first use, which never takes a changed key: stricter than `no`.
         strict=str(config.get("StrictHostKeyChecking")).lower() in ("yes", "true"),
     )
+
+
+class RemoteStderr:
+    """The last words a remote command wrote to its stderr, which ``ssh`` would print for Nix.
+
+    :mod:`asyncssh` counts stderr against the window of the whole channel, so stderr that nobody reads stops
+    stdout too, after 2 MiB. nixidae/nixidae#2299.
+    """
+
+    KEPT: Final = 4096
+
+    def __init__(self) -> None:
+        self._tail = b""
+        self._following = False
+        self._ended = anyio.Event()
+
+    @property
+    def text(self) -> str:
+        return self._tail.decode(errors="replace").strip()
+
+    async def follow(self, reader: asyncssh.SSHReader[bytes], conn_id: str) -> None:
+        """Read *reader* to its end, and log what it said."""
+        self._following = True
+        try:
+            while part := await reader.read(65536):
+                self._tail = (self._tail + part)[-self.KEPT :]
+        except (asyncssh.Error, OSError):
+            log.debug("ssh_remote_stderr_lost", conn_id=conn_id)
+        finally:
+            self._ended.set()
+            if self.text:
+                log.info("ssh_remote_stderr", conn_id=conn_id, text=self.text)
+
+    async def settled(self) -> None:
+        """Return at the end of the stream, or after a second: it can come later than the end of stdout."""
+        with anyio.move_on_after(1):
+            await self._ended.wait()
 
 
 class SSHStore(DaemonStore):
@@ -427,12 +467,16 @@ class SSHStore(DaemonStore):
                     # `None` offers no key: each file `IdentityFile` names is missing.
                     connect_kwargs["client_keys"] = list(openssh.identity_files) or None
                 if self.compress:
-                    connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib"]
+                    connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib", "none"]
                 if self.connect_timeout is not None:
                     connect_kwargs["connect_timeout"] = self.connect_timeout
-                if isinstance(known_hosts, asyncssh.SSHKnownHosts):
-                    path, strict = self.known_hosts_file, (openssh or await self._read_config([_USER_CONFIG])).strict
-                    connect_kwargs["known_hosts"] = lambda host, _addr, port: match_name(known_hosts, host, port)
+                if isinstance(known_hosts, KnownHosts):
+                    config = openssh or await self._read_config([_USER_CONFIG])
+                    path, strict = self.known_hosts_file, config.strict
+                    if not known_hosts.authorities and not config.host_key_algorithms:
+                        # No entry can prove a host certificate, and asyncssh asks an unknown host for one first and
+                        # refuses it. `ssh` takes the plain key (nixidae/nixidae#2296).
+                        connect_kwargs["server_host_key_algs"] = "-*-cert-*"
                     connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path, strict=strict)
                 conn = await asyncssh.connect(**connect_kwargs)
                 await settle(conn)
@@ -491,17 +535,46 @@ class SSHStore(DaemonStore):
         """
         reused = self.conn is not None
         try:
-            return await open_on(await self.ensure_ssh())
+            return await self._open_once(open_on)
         except (asyncssh.misc.Error, OSError) as e:
-            self.invalidate_ssh()
             if not reused:
                 raise
             log.info("ssh_reused_connection_closed", store_id=self.store_id, error=str(e))
+        return await self._open_once(open_on)
+
+    async def _open_once[T](self, open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]]) -> T:
+        """*open_on* the SSH connection, which a failure invalidates."""
+        conn: asyncssh.SSHClientConnection | None = None
         try:
-            return await open_on(await self.ensure_ssh())
+            conn = await self.ensure_ssh()
+            return await open_on(conn)
         except (asyncssh.misc.Error, OSError):
-            self.invalidate_ssh()
+            # Another caller may have replaced *conn* since: the new connection carries its work.
+            if conn is self.conn:
+                self.invalidate_ssh()
             raise
+
+    async def greet(
+        self,
+        conn: Connection,
+        channel: asyncssh.SSHClientProcess[bytes] | asyncssh.SSHWriter[bytes],
+        stderr: RemoteStderr | None = None,
+    ) -> None:
+        """Handshake with the daemon over the new *channel*; a failure or a cancel closes it, which ends that daemon.
+
+        A daemon that ended before it answered says why on *stderr* alone.
+        """
+        try:
+            await conn.connect()
+        except (OSError, EOFError, asyncssh.Error) as error:
+            if stderr is not None:
+                await stderr.settled()
+                if stderr.text:
+                    raise ConnectionError(f"the remote command failed: {stderr.text}") from error
+            raise
+        finally:
+            if not conn.connected:
+                channel.close()
 
     def reach_soon(self) -> None:
         """:meth:`DaemonStore.reach_soon`, past the SSH connect backoff too: the next connect does not wait.
@@ -517,6 +590,8 @@ class SSHStore(DaemonStore):
             with contextlib.suppress(Exception):
                 self.conn.close()
             self.conn = None
+            # It samples over that connection, and the next one starts its own (nixidae/nixidae#2304).
+            self.stop_psi_polling()
         self._schedule_reconnect()
 
     async def close_ssh(self) -> None:
@@ -592,7 +667,10 @@ class SSHSubprocessStore(SSHStore):
             conn_id,
             store_id=self.store_id,
         )
-        await conn.connect()
+        stderr = RemoteStderr()
+        if self._background.open:
+            self._background.spawn(stderr.follow, proc.stderr, conn_id)
+        await self.greet(conn, proc, stderr)
         return conn
 
     def track_process(self, proc: asyncssh.SSHClientProcess[bytes]) -> None:
@@ -648,7 +726,7 @@ class SSHSocketStore(SSHStore):
             conn_id,
             store_id=self.store_id,
         )
-        await conn.connect()
+        await self.greet(conn, w)
         return conn
 
     async def close(self) -> None:

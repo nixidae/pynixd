@@ -22,7 +22,7 @@ from ..monitor import PeerHealthMonitor
 from ..wire import SSHNixReader, SSHNixWriter
 from .probe import PROBE_SYSTEM_SCRIPT
 from .scheduled import ProbeState
-from .ssh import SSHStore
+from .ssh import RemoteStderr, SSHStore
 
 if TYPE_CHECKING:
     import asyncssh
@@ -135,7 +135,10 @@ class ReverseStore(SSHStore):
             conn_id,
             store_id=self.store_id,
         )
-        await conn.connect()
+        stderr = RemoteStderr()
+        if self._background.open:
+            self._background.spawn(stderr.follow, proc.stderr, conn_id)
+        await self.greet(conn, proc, stderr)
         return conn
 
     async def prove_serves(self, system: str, timeout: float) -> str | None:

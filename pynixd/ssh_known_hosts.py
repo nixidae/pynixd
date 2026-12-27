@@ -47,7 +47,27 @@ def host_pattern(host: str, port: int | None) -> str:
     return host if port in (None, 22) else f"[{host}]:{port}"
 
 
-def _load(known: asyncssh.SSHKnownHosts, text: str, source: Path) -> asyncssh.SSHKnownHosts:
+class KnownHosts(asyncssh.SSHKnownHosts):
+    """Entries that match by name alone, and say whether one of them names a certificate authority."""
+
+    def __init__(self) -> None:
+        self.authorities = False
+        super().__init__()
+
+    def load(self, known_hosts: str) -> None:
+        super().load(known_hosts)
+        self.authorities |= any(line.lstrip().startswith("@cert-authority") for line in known_hosts.splitlines())
+
+    def match(self, host: str, addr: str, port: int | None) -> KnownHostsResult:
+        """The entries for the name *host*, as ``ssh`` looks one up.
+
+        :mod:`asyncssh` adds those of the peer's address *addr*, and a machine that is listed by address then
+        stands for any name that leads to it. nixidae/security#95.
+        """
+        return super().match(host, "", port)
+
+
+def _load(known: KnownHosts, text: str, source: Path) -> KnownHosts:
     try:
         known.load(text)
     except ValueError as error:
@@ -55,27 +75,18 @@ def _load(known: asyncssh.SSHKnownHosts, text: str, source: Path) -> asyncssh.SS
     return known
 
 
-def read_known_hosts(paths: Sequence[Path]) -> asyncssh.SSHKnownHosts:
+def read_known_hosts(paths: Sequence[Path]) -> KnownHosts:
     """Every entry of the *paths* that exist, as one list. Blocking: run it in a thread."""
-    known = asyncssh.SSHKnownHosts()
+    known = KnownHosts()
     for path in paths:
         if path.is_file():
             _load(known, path.read_text(), path)
     return known
 
 
-def match_name(known: asyncssh.SSHKnownHosts, host: str, port: int | None) -> KnownHostsResult:
-    """The entries of *known* for the name *host* alone, as ``ssh`` looks one up.
-
-    :meth:`SSHKnownHosts.match` with the peer's address adds that address's entries, and a machine that is listed
-    by address then stands for any name that leads to it. nixidae/security#95.
-    """
-    return known.match(host, "", port)
-
-
-def named_keys(known: asyncssh.SSHKnownHosts, host: str, port: int | None) -> list[asyncssh.SSHKey] | None:
+def named_keys(known: KnownHosts, host: str, port: int | None) -> list[asyncssh.SSHKey] | None:
     """The host keys *known* trusts for the host, or ``None`` when no entry names the host."""
-    host_keys, ca_keys, _revoked, certs, _revoked_certs, subjects, _revoked_subjects = match_name(known, host, port)
+    host_keys, ca_keys, _revoked, certs, _revoked_certs, subjects, _revoked_subjects = known.match(host, "", port)
     if host_keys or ca_keys or certs or subjects:
         return list(host_keys)
     return None
@@ -92,7 +103,7 @@ def record(path: Path, host: str, port: int | None, key: asyncssh.SSHKey) -> boo
         # Two first dials of one host, in this process or in another.
         fcntl.flock(file, fcntl.LOCK_EX)
         file.seek(0)
-        keys = named_keys(_load(asyncssh.SSHKnownHosts(), file.read(), path), host, port)
+        keys = named_keys(_load(KnownHosts(), file.read(), path), host, port)
         if keys is not None:
             if key.public_data in {named.public_data for named in keys}:
                 return False
@@ -121,7 +132,7 @@ class FirstUseClient(asyncssh.SSHClient):
     With *strict* it admits only a key that an entry names: ``StrictHostKeyChecking yes``. nixidae/security#96.
     """
 
-    def __init__(self, known: asyncssh.SSHKnownHosts, path: Path, *, strict: bool = False) -> None:
+    def __init__(self, known: KnownHosts, path: Path, *, strict: bool = False) -> None:
         self._known = known
         self._strict = strict
         self._path = path
