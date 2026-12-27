@@ -13,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import anyio
+import anyio.from_thread
 import anyio.to_thread
 import structlog
 
@@ -1098,7 +1099,14 @@ class EngineStore(Store):
                 for layout in layouts:
                     self._big_locks.append(
                         await anyio.to_thread.run_sync(
-                            functools.partial(open_local_store, layout, config, self.host.nix_version, sqlite=sqlite)
+                            functools.partial(
+                                open_local_store,
+                                layout,
+                                config,
+                                self.host.nix_version,
+                                sqlite=sqlite,
+                                check_cancelled=anyio.from_thread.check_cancelled,
+                            )
                         )
                     )
             if self._postgres is not None:

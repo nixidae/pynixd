@@ -14,7 +14,8 @@ import fcntl
 import grp
 import os
 import sqlite3
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
@@ -23,7 +24,7 @@ from .mount_namespace import make_writable
 from .nix_config import nix_at_least
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from .store_layout import StoreLayout
@@ -32,6 +33,7 @@ log = structlog.get_logger(__name__)
 
 #: ``nixSchemaVersion`` (``local-store.hh:26``).
 SCHEMA_VERSION = 10
+_MIGRATION_RETRY_S: Final = 0.1
 
 #: ``schema.sql``, as Nix 2.35 ships it. SQLite keeps the text of each statement, comments in it too.
 SCHEMA = """
@@ -286,16 +288,58 @@ def _open_db(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *
 def _upgrade(db: sqlite3.Connection, config: Mapping[str, Any], nix_version: str) -> list[tuple[str, str]]:
     """The migrations of ``upgradeDBSchema`` this database lacks, with ``SchemaMigrations`` made."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='SchemaMigrations'").fetchone() is None:
-        db.execute("create table SchemaMigrations (migration text primary key not null)")
+        db.execute("create table if not exists SchemaMigrations (migration text primary key not null)")
     done = {row[0] for row in db.execute("select migration from SchemaMigrations")}
     return [(name, statement) for name, statement in _migrations(config, nix_version) if name not in done]
 
 
-def open_local_store(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *, sqlite: bool = True) -> int:
+def _migrate(
+    db: sqlite3.Connection,
+    lock: int,
+    config: Mapping[str, Any],
+    nix_version: str,
+    check_cancelled: Callable[[], None] | None,
+) -> None:
+    """Run the migrations the database lacks, with *lock* exclusive. *lock* is shared before and after.
+
+    Another process may run them first and then keep the store open. Nix waits for the exclusive lock until that
+    process ends; this looks at the database again at each try, so it waits only for a migration still to run.
+    """
+    waited = False
+    while pending := _upgrade(db, config, nix_version):
+        names = [name for name, _ in pending]
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not waited:
+                waited = True
+                log.warning("store_schema_migration_waits_for_exclusive_access", migrations=names)
+            # Two processes that each keep the shared lock while they wait would wait for each other.
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            time.sleep(_MIGRATION_RETRY_S)
+            if check_cancelled is not None:
+                check_cancelled()
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            continue
+        for name, statement in _upgrade(db, config, nix_version):
+            db.executescript(f"begin;\n{statement};\ninsert or ignore into SchemaMigrations values('{name}');\ncommit;")
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        log.debug("store_schema_migrated", migrations=names)
+
+
+def open_local_store(
+    layout: StoreLayout,
+    config: Mapping[str, Any],
+    nix_version: str,
+    *,
+    sqlite: bool = True,
+    check_cancelled: Callable[[], None] | None = None,
+) -> int:
     """Make what the store lacks, and return the big lock, held shared for as long as the store is open.
 
     *config* is ``nix config show --json`` of the store's Nix, and *nix_version* its version. It blocks: run it in a thread.
     With *sqlite* false the database is elsewhere, and ``db.sqlite`` and ``schema`` stay as they are.
+    A wait for another process calls *check_cancelled*, which raises to end it.
     """
     _create_dirs(layout, config)
     db_dir = layout.db_path.parent
@@ -320,14 +364,7 @@ def open_local_store(layout: StoreLayout, config: Mapping[str, Any], nix_version
         try:
             if current == 0:
                 _write_synced(schema_path, f"{SCHEMA_VERSION}".encode())
-            if pending := _upgrade(db, config, nix_version):
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                for name, statement in _upgrade(db, config, nix_version):
-                    db.executescript(
-                        f"begin;\n{statement};\ninsert or ignore into SchemaMigrations values('{name}');\ncommit;"
-                    )
-                fcntl.flock(lock, fcntl.LOCK_SH)
-                log.debug("store_schema_migrated", migrations=[name for name, _ in pending])
+            _migrate(db, lock, config, nix_version, check_cancelled)
         finally:
             db.close()
     except BaseException:

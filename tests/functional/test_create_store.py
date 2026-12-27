@@ -10,8 +10,11 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+from functools import partial
 from typing import TYPE_CHECKING
 
+import anyio
+import anyio.from_thread
 import anyio.to_thread
 import pytest
 
@@ -74,3 +77,54 @@ async def test_a_second_open_changes_nothing(tmp_path: Path) -> None:
     first = _tree(tmp_path), _db(tmp_path)
     os.close(await anyio.to_thread.run_sync(open_local_store, layout, config, version))
     assert (_tree(tmp_path), _db(tmp_path)) == first
+
+
+async def _old_store_held_open(layout: StoreLayout) -> int:
+    """A store that lacks Nix 2.35's migration, and the shared lock of the process that has it open."""
+    return await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.34.0")
+
+
+async def test_an_open_does_not_wait_for_a_process_that_ran_the_migration(tmp_path: Path) -> None:
+    """Two processes open a store at once, and the first migrates it and stays: the second opens beside it."""
+    layout = StoreLayout.chroot(tmp_path)
+    held = await _old_store_held_open(layout)
+    opened: list[int] = []
+
+    async def second() -> None:
+        # Abandoned at the deadline: a wait in `flock` itself does not end.
+        opened.append(await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.35.0", abandon_on_cancel=True))
+
+    try:
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(second)
+                await anyio.sleep(0.5)
+                assert opened == []
+                with contextlib.closing(sqlite3.connect(layout.db_path)) as conn, conn:
+                    conn.execute("insert into SchemaMigrations values ('20260309-drop-redundant-indexreferrer')")
+    finally:
+        os.close(held)
+    os.close(opened[0])
+
+
+async def test_a_wait_for_the_migration_ends_when_the_start_is_cancelled(tmp_path: Path) -> None:
+    layout = StoreLayout.chroot(tmp_path)
+    held = await _old_store_held_open(layout)
+    release = anyio.Event()
+
+    async def let_go() -> None:
+        # A wait that ignores the cancel would hold the test for good.
+        with anyio.move_on_after(10):
+            await release.wait()
+        os.close(held)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(let_go)
+        with anyio.move_on_after(0.5):
+            await anyio.to_thread.run_sync(
+                partial(open_local_store, layout, {}, "2.35.0", check_cancelled=anyio.from_thread.check_cancelled)
+            )
+            pytest.fail("the open did not wait for the process that has the store open")
+        with contextlib.closing(sqlite3.connect(layout.db_path)) as conn:
+            assert conn.execute("select migration from SchemaMigrations").fetchall() == []
+        release.set()
