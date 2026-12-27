@@ -48,6 +48,7 @@ from .placement import (
     Placer,
     StartFailure,
     TransferEstimator,
+    hands_off,
     request_has_a_local_slot,
 )
 from .placement_trace import PlacementTrace
@@ -185,6 +186,9 @@ class Scheduler:
         if self.local_builder is not None:
             self._builders[self.local_builder.store_id] = self.local_builder
         self._dynamic_feature_matrix: dict[str, set[str]] = {}
+        self.handoff: Builder | None = None
+        """The hand-off target (:meth:`hand_off_to`), or ``None``. Outside :attr:`stores`: no ranking weighs it, and
+        no client of this process reads from it."""
 
         self.ranker = TelemetryStoreRanker(ctx.settings.ranking)
         self.allocator = BuildAllocator(self.stores, self.local_builder, self.ranker)
@@ -236,6 +240,7 @@ class Scheduler:
             claim=lambda build, expected, taken, free: self.claim(build, expected, taken, free),
             spawn=self._spawn_worker,
             start_failures=self._start_failures,
+            handoff=lambda: self.handoff,
         )
         local = self.local_store
         stream = functools.partial(stream_paths_store_to_store, flights=Flights())
@@ -494,6 +499,43 @@ class Scheduler:
         for build in running:
             await build.post_log_and_fanout(LogNext(text=f"pynixd: {reason}; queued again\n"))
         self.trigger()
+
+    async def hand_off_to(self, store: ScheduledStore, builds_into: Store) -> Builder:
+        """From now on, each build that *store* can take and has not failed goes to *store*, before any ranking.
+
+        A hand-over's successor (``docs/design/handover-queue.md``): it builds into the served store, so *builds_into*
+        is :attr:`local_store`. A build that holds a slot elsewhere but has not started yet comes back for it.
+        """
+        target = self.handoff = Builder(store, builds_into, builds_here=builds_into is self.local_store)
+        self._watch(store)
+        await self.take_back_unstarted(target, f"{target.store_id} takes it")
+        self.trigger()
+        return target
+
+    def stop_hand_off(self) -> None:
+        """Place every build by ranking again; a build that runs on the target runs on."""
+        self.handoff = None
+        self.trigger()
+
+    async def take_back_unstarted(self, target: Builder, reason: str) -> None:
+        """Queue again each build that *target* takes and that holds a slot on another store but has not started: it
+        waits for a connection, a pod or its inputs, so the move loses little. Its clients hear *reason*."""
+        moving = [
+            b
+            for b in self.queue.queue
+            if b.is_building
+            and not b.is_done
+            and b.started_at is None
+            and b.assigned_store_id not in (None, target.store_id)
+            and hands_off(target, b, effective_required_features(b.request.derivation))
+        ]
+        for build in moving:
+            log.info("build_taken_back", build_id=build.build_id, store_id=build.assigned_store_id, reason=reason)
+            build.cancel_worker()
+            build.reset_for_disruption()
+            build.assigned_store_id = None
+        for build in moving:
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {reason}; queued again\n"))
 
     @contextlib.asynccontextmanager
     async def _staging_roots(self) -> AsyncIterator[Hold]:

@@ -40,6 +40,7 @@ from .allocator import (
     disk_wait,
     explore_store,
     fit_memory,
+    incapable_reason,
     memory_room,
     outside_the_session,
     pick_store,
@@ -419,6 +420,9 @@ class PlacedStore(Candidate, Protocol):
     def build_limit(self) -> HasRoom: ...
     @property
     def own_pods(self) -> bool: ...
+
+    builds_here: bool
+
     # `dict`, as `DaemonStore` declares it: a store's setter must accept the
     # member's type, so `Mapping` here refuses every `DaemonStore`.
     @property
@@ -501,6 +505,17 @@ def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[
     return counted
 
 
+def hands_off(target: PlacedStore, build: QueuedBuild, features: set[str]) -> bool:
+    """Whether the hand-off *target* takes *build*: it can build it, the build never failed there, and a check or
+    repair build goes only to a target that builds into the served store.
+
+    A failure falls back to the ranking of the other stores, so the target needs no fallback of its own.
+    """
+    if build.request.build_mode != BuildMode.NORMAL and not target.builds_here:
+        return False
+    return incapable_reason(target, build, features) is None and target.store_id not in build.store_failures
+
+
 def ms_since(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
@@ -578,8 +593,12 @@ class Placer[S: PlacedStore]:
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
         claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None,
         start_failures: Callable[[], Mapping[StoreId, StartFailure[S]]] = dict,
+        handoff: Callable[[], S | None] = lambda: None,
     ) -> None:
         self.queue = queue
+        self.handoff = handoff
+        """The builder that takes, before any ranking, each build it can take and has not failed: a hand-over's
+        successor (:meth:`Scheduler.hand_off_to <pynixd.scheduler.Scheduler.hand_off_to>`), or ``None``."""
         self.start_failures = start_failures
         """The configured stores whose start failed, read when a build fails for want of a store."""
         self.local = local
@@ -718,6 +737,9 @@ class Placer[S: PlacedStore]:
             notes.end(Outcome.CANCELLED, "no live request wants it")
             await self.queue.cancel_unwanted(build.build_id)
             return False
+
+        if (target := self.handoff()) is not None and hands_off(target, build, build_features):
+            return self._hand_off(build, target, running_builds, assigned_this_pass, notes)
 
         transfer = await self.estimator.transfer_seconds(build)
         expected = expected_build_seconds(build, self.local_id)
@@ -984,6 +1006,35 @@ class Placer[S: PlacedStore]:
             else:
                 notes.end(Outcome.WAITING, "no store is a candidate now")
             return True
+        return False
+
+    def _hand_off(
+        self,
+        build: QueuedBuild,
+        target: S,
+        running_builds: Mapping[StoreId, int],
+        assigned_this_pass: dict[StoreId, int],
+        notes: _Notes[S],
+    ) -> bool:
+        """Start *build* on the hand-off *target*, or wait for one of its connections; answer whether it waits.
+
+        No ranking, memory or cores: the target's own scheduler places the build under its own limits.
+        """
+        if not has_build_room(target, running_builds, assigned_this_pass):
+            notes.end(Outcome.WAITING, "each connection to the hand-off target carries a build")
+            return True
+        notes.chosen = target.store_id
+        notes.end(Outcome.ASSIGNED, "the hand-off target takes it")
+        build.assigned_store_id = target.store_id
+        build.trace.assigned(
+            str(target.store_id),
+            attempt=build.retries,
+            cores=build.cores_cap,
+            expected_peak_bytes=None,
+            reason=notes.reason,
+        )
+        self.spawn(build, target)
+        assigned_this_pass[target.store_id] = assigned_this_pass.get(target.store_id, 0) + 1
         return False
 
     def _node_wait(self, excluded: Iterable[ExcludedStore]) -> str | None:
