@@ -15,8 +15,8 @@ from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
-from pynixd_store.drv_hash import output_hashes
-from pynixd_store.drv_parser import ChildMapNode, outline, to_basic_derivation
+from pynixd_store.drv_hash import basic_output_hashes, output_hashes
+from pynixd_store.drv_parser import ChildMapNode, from_basic_derivation, outline, to_basic_derivation
 from pynixd_store.hintfmt import (
     ANSI_NORMAL as _ANSI_NORMAL,
     ANSI_RED as _ANSI_RED,
@@ -695,7 +695,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             None
             if checking or repairing
             else await self._timed(
-                "cut off", self._try_realise_the_resolved_one(build_drv_path, drv_path, selected_outputs)
+                "cut off", self._try_realise_the_resolved_one(basic, build_drv_path, drv_path, selected_outputs)
             )
         )
         if cut_off is not None:
@@ -942,6 +942,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _try_realise_the_resolved_one(
         self,
+        basic: BasicDerivation,
         build_drv_path: StorePath,
         drv_path: StorePath,
         wanted: set[str],
@@ -978,8 +979,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """
         if not wanted or str(build_drv_path) == str(drv_path):
             return None
-        resolved = await self.engine.ctx.local_store.read_derivation(str(build_drv_path))
-        if resolved is None or resolved.is_impure:
+        # The store holds *basic* at that path. Reading it back parses and hashes a large text again.
+        resolved = from_basic_derivation(basic)
+        if resolved.is_impure:
             return None
 
         # **The local store first, for every client.** Nix 2.35 records a
@@ -1084,11 +1086,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         resolved_path = await self._path_of_what_it_builds(basic, drv_path)
         if str(resolved_path) == str(drv_path):
             return
-        local = self.engine.ctx.local_store
-        resolved = await local.read_derivation(str(resolved_path))
-        hashes = None if resolved is None else await output_hashes(resolved, local.read_derivation)
-        if hashes is None:
-            return
+        hashes = await basic_output_hashes(basic)
         await self._register_realisations(
             (
                 Realisation(id=DrvOutput(f"sha256:{hashes[name]}!{name}"), out_path=StorePath(path))

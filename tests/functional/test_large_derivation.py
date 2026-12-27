@@ -51,12 +51,12 @@ in derivation {{
 
 LIMITS = Counter(
     # Each read of a `.drv`: the client's at its registration, its plan and its goal; the resolved one at its
-    # registration and its realisation.
-    parse_drv=5,
+    # registration.
+    parse_drv=4,
     # One per parse, and one for the text that resolving it makes.
-    decode=6,
+    decode=5,
     # The masked hash, once per parsed derivation that needs it, and the text of the resolved derivation.
-    unparse=6,
+    unparse=5,
     # The builder reads every value: once to refuse what it cannot reproduce, once to write its two files.
     loads=2,
     dumps=1,

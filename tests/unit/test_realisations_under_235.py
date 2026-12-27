@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals import ensure
 from pynixd.goals.ensure import EnsureDerivedPathGoal
@@ -69,7 +71,17 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.anyio
 async def test_a_local_realisation_of_the_resolved_derivation_ends_the_goal(asked: list[str]) -> None:
     """No client here names a substituter; the local store answers anyway."""
-    answer = await _goal(Store(valid=True))._try_realise_the_resolved_one(RESOLVED, ORIGINAL, {"out"})  # noqa: SLF001
+    resolved = BasicDerivation(
+        outputs={"out": DerivationOutput(path="", method="r:sha256", hash_digest="")},
+        input_srcs=set(),
+        platform="x86_64-linux",
+        builder="/bin/sh",
+        args=[],
+        env={},
+    )
+    goal = _goal(Store(valid=True))
+
+    answer = await goal._try_realise_the_resolved_one(resolved, RESOLVED, ORIGINAL, {"out"})  # noqa: SLF001
 
     assert answer is not None
     assert asked == [str(RESOLVED)]
