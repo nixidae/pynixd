@@ -88,7 +88,7 @@ successor reaches it. op 36's delegation-loop check stays as it is.
 3. The fallback, with a phase where the successor refuses op 36.
 4. Optional: the successor counts the old process's running builds.
 
-## Questions for the owner
+## Decided (User, 2026-12-27)
 
-1. A, B or C first? Recommended: A, then B if drains stay long in practice.
-2. Step 4, counting running builds across the overlap: now, or after A has run on dynhetz?
+1. A first. B or C later, if drains stay long in practice or for an HA takeover.
+2. Step 4 waits until A has run on dynhetz.
