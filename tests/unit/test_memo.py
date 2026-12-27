@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+
 import anyio
 import pytest
 
@@ -32,6 +34,18 @@ def test_it_holds_what_fits_and_evicts_the_least_recently_used() -> None:
     assert [memo.get(key) is not None for key in ("a", "c", "d")] == [True, True, True]
     assert memo.stats.bytes == 30
     assert memo.stats.evictions == 1
+
+
+def test_the_memory_collector_visits_no_entry() -> None:
+    """A full collection visits each tracked object, and pynixd answers nobody meanwhile. nixidae/nixidae#2169."""
+    memo = _memo(max_bytes=100_000)
+    gc.collect()
+    before = len(gc.get_objects())
+    for number in range(1000):
+        memo.put(str(number), "x")
+    gc.collect()
+    assert memo.stats.entries == 1000
+    assert len(gc.get_objects()) - before < 100
 
 
 def test_a_value_larger_than_the_bound_is_not_kept() -> None:

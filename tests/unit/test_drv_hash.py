@@ -14,6 +14,7 @@ hash. See `pynixd_store/drv_hash.py` for the two rules that the walk follows.
 from __future__ import annotations
 
 import binascii
+import gc
 from typing import TYPE_CHECKING
 
 import anyio
@@ -124,6 +125,17 @@ async def test_the_cache_answers_for_an_input_read_once() -> None:
 
     assert first == second
     assert reads == [BASE_PATH], "the second walk read nothing"
+
+
+@pytest.mark.anyio
+async def test_the_memory_collector_visits_no_kept_hash() -> None:
+    """A full collection stops the process for as long as it visits objects: 129,406 entries on dynhetz. #2169."""
+    cache = hashes_memo()
+    await output_hashes(parse_drv(TOP_TEXT), _read, cache=cache)
+    kept = cache.get(BASE_PATH)
+    assert kept is not None
+    gc.collect()
+    assert not gc.is_tracked(kept)
 
 
 @pytest.mark.anyio

@@ -42,6 +42,11 @@ log = structlog.get_logger(__name__)
 
 type DerivationReader = Callable[[str], Awaitable[Derivation | None]]
 type OutputHashes = dict[str, str]
+type KeptHashes = tuple[str, ...]
+"""An :data:`OutputHashes` as a memo keeps it: each output's name, then its hash.
+
+A flat tuple of strings, not a dict: the memory collector stops visiting such a tuple, and visits every dict.
+"""
 
 DEFAULT_MEMO_BYTES: Final = 256 * 1024**2
 """Holds the output hashes of about half a million derivations: a sg1 deploy's closure is 36,632."""
@@ -51,13 +56,13 @@ _ENTRY_BYTES: Final = 400
 """Measured: an entry of one output costs about 500 bytes, its key and hash strings included."""
 
 
-def _hashes_size(hashes: OutputHashes) -> int:
-    return _ENTRY_BYTES + sum(len(name) + len(digest) for name, digest in hashes.items())
+def _hashes_size(hashes: KeptHashes) -> int:
+    return _ENTRY_BYTES + sum(map(len, hashes))
 
 
 def hashes_memo(
     max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEFAULT_MEMO_IDLE_SECONDS
-) -> Memo[OutputHashes]:
+) -> Memo[KeptHashes]:
     """A memo of output hashes of its own, as a test passes to :func:`output_hashes` to start with none."""
     return Memo(max_bytes=max_bytes, idle_seconds=idle_seconds, sizeof=_hashes_size)
 
@@ -72,7 +77,7 @@ def hashes_memo(
 # A store path is a content address of the text of the derivation, and the
 # hash reads that text alone, so an entry can never go stale: a path that GC
 # deleted and a client added again holds the same text.
-HASHES: Memo[OutputHashes] = hashes_memo()
+HASHES: Memo[KeptHashes] = hashes_memo()
 DEFERRED: Memo[bool] = Memo(
     max_bytes=DEFAULT_MEMO_BYTES // 8, idle_seconds=DEFAULT_MEMO_IDLE_SECONDS, sizeof=lambda _: _ENTRY_BYTES
 )
@@ -119,7 +124,7 @@ async def _is_deferred(path: str, read: DerivationReader, memo: Memo[bool]) -> b
 async def output_hashes(
     parsed: Derivation,
     read: DerivationReader,
-    cache: Memo[OutputHashes] | None = None,
+    cache: Memo[KeptHashes] | None = None,
 ) -> OutputHashes | None:
     """Return the hash of each output of *parsed*, as hexadecimal.
 
@@ -137,14 +142,13 @@ async def output_hashes(
     return parsed.hash_derivation_modulo(mask_outputs=True, input_drv_hashes=inputs)
 
 
-async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[OutputHashes]) -> OutputHashes | None:
+async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> OutputHashes | None:
     """The hashes of one input derivation, with the output paths in place, computed once for concurrent askers."""
-    return await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
+    kept = await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
+    return None if kept is None else dict(zip(kept[::2], kept[1::2], strict=True))
 
 
-async def _compute_closure_hashes(
-    drv_path: str, read: DerivationReader, cache: Memo[OutputHashes]
-) -> OutputHashes | None:
+async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
     parsed = await read(drv_path)
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
@@ -152,13 +156,14 @@ async def _compute_closure_hashes(
     inputs = await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
-    return parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
+    hashes = parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
+    return tuple(text for pair in hashes.items() for text in pair)
 
 
 async def input_hashes(
     parsed: Derivation,
     read: DerivationReader,
-    cache: Memo[OutputHashes],
+    cache: Memo[KeptHashes],
 ) -> dict[str, list[str]] | None:
     """Collect ``{hexadecimal hash: [output name, ...]}`` for the input derivations.
 

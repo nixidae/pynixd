@@ -17,6 +17,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Final
 
 import anyio
+import msgspec
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -40,8 +41,14 @@ class MemoStats:
     bytes: int = 0
 
 
-@dataclass(slots=True)
-class _Entry[T]:
+class _Entry[T](msgspec.Struct, gc=False):
+    """One kept value, which Python's memory collector does not visit.
+
+    A full collection stops the process for about 0.3 µs per object it visits, and this memo held 129,406 entries
+    on dynhetz after 26 minutes (nixidae/nixidae#2169). With ``gc=False``, a value that refers back to its memo is
+    never freed.
+    """
+
     value: T
     size: int
     inserted: float
