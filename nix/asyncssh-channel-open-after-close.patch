@@ -1,0 +1,111 @@
+asyncssh 2.24.0 (and upstream develop, 2026-12-27) uses a channel after an open
+or request reply without a check that the channel still exists. If the SSH
+connection closes after the reply and before the opening task resumes,
+_cleanup() has set _conn and _session to None:
+
+- a session open raises AttributeError on session_started(), or on
+  attach_x11_listener() at the X11 step;
+- a TCP, UNIX, X11 or agent forwarding open fails `assert self._conn`;
+- an X11 attach that completes after the cleanup stays attached to the
+  client X11 listener.
+
+pynixd retries a build on a dropped store, but an AttributeError is a bug, not
+a dropped store, so the build failed outright (shitbox, 2026-12-20,
+nixidae/nixidae#1901). The patch raises ChannelOpenError(OPEN_CONNECT_FAILED),
+the error a channel gets when the connection closes while it waits to open,
+and detaches the X11 listener through the connection it attached to.
+
+The same change, with its tests, is Lillecarl/asyncssh#1, for ronf/asyncssh
+after review. The patched 2.24.0 passes asyncssh's channel, X11 and forward
+tests and the ten new ones. Drop the patch when nixpkgs' asyncssh carries it.
+
+--- a/asyncssh/channel.py
++++ b/asyncssh/channel.py
+@@ -714,7 +714,20 @@
+                                UInt32(self._recv_window),
+                                UInt32(self._recv_pktsize), *args, handler=self)
+ 
+-        return await self._open_waiter
++        packet = await self._open_waiter
++
++        # The channel may have been cleaned up after the open confirmation
++        # arrived but before this task resumed
++        self._check_still_open()
++
++        return packet
++
++    def _check_still_open(self) -> None:
++        """Raise an error if this channel was cleaned up while opening"""
++
++        if not self._conn:
++            raise ChannelOpenError(OPEN_CONNECT_FAILED,
++                                   'SSH connection closed')
+ 
+     def send_packet(self, pkttype: int, *args: bytes) -> None:
+         """Send a packet on the channel"""
+@@ -1197,12 +1210,16 @@
+ 
+             modes += Byte(PTY_OP_END)
+ 
+-            if not (await self._make_request(b'pty-req',
+-                                             String(term_type or ''),
+-                                             UInt32(width), UInt32(height),
+-                                             UInt32(pixwidth),
+-                                             UInt32(pixheight),
+-                                             String(modes))):
++            result = await self._make_request(b'pty-req',
++                                              String(term_type or ''),
++                                              UInt32(width), UInt32(height),
++                                              UInt32(pixwidth),
++                                              UInt32(pixheight),
++                                              String(modes))
++
++            self._check_still_open()
++
++            if not result:
+                 self.close()
+                 raise ChannelOpenError(OPEN_REQUEST_PTY_FAILED,
+                                        'PTY request failed')
+@@ -1210,11 +1227,18 @@
+         if x11_forwarding:
+             self.logger.debug1('  X11 forwarding enabled')
+ 
++            # Keep the connection, so the listener can still be detached
++            # if this channel is cleaned up while X11 is being set up
++            conn = self._conn
++            assert conn is not None
++
+             try:
+                 attach_result: Optional[Tuple[bytes, bytes, int]] = \
+-                    await self._conn.attach_x11_listener(
++                    await conn.attach_x11_listener(
+                         self, x11_display, x11_auth_path, x11_single_connection)
+             except ValueError as exc:
++                self._check_still_open()
++
+                 if x11_forwarding != 'ignore_failure':
+                     raise ChannelOpenError(OPEN_REQUEST_X11_FORWARDING_FAILED,
+                                            str(exc)) from None
+@@ -1231,8 +1255,11 @@
+                     UInt32(screen))
+ 
+                 if not result:
+-                    if self._conn: # pragma: no branch
+-                        self._conn.detach_x11_listener(self)
++                    # If this channel was cleaned up during the attach,
++                    # its cleanup ran too early to detach it
++                    conn.detach_x11_listener(self)
++
++                    self._check_still_open()
+ 
+                     if x11_forwarding != 'ignore_failure':
+                         raise ChannelOpenError(
+@@ -1256,6 +1283,8 @@
+             self.logger.info('  Interactive shell requested')
+             result = await self._make_request(b'shell')
+ 
++        self._check_still_open()
++
+         if not result:
+             self.close()
+             raise ChannelOpenError(OPEN_REQUEST_SESSION_FAILED,

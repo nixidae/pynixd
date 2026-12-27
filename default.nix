@@ -56,8 +56,8 @@ let
       });
   aiohttp = aiohttpFor pkgs.python3;
 
-  # A channel opened on a closing connection raised AttributeError (nixidae/nixidae#1901).
-  asyncsshPatches = [ ./nix/asyncssh-session-after-close.patch ];
+  # A channel opened on a closing connection crashed, not raised ChannelOpenError (nixidae/nixidae#1901).
+  asyncsshPatches = [ ./nix/asyncssh-channel-open-after-close.patch ];
 
   # Until libfuse/pyfuse3 takes `enable_parallel_dirops`: the patch says why.
   pyfuse3Patches = [ ./nix/pyfuse3-parallel-dirops.patch ];
