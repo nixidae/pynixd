@@ -63,7 +63,8 @@ def test_a_large_batch_orders_in_time_linear_in_its_references() -> None:
     """
     paths = [f"p{i}" for i in range(50_000)]
     references = {path: {paths[i + 1], path} for i, path in enumerate(paths[:-1])}
-    started = time.monotonic()
+    # Processor time: on a busy machine the wall clock says how busy it is.
+    started = time.thread_time()
     ordered = referrer_first(paths, references)
-    assert time.monotonic() - started < 5.0
+    assert time.thread_time() - started < 5.0
     assert ordered == paths
