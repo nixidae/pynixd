@@ -96,8 +96,10 @@ async def _never_answer(_process: asyncssh.SSHServerProcess[bytes]) -> None:
 
 
 async def test_a_builder_that_never_registers_is_dropped() -> None:
+    # `login_timeout` bounds the handshake too: at host load 88 the handshake alone took over 1 s, and the drop
+    # came as a reset of the dial, before the registration read this test is about (nixidae/nixidae#2239).
     async with anyio.create_task_group() as tg:
-        acceptor = await _acceptor(tg, _settings(login_timeout=1))
+        acceptor = await _acceptor(tg, _settings(login_timeout=3))
         try:
             builder = await asyncssh.connect_reverse(
                 "127.0.0.1",
