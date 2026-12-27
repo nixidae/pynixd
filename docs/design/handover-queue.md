@@ -45,26 +45,48 @@ as root, so the successor's `SO_PEERCRED` check gives the connection `Role.ADMIN
 (op 36). Its `builds_into` is the served store, as for the local builder of relay mode: both processes serve the same
 store, so an output the successor builds is valid for the old process at once.
 
-**Placement during a drain.** Every other builder of the old process gets `draining = True`, which
-`allocator.py` already reads: no new build goes there, and a running build finishes where it runs. The successor
-builder takes every new build. It has no `build_limit` of its own in the old process: the successor's scheduler
-places the build on its own stores, under its own limits. So from the drain on, one scheduler counts every new build.
+**The successor's systems.** The successor names its feature matrix in the handshake, as every pynixd does
+(`feature_matrix:` entries, `feature_matrix-proven`). The old process takes that matrix, on each new connection.
+A successor that names nothing yet takes no build, and the drain is what it is today.
 
-**The executor.** The old process runs the build through `Executor._build_remote` on the successor builder. To
-verify in step 2: the input check (`query_valid_paths` on the successor) finds every input valid, and the pull of
-the outputs finds every output valid in the served store, so neither copies a byte. The successor streams the build's
-log over op 36, and the old process relays it to its subscribers as it relays any remote build's log.
+**Placement during a drain.** A build that the successor's matrix covers goes to the successor, and to no other
+builder. A check or repair build (`here_only`) may go there too: both processes build into one store. A build that
+the matrix does not cover stays with the old process's own builders, as today: a system that only a reverse builder
+of the old process has is the example. The successor builder has no `build_limit` of the old process's: the
+successor's scheduler places the build on its own stores, under its own limits. Only the old process's connection
+pool bounds how many builds wait in the successor at once. So from the drain on, one scheduler counts every new
+build that the successor can take.
 
-**Options.** The build carries its client's `SetOptions` (`QueuedBuild.options`); the builder connection sends them,
-as it does for any daemon store. The successor applies its own settings, which is the point.
+The successor builder is the scheduler's, not a store of `ctx.stores`: no client of the old process reads from it,
+no collector or substitution uses it, and nothing advertises it.
+
+**The executor.** The old process runs the build through `Executor._build_remote` on the successor builder. The
+input check (`query_valid_paths` on the successor) finds every input valid, and the pull of the outputs finds every
+output valid in the served store, so neither copies a byte. The successor streams the build's log over op 36, and
+the old process relays it to its subscribers as it relays any remote build's log.
+
+The successor already did what a build into the served store does: it ran the post-build hook, wrote the log, signed
+the outputs and recorded the build. So the executor treats a builder that builds into the served store
+(`Builder.builds_into`) as it treats the local builder: no second hook, log, signature, observation or output
+location, and no outputs left "on the builder".
+
+**Options.** The build carries its client's `SetOptions` (`QueuedBuild.options`); the builder connection sends them
+unchanged, as to the local builder. A builder gets `max-jobs = 1` in place of the client's value, and for the
+successor that would turn a client's `--max-jobs 0` into a local build. The successor applies its own settings,
+which is the point.
+
+**No delegation.** The old process's connection does not name `pynixd-delegation`. If the successor already runs
+the same derivation for a client of its own, op 36 joins that build. As a delegation it fails with
+`DelegationLoopError`, and the build runs twice.
 
 **Fallback.** If the successor refuses op 36, closes the connection, or is unreachable, the build fails retryable on
 the successor builder (`reset_for_retry`). After one such failure the drain clears `draining` on the old process's
 own builders, and the build runs there, as it does today. A hand-over never loses a build that it would not lose
-without this change.
+without this change. A successor that answers op 36 with a failed result because it cannot place the build (its
+matrix named a system that it then lost) is the same case: step 3 covers it.
 
-**Reverse builders.** The old process releases a reverse builder once no build of its own runs there. A pending
-build no longer holds it, since no pending build goes there any more.
+**Reverse builders.** The old process releases a reverse builder once no build runs there and no waiting build
+needs the old process's own builders. A waiting build that the successor takes holds none.
 
 **Recursion.** The successor never sends a build back: the old process has no listener, so no store of the
 successor reaches it. op 36's delegation-loop check stays as it is.
@@ -92,3 +114,6 @@ successor reaches it. op 36's delegation-loop check stays as it is.
 
 1. A first. B or C later, if drains stay long in practice or for an HA takeover.
 2. Step 4 waits until A has run on dynhetz.
+3. Successor first: a build the successor's matrix covers goes there, a check or repair build included; any other
+   build stays with the old process's own builders. Marking every own builder draining would lose check builds and
+   builds for a system that only the old process's reverse builders have.
