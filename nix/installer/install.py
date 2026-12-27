@@ -48,6 +48,8 @@ IDLE_LEASE: Final = Path("/run/pynixd-idle/lease.json")
 TICKET_ENV: Final = "PYNIXD_TICKET"
 TICKET_KEY_ENV: Final = "PYNIXD_TICKET_KEY"
 TICKET_CONTEXT_ENV: Final = "PYNIXD_TICKET_CONTEXT"
+BUILT: Final = Path("/nix/var/nix/pynixd-built")
+"""What pynixd built since the install, a path a line: `BUILT` of `record_built.py` and `push.py`."""
 UNITS: Final = ("pynixd.socket", "pynixd.service")
 IDLE_UNIT: Final = "pynixd-idle"
 SPOT_NOTICE_UNIT: Final = "pynixd-spot-notice.service"
@@ -76,6 +78,7 @@ class Bundle:
     units: Path
     idle_guard: Path
     spot_notice: Path
+    record_built: Path
 
     @classmethod
     def read(cls, root: Path) -> Bundle:
@@ -87,6 +90,7 @@ class Bundle:
             units=Path(data["units"]),
             idle_guard=Path(data["idle_guard"]),
             spot_notice=Path(data["spot_notice"]),
+            record_built=Path(data["record_built"]),
         )
 
 
@@ -109,7 +113,14 @@ def _run(argv: list[str], *, stdin: Path | None = None) -> None:
 
 
 def nix_conf(
-    bundle: Bundle, trusted_users: list[str], extra: str, *, darwin: bool, case_sensitive: bool, builder: bool = False
+    bundle: Bundle,
+    trusted_users: list[str],
+    extra: str,
+    *,
+    darwin: bool,
+    case_sensitive: bool,
+    builder: bool = False,
+    record_built: bool = False,
 ) -> str:
     """The machine's `nix.conf`.
 
@@ -145,7 +156,11 @@ def nix_conf(
             "extra-experimental-features = auto-allocate-uids cgroups",
         ]
     )
-    required = [*users, f"extra-trusted-users = {' '.join(['root', *trusted_users])}"]
+    required = [
+        *users,
+        f"extra-trusted-users = {' '.join(['root', *trusted_users])}",
+        *([f"post-build-hook = {bundle.record_built}"] if record_built else []),
+    ]
     body = extra if not extra or extra.endswith("\n") else extra + "\n"
     return "\n".join(defaults) + "\n" + body + "\n".join(required) + "\n"
 
@@ -387,6 +402,7 @@ def install(
     spot_notice: bool = False,
     *,
     deferred_optimise: bool = False,
+    record_built: bool = False,
 ) -> None:
     if idle_poweroff is not None and DARWIN:
         raise SystemExit("pynixd-install: --idle-poweroff needs systemd")
@@ -415,8 +431,13 @@ def install(
             darwin=DARWIN,
             case_sensitive=case_sensitive(ROOT),
             builder=reverse_initiator is not None,
+            record_built=record_built,
         ),
     )
+    if record_built:
+        # Empty, so that a job that builds nothing differs from one that records nothing.
+        BUILT.write_text("")
+        BUILT.chmod(0o644)
     conf = pynixd_conf(
         gha_cache is not None, reverse_initiator, derivation_plugins, gc, deferred_optimise=deferred_optimise
     )
@@ -449,6 +470,11 @@ def main() -> None:
         type=Path,
         metavar="CREDENTIALS",
         help="use the job's GitHub Actions cache: a JSON file of the runner's ACTIONS_* variables",
+    )
+    parser.add_argument(
+        "--record-built",
+        action="store_true",
+        help=f"note each path that pynixd builds in {BUILT}, for /nix/.pynixd/push",
     )
     parser.add_argument(
         "--reverse-initiator",
@@ -523,6 +549,7 @@ def main() -> None:
         gc,
         args.spot_notice,
         deferred_optimise=deferred_optimise,
+        record_built=args.record_built,
     )
 
 

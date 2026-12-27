@@ -138,10 +138,25 @@ let
     chmod +x $out/bin/pynixd-spot-notice
   '';
 
+  # `install.py --record-built`, and the program that pushes what it notes.
+  recordBuilt = pkgs.runCommand "pynixd-record-built" { } ''
+    mkdir -p $out/bin
+    { echo "#!${python} -IS"; cat ${./record_built.py}; } > $out/bin/pynixd-record-built
+    chmod +x $out/bin/pynixd-record-built
+  '';
+  push = pkgs.runCommand "pynixd-push" { } ''
+    mkdir -p $out/bin
+    { echo "#!${python} -I"; cat ${./push.py}; } > $out/bin/pynixd-push
+    chmod +x $out/bin/pynixd-push
+  '';
+
   manifest = builtins.toJSON {
     inherit nix profile units;
     idle_guard = "${idleGuard}/bin/pynixd-idle-guard";
     spot_notice = "${spotNotice}/bin/pynixd-spot-notice";
+    record_built = "${recordBuilt}/bin/pynixd-record-built";
+    # The path and not the package: the job that pushes substitutes it.
+    cachix = builtins.unsafeDiscardStringContext "${lib.getBin pkgs.cachix}";
     inherit (pkgs) cacert;
   };
 
@@ -150,6 +165,8 @@ let
       installer
       idleGuard
       spotNotice
+      recordBuilt
+      push
       profile
       units
     ];
@@ -197,6 +214,7 @@ let
         cp "$manifestPath" top/nix/.pynixd/manifest.json
         ln -s ${installer}/bin/pynixd-install top/nix/.pynixd/install
         ln -s ${idleGuard}/bin/pynixd-idle-guard top/nix/.pynixd/idle-guard
+        ln -s ${push}/bin/pynixd-push top/nix/.pynixd/push
         mkdir -p $out
         tar -c \
           --sort=name \

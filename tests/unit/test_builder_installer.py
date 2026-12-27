@@ -37,6 +37,8 @@ def _load(name: str) -> ModuleType:
 install = _load("install")
 guard = _load("idle_guard")
 spot = _load("spot_notice")
+record = _load("record_built")
+push = _load("push")
 
 BUILD_UID = 0x34000000
 
@@ -126,7 +128,9 @@ def test_only_a_builder_install_lifts_the_restriction(
     monkeypatch.setattr(install, "case_sensitive", lambda _root: True)
     monkeypatch.setattr(install, "start_systemd", lambda *_a, **_k: None)
     monkeypatch.setattr(install, "DAEMON_SOCKET", tmp_path / "daemon-socket" / "socket")
-    bundle = install.Bundle(*(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot")))
+    bundle = install.Bundle(
+        *(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot", "record"))
+    )
     install.install(bundle, [], "", reverse_initiator=initiator)
     assert (knob.read_text().strip() == "0") == lifted
 
@@ -142,6 +146,40 @@ def test_a_remembered_store_collects_by_age_and_pressure() -> None:
     assert (_local(plain).gc_max_age, _local(plain).gc_target_usage) == (None, None), "a fresh store keeps no age rule"
     assert not _local(plain).gc_allow_execute
     assert PynixdSettings.model_validate_json(json.dumps(plain)).gc_high_watermark is None
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_only_a_recording_install_sets_the_hook(tmp_path: Path, recorded: bool) -> None:
+    bundle = install.Bundle(
+        *(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot", "record"))
+    )
+    conf = install.nix_conf(bundle, [], "", darwin=False, case_sensitive=True, record_built=recorded)
+    assert (f"post-build-hook = {tmp_path / 'record'}" in conf.splitlines()) == recorded
+
+
+def test_the_three_programs_name_one_record() -> None:
+    assert install.BUILT == record.BUILT == push.BUILT
+
+
+def test_the_hook_adds_a_line_for_each_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record, "BUILT", tmp_path / "built")
+    for outputs in ("/nix/store/a-x /nix/store/b-x-dev", "/nix/store/c-y"):
+        monkeypatch.setenv("OUT_PATHS", outputs)
+        record.main()
+    assert (tmp_path / "built").read_text().splitlines() == ["/nix/store/a-x", "/nix/store/b-x-dev", "/nix/store/c-y"]
+
+
+def test_a_push_takes_each_path_once_less_the_excluded_ones() -> None:
+    built = ["/nix/store/a-x", "/nix/store/b-uml-test-y", "/nix/store/a-x", "/nix/store/c-z"]
+    assert push.chosen(built, None) == ["/nix/store/a-x", "/nix/store/b-uml-test-y", "/nix/store/c-z"]
+    assert push.chosen(built, "(-uml-test-)") == ["/nix/store/a-x", "/nix/store/c-z"]
+
+
+def test_a_push_with_no_token_does_nothing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv(push.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(sys, "argv", ["push", "example"])
+    push.main()
+    assert "pushes nothing" in capsys.readouterr().err
 
 
 def test_the_gc_flags_go_together() -> None:

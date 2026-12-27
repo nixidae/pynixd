@@ -68,7 +68,9 @@ async def work(vms: Machines, vm: Machine) -> None:
     await vm.succeed(f"zstd -dc {settings['tarball']} | tar -x -C /")
     # As ghanix passes a job's settings: `experimental-features` here must not turn off pynixd's build users.
     await vm.files.write_text("/tmp/extra.conf", "experimental-features = nix-command\n")
-    await vm.succeed("/nix/.pynixd/install --trusted-user tester --extra-conf /tmp/extra.conf", timeout=300)
+    await vm.succeed(
+        "/nix/.pynixd/install --trusted-user tester --record-built --extra-conf /tmp/extra.conf", timeout=300
+    )
     print("[test] installed")
 
     for unit in ("pynixd.service", "pynixd.socket"):
@@ -107,5 +109,23 @@ async def work(vms: Machines, vm: Machine) -> None:
     )
     assert await vm.files.exists(out), f"{out} is not there"
     print("[test] substituted it back with no build")
+
+    # Each path that was built, once: the substitution adds none.
+    built = (await vm.files.read_text("/nix/var/nix/pynixd-built")).split()
+    if sorted(built) != sorted([out, noted]):
+        raise AssertionError(f"pynixd noted {built}, and it built {[out, noted]}")
+    # A stand-in for cachix, which the guest has no network to fetch.
+    await vm.files.write_text("/tmp/cachix", '#!/bin/sh\necho "$@" > /tmp/pushed-args\ncat > /tmp/pushed\n', mode=0o755)
+    await as_tester(vm, "CACHIX_AUTH_TOKEN=x /nix/.pynixd/push example --exclude pass-as-file --cachix /tmp/cachix")
+    pushed = (await vm.files.read_text("/tmp/pushed-args"), await vm.files.read_text("/tmp/pushed"))
+    if pushed != ("push example\n", f"{out}\n"):
+        raise AssertionError(f"cachix got {pushed}")
+    print("[test] pushed what pynixd built, less the excluded path")
+    await as_tester(
+        vm, f"ln -sfn {noted} result && CACHIX_AUTH_TOKEN=x /nix/.pynixd/push example ./result --cachix /tmp/cachix"
+    )
+    if (named := await vm.files.read_text("/tmp/pushed")) != f"{noted}\n":
+        raise AssertionError(f"cachix got {named!r} for a link to {noted}")
+    print("[test] pushed the path that a link names")
     # The reinstall phase checks the same path on the remembered store.
     await vm.files.write_text(FIRST_OUT, f"{out}\n")
