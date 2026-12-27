@@ -9,6 +9,7 @@ whole gate.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import asyncssh
@@ -19,7 +20,7 @@ from pynixd.config import PynixdSettings
 from pynixd.connection import Connection
 from pynixd.context import PynixdContext
 from pynixd.serde.auth import Role
-from pynixd.ssh_server import start_ssh_server
+from pynixd.ssh_server import load_host_key, start_ssh_server
 from pynixd.wire import SSHNixReader, SSHNixWriter
 from tests._conftest.ssh_keys import make_ssh_test_keys
 from tests.functional.mock_store import MockStore
@@ -127,3 +128,54 @@ async def test_a_key_added_to_a_file_admits_the_next_connection(
         listed.write(newcomer.export_public_key())
 
     assert await _role_of(server, ctx, key=newcomer) == Role.USER
+
+
+@pytest.mark.parametrize(
+    ("options", "role"),
+    [
+        ('expiry-time="20200101" ', None),
+        ('expiry-time="20200101120000Z" ', None),
+        ('expiry-time="29991231" ', Role.ADMIN),
+        ('expiry-time="29991231",expiry-time="20200101" ', None),
+        ('expiry-time="soon" ', None),
+        ('command="/bin/false" ', None),
+        ('command="nix-daemon --stdio" ', Role.ADMIN),
+        ('command="nix-daemon --stdio --force-untrusted" ', Role.USER),
+        ('restrict,no-pty,permitopen="none:1" ', Role.ADMIN),
+        ('from="10.9.9.9" ', None),
+        ("verify-required ", None),
+        ("no-such-option ", None),
+        ('From="127.0.0.1" ', None),
+    ],
+)
+async def test_the_options_of_a_listed_key_apply(
+    listener: tuple[SSHAcceptor, PynixdContext, SSHTestKeys], options: str, role: Role | None
+) -> None:
+    """As sshd applies them: an option pynixd cannot apply refuses the key. nixidae/security#94."""
+    server, ctx, keys = listener
+    line = keys.admin_keys.read_text()
+    keys.admin_keys.write_text(f"{options}{line}")
+    if role is None:
+        with pytest.raises((asyncssh.PermissionDenied, EOFError, OSError)):
+            await _role_of(server, ctx, key=str(keys.admin))
+    else:
+        assert await _role_of(server, ctx, key=str(keys.admin)) == role
+
+
+async def test_one_unusable_line_leaves_the_others(listener: tuple[SSHAcceptor, PynixdContext, SSHTestKeys]) -> None:
+    server, ctx, keys = listener
+    line = keys.admin_keys.read_text()
+    keys.admin_keys.write_text(f'permitopen="x" {line}not a key\nexpiry-time="20200101" {line}{line}')
+    assert await _role_of(server, ctx, key=str(keys.admin)) == Role.ADMIN
+
+
+def test_a_generated_host_key_is_the_daemons_alone(tmp_path: Path) -> None:
+    """nixidae/security#93."""
+    path = tmp_path / "ssh_host_key"
+    umask = os.umask(0)
+    try:
+        written = load_host_key(path)
+    finally:
+        os.umask(umask)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert load_host_key(path) == written

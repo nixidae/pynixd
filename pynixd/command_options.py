@@ -22,6 +22,11 @@ PREFIX = "pynixd-"
 """huggorm's Nix sends an unregistered setting with this prefix in ``SetOptions`` (``nix-set-options-by-name.patch``)."""
 
 
+FORCE_UNTRUSTED = "--force-untrusted"
+"""``nix-daemon``'s flag that treats the client as untrusted (``daemon.cc``, ``runDaemon``). ``--force-trusted`` has no
+effect: the client chooses the command."""
+
+
 class PynixdOption(StrEnum):
     POOL = "pynixd-pool"
     """Comma-separated provisioning pools the session's builds run on, as ``pynixd-pool://NAME`` in ``builders``."""
@@ -33,16 +38,20 @@ TRUSTED_ONLY: frozenset[PynixdOption] = frozenset({PynixdOption.POOL})
 
 @dataclass(frozen=True, slots=True)
 class CommandOptions:
+    role: Role
+    """The client's role, which :data:`FORCE_UNTRUSTED` lowers."""
     options: dict[PynixdOption, str] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
 
 
 def parse_command(command: str, role: Role) -> CommandOptions:
     """The ``--option NAME VALUE`` pairs of *command* that a client of *role* may set, and a warning for each other."""
+    if FORCE_UNTRUSTED in command.split():
+        role = Role.USER
     try:
         words = shlex.split(command)
     except ValueError as exc:
-        return CommandOptions(warnings=(f"ignoring the SSH command's settings: {exc}",))
+        return CommandOptions(role, warnings=(f"ignoring the SSH command's settings: {exc}",))
     options: dict[PynixdOption, str] = {}
     warnings: list[str] = []
     i = 0
@@ -63,7 +72,7 @@ def parse_command(command: str, role: Role) -> CommandOptions:
             warnings.append(option.warning)
             continue
         options[option] = value
-    return CommandOptions(options, tuple(warnings))
+    return CommandOptions(role, options, tuple(warnings))
 
 
 @dataclass(frozen=True, slots=True)

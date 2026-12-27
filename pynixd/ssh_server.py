@@ -9,9 +9,11 @@ subsystem restricted to PSI/cgroup monitoring files.
 from __future__ import annotations
 
 import socket
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.to_thread
 import asyncssh
 import structlog
 
@@ -24,6 +26,7 @@ from .hangup import ssh_hangup
 from .proxy import DaemonProxy
 from .serde.auth import Role
 from .sftp_server import PSIMonitorSFTPServer
+from .ssh_auth import listed_key, write_private_key
 from .ssh_startups import Startups, StartupSlot
 from .trust import warning_text
 from .wire import SSHNixReader, SSHNixWriter
@@ -40,6 +43,17 @@ _ROLE_INFO = "pynixd_role"
 """The connection's extra-info key that carries the role its key earned."""
 _GRANT_INFO = "pynixd_grant"
 """The connection's extra-info key that carries a build pod's :class:`BuildGrant`, or ``None``."""
+_COMMAND_INFO = "pynixd_command"
+"""The connection's extra-info key that carries the forced command of its key, or ``None``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Login:
+    """What a key that logs in gets."""
+
+    role: Role
+    command: str | None = None
+    """The forced command of the key's line. The client's own does not run, as with ``sshd``."""
 
 
 class SSHKeyring:
@@ -50,6 +64,10 @@ class SSHKeyring:
     other key is refused. The username decides nothing, because a client
     names any user it likes (#94) -- except through the deprecated
     *admin_users*, which can only raise a key that is already listed.
+
+    The options of a key's line apply as ``sshd`` applies them (:func:`listed_key`), and a line with one
+    that pynixd cannot apply admits nobody. The SFTP subsystem reads monitoring files only, so a forced
+    command leaves it. nixidae/security#94.
 
     The files are read at each authentication, so an edit applies to the
     next connection with no watcher and no restart. They are a few lines
@@ -70,30 +88,24 @@ class SSHKeyring:
     def grant_of(self, key: asyncssh.SSHKey) -> BuildGrant | None:
         return self._grants.of(key.export_public_key().decode())
 
-    async def role_of(self, key: asyncssh.SSHKey, peer: str, username: str) -> Role | None:
+    async def login_of(self, key: asyncssh.SSHKey, peer: str, username: str) -> Login | None:
         if self.grant_of(key) is not None:
-            return Role.USER
-        role = await self._listed_role(key, peer)
-        if role == Role.USER and username in self._admin_users:
+            return Login(Role.USER)
+        login = await anyio.to_thread.run_sync(self._listed, key, peer)
+        if login is not None and login.role == Role.USER and username in self._admin_users:
             log.warning("ssh_admin_users_deprecated", username=username, fix="list the key in ssh_admin_keys")
-            return Role.ADMIN
-        return role
+            return replace(login, role=Role.ADMIN)
+        return login
 
-    async def _listed_role(self, key: asyncssh.SSHKey, peer: str) -> Role | None:
+    def _listed(self, key: asyncssh.SSHKey, peer: str) -> Login | None:
+        """Blocking: it reads the files, and asyncssh compiles type hints as it matches a key."""
         for role, path in self._files:
             try:
-                text = await anyio.Path(path).read_text()
+                text = path.read_text()
             except FileNotFoundError:
                 continue
-            if not text.strip():
-                continue
-            try:
-                listed = asyncssh.import_authorized_keys(text)
-            except ValueError:
-                log.warning("ssh_authorized_keys_unusable", path=str(path), exc_info=True)
-                continue
-            if listed.validate(key, peer, peer) is not None:
-                return role
+            if (listed := listed_key(text, key, peer, path)) is not None:
+                return Login(role, listed.command)
         return None
 
 
@@ -133,16 +145,18 @@ class _NixSSHServer(asyncssh.SSHServer):
         if conn is None:
             return False
         peer = str((conn.get_extra_info("peername") or ("",))[0])
-        role = await self._keyring.role_of(key, peer, username)
+        login = await self._keyring.login_of(key, peer, username)
         log.info(
             "ssh_key_auth",
             username=username,
             key_fingerprint=key.get_fingerprint(),
-            role=None if role is None else role.name,
+            role=None if login is None else login.role.name,
         )
-        if role is None:
+        if login is None:
             return False
-        conn.set_extra_info(**{_ROLE_INFO: role, _GRANT_INFO: self._keyring.grant_of(key)})
+        conn.set_extra_info(
+            **{_ROLE_INFO: login.role, _COMMAND_INFO: login.command, _GRANT_INFO: self._keyring.grant_of(key)}
+        )
         return True
 
 
@@ -153,7 +167,7 @@ def load_host_key(host_key_path: Path | None) -> asyncssh.SSHKey:
         return asyncssh.read_private_key(str(host_key_path))
     host_key = asyncssh.generate_private_key("ssh-rsa", key_size=4096)
     if host_key_path:
-        host_key.write_private_key(str(host_key_path))
+        write_private_key(host_key_path, host_key)
         log.info("host_key_generated", host_key_path=host_key_path)
     else:
         log.info("host_key_ephemeral_generated")
@@ -208,8 +222,9 @@ async def start_ssh_server(
         host_key = load_host_key(host_key_path)
 
     async def handle_client(process: asyncssh.SSHServerProcess[bytes]) -> None:
-        cmd: str | None = process.command
-        log.info("client_exec", cmd=cmd)
+        forced: str | None = process.get_extra_info(_COMMAND_INFO)
+        cmd: str | None = process.command if forced is None else forced
+        log.info("client_exec", cmd=cmd, forced=forced is not None)
         if not cmd or ("nix-daemon" not in cmd and "nix daemon" not in cmd):
             process.stderr.write(b"pynixd: unsupported command\n")
             process.exit(1)
@@ -237,7 +252,7 @@ async def start_ssh_server(
                 SSHNixReader(process.stdin, identifier="client"),
                 SSHNixWriter(process.stdout, identifier="client"),
                 ctx=ctx,
-                role=role,
+                role=settings.role,
                 username=username,
                 schedule_mode=schedule_mode or ScheduleMode.auto,
                 transport="ssh",
