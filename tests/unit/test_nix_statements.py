@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import anyio
+
 from nix_daemon_protocol.signature import Signature
 from pynixd_store import register
 
@@ -124,6 +126,39 @@ async def test_the_writes_change_what_the_reads_answer(store_db: LocalStoreDB) -
     await store_db.nix.invalidate_path(DRV)
     assert not await store_db.nix.is_valid_path(DRV)
     assert await store_db.nix.valid_derivers(HELLO) == set()
+
+
+async def test_a_checked_invalidate_names_the_referrers_or_removes_the_path(store_db: LocalStoreDB) -> None:
+    await _store(store_db)
+
+    assert await store_db.nix.invalidate_path_checked(LIBC) == {HELLO}
+    assert await store_db.nix.path_info(LIBC) is not None
+
+    # HELLO refers to itself, which keeps nothing.
+    assert await store_db.nix.invalidate_path_checked(HELLO) == set()
+    assert await store_db.nix.path_info(HELLO) is None
+    assert await store_db.nix.invalidate_path_checked(LIBC) == set()
+    assert await store_db.nix.path_info(LIBC) is None
+    assert await store_db.nix.invalidate_path_checked(ABSENT) == set()
+
+
+async def test_a_checked_invalidate_waits_for_a_referrer_another_transaction_adds(store_db: LocalStoreDB) -> None:
+    """The other registration is not committed when the check starts: its referrer counts, and no foreign key fails."""
+    await store_db.nix.register_valid_paths([_registration(LIBC)])
+    answers: list[set[str]] = []
+
+    async def invalidate() -> None:
+        answers.append(await store_db.nix.invalidate_path_checked(LIBC))
+
+    async with anyio.create_task_group() as tg, store_db.transaction() as session:
+        await register.register_valid_paths(session, [_registration(HELLO, frozenset({LIBC}))])
+        tg.start_soon(invalidate)
+        # Time for the check to reach the lock; a late one gives the same answer.
+        await anyio.sleep(0.3)
+        assert answers == []
+
+    assert answers == [{HELLO}]
+    assert await store_db.nix.path_info(LIBC) is not None
 
 
 async def test_a_collection_forgets_the_trace_of_a_produced_drv_it_deleted(store_db: LocalStoreDB) -> None:

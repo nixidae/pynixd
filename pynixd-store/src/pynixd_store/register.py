@@ -414,6 +414,21 @@ async def invalidate_path(session: Session, path: str) -> None:
     await session.execute(session.sql.nix.invalidate_path, (path,))
 
 
+async def invalidate_path_checked(session: Session, path: str) -> set[str]:
+    """``invalidatePathChecked`` (``local-store.cc:1357``): invalidate *path* unless another valid path refers to it.
+
+    Return those referrers; an empty set means that *path* is not valid now. The check and the delete are one
+    transaction, as in Nix: a referrer that another process registers between them makes the foreign key refuse
+    the delete, and that error ends the whole collection.
+    """
+    if await session.fetchone(session.sql.nix.lock_valid_path, (path,)) is None:
+        return set()
+    referrers = {row[0] for row in await session.fetchall(session.sql.nix.referrers, (path,))} - {path}
+    if not referrers:
+        await invalidate_path(session, path)
+    return referrers
+
+
 async def dead_drv_traces(session: Session) -> list[int]:
     """The id of each build-trace row whose output is a ``.drv`` the store no longer holds.
 

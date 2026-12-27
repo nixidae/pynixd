@@ -56,6 +56,8 @@ class NixSql:
     add_reference: str
     add_derivation_output: str
     valid_path_id: str
+    lock_valid_path: str
+    """:attr:`valid_path_id`, and no other transaction adds a reference to the path until this one ends."""
     valid_path_ids: str
     """The path and the id of each valid path of a ``path_set``."""
 
@@ -216,6 +218,8 @@ WHERE vp_drv.path IN (SELECT value FROM json_each(?))
         add_reference="insert or replace into Refs (referrer, reference) values (?, ?);",
         add_derivation_output="insert or replace into DerivationOutputs (drv, id, path) values (?, ?, ?);",
         valid_path_id="select id from ValidPaths where path = ?;",
+        # A write transaction starts with `BEGIN IMMEDIATE`, so it is the only writer already.
+        lock_valid_path="select id from ValidPaths where path = ?;",
         valid_path_ids="select path, id from ValidPaths where path in (select value from json_each(?));",
     )
 
@@ -348,5 +352,7 @@ WHERE vp_drv.path = ANY(%s)
         "on conflict (drv, id) do update set path = excluded.path"
     ),
     valid_path_id="select id from ValidPaths where path = %s",
+    # The foreign key check of a new `Refs` row takes `FOR KEY SHARE` on this row, which waits for `FOR UPDATE`.
+    lock_valid_path="select id from ValidPaths where path = %s for update",
     valid_path_ids="select path, id from ValidPaths where path = any(%s)",
 )

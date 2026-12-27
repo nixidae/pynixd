@@ -48,7 +48,10 @@ from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
+
+    from pynixd_store.database import Session
 
     RootsOf = Callable[[Path], Awaitable[TempRoots]]
 
@@ -799,6 +802,37 @@ async def test_a_root_that_comes_in_the_middle_of_a_closure_keeps_what_it_needs(
     for path in (B, C):
         assert store.valid(path)
         assert store.real(path).exists()
+
+
+async def test_a_referrer_registered_as_its_reference_goes_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process registers B, which needs A, just before A's delete: A stays, and the pass goes on to C."""
+    store = _Store(tmp_path)
+    store.add(A)
+    store.add(C)
+    lines = _Lines()
+
+    async with _engine(store) as engine:
+        transaction = engine.db.transaction
+
+        def late_referrer(name: str | None = None) -> AbstractAsyncContextManager[Session]:
+            if name is not None and name.startswith("invalidate_path") and not store.valid(B):
+                store.add(B, refs=(A,))
+            return transaction(name)
+
+        monkeypatch.setattr(engine.db, "transaction", late_referrer)
+        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, C}))
+        results = await engine.collect_garbage(options, settings=GCSettings(), report=lines.report)
+
+    assert results.paths == {C}
+    assert store.gone(C)
+    for path in (A, B):
+        assert store.valid(path)
+        assert store.real(path).exists()
+    [line] = lines.at(Verbosity.ERROR)
+    assert "is in use by" in line
+    assert B in line
 
 
 @pytest.mark.parametrize("spare", [Spare.ASKED, Spare.NOTHING])

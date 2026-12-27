@@ -416,11 +416,9 @@ class Collection:
         """``invalidatePathChecked`` (``local-store.cc:1357``): no valid referrer but itself, then invalidate."""
         if not await self.engine.is_valid_path_uncached(path):
             return
-        referrers = {referrer.path for referrer in await self.engine.query_gc_referrers(path)} - {path}
-        if referrers:
+        if referrers := await self.engine.db.nix.invalidate_path_checked(path):
             names = ", ".join(f"'{referrer}'" for referrer in sorted(referrers, key=_base_name))
             raise PathInUse(f"cannot delete path '{magenta(path)}' because it is in use by {magenta(names)}")
-        await self.engine.db.nix.invalidate_path(path)
         self.engine.invalidate_path_info_cache_for(path)
 
     async def _delete_from_store(self, base_name: str, *, known: bool) -> None:

@@ -220,6 +220,12 @@ class NixTables:
     async def invalidate_path(self, path: str) -> None:
         await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
 
+    async def invalidate_path_checked(self, path: str) -> set[str]:
+        """Invalidate *path* unless another valid path refers to it; those referrers."""
+        return await self._write(
+            "invalidate_path_checked", lambda session: register.invalidate_path_checked(session, path)
+        )
+
     async def forget_dead_drv_traces(self) -> int:
         """Delete the rows :func:`register.dead_drv_traces` finds, and take the write lock only when it finds one."""
         async with self._db.connection() as session:
