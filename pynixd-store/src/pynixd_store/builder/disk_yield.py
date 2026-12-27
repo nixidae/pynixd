@@ -255,21 +255,22 @@ class DiskYield:
         waits = self._waits(stats, span * 1000)
         if waits:
             self._present = now
-        # A wait beside builds that do next to nothing is not their doing. It counts until the normal wait is known.
         idle = quiet(was, own, rate, self._give.least)
         targets = {device: self._normal_of(device).target_ms(now, self._give) for device in waits}
-        late = {
-            device
-            for device, wait in waits.items()
-            if wait > targets[device] and not (idle and self._normal_of(device).known(now))
-        }
+        waited = {device for device, wait in waits.items() if wait > targets[device]}
+        # A wait beside builds that do next to nothing is not their doing. A neighbour with few I/Os never has a normal
+        # wait, and its cuts would leave the next build at the least.
+        late = set() if idle else waited
+        # At the least on a slow disk, the limit stays until the normal wait is known.
+        hold = idle and any(not self._normal_of(device).known(now) for device in waited)
         # Near a learned target, one long wait is chance.
         slow = {device for device in late if targets[device] <= self._give.target_ms or device in self._late}
         self._late = late
         others = now - self._present < PRESENT_SECONDS
-        self.limit = next_limit(
-            self.limit, rate, slow=bool(slow), others=others, borne=self._borne, least=self._give.least_bytes
-        )
+        if not hold:
+            self.limit = next_limit(
+                self.limit, rate, slow=bool(slow), others=others, borne=self._borne, least=self._give.least_bytes
+            )
         if slow:
             self._borne = self.limit
             self._unknown |= {device for device in slow if not self._normal_of(device).known(now)}

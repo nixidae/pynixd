@@ -184,6 +184,7 @@ def test_the_limit_is_on_the_volume_and_its_neighbours_decide(builds: Path, lvm:
     lvm["store"].joinpath("stat").write_text(f"0 0 0 0 100 0 {100 * 2048} 90000 0 0 0")
     limit.step()
     assert (builds / "io.max").read_text() == "252:5 rbps=max wbps=max riops=max wiops=max"
+    lvm["store"].joinpath("stat").write_text(f"0 0 0 0 200 0 {200 * 2048} 180000 0 0 0")
     lvm["etcd"].joinpath("stat").write_text("0 0 0 0 10 0 80 500 0 0 0")
     limit.step()
     assert "max" not in (builds / "io.max").read_text()
@@ -204,6 +205,7 @@ def test_a_partition_does_not_count_its_flushes(builds: Path, tmp_path: Path) ->
     assert "wbps=max" in (builds / "io.max").read_text(), "with no other work, the flushes are the builds' own"
     (disk / "vdb2/stat").write_text("0 0 0 0 5 0 40 1 0 0 0 0 0 0 0 0 0")
     (disk / "stat").write_text("0 0 0 0 5 0 40 1 0 0 0 0 0 0 0 10 2000")
+    (disk / "vdb1/stat").write_text(f"0 0 0 0 100 0 {100 * 2048} 100 0 0 0 0 0 0 0 0 0")
     limit.step()
     assert "max" not in (builds / "io.max").read_text()
 
@@ -278,6 +280,25 @@ def test_one_long_wait_of_a_slow_neighbour_does_not_hold_builds(
     assert clock.limit.limit > 20 * LEAST
 
 
+def test_a_long_wait_beside_idle_builds_does_not_lower_the_limit(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A neighbour with an I/O now and then has no normal wait. The next build began at the least."""
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(1, wait_ms=8, own=0)
+    assert clock.limit.limit == UNLIMITED
+
+
+def test_idle_builds_stay_at_the_least_until_the_normal_wait_is_known(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(1, wait_ms=8, own=1000)
+    clock.samples(20, wait_ms=8, own=1000)
+    clock.samples(3, wait_ms=8, own=4)
+    assert clock.limit.limit == LEAST
+
+
 def test_builds_give_way_to_a_slow_neighbour_that_they_slow_down(
     builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -320,10 +341,11 @@ def test_a_larger_slowdown_lets_a_slow_neighbour_wait_longer(
 def test_a_build_with_small_ios_gets_out_of_its_limit(builds: Path, lvm: dict[str, Path]) -> None:
     """The limit on their number holds them, so their bytes never come near the limit."""
     limit = DiskYield(builds, lvm["store"], Give(2))
+    ios = 1000
+    lvm["store"].joinpath("stat").write_text(f"{ios} 0 {ios * 8} {ios} 0 0 0 0 0 0 0")
     lvm["etcd"].joinpath("stat").write_text("0 0 0 0 10 0 80 500 0 0 0")
     limit.step()
     first = limit.limit
-    ios = 0
     for sample in range(1, 20):
         ios += 1000
         lvm["store"].joinpath("stat").write_text(f"{ios} 0 {ios * 8} {ios} 0 0 0 0 0 0 0")
