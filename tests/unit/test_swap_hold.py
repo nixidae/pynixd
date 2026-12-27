@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -152,6 +154,24 @@ def test_an_idle_pynixd_does_not_fight_one_that_builds(node: Node, tmp_path: Pat
         new.step()
         assert node.values() == HELD
     old.lift()
+    assert node.values() == OWN
+
+
+def test_it_reads_no_value_that_another_pynixd_is_writing(node: Node) -> None:
+    """The kernel sets the bits of 7 one by one. A node kept 0x0001 after an update of its builder."""
+    node.builds_run(running=True)
+    hold = node.hold()
+    thread = threading.Thread(target=hold.step)
+    with node.saved.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        node.lru_gen.write_text("0x0001\n")
+        thread.start()
+        thread.join(0.2)
+        assert thread.is_alive(), "it waits for the other"
+        assert node.values() == (60, 1)
+        node.lru_gen.write_text("0x0007\n")
+    thread.join()
+    hold.lift()
     assert node.values() == OWN
 
 

@@ -13,6 +13,8 @@ the cgroup. Two settings of the machine do, together: ``vm.swappiness`` at 1, an
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import time
@@ -27,6 +29,7 @@ from .memory_floor import AFTER_SECONDS, SAMPLE_SECONDS
 from .steer import busy, steer
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 LEAST_DIRTY: Final = 16 * 1024 * 1024
@@ -43,7 +46,9 @@ class SwapHold:
     """Holds *swappiness* (``vm.swappiness``) and *lru_gen* (``/sys/kernel/mm/lru_gen/enabled``) at :data:`HELD`.
 
     *saved* has the machine's own values while the hold is on, and is empty without it: the next pynixd restores what a
-    killed one left. Two of them may share it, as at the update of a builder.
+    killed one left. Two of them may share it, as at the update of a builder. So each locks it while it reads or moves the
+    settings: the kernel sets the bits of ``lru_gen/enabled`` one by one, and a read during another's write of 7 often
+    gives 1.
     """
 
     def __init__(self, builds: Path, swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
@@ -63,7 +68,8 @@ class SwapHold:
         if self._works():
             self._until = time.monotonic() + AFTER_SECONDS
         if time.monotonic() < self._until:
-            self._hold()
+            with self._alone():
+                self._hold()
         else:
             self.lift()
 
@@ -89,6 +95,19 @@ class SwapHold:
         """Give the machine its own values back, once: another pynixd may hold them too."""
         if not self._own:
             return
+        with self._alone():
+            self._restore()
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[None]:
+        if self._saved is None:
+            yield
+            return
+        with self._saved.open("a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+
+    def _restore(self) -> None:
         for name, value in self._own.items():
             if name in self._files and self._read(name) == HELD[name]:
                 self._files[name].write_text(str(value))
