@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 import anyio
 import structlog
 
+from nix_daemon_protocol.derivation_env import off_loop, text_size
 from pynixd_store.store_path import StorePath
 
 from ..exceptions import DelegationLoopError
@@ -65,7 +66,7 @@ class BuildDerivationHandler(Handler):
                 return None
             self_req = self_req.model_copy(update={"derivation": canonical})
             name = f"{_nix_drv_name(self_req.drv_path)}.drv"
-            text = unparse_basic_derivation(self_req.derivation)
+            text = await off_loop(text_size(canonical.env), lambda: unparse_basic_derivation(canonical))
             references = {str(path) for path in self_req.derivation.input_srcs}
             drv_path = await ctx.proxy.local_store.add_text_to_store(name, text, references)
             self_req = self_req.model_copy(update={"drv_path": StorePath(path=drv_path)})

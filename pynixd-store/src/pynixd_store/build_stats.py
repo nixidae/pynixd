@@ -15,7 +15,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 
@@ -90,22 +90,18 @@ def name_without_version(name: str) -> str:
     return name
 
 
-def _attributes(derivation: BasicDerivation) -> dict[str, Any]:
-    """The derivation's attributes, from ``__json`` when it uses structured attrs.
+def identity_of(derivation: BasicDerivation) -> DerivationIdentity:
+    """The identity of *derivation*, from ``__json`` when it uses structured attrs.
 
     A structured-attrs derivation carries everything in that one variable, so
     its environment names nothing else and every such derivation would share
     one shape.
     """
     attrs = structured_attrs(derivation.env)
-    return dict(derivation.env) if attrs is None else attrs
-
-
-def identity_of(derivation: BasicDerivation) -> DerivationIdentity:
-    attributes = _attributes(derivation)
+    attributes = derivation.env if attrs is None else attrs
+    keys = tuple(sorted(derivation.env)) if attrs is None else attrs.names
     pname = attributes.get("pname")
-    name = str(pname) if pname else name_without_version(str(attributes.get("name", "")))
-    keys = tuple(sorted(attributes))
+    name = str(pname) if pname else name_without_version(str(attributes.get("name") or ""))
     features = tuple(sorted(derivation.required_system_features))
     digest = hashlib.sha256(json.dumps({"features": features, "keys": keys}).encode()).hexdigest()
     return DerivationIdentity(

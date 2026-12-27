@@ -29,6 +29,7 @@ import structlog
 from nix_daemon_protocol.basic_derivation import bool_attr
 from nix_daemon_protocol.build_resources import OutputTimes
 from nix_daemon_protocol.build_result import BuildResultStatus
+from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.signature import Signature
@@ -950,7 +951,8 @@ async def build(
         rewrites = output_rewrites(scratch, redirected)
         # `tmpDirInSandbox` (`external-derivation-builder.cc:22`): an external builder's environment names `/build`.
         build_dir = SANDBOX_BUILD_DIR if chroot or external is not None or runner is not None else str(paths.tmp)
-        env = build_env(
+        make_env = functools.partial(
+            build_env,
             drv.env,
             outputs=drv.outputs,
             store_dir=store_dir,
@@ -965,6 +967,7 @@ async def build(
             exported=exported,
             build_dir=build_dir,
         )
+        env = await off_loop(text_size(drv.env), make_env)
         await anyio.to_thread.run_sync(_write_builder_files, paths.tmp, env.files, user)
         # A builtin finds no `out` in `ctx.outputs` and fails in its own words (`derivation-builder.cc:999`).
         builtin_out = str(scratch["out"]) if "out" in scratch else None

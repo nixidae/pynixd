@@ -29,12 +29,13 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
+from pynixd_store.builder.env import read_builder_attrs
 from pynixd_store.builder.plugin import PluginContext, PluginError
 from pynixd_store.builder.runner import RunnerSandbox
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere, SandboxPath
 from pynixd_store.builder.sibling import SiblingSandbox
 from pynixd_store.builder.vm import BuildVm
-from pynixd_store.drv_parser import from_basic_derivation
+from pynixd_store.drv_hash import basic_output_hashes
 from pynixd_store.hintfmt import magenta, show_error
 from pynixd_store.nix_config import nix_environment, read_nix_config_text, read_nix_version
 from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, realisation_fingerprint
@@ -218,6 +219,7 @@ class SandboxBuilder:
         if settings is None:
             return NotBuiltHere("pynixd's builder does not build into this store")
         layout = self.target.engine.layout
+        await read_builder_attrs(request.derivation.env)
         reason = (
             local_builder.unsupported(
                 request.derivation,
@@ -343,7 +345,7 @@ class SandboxBuilder:
         if request.derivation.has_impure:
             return []
         paths: list[str] = []
-        by_path, keys = self._realisation_keys(request)
+        by_path, keys = await self._realisation_keys(request)
         for name, output in request.derivation.outputs.items():
             path = output.path
             if not path and await self._ca_derivations():
@@ -372,7 +374,7 @@ class SandboxBuilder:
             return "a floating output without ca-derivations" if OutputKind.CA_FLOATING in kinds else None
         return None
 
-    def _realisation_keys(self, request: BuildDerivationRequest) -> tuple[bool, dict[str, str]]:
+    async def _realisation_keys(self, request: BuildDerivationRequest) -> tuple[bool, dict[str, str]]:
         """Whether this store keys a realisation by the derivation's path, and each output's key.
 
         Nix 2.34 keys it by ``staticOutputHashes`` of the derivation the daemon read (``derivation-building-goal.cc:307``
@@ -380,7 +382,7 @@ class SandboxBuilder:
         """
         if FEATURE_REALISATION_WITH_PATH in self.target.features:
             return True, dict.fromkeys(request.derivation.outputs, request.drv_path.name)
-        hashes = from_basic_derivation(request.derivation).hash_derivation_modulo(mask_outputs=True)
+        hashes = await basic_output_hashes(request.derivation)
         return False, {name: f"sha256:{digest}" for name, digest in hashes.items()}
 
     async def _realised(self, request: BuildDerivationRequest) -> dict[str, StorePath]:
@@ -392,7 +394,7 @@ class SandboxBuilder:
         realised: dict[str, StorePath] = {}
         if request.derivation.has_impure or not await self._ca_derivations():
             return realised
-        by_path, keys = self._realisation_keys(request)
+        by_path, keys = await self._realisation_keys(request)
         engine = self.target.engine
         for name, output in request.derivation.outputs.items():
             found = await engine.query_realisation(keys[name], name, by_path=by_path)
@@ -409,7 +411,7 @@ class SandboxBuilder:
 
         Answers each output's signatures, which ``builtOutputs`` carries too.
         """
-        by_path, drv_keys = self._realisation_keys(request)
+        by_path, drv_keys = await self._realisation_keys(request)
         fingerprint = realisation_fingerprint if by_path else hash_keyed_realisation_fingerprint
         keys = await anyio.to_thread.run_sync(read_secret_keys, settings.secret_key_files)
         signed: dict[str, set[Signature]] = {}
@@ -513,7 +515,7 @@ class SandboxBuilder:
                         await added.close()
         # `--print-out-paths` prints these; `GoalEngine` keys them by `DrvOutput`, and copies the signatures.
         # `BuildResult.for_the_wire` fills the shape the client reads from the one this store's Nix writes.
-        by_path, keys = self._realisation_keys(request)
+        by_path, keys = await self._realisation_keys(request)
         by_name: dict[str, UnkeyedRealisation] | None = None
         by_id: dict[str, Realisation] | None = None
         if by_path:

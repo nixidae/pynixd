@@ -29,11 +29,12 @@ from typing import TYPE_CHECKING
 import structlog
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.derivation_env import environment, structured_attrs
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
 from pynixd_store.drv_hash import make_output_path, output_path_name
-from pynixd_store.drv_parser import ChildMapNode, drv_bytes, from_basic_derivation
+from pynixd_store.drv_parser import ChildMapNode, from_basic_derivation
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
 
@@ -148,18 +149,6 @@ def unparse_basic_derivation(drv: BasicDerivation) -> str:
     return from_basic_derivation(drv).serialize()
 
 
-def _hash_derivation_modulo(
-    drv: BasicDerivation,
-    mask_outputs: bool = True,
-) -> dict[str, bytes]:
-    """``hashDerivation`` of ``fullyMaskDerivation`` (``derivation/masked.cc:247``): a resolved derivation has no input
-    derivation, so the hash needs no lookup. One hash, for every output.
-    """
-    aterm = from_basic_derivation(drv).unparse(maskOutputs=mask_outputs)
-    h = hashlib.sha256(drv_bytes(aterm)).digest()
-    return dict.fromkeys(drv.outputs, h)
-
-
 def _is_deferred(output: DerivationOutput) -> bool:
     """True for ``DerivationOutput::Deferred``, which the ATerm writes as three empty strings."""
     return output.path == "" and output.method == "" and output.hash_digest == ""
@@ -182,12 +171,14 @@ def _resolve_deferred_outputs(
     if not any(_is_deferred(o) for o in resolved.outputs.values()):
         return resolved
 
-    hash_modulo = _hash_derivation_modulo(resolved, mask_outputs=True)
+    # `hashDerivation` of `fullyMaskDerivation` (`derivation/masked.cc:247`): a resolved derivation has no input
+    # derivation, so the hash needs no lookup.
+    hash_modulo = from_basic_derivation(resolved).hash_derivation_modulo(mask_outputs=True)
 
     new_outputs: dict[str, DerivationOutput] = {}
     for name, o in resolved.outputs.items():
         if _is_deferred(o):
-            h = hash_modulo[name]
+            h = bytes.fromhex(hash_modulo[name])
             out_path = make_output_path(name, h, drv_name)
             new_outputs[name] = DerivationOutput(
                 path=out_path,
@@ -341,8 +332,10 @@ def resolve_derivation(
         platform=drv.platform,
         builder=_rewrite_strings(drv.builder, rewrites),
         args=[_rewrite_strings(a, rewrites) for a in drv.args],
-        env={k: _rewrite_strings(v, rewrites) for k, v in drv.env.items()},
+        env=environment({k: _rewrite_strings(v, rewrites) for k, v in drv.env.items()}, like=drv.env),
         is_dynamic=drv.is_dynamic,
     )
 
+    # Here, where a large derivation is off the event loop: a rewritten `__json` has not been read.
+    structured_attrs(resolved.env)
     return _resolve_deferred_outputs(resolved, drv_name)

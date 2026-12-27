@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import structlog
 
+from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
+from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
@@ -96,8 +98,10 @@ def _build_failure_message(failed: list[Any]) -> str:
     return "build of " + ", ".join(f"'{name}'" for name in names) + " failed"
 
 
-def _derivation_fingerprint(request: BuildDerivationRequest) -> str:
-    payload = request.derivation.model_dump(mode="json")
+def _derivation_fingerprint(derivation: BasicDerivation) -> str:
+    """A hash of all *derivation* holds. Each variable goes in as its own hash: one can hold tens of megabytes."""
+    payload = derivation.model_dump(mode="json", exclude={"env"})
+    payload["env"] = {name: hashlib.sha256(drv_bytes(value)).hexdigest() for name, value in derivation.env.items()}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -458,7 +462,9 @@ class GoalEngine:
 
     async def get_build_derivation_goal(self, request: BuildDerivationRequest) -> BuildDerivationGoal:
         """Return a deduplicated BuildDerivationGoal for the given build request."""
-        key = BuildDerivationKey(str(request.drv_path), _derivation_fingerprint(request), request.build_mode)
+        derivation = request.derivation
+        fingerprint = await off_loop(text_size(derivation.env), lambda: _derivation_fingerprint(derivation))
+        key = BuildDerivationKey(str(request.drv_path), fingerprint, request.build_mode)
         async with self._lock:
             goal = self._goals.get(key)
             if goal is None:

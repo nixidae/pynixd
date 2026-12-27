@@ -67,6 +67,7 @@ let
 
   daemon-protocol = pkgs.python3Packages.callPackage ./nix/nix-daemon-protocol.nix {
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
+    inherit anyio;
   };
   native = pkgs.python3Packages.callPackage ./nix/pynixd-native.nix { };
   store = pkgs.python3Packages.callPackage ./nix/pynixd-store.nix {
@@ -631,9 +632,9 @@ let
       inherit nix;
     }) laneNix;
 
-  # The interpreter of `python -m nix_daemon_protocol.wirelog` in the Nix functional suite. Its recorder imports
-  # anyio, which the package does not declare. Nothing else goes in: vivarium's packages bring nixpkgs' anyio, and
-  # one venv holds one anyio (nixidae/nixidae#1898).
+  # The interpreter of `python -m nix_daemon_protocol.wirelog` in the Nix functional suite.
+  # Nothing else goes in: vivarium's packages bring nixpkgs' anyio, and one venv holds one anyio
+  # (nixidae/nixidae#1898).
   wirelogPython = nixvenv {
     python = pkgs.python3;
     packages = _: [

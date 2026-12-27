@@ -2,6 +2,7 @@
   lib,
   pythonBuilder,
   hatchling,
+  anyio,
   msgspec,
   pydantic,
 }:
@@ -24,6 +25,7 @@ pythonBuilder (finalAttrs: {
 
   build-system = [ hatchling ];
   dependencies = [
+    anyio
     msgspec
     pydantic
   ];

@@ -25,7 +25,7 @@ from nix_daemon_protocol.wire_time import TimeSpan
 from pynixd_store.build_stats import BuildObservation, identity_of
 from pynixd_store.builder.settings import NotBuiltHere
 from pynixd_store.builder.usage import UsageSource
-from pynixd_store.drv_parser import from_basic_derivation
+from pynixd_store.drv_hash import basic_output_hashes
 from pynixd_store.memory_model import MemoryModel
 from pynixd_store.store_path import StorePath
 from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
@@ -1179,7 +1179,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         except BackendError as e:
             log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
             return
-        hashes = from_basic_derivation(derivation).hash_derivation_modulo(mask_outputs=True)
+        hashes = await basic_output_hashes(derivation)
         drv_path = build.request.drv_path
         for name, path in paths.items():
             key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)

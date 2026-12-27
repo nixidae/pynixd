@@ -60,7 +60,7 @@ from ..drv_hash import output_path_name
 from ..hintfmt import magenta
 from ..nar_fs import copy_path, dump_path, restore_path
 from ..utils import nix32_encode
-from .env import hash_placeholder, is_store_path, parse_structured_attrs
+from .env import builder_attrs, hash_placeholder, is_store_path
 from .readahead import reading_ahead
 from .refscan import scan_for_references
 
@@ -756,7 +756,7 @@ def output_checks(env: Mapping[str, str]) -> OutputChecks | dict[str, OutputChec
             disallowed_references=lists["disallowedReferences"] or frozenset(),
             disallowed_requisites=lists["disallowedRequisites"] or frozenset(),
         )
-    raw = parse_structured_attrs(env["__json"]).get("outputChecks")
+    raw = builder_attrs(env).get("outputChecks")
     if raw is None:
         return {}
     if not isinstance(raw, dict) or not all(isinstance(value, dict) for value in raw.values()):
@@ -780,7 +780,7 @@ def discarded_references(env: Mapping[str, str]) -> set[str]:
     """The outputs ``unsafeDiscardReferences`` names true (``derivation-options.cc:277``); structured attrs only."""
     if "__json" not in env:
         return set()
-    raw = parse_structured_attrs(env["__json"]).get("unsafeDiscardReferences")
+    raw = builder_attrs(env).get("unsafeDiscardReferences")
     if raw is None:
         return set()
     if not isinstance(raw, dict) or not all(isinstance(value, bool) for value in raw.values()):

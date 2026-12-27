@@ -42,12 +42,8 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 import anyio
 
-from nix_daemon_protocol.basic_derivation import (
-    BasicDerivation,
-    bool_attr,
-    check_structured_attrs,
-    required_features_of,
-)
+from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
+from nix_daemon_protocol.derivation_env import DerivationEnv, check_structured_attrs, off_loop
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind, check_output
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.store_dir_config import parse_store_path_canonical as parse_store_path_canonical
@@ -204,6 +200,10 @@ class Derivation:
         default_factory=dict,
     )
     """{drv_path: ChildMapNode} for DrvWithVersion dynamic inputs."""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.env, DerivationEnv):
+            self.env = DerivationEnv(self.env)
 
     @property
     def required_system_features(self) -> set[str]:
@@ -667,9 +667,37 @@ class Derivation:
         if input_drv_hashes is not None:
             actual = {h: (outs, {}) for h, outs in input_drv_hashes.items()}
 
-        aterm = self.unparse(maskOutputs=mask_outputs, actualInputs=actual)
-        h = hashlib.sha256(drv_bytes(aterm)).hexdigest()
+        def compute() -> str:
+            aterm = self.unparse(maskOutputs=mask_outputs, actualInputs=actual)
+            return hashlib.sha256(drv_bytes(aterm)).hexdigest()
+
+        source = self._hash_source(mask_outputs, input_drv_hashes)
+        h = self.env.once("hash", source, compute) if isinstance(self.env, DerivationEnv) else compute()
         return {o.name: h for o in self.outputs}
+
+    def _hash_source(self, mask_outputs: bool, input_drv_hashes: dict[str, list[str]] | None) -> tuple[object, ...]:
+        """All that :meth:`unparse` reads for a hash, by reference: a kept hash answers while this is equal.
+
+        Masked, the paths of the outputs are no part of it, so filling a deferred output in keeps the hash.
+        """
+        names = {o.name for o in self.outputs} if mask_outputs else set()
+        inputs: object = (
+            {path: list(outputs) for path, outputs in self.input_drvs.items()}
+            if input_drv_hashes is None
+            else {digest: list(outputs) for digest, outputs in input_drv_hashes.items()}
+        )
+        return (
+            mask_outputs,
+            [(o.name, "" if mask_outputs else o.path, o.hash_algo, o.hash_value) for o in self.outputs],
+            inputs,
+            {path: node.to_dict() for path, node in self.dynamic_input_drvs.items()},
+            set(self.input_srcs),
+            self.platform,
+            self.builder,
+            list(self.args),
+            list(self.env),
+            ["" if name in names else value for name, value in self.env.items()],
+        )
 
 
 _STRING_BODY = re.compile(r'(?:[^"\\\n\r\t]++|\\[nrt\\"])*+')
@@ -963,8 +991,12 @@ class _Parser:
 
     def parse_env(self) -> dict[str, str]:
         """The environment (``aterm.cc:534``), with ``__json`` parsed as ``StructuredAttrs::tryExtract`` does."""
-        env = dict(
-            self._map(self.parse_string, lambda _key: self.parse_string(), lambda key: f"environment variable '{key}'")
+        env = DerivationEnv(
+            dict(
+                self._map(
+                    self.parse_string, lambda _key: self.parse_string(), lambda key: f"environment variable '{key}'"
+                )
+            )
         )
         check_structured_attrs(env)
         return env
@@ -1081,7 +1113,10 @@ async def to_basic_derivation(
 
 
 def from_basic_derivation(basic: BasicDerivation) -> Derivation:
-    """The :class:`Derivation` a daemon makes of a ``BuildDerivation`` request: no input derivation (``daemon.cc:596``)."""
+    """The :class:`Derivation` a daemon makes of a ``BuildDerivation`` request: no input derivation (``daemon.cc:596``).
+
+    It shares *basic*'s environment, and so the hash kept there: a second call hashes nothing.
+    """
     return Derivation(
         outputs=[
             DrvOutput(hash_algo=output.method, hash_value=output.hash_digest, output_name=name, path=output.path)
@@ -1091,7 +1126,7 @@ def from_basic_derivation(basic: BasicDerivation) -> Derivation:
         platform=basic.platform,
         builder=basic.builder,
         args=list(basic.args),
-        env=dict(basic.env),
+        env=basic.env,
     )
 
 
@@ -1109,10 +1144,6 @@ def drv_name(drv_path: StorePath | str) -> str:
     return StorePath(str(drv_path)).name[HASH_LEN + 1 :].removesuffix(".drv")
 
 
-_INLINE_PARSE_BYTES = 256 * 1024
-"""Below this a parse takes under a millisecond, less than the thread hop."""
-
-
 async def parse_drv_bytes(raw: bytes, name: str) -> Derivation:
     """:func:`parse_drv` of a ``.drv`` file's bytes, off the event loop when it is large.
 
@@ -1120,13 +1151,7 @@ async def parse_drv_bytes(raw: bytes, name: str) -> Derivation:
     most 0.15 s for the GIL meanwhile, the length of the longest C call, and
     :data:`_PIECE` bounds that call (nixidae/nixidae#1139).
     """
-    if len(raw) < _INLINE_PARSE_BYTES:
-        return parse_drv(drv_text(raw), name)
-    return await anyio.to_thread.run_sync(_parse_bytes, raw, name)
-
-
-def _parse_bytes(raw: bytes, name: str) -> Derivation:
-    return parse_drv(drv_text(raw), name)
+    return await off_loop(len(raw), lambda: parse_drv(drv_text(raw), name))
 
 
 class DerivationFormatError(PynixdError):

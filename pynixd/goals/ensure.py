@@ -11,6 +11,7 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
+from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
@@ -645,7 +646,10 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # content-addressed input, which carries a placeholder as well.
         domain_drv_path = StorePath(str(drv_path))
         if parsed.input_drvs or parsed.dynamic_input_drvs:
-            basic = resolve_derivation(parsed, domain_drv_path, await self._input_paths(parsed, dynamic_paths))
+            input_paths = await self._input_paths(parsed, dynamic_paths)
+            basic = await off_loop(
+                text_size(parsed.env), lambda: resolve_derivation(parsed, domain_drv_path, input_paths)
+            )
         else:
             basic = await to_basic_derivation(parsed, self.engine.ctx.local_store.read_derivation)
 
@@ -1293,7 +1297,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         what pynixd did before.
         """
         name = f"{_nix_drv_name(StorePath(str(original)))}.drv"
-        text = unparse_basic_derivation(basic)
+        text = await off_loop(text_size(basic.env), lambda: unparse_basic_derivation(basic))
         references = {str(path) for path in basic.input_srcs}
         try:
             with detached():

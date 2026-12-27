@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -11,6 +12,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from nix_daemon_protocol.derivation_env import STRUCTURED_ATTRS, DerivationEnv, off_loop, text_size
 from nix_daemon_protocol.store_path import StorePath
 
 from ..hintfmt import magenta
@@ -215,10 +217,43 @@ def parse_structured_attrs(raw: str) -> dict[str, Any]:
     return attrs
 
 
+_READ_BY_THE_BUILDER = (
+    *_WARNED,
+    *_BOOLS,
+    *_STRING_SETS,
+    "__sandboxProfile",
+    "exportReferencesGraph",
+    "outputChecks",
+    "unsafeDiscardReferences",
+)
+
+
+def builder_attrs(env: Mapping[str, str]) -> Mapping[str, Any]:  # Any: JSON values, each checked by its reader
+    """The attributes in ``__json`` that decide how a build runs, after :func:`parse_structured_attrs` of all of it.
+
+    A :class:`DerivationEnv` keeps them. The rest is dropped: it is the size of the derivation.
+    """
+    text = env[STRUCTURED_ATTRS]
+
+    def read() -> dict[str, Any]:
+        attrs = parse_structured_attrs(text)
+        return {name: attrs[name] for name in _READ_BY_THE_BUILDER if name in attrs}
+
+    return env.once("builder attrs", text, read) if isinstance(env, DerivationEnv) else read()
+
+
+async def read_builder_attrs(env: Mapping[str, str]) -> None:
+    """Have *env* keep its :func:`builder_attrs`, read off the event loop when it is large. A refusal is kept by none:
+    :func:`structured_attrs_reason` gives it."""
+    if STRUCTURED_ATTRS in env:
+        with contextlib.suppress(ValueError):  # `structured_attrs_reason` reads it again, for its words
+            await off_loop(text_size(env), lambda: builder_attrs(env))
+
+
 def structured_attrs_reason(env: Mapping[str, str]) -> str | None:
     """Why pynixd refuses a ``__structuredAttrs`` build, or ``None``."""
     try:
-        attrs = parse_structured_attrs(env["__json"])
+        attrs = builder_attrs(env)
     except ValueError as e:
         return f"__json with {e}"
     if "passAsFile" in env or any(name in attrs for name in _WARNED):
@@ -272,7 +307,7 @@ def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[St
     """
     requests: dict[str, set[str]] = {}
     if "__json" in env:
-        graph = parse_structured_attrs(env["__json"]).get("exportReferencesGraph")
+        graph = builder_attrs(env).get("exportReferencesGraph")
         if graph is None:
             return {}
         if not isinstance(graph, dict):

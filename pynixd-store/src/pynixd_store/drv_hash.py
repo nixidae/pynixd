@@ -27,14 +27,18 @@ from typing import TYPE_CHECKING, Final
 
 import structlog
 
+from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 
 from .content_address import make_store_path
+from .drv_parser import from_basic_derivation
 from .memo import Memo
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from nix_daemon_protocol.basic_derivation import BasicDerivation
 
     from .drv_parser import Derivation
 
@@ -139,7 +143,19 @@ async def output_hashes(
     inputs = await input_hashes(parsed, read, HASHES if cache is None else cache)
     if inputs is None:
         return None
-    return parsed.hash_derivation_modulo(mask_outputs=True, input_drv_hashes=inputs)
+    return await _hash(parsed, inputs, mask_outputs=True)
+
+
+async def basic_output_hashes(derivation: BasicDerivation) -> OutputHashes:
+    """:func:`output_hashes` of a derivation as a ``BuildDerivation`` request holds it: with no input derivation."""
+    return await _hash(from_basic_derivation(derivation), None, mask_outputs=True)
+
+
+async def _hash(parsed: Derivation, inputs: dict[str, list[str]] | None, *, mask_outputs: bool) -> OutputHashes:
+    return await off_loop(
+        text_size(parsed.env),
+        lambda: parsed.hash_derivation_modulo(mask_outputs=mask_outputs, input_drv_hashes=inputs),
+    )
 
 
 async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> OutputHashes | None:
@@ -156,7 +172,7 @@ async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: 
     inputs = await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
-    hashes = parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
+    hashes = await _hash(parsed, inputs, mask_outputs=False)
     return tuple(text for pair in hashes.items() for text in pair)
 
 

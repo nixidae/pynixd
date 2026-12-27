@@ -2,44 +2,43 @@
 
 from __future__ import annotations
 
-import json
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Self
 
-import msgspec
+from pydantic import field_validator
 
+from .derivation_env import (
+    REQUIRED_SYSTEM_FEATURES as REQUIRED_SYSTEM_FEATURES,
+)
+from .derivation_env import (
+    STRUCTURED_ATTRS as STRUCTURED_ATTRS,
+)
+from .derivation_env import (
+    DerivationEnv,
+    StructuredAttrs,
+    environment,
+    off_loop,
+    text_size,
+    with_required_features,
+)
+from .derivation_env import (
+    check_structured_attrs as check_structured_attrs,
+)
+from .derivation_env import (
+    structured_attrs as structured_attrs,
+)
 from .derivation_output import DerivationOutput, check_output
-from .hintfmt import magenta
 from .store_path import StorePath
 from .wire_message import WireField, WireModel
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from pydantic import ValidatorFunctionWrapHandler
+
     from .context import ReadContext
 
-STRUCTURED_ATTRS = "__json"
-REQUIRED_SYSTEM_FEATURES = "requiredSystemFeatures"
 
-
-def structured_attrs(env: Mapping[str, str]) -> dict[str, Any] | None:
-    """The attributes of a ``__structuredAttrs`` derivation, or ``None`` for any other.
-
-    Such a derivation keeps every attribute in ``__json``, ``preferLocalBuild``
-    and ``requiredSystemFeatures`` included, and its environment names nothing
-    else. ``getBoolAttr`` and ``getStringSetAttr`` at ``derivation-options.cc:36``
-    then read the JSON alone. nixidae/nixidae#1003.
-    """
-    raw = env.get(STRUCTURED_ATTRS)
-    if raw is None:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _flag(env: Mapping[str, str], attrs: dict[str, Any] | None, name: str) -> bool:
+def _flag(env: Mapping[str, str], attrs: StructuredAttrs | None, name: str) -> bool:
     if attrs is None:
         return env.get(name) == "1"
     return attrs.get(name) is True
@@ -68,38 +67,6 @@ def required_features_of(env: Mapping[str, str]) -> set[str]:
     return {word for word in raw if isinstance(word, str)}
 
 
-_JSON_TYPES = {b"{": "object", b"[": "array", b'"': "string", b"t": "boolean", b"f": "boolean", b"n": "null"}
-"""``nlohmann::json::type_name`` by a value's first byte. Any other first byte starts a number."""
-
-
-def _structured_attrs_error(reason: str) -> ValueError:
-    """``StructuredAttrs::parse``'s ``Error``: both arguments are coloured, the parser's reason too."""
-    return ValueError(f"cannot process {magenta(STRUCTURED_ATTRS)} attribute: {magenta(reason)}")
-
-
-def check_structured_attrs(env: dict[str, str]) -> None:
-    """``StructuredAttrs::parse`` (``parsed-derivations.cc:12``): ``__json``, when present, is a JSON object.
-
-    ``StructuredAttrs::structuredAttrs`` is an ``object_t`` on every lane, so nlohmann refuses any other value.
-    Validated into :class:`msgspec.Raw`, which builds no object: :func:`json.loads` of a 23.8 MB ``__json`` held the GIL long
-    enough to stall the event loop 0.31 s, against 0.015 s for the rest of the parse. msgspec, like nlohmann,
-    refuses ``NaN`` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The reason
-    for a value that is no JSON is msgspec's, not nlohmann's.
-    """
-    encoded = env.get(STRUCTURED_ATTRS)
-    if encoded is None:
-        return
-    try:
-        raw = msgspec.json.decode(encoded.encode(), type=msgspec.Raw)
-    except UnicodeEncodeError:
-        raise _structured_attrs_error("invalid UTF-8") from None
-    except msgspec.DecodeError as error:
-        raise _structured_attrs_error(str(error)) from None
-    kind = _JSON_TYPES.get(bytes(raw).lstrip(b" \t\n\r")[:1], "number")
-    if kind != "object":
-        raise _structured_attrs_error(f"[json.exception.type_error.302] type must be object, but is {kind}")
-
-
 class BasicDerivation(WireModel):
     """Wire mirror of BasicDerivation."""
 
@@ -110,6 +77,12 @@ class BasicDerivation(WireModel):
     args: list[str] = WireField(default_factory=list)
     env: dict[str, str] = WireField(default_factory=dict)
     is_dynamic: bool = WireField(default=False, serialize=False, deserialize=False)
+
+    @field_validator("env", mode="wrap")
+    @classmethod
+    def _keep_what_was_read(cls, value: Mapping[str, str], validate: ValidatorFunctionWrapHandler) -> DerivationEnv:
+        """The validation copies the mapping, and the values an environment keeps go along."""
+        return environment(validate(value), like=value)
 
     @classmethod
     async def read(cls, ctx: ReadContext, name: str) -> Self:
@@ -133,11 +106,11 @@ class BasicDerivation(WireModel):
         platform = await reader.read_string()
         builder = await reader.read_string()
         args = [await reader.read_string() for _ in range(await reader.read_uint64())]
-        env: dict[str, str] = {}
+        env = DerivationEnv()
         for _ in range(await reader.read_uint64()):
             key = await reader.read_string()
             env[key] = await reader.read_string()
-        check_structured_attrs(env)
+        await off_loop(text_size(env), lambda: check_structured_attrs(env))
         return cls(outputs=outputs, input_srcs=input_srcs, platform=platform, builder=builder, args=args, env=env)
 
     @property
@@ -151,13 +124,12 @@ class BasicDerivation(WireModel):
 
     def set_required_system_features(self, features: Iterable[str]) -> None:
         """Write ``requiredSystemFeatures`` where the builder reads it: ``__json`` or the environment."""
-        attrs = structured_attrs(self.env)
-        if attrs is None:
+        if structured_attrs(self.env) is None:
             self.env[REQUIRED_SYSTEM_FEATURES] = " ".join(sorted(features))
             return
-        attrs[REQUIRED_SYSTEM_FEATURES] = sorted(features)
-        # nlohmann's `dump()`, which wrote `__json`: sorted keys, no spaces.
-        self.env[STRUCTURED_ATTRS] = json.dumps(attrs, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        self.env[STRUCTURED_ATTRS] = with_required_features(self.env[STRUCTURED_ATTRS], features)
+        if isinstance(self.env, DerivationEnv):
+            self.env.forget()
 
     @property
     def has_dynamic_outputs(self) -> bool:

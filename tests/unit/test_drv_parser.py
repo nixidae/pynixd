@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import pytest
 
+from nix_daemon_protocol.derivation_env import INLINE_CHARS
 from pynixd.serde import OutputKind
 from pynixd_store import drv_parser
 from pynixd_store.drv_parser import Derivation, parse_drv, to_basic_derivation
@@ -325,7 +326,7 @@ class TestManufacturedExamples:
         assert cut.env["v"] == whole.env["v"]
 
     async def test_a_large_drv_parses_off_the_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Above `_INLINE_PARSE_BYTES` the parse runs on a worker thread."""
+        """From `INLINE_CHARS` the parse runs on a worker thread."""
         threads: list[int] = []
         parse = drv_parser.parse_drv
 
@@ -334,7 +335,7 @@ class TestManufacturedExamples:
             return parse(content, name)
 
         monkeypatch.setattr(drv_parser, "parse_drv", recording)
-        value = "x" * (drv_parser._INLINE_PARSE_BYTES + 1)
+        value = "x" * INLINE_CHARS
         raw = f'Derive([("out","{FOO}","","")],[],[],"x86_64-linux","/bin/sh",[],[("v","{value}")])'
         parsed = await drv_parser.parse_drv_bytes(raw.encode(), "foo")
         assert parsed.env["v"] == value
