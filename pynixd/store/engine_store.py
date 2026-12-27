@@ -19,11 +19,12 @@ import structlog
 from nix_daemon_protocol import CollectGarbageRequest, CollectGarbageResponse, GCAction
 from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
+from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
-from pynixd_store.collect import LinksCleanup
+from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
 from pynixd_store.deferred_optimise import DeferredOptimiser
@@ -44,16 +45,25 @@ from ..serde import DrvOutput, StorePath
 from ..session import current, detached
 from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient
 from .abilities import DeadDeleted
-from .base import Store, answers_client, marking
+from .base import Store, answered_client, marking
 from .daemon_writes import DaemonWrites
-from .marks import TELLS_OF_PATHS, referenced_paths, told_paths
+from .marks import referenced_paths, told_paths
 from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
 from .seed import Seed
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable, Mapping, Set as AbstractSet
+    from collections.abc import (
+        AsyncGenerator,
+        AsyncIterator,
+        Awaitable,
+        Collection,
+        Hashable,
+        Iterable,
+        Mapping,
+        Set as AbstractSet,
+    )
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.signature import Signature
@@ -739,7 +749,7 @@ class EngineStore(Store):
             raise ValueError("an empty DELETE_DEAD is the whole store")
         whole = False
         try:
-            response = await self._collect_named(paths, on_delete, spare_asked=True)
+            response = await self._collect_named(paths, on_delete, spare=Spare.ASKED)
             whole = True
             result = DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
         except (PynixdError, DatabaseError):
@@ -756,7 +766,7 @@ class EngineStore(Store):
         return result
 
     async def _collect_named(
-        self, paths: list[str], on_delete: OnDelete | None = None, *, spare_asked: bool = False
+        self, paths: list[str], on_delete: OnDelete | None = None, *, spare: Spare = Spare.NOTHING
     ) -> CollectGarbageResponse:
         """One DELETE_DEAD of *paths*, its links pruned as the paths die."""
         request = CollectGarbageRequest(
@@ -769,9 +779,7 @@ class EngineStore(Store):
             obsolete2=0,
             obsolete3=0,
         ).with_both_shapes()
-        return await self.router.collect_garbage(
-            request, links=LinksCleanup.DYING, on_delete=on_delete, spare_asked=spare_asked
-        )
+        return await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete, spare=spare)
 
     async def _delete_leftovers(self) -> None:
         """Delete what stopped collections left on disk, at most :data:`_LEFTOVERS_PER_PASS`, one collection each.
@@ -973,19 +981,46 @@ class EngineStore(Store):
         ``mark=False`` is for a caller that marked already. Nix's base defaults (:mod:`wire_adapter`) never answer
         here: the engine answers derivers, and the host refuses a temporary root.
         """
+        paths = referenced_paths(request)
         if mark and marking():
-            self.db.mark_paths(referenced_paths(request))
-        if answers_client() and isinstance(request, TELLS_OF_PATHS):
-            return await self._tell(request, suppress_last=suppress_last, skip_probe=skip_probe)
+            self.db.mark_paths(paths)
+        client = answered_client()
+        if client is not None:
+            return await self._tell(request, paths, client.holder, suppress_last=suppress_last, skip_probe=skip_probe)
         return await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
 
-    async def _tell(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
-        """:meth:`_execute`, with each path the client is told of held against a policy pass (:mod:`pynixd_store.asked`)."""
-        paths = referenced_paths(request)
-        noted = await self.engine.asked.note(paths)
+    async def _tell(
+        self,
+        request: WireRequest,
+        paths: set[str],
+        holder: Hashable | None,
+        *,
+        suppress_last: bool,
+        skip_probe: bool,
+    ) -> Any:
+        """:meth:`_execute`, with *paths*, which the client named, held against a collection (:mod:`pynixd_store.asked`)."""
+        asked = self.engine.asked
+        if isinstance(request, QueryPathFromHashPartRequest):
+            # Only the answer names the path. Held first and read again: a delete may have run in between.
+            found = await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+            paths = told_paths(request, found)
+            if not paths:
+                return found
+        elif not paths:
+            return await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        noted = await asked.note(paths, holder)
         response = await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
-        self.engine.asked.forget(paths - told_paths(request, response), noted)
+        asked.forget(paths - told_paths(request, response), noted)
         return response
+
+    async def hold(self, paths: Collection[str], holder: Hashable) -> None:
+        await self.engine.asked.note(paths, holder)
+
+    def held_by(self, holder: Hashable) -> frozenset[str]:
+        return self.engine.asked.held_by(holder)
+
+    def release_holds(self, holder: Hashable) -> None:
+        self.engine.asked.release(holder)
 
     async def _execute(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
         host = self.host

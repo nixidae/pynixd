@@ -231,6 +231,8 @@ class DaemonProxy:
         self._op_timing: dict[int, tuple[int, float]] = {}
         self._encode_timing: dict[int, tuple[int, float]] = {}
         self._temp_roots: TempRoots | None = None
+        self._rooted: frozenset[str] = frozenset()
+        """What :meth:`root_held_paths` wrote to the roots file."""
         self.open_delta: OpenDelta | None = None
         """The stage QueryDeltaMissing opened for the session's AddDeltaFiles; :meth:`_session_cleanup` closes it."""
         self._sync_reader_ready = False
@@ -359,6 +361,7 @@ class DaemonProxy:
                 self.ctx.sessions.untrack(session)
 
     async def _session_cleanup(self) -> None:
+        self.local_store.release_holds(self.session)
         if self._moving is not None:
             # A hangup cancels the session mid-move; the roots are the successor's once it commits.
             with anyio.CancelScope(shield=True):
@@ -462,6 +465,7 @@ class DaemonProxy:
             raise TypeError("only a Unix session moves")
         moving = self._moving = anyio.Event()
         try:
+            await self.root_held_paths()
             roots = self._temp_roots.handing() if self._temp_roots is not None else None
             refused = await offer_session(path, self._state(), reader.sock.fileno(), roots, self._let_go)
         finally:
@@ -798,6 +802,7 @@ class DaemonProxy:
             # `daemon.cc:554,572`, before `startWork`, so Nix closes the connection.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
         if isinstance(request, BuildPathsWithResultsRequest | BuildPathsRequest | QueryMissingRequest):
+            await self.hold({derived.drv_path for derived in request.derived_paths})
             build = self.service.builds.request(self.role)
             self.request_id = build.request_id
             try:
@@ -826,7 +831,7 @@ class DaemonProxy:
 
         local_resp: WireResponse | None = None
         try:
-            with for_client():
+            with for_client(self.session):
                 local_resp = await self.local_store.execute(request)
             mapped_resp = await self._mapped_output_response(request, local_resp)
             if mapped_resp is not None:
@@ -1006,6 +1011,21 @@ class DaemonProxy:
     def temp_roots_name(self) -> str | None:
         """The name of this session's file under ``temproots``; ``None`` before its first root."""
         return None if self._temp_roots is None else self._temp_roots.path.name
+
+    async def hold(self, paths: Collection[str]) -> None:
+        """Keep *paths*, which the client named, from every collection until it disconnects (:mod:`pynixd_store.asked`)."""
+        await self.local_store.hold(paths, self.session)
+
+    async def root_held_paths(self) -> None:
+        """Write what this session was told of (:mod:`pynixd_store.asked`) to its roots file.
+
+        The hold is in this process's memory, and after a hand-over the successor collects: it reads the file.
+        """
+        held = self.local_store.held_by(self.session)
+        new = held - self._rooted
+        if new:
+            await self.add_temp_roots([StorePath(path) for path in new])
+            self._rooted = held
 
     async def add_temp_roots(self, paths: Collection[StorePath]) -> None:
         """:meth:`add_temp_root` for many paths, in one job of the store's root writer (:meth:`TempRoots.add_many`)."""

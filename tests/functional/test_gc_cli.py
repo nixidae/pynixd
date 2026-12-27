@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,8 +15,13 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.cli import gc as gc_cli, state as state_cli
+from pynixd.connection import Connection
 from pynixd.gc import Collector
+from pynixd.serde import QueryPathInfoRequest, StorePath
 from pynixd.store import local_store_for
+from pynixd.store.engine_store import EngineStore
+from pynixd.unix_socket import open_unix_connection
+from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.gc import GarbagePlanner
 from tests.conftest import CLIENT_BIN, NIX_BIN, make_test_spec, run_subproc
 
@@ -32,7 +38,7 @@ COUNT = 4
 
 
 @pytest.fixture
-async def socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Path]:
+async def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Server, Path]]:
     """A daemon over four dead paths of 4 MiB, on a disk that holds 60 of 100 MiB with them; its target is half."""
     store_path = tmp_path / "store"
     await anyio.Path(store_path).mkdir()
@@ -64,8 +70,25 @@ async def socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         path = Path(directory) / "sock"
         async with Server(
             stores={StoreId("local"): local_store_for(spec)}, unix_path=path, ssh_port=None, http_port=None
-        ):
-            yield path
+        ) as server:
+            yield server, path
+
+
+@pytest.fixture
+def socket(daemon: tuple[Server, Path]) -> Path:
+    return daemon[1]
+
+
+@asynccontextmanager
+async def _client(path: Path) -> AsyncIterator[Connection]:
+    """One session, open for as long as the block."""
+    link = await open_unix_connection(path)
+    conn = Connection(UnixNixReader(link, identifier="test"), UnixNixWriter(link, identifier="test"), "test")
+    await conn.connect()
+    try:
+        yield conn
+    finally:
+        await conn.close()
 
 
 async def _gc(socket: Path, *, execute: bool = False, as_json: bool = True) -> None:
@@ -127,3 +150,46 @@ async def test_a_path_a_client_asked_about_after_the_plan_can_still_be_copied(
     # Three paths bring the disk under its target: the pass kept one of its three, and took the fourth in its place.
     assert json.loads(capsys.readouterr().out)["paths"] == 3
     await run_subproc([CLIENT_BIN, "path-info", "--store", uri, asked[0]], verbose=False)
+
+
+async def test_an_open_session_keeps_what_it_named_through_every_pass(
+    daemon: tuple[Server, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`nix copy` names its closure, then reads the files itself for longer than an answer holds (nixidae/nixidae#2257)."""
+    server, socket = daemon
+    local = server.ctx.local_store
+    assert isinstance(local, EngineStore)
+    local.engine.asked.hold_seconds = 0
+    store = {str(path) for path in await local.engine.query_all_valid_paths()}
+    async with _client(socket) as copying:
+        for path in store:
+            assert (await copying.call(QueryPathInfoRequest(path=StorePath(path)))).valid
+        await _gc(socket, execute=True)
+        assert json.loads(capsys.readouterr().out)["paths"] == 0, "a pass over its target took a path in use"
+        rc, _, _, said = await run_subproc(
+            [CLIENT_BIN, "store", "delete", "--store", f"unix://{socket}", min(store)],
+            verbose=False,
+            expected_retcode=None,
+        )
+        assert rc != 0
+        assert "in use by a connected client" in said
+        assert {str(path) for path in await local.engine.query_all_valid_paths()} == store
+
+    with anyio.fail_after(5):
+        while local.engine.asked.held():  # noqa: ASYNC110 -- the server ends the session some turns after the close
+            await anyio.sleep(0.01)
+    await _gc(socket, execute=True)
+    assert json.loads(capsys.readouterr().out)["paths"] == 3
+
+
+async def test_a_draining_pynixd_roots_what_its_sessions_named(daemon: tuple[Server, Path]) -> None:
+    """After a hand-over the successor collects, and it sees the old process's sessions only by their roots files."""
+    server, socket = daemon
+    local = server.ctx.local_store
+    path = min(str(path) for path in await local.query_all_valid_paths())
+    async with _client(socket) as client:
+        await client.call(QueryPathInfoRequest(path=StorePath(path)))
+        await server._root_held_paths()
+        roots = local.layout.state_dir / "temproots"
+        held = "".join([file.read_text() for file in roots.glob("*-pynixd-*")])
+    assert path in held

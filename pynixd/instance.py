@@ -800,6 +800,14 @@ class Server:
         )
         serve_adopted(self.ctx, self._spawn, state, client, held)
 
+    async def _root_held_paths(self) -> None:
+        """Show the successor's collector what the sessions that stay here were told of."""
+        for proxy in self.ctx.sessions.proxies():
+            try:
+                await proxy.root_held_paths()
+            except Exception:
+                log.exception("client_session_root_failed")
+
     async def _move_idle_sessions(self) -> None:
         """Give each idle Unix client to the successor, which listens on the control socket this process left."""
         path = self.settings.handover_path
@@ -914,6 +922,7 @@ class Server:
         with anyio.move_on_after(self.settings.drain_limit) as limit:
             # Polled: sessions and builds end in many places, and none of them signals a waiter.
             while self._holds_work():
+                await self._root_held_paths()
                 await self._move_idle_sessions()
                 await self._release_reverse_builders()
                 await anyio.sleep(DRAIN_POLL)

@@ -21,6 +21,7 @@ from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.requests import BuildPathsWithResultsGoal
 from pynixd.store import local_store_for
 from pynixd.store.engine_store import EngineStore
+from pynixd_store.asked import AskedPaths
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, TEST_NIX, make_test_spec, run_subproc
@@ -34,6 +35,15 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
 DYN_NIX_CONFIG = for_dynamic_derivations(substituters=host_daemon_substituters())
+
+
+class _HoldsNothing(AskedPaths):
+    def holds(self, path: str) -> bool:
+        del path
+        return False
+
+    def held(self) -> set[str]:
+        return set()
 
 
 @asynccontextmanager
@@ -55,10 +65,10 @@ async def _pressed(tmp_path: Path) -> AsyncIterator[tuple[Server, str]]:
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
     ) as server:
         _freeze_tracker(server)
-        # The client asked about every path here a moment ago. That hold would hide a missing root.
+        # The client named every path here in this session. That hold would hide a missing root.
         local = server.ctx.local_store
         assert isinstance(local, EngineStore)
-        local.engine.asked.hold_seconds = 0
+        local.engine.asked = _HoldsNothing()
         yield server, f"unix://{socket}?root={store}"
 
 

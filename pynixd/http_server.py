@@ -49,7 +49,7 @@ from .store.base import for_client
 from .store.engine_store import write_router
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Generator, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Hashable, Sequence
     from typing import Any
 
     from .health import HealthReport
@@ -416,10 +416,17 @@ class PynixdHttpServer:
             return await self.handle_upstream_nar(request, hash_part)
 
         # Get path info for NAR size (needed for Content-Length and streaming)
-        vinfo = await self.get_path_info(path)
-        if vinfo is None:
-            return await self.handle_upstream_nar(request, hash_part)
+        # A large NAR on a slow line outlives the hold of an answer.
+        transfer = object()
+        try:
+            vinfo = await self.get_path_info(path, transfer)
+            if vinfo is None:
+                return await self.handle_upstream_nar(request, hash_part)
+            return await self._stream_nar(request, path, vinfo)
+        finally:
+            self.store.release_holds(transfer)
 
+    async def _stream_nar(self, request: web.Request, path: StorePath, vinfo: ValidPathInfo) -> web.StreamResponse:
         response = web.StreamResponse(
             status=HTTPStatus.OK,
             headers={
@@ -610,8 +617,8 @@ class PynixdHttpServer:
         found = await self.store.query_path_from_hash_part(hash_part)
         return None if found is None else StorePath(str(found))
 
-    async def get_path_info(self, path: StorePath) -> ValidPathInfo | None:
-        with for_client():
+    async def get_path_info(self, path: StorePath, holder: Hashable | None = None) -> ValidPathInfo | None:
+        with for_client(holder):
             return await self.store.query_path_info(path)
 
     # ── Lifecycle ─────────────────────────────────────────────────────

@@ -29,6 +29,7 @@ from pynixd_store.collect import (
     GCOptions,
     GCSettings,
     LinksCleanup,
+    Spare,
     path_fmt,
     try_gc_lock_exclusive,
 )
@@ -762,14 +763,14 @@ async def test_a_root_that_comes_in_the_middle_of_a_closure_keeps_what_it_needs(
         assert store.real(path).exists()
 
 
-@pytest.mark.parametrize("spare_asked", [True, False])
+@pytest.mark.parametrize("spare", [Spare.ASKED, Spare.NOTHING])
 async def test_a_path_asked_about_in_the_middle_of_a_closure_keeps_what_it_needs(
-    tmp_path: Path, *, spare_asked: bool
+    tmp_path: Path, *, spare: Spare
 ) -> None:
     """The walk from A found all three dead, and C is gone when a client asks about B: a policy pass keeps B and its
     reference A.
 
-    A collection that a user asks for deletes all three, as Nix's does.
+    Nix's own rule deletes all three.
     """
     store = _Store(tmp_path)
     store.add(A)
@@ -784,11 +785,11 @@ async def test_a_path_asked_about_in_the_middle_of_a_closure_keeps_what_it_needs
             if text == f"deleting '{C}'":
                 await engine.asked.note({B})
 
-        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare_asked=spare_asked)
+        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare=spare)
         results = await engine.collect_garbage(options, settings=GCSettings(), report=report)
 
-    assert results.paths == ({C} if spare_asked else {A, B, C})
-    assert store.valid(A) == store.valid(B) == spare_asked
+    assert results.paths == ({C} if spare is Spare.ASKED else {A, B, C})
+    assert store.valid(A) == store.valid(B) == (spare is Spare.ASKED)
     assert lines.at(Verbosity.ERROR) == []
 
 
@@ -799,7 +800,7 @@ async def test_a_path_asked_about_before_the_pass_keeps_only_what_it_needs(tmp_p
     store.add(A, refs=(B,))
     async with _engine(store) as engine:
         await engine.asked.note({B})
-        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare_asked=True)
+        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare=Spare.ASKED)
         results = await engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
 
     assert results.paths == {A}
@@ -830,13 +831,66 @@ async def test_an_answer_holds_its_path_for_a_bounded_time(monkeypatch: pytest.M
     noted = await asked.note({C})
     asked.forget({C}, noted)
     assert not asked.holds(C)
-    asked.forget({A}, noted - 1)
+    asked.forget({A}, dataclasses.replace(noted, at=noted.at - 1))
     now += 9
     assert asked.holds(A)
     now += 1
     assert not asked.holds(A)
     await asked.note({B})
     assert set(asked._at) == {B}
+
+
+async def test_a_session_holds_its_paths_until_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hours after the answer, and through another session that ends first (nixidae/nixidae#2257)."""
+    now = 1000.0
+    monkeypatch.setattr("pynixd_store.asked.time.monotonic", lambda: now)
+    asked = AskedPaths(hold_seconds=10)
+    await asked.note({A, B}, "copy")
+    await asked.note({A}, "other")
+    now += 86_400
+    assert asked.held() == {A, B}
+    assert asked.in_session(A, but="copy")
+    assert not asked.in_session(B, but="copy")
+    asked.release("other")
+    assert asked.holds(A)
+    asked.release("copy")
+    assert asked.held() == set()
+    assert (asked._of, asked._holders) == ({}, {})
+
+
+async def test_a_session_drops_only_what_the_refused_answer_added() -> None:
+    asked = AskedPaths(hold_seconds=0)
+    await asked.note({A}, "client")
+    noted = await asked.note({A, B}, "client")
+    asked.forget({A, B}, noted)
+    assert asked.held_by("client") == {A}
+
+
+@pytest.mark.parametrize(("asker", "deleted"), [("client", {A, B}), ("other", set())])
+async def test_a_users_collection_keeps_what_another_session_holds(
+    tmp_path: Path, asker: str, deleted: set[str]
+) -> None:
+    """`nix store gc` from the one client that named the path deletes it; from any other client it stays."""
+    store = _Store(tmp_path)
+    store.add(B)
+    store.add(A, refs=(B,))
+    async with _engine(store) as engine:
+        await engine.asked.note({A}, "client")
+        options = GCOptions(GCAction.DELETE_DEAD, spare=Spare.SESSIONS, asker=asker)
+        results = await engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+
+    assert results.paths == deleted
+
+
+async def test_a_delete_of_a_path_another_session_holds_is_refused(tmp_path: Path) -> None:
+    store = _Store(tmp_path)
+    store.add(A)
+    async with _engine(store) as engine:
+        await engine.asked.note({A}, "client")
+        options = GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A}), spare=Spare.SESSIONS, asker="other")
+        with pytest.raises(PynixdError, match="in use by a connected client"):
+            await engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+    assert store.valid(A)
 
 
 async def test_a_dead_named_path_with_an_unnamed_referrer_stays(tmp_path: Path) -> None:
@@ -1046,12 +1100,10 @@ class _Policy:
         pass
 
     async def collect_garbage(
-        self, request: Any, *, links: LinksCleanup, on_delete: Any, spare_asked: bool
+        self, request: Any, *, links: LinksCleanup, on_delete: Any, spare: Spare
     ) -> SimpleNamespace:
         paths = frozenset(str(path) for path in request.gc_paths.paths)
-        options = GCOptions(
-            GCAction.DELETE_DEAD, paths=paths, links=links, on_delete=on_delete, spare_asked=spare_asked
-        )
+        options = GCOptions(GCAction.DELETE_DEAD, paths=paths, links=links, on_delete=on_delete, spare=spare)
         results = await self.engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
         return SimpleNamespace(paths_deleted=results.paths, bytes_freed=results.bytes_freed)
 

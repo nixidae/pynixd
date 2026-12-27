@@ -26,7 +26,7 @@ from nix_daemon_protocol.optimise_store import OptimiseStoreResponse
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.verify_store import VerifyStoreResponse
 from pynixd_store.add import AddError
-from pynixd_store.collect import GCOptions, LinksCleanup
+from pynixd_store.collect import GCOptions, LinksCleanup, Spare
 from pynixd_store.content_address import Method, parse_method_algo, text_needs_sha256
 from pynixd_store.errors import PynixdError
 from pynixd_store.payload import Delta, Nar, Tree
@@ -38,7 +38,16 @@ from .store.copied import as_copied
 from .store.daemon_writes import DaemonWrites
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import (
+        AsyncGenerator,
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Hashable,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
     from pathlib import Path
 
     from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
@@ -485,7 +494,8 @@ class EngineWrites:
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
         on_delete: OnDelete | None = None,
-        spare_asked: bool = False,
+        spare: Spare = Spare.NOTHING,
+        asker: Hashable | None = None,
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20): ``LocalStore::collectGarbage``. The handler has refused what Nix refuses.
 
@@ -503,7 +513,8 @@ class EngineWrites:
             censor=censor,
             links=links,
             on_delete=on_delete,
-            spare_asked=spare_asked,
+            spare=spare,
+            asker=asker,
         )
         results = await self.engine.collect_garbage(
             options,
@@ -686,10 +697,11 @@ class RelayWrites:
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
         on_delete: OnDelete | None = None,
-        spare_asked: bool = False,
+        spare: Spare = Spare.NOTHING,
+        asker: Hashable | None = None,
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20). The daemon always sweeps, names no size per path and knows no client of
-        pynixd, so *links*, *on_delete* and *spare_asked* have no effect here."""
+        pynixd, so *links*, *on_delete*, *spare* and *asker* have no effect here."""
         return await self.daemon.collect_garbage(request)
 
     async def import_nar(

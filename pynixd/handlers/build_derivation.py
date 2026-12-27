@@ -25,6 +25,12 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+async def _hold_realised(ctx: RequestContext, response: BuildDerivationResponse) -> None:
+    """Hold the outputs whose paths only the build's end names."""
+    realised = (response.result.realised_outputs() or {}).values()
+    await ctx.proxy.hold({str(StorePath(str(r.out_path)).with_store_prefix()) for r in realised if r.out_path})
+
+
 class BuildDerivationHandler(Handler):
     """Server handler for BuildDerivation — scheduler or fallback to daemon."""
 
@@ -64,10 +70,16 @@ class BuildDerivationHandler(Handler):
             drv_path = await ctx.proxy.local_store.add_text_to_store(name, text, references)
             self_req = self_req.model_copy(update={"drv_path": StorePath(path=drv_path)})
 
+        # A build hook has one connection per build: it holds the inputs it copied here, and then the outputs.
+        derivation = self_req.derivation
+        outputs_known = {str(path) for path in derivation.output_paths().values() if path != StorePath("")}
+        await ctx.proxy.hold({str(self_req.drv_path), *map(str, derivation.input_srcs), *outputs_known})
+
         if not ctx.proxy.use_scheduler_for_builds:
             logger.debug("handle_local_mode_fallback")
             result: BuildDerivationResponse = await ctx.proxy.local_store.execute(self_req)
 
+            await _hold_realised(ctx, result)
             if result.result.status == 0:
                 logger.debug("responded_op")
             return result.model_copy(
@@ -108,6 +120,7 @@ class BuildDerivationHandler(Handler):
         )
         try:
             response = await answer.wait()
+            await _hold_realised(ctx, response)
             if subscribed and ctx.proxy.client is not None:
                 await ctx.proxy.scheduler.queue.log_sent(build_id, ctx.proxy.client)
             logger.debug("responded_op")

@@ -61,6 +61,6 @@ async def test_a_value_nix_refuses_closes_the_session(handler: Any, body: bytes,
 
 
 async def test_the_check_is_the_codec_s() -> None:
-    """The control: a good signature passes the read and reaches the store, which this fake proxy lacks."""
-    with pytest.raises(AttributeError, match="local_store"):
+    """The control: a good signature passes the read and the paths it names are held, which this fake proxy cannot."""
+    with pytest.raises(AttributeError, match="hold"):
         await _handle(AddSignaturesHandler, _add_signatures(SIG))

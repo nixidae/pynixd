@@ -136,6 +136,7 @@ class FakeProxy:
         """What `Collector` is built from. The collector itself is patched."""
         self.client: Any = None
         """No downstream client: the collector buffers its lines only."""
+        self.session = "test"
 
     @property
     def read_context(self) -> ReadContext:

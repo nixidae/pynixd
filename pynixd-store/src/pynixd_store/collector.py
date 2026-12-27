@@ -300,6 +300,8 @@ class Collection:
                     await self._mark_alive(path)
                     return
                 if self._spares(path):
+                    if self.refuses:
+                        raise _refusal(start, "in use by a connected client")
                     await self.report(Verbosity.DEBUG, f"cannot delete '{path}' because a client asked for it")
                     self.alive.add(start)
                     await self._mark_alive(path)
@@ -311,8 +313,14 @@ class Collection:
             await self.server.release()
 
     def _spares(self, path: str) -> bool:
-        """A client was told of *path* a short time ago, and this collection keeps such a path."""
-        return self.options.spare_asked and self.engine.asked.holds(path)
+        """A client was told of *path*, and this collection keeps such a path (:class:`collect.Spare`)."""
+        match self.options.spare:
+            case collect.Spare.ASKED:
+                return self.engine.asked.holds(path)
+            case collect.Spare.SESSIONS:
+                return self.engine.asked.in_session(path, but=self.options.asker)
+            case collect.Spare.NOTHING:
+                return False
 
     async def _visit_edges(self, path: str, enqueue: Callable[[str], None]) -> None:
         if path not in self.referrers:

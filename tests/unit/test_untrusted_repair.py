@@ -81,6 +81,7 @@ async def _handle(handler: Any, request: WireRequest, role: Role, upstream: Upst
         version=PROTOCOL_VERSION,
         standard_features=frozenset(),
         client=None,
+        session="test",
         local_store=upstream,
         store_for_output_path=lambda _path: None,
         metrics_enabled=False,

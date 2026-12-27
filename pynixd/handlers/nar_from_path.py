@@ -16,6 +16,7 @@ from ..exceptions import ClosingError, error_text
 from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..session import detached
+from ..store.base import for_client
 from ..store.engine_store import EngineStore
 from ._base import Handler, read_request
 
@@ -53,7 +54,7 @@ class NarFromPathHandler(Handler):
         """Stream the NAR of the decoded *req*."""
         # 2. Query path info to determine nar_size
         store: ScheduledStore | EngineStore = ctx.proxy.local_store
-        with detached():
+        with detached(), for_client(ctx.proxy.session):
             info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
         if (not info_resp.valid or info_resp.info is None) and (
             mapped_store := _streams_for(ctx.proxy.store_for_output_path(str(req.path)))

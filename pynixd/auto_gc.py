@@ -64,7 +64,7 @@ class AutoGcService:
         async def collect_dead(max_freed: int, overrides: Mapping[str, str]) -> None:
             """The collection of ``autoGC`` (``gc.cc:1077``): the dead paths, until *max_freed* bytes are gone."""
             await engine.collect_garbage(
-                collect.GCOptions(GCAction.DELETE_DEAD, max_freed=max_freed),
+                collect.GCOptions(GCAction.DELETE_DEAD, max_freed=max_freed, spare=collect.Spare.SESSIONS),
                 settings=await engine.gc_settings(overrides),
                 report=_report,
             )

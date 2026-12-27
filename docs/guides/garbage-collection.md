@@ -18,8 +18,12 @@ A path goes only if both are true:
 - nobody named it for `gc_max_age` seconds, or the disk is over
   `gc_target_usage`.
 
-A path stays when a client asked for it in the last 15 minutes and pynixd said that it is
-there, also when the disk is over the target. The client can be about to copy it.
+A path that a client names stays until that client disconnects, also when the disk is
+over the target. So a long copy keeps all its paths, and a remote build keeps its inputs
+and outputs. `nix store gc` and `nix store delete` keep such a path too, except from the
+client that holds it alone. After a client disconnects, pynixd's own collector keeps the
+paths it asked about for 15 more minutes: some clients ask on one connection and copy on
+another.
 
 Large paths that waited for a long time go first: the order is the size
 multiplied by the idle time. A path cannot go before the paths that refer to it,

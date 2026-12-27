@@ -26,7 +26,7 @@ from .temp_roots import COLLECTOR_ACK
 from .utils import NIX32_CHARS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Hashable, Iterator, Mapping
     from pathlib import Path
     from typing import Any
 
@@ -56,6 +56,17 @@ class LinksCleanup(Enum):
     DYING = "dying"
 
 
+class Spare(Enum):
+    """What a collection keeps of the paths clients named (:mod:`asked`)."""
+
+    NOTHING = "nothing"
+    """Nix's rule."""
+    SESSIONS = "sessions"
+    """What an open session other than :attr:`GCOptions.asker` holds: a user's collection, and ``min-free``."""
+    ASKED = "asked"
+    """What any session holds, and every answer of a short time ago: pynixd's own passes."""
+
+
 @dataclass(frozen=True)
 class GCOptions:
     """:class:`GCOptions` (``gc-store.hh``): what to collect. :attr:`paths` is ``None`` for the whole store."""
@@ -69,8 +80,9 @@ class GCOptions:
     #: An untrusted client: a refusal names no runtime or temporary root (``daemon.cc:807`` of Determinate v3.24.0).
     censor: bool = False
     links: LinksCleanup = LinksCleanup.SWEEP
-    #: Keep what a client was told of a short time ago (:mod:`asked`): a policy pass, not a user's request.
-    spare_asked: bool = False
+    spare: Spare = Spare.NOTHING
+    #: The session that asked for the collection: what only it holds may go.
+    asker: Hashable | None = None
     #: Gets each deleted path and the bytes counted for it, in place of a ``deleting`` line per path.
     on_delete: OnDelete | None = None
 

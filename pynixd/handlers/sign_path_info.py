@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import SignPathInfoRequest
 from ..serde.auth import Role
+from ..store.marks import referenced_paths
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -20,6 +21,7 @@ class SignPathInfoHandler(Handler):
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode SignPathInfo request, verify admin auth, execute via daemon, return response."""
         req = await read_request(SignPathInfoRequest, ctx.proxy.read_context)
+        await ctx.proxy.hold(referenced_paths(req))
 
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, ClassVar
 
-from pynixd_store.collect import CENSORED, in_nix_test
+from pynixd_store.collect import CENSORED, Spare, in_nix_test
 from pynixd_store.hintfmt import ANSI_MAGENTA, ANSI_NORMAL
 
 from ..constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS
@@ -94,7 +94,12 @@ class CollectGarbageHandler(Handler):
         require(ctx.proxy.local_store, GcStore)
         untrusted = ctx.role < Role.ADMIN
         try:
-            response = await write_router(ctx.proxy.local_store).collect_garbage(req, censor=untrusted)
+            response = await write_router(ctx.proxy.local_store).collect_garbage(
+                req,
+                censor=untrusted,
+                spare=Spare.SESSIONS,
+                asker=ctx.proxy.session,
+            )
         except BackendError as error:
             # A relay's daemon raises its refusal; censor its names for an
             # untrusted client, as the returned-response path does below.

@@ -25,6 +25,8 @@ from pynixd_store.builder.restriction import RestrictionContext
 from pynixd_store.hintfmt import magenta
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from pynixd.connection import ClientConn
     from pynixd.service import BuildRequest
     from pynixd.store.base import Store
@@ -112,6 +114,10 @@ class _Serving(RestrictedProxy):
         self.client = cast("ClientConn", None)
         self.request_id = None
         self._adding = None
+        self.named: set[str] = set()
+
+    async def hold(self, paths: Collection[str]) -> None:
+        self.named |= set(paths)
 
     @property
     def _engine(self) -> StoreEngine:
@@ -123,10 +129,11 @@ async def test_a_nested_build_goes_through_the_service_of_the_build_s_job() -> N
     builds = _Builds()
     nested = DerivedPath(f"{KNOWN}!out")
 
-    await _Serving(StoreService(cast("Store", object()), builds)).execute(
-        BuildPathsRequest(derived_paths=[nested], build_mode=BuildMode.NORMAL)
-    )
+    proxy = _Serving(StoreService(cast("Store", object()), builds))
+
+    await proxy.execute(BuildPathsRequest(derived_paths=[nested], build_mode=BuildMode.NORMAL))
 
     (asked,) = builds.asked
     assert isinstance(asked, BuildPathsWithResultsRequest)
     assert asked.derived_paths == [nested]
+    assert proxy.named == {str(KNOWN)}, "a collection could delete the derivation under the build"

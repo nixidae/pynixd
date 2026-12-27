@@ -57,6 +57,7 @@ def _proxy(force: bool) -> tuple[Any, _RecordingStore]:
         backend_holds=_none_held,
     )
     proxy.client = None
+    proxy.session = "test"
     return proxy, store
 
 

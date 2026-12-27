@@ -118,7 +118,7 @@ class StoreEngine:
         self.optimiser: DeferredOptimiser | None = None
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
-        #: What clients were told of a short time ago (:attr:`GCOptions.spare_asked <collect.GCOptions>`).
+        #: What clients were told of (:attr:`GCOptions.spare <collect.GCOptions>`).
         self.asked = AskedPaths()
 
     @property

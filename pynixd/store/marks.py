@@ -12,13 +12,14 @@ from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
-from nix_daemon_protocol.is_valid_path import IsValidPathRequest, IsValidPathResponse
-from nix_daemon_protocol.query_path_info import QueryPathInfoRequest, QueryPathInfoResponse
-from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest, QueryPathInfosResponse
-from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
+from nix_daemon_protocol.is_valid_path import IsValidPathResponse
+from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartResponse
+from nix_daemon_protocol.query_path_info import QueryPathInfoResponse
+from nix_daemon_protocol.query_path_infos import QueryPathInfosResponse
+from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
 
-from ..daemon_extensions.query_closure import QueryClosureRequest, QueryClosureResponse
-from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
+from ..daemon_extensions.query_closure import QueryClosureResponse
+from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
 from ..serde import StorePath
 
 if TYPE_CHECKING:
@@ -106,25 +107,16 @@ def referenced_paths(request: object) -> set[str]:
     return found
 
 
-TELLS_OF_PATHS = (
-    IsValidPathRequest,
-    QueryPathInfoRequest,
-    QueryPathInfosRequest,
-    QueryValidPathsRequest,
-    QueryClosureRequest,
-    QueryClosureWithInfoRequest,
-)
-"""The requests a client sends before it copies paths. It sends no ``AddTempRoot`` with them."""
-
-
 def told_paths(request: WireRequest, response: WireResponse) -> set[str]:
-    """The paths of *request*, one of :data:`TELLS_OF_PATHS`, that *response* names as valid."""
+    """The paths a client knows of once it has *response*: those *request* names, less the ones the answer calls invalid."""
     match response:
         case IsValidPathResponse() | QueryPathInfoResponse():
             return referenced_paths(request) if response.valid else set()
+        case QueryPathFromHashPartResponse():
+            return set() if response.value is None else {str(response.value)}
         case QueryValidPathsResponse() | QueryClosureResponse():
             return {str(path) for path in response.paths}
         case QueryPathInfosResponse() | QueryClosureWithInfoResponse():
             return {str(info.path) for info in response.infos}
         case _:
-            return set()
+            return referenced_paths(request)

@@ -12,6 +12,7 @@ import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar, cast
 
 import anyio
@@ -43,7 +44,16 @@ from .nar_reader import NarReader
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator, Mapping, Set as AbstractSet
+    from collections.abc import (
+        AsyncGenerator,
+        AsyncIterator,
+        Collection,
+        Hashable,
+        Iterable,
+        Iterator,
+        Mapping,
+        Set as AbstractSet,
+    )
     from types import TracebackType
 
     from nix_daemon_protocol.ids import StoreId
@@ -96,25 +106,34 @@ def marking() -> bool:
     return not _UNMARKED.get()
 
 
-_FOR_CLIENT: ContextVar[bool] = ContextVar("pynixd_store_for_client", default=False)
+@dataclass(frozen=True, slots=True)
+class AnsweredClient:
+    """The client a store call answers (:func:`for_client`)."""
+
+    holder: Hashable | None
+    """What holds the paths the client is told of, until :meth:`Store.release_holds`; ``None`` holds each for a time only."""
+
+
+_FOR_CLIENT: ContextVar[AnsweredClient | None] = ContextVar("pynixd_store_for_client", default=None)
 
 
 @contextlib.contextmanager
-def for_client() -> Iterator[None]:
+def for_client(holder: Hashable | None = None) -> Iterator[None]:
     """The store calls in this block answer a client, which can copy a path that they name as valid.
 
-    A policy pass keeps such a path for a time (:mod:`pynixd_store.asked`). Not every call: pynixd asks its own store
-    about each path that it builds or imports, and a pass on a full disk must be able to delete those.
+    A collection keeps such a path (:mod:`pynixd_store.asked`): until *holder* is released, and for a time after the
+    answer. Whoever names a *holder* releases it (:meth:`Store.release_holds`). Not every call: pynixd asks its own
+    store about each path that it builds or imports, and a pass on a full disk must be able to delete those.
     """
-    token = _FOR_CLIENT.set(True)
+    token = _FOR_CLIENT.set(AnsweredClient(holder))
     try:
         yield
     finally:
         _FOR_CLIENT.reset(token)
 
 
-def answers_client() -> bool:
-    """Whether a store call now answers a client (:func:`for_client`)."""
+def answered_client() -> AnsweredClient | None:
+    """The client a store call answers now (:func:`for_client`), or ``None`` for pynixd's own question."""
     return _FOR_CLIENT.get()
 
 
@@ -427,6 +446,19 @@ class Store(ABC):
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """The closure of *paths*, each with its NAR size."""
         return {info.path: info.info.nar_size for info in await self.query_closure_with_info(paths)}
+
+    async def hold(self, paths: Collection[str], holder: Hashable) -> None:
+        """Keep *paths* from a collection until *holder* is released, as :func:`for_client` does for a request it answers."""
+        del paths, holder
+
+    def held_by(self, holder: Hashable) -> frozenset[str]:
+        """The paths *holder* was told of (:func:`for_client`); empty for a store pynixd does not collect."""
+        del holder
+        return frozenset()
+
+    def release_holds(self, holder: Hashable) -> None:
+        """*holder* reads no path it was told of any more."""
+        del holder
 
     async def add_temp_root(self, path: StorePath) -> None:
         """Nix's ``addTempRoot``."""
