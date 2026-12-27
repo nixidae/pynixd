@@ -928,6 +928,14 @@ let
               system.stateVersion = lib.trivial.release;
             }
           )).config;
+        # A unit that pynixd.service requires stops pynixd when a switch removes it.
+        requiresUpstream =
+          managed:
+          lib.elem "nix-daemon-upstream.socket"
+            (eval {
+              mode = "replace";
+              settings.stores.local = { inherit managed; };
+            }).systemd.services.pynixd.requires;
         nixConf =
           local:
           (eval {
@@ -949,6 +957,7 @@ let
       assert buildCgroup "replace" null == "${slice}/nix-daemon-upstream.service";
       assert buildCgroup "replace" { managed = true; } == null;
       assert buildCgroup "beside" relocated == null;
+      assert requiresUpstream false && !requiresUpstream true;
       pkgs.runCommand "pynixd-check-nixos-module" { } "touch $out";
     # `lib.buildbarn.render`'s markers through real Jsonnet: `env` becomes the
     # value of the environment variable, a `*File` option the file's text.

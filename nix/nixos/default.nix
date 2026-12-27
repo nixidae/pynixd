@@ -177,21 +177,20 @@ in
       # `pynixd.socket` as a requirement, not only through sockets.target:
       # switch-to-configuration starts a new service before a new socket,
       # and the socket of a running service refuses to start.
+      # The upstream socket for a relay alone: a switch that removes a unit
+      # stops it before systemd reads the new units, and that stops every
+      # running unit that requires it, with its builds.
       after =
         if replace then
-          [
-            "pynixd.socket"
-            "nix-daemon-upstream.socket"
-          ]
+          [ "pynixd.socket" ] ++ lib.optional (!owned) "nix-daemon-upstream.socket"
         else
           [
             "nix-daemon.socket"
             "nix-daemon.service"
           ];
-      requires = lib.mkIf replace [
-        "pynixd.socket"
-        "nix-daemon-upstream.socket"
-      ];
+      requires = lib.mkIf replace (
+        [ "pynixd.socket" ] ++ lib.optional (!owned) "nix-daemon-upstream.socket"
+      );
       # In `replace` mode this is the daemon, so it is up before anything
       # that uses one.
       before = lib.mkIf replace [ "multi-user.target" ];
