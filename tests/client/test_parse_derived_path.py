@@ -11,6 +11,7 @@ The empty string is left out: huggorm answers it in its own words (nixidae/nixid
 
 from __future__ import annotations
 
+import string
 from typing import TYPE_CHECKING, NamedTuple
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
@@ -77,6 +78,25 @@ def _texts(separator: str) -> st.SearchStrategy[str]:
     )
 
 
+_names = st.one_of(
+    st.sampled_from(["out", "dev", "lib", ".x", "-"]),
+    st.text(string.ascii_letters + string.digits + "+-._?=", min_size=1, max_size=12),
+)
+
+
+def _valid_texts() -> st.SearchStrategy[str]:
+    """Texts of the `!` form that pynixd reads, all but a few: mutated texts are refused nine times in ten."""
+    outputs = st.one_of(st.none(), st.just("*"), st.lists(_names, min_size=1, max_size=3).map(",".join))
+    return st.builds(
+        lambda name, chain, outputs: "!".join(
+            [f"{STORE}/{'0' * 32}-{name}.drv", *(chain if outputs is not None else []), *([outputs] if outputs else [])]
+        ),
+        _names,
+        st.lists(_names, max_size=3),
+        outputs,
+    )
+
+
 cases = st.sampled_from([COMMAND_LINE, DAEMON]).flatmap(
     lambda spelling: st.tuples(st.just(spelling), _texts(spelling.separator))
 )
@@ -137,7 +157,7 @@ def test_a_derived_path_reads_the_same(store: huggorm.Store, case: tuple[Spellin
 
 
 @STANDARD
-@given(text=_texts(DAEMON.separator))
+@given(text=_valid_texts())
 def test_nix_reads_what_pynixd_writes(store: huggorm.Store, text: str) -> None:
     """pynixd's `!` text of a path is one Nix's daemon reads back as the same path, nested ones included."""
     try:

@@ -74,6 +74,7 @@ from tests.client.parsers import (
     EMPTY_PATH_ABORTS,
     EXTENDED,
     NO_DASH,
+    SILENT,
     STANDARD,
     TAKES_MEMORY,
     TOO_BIG,
@@ -228,7 +229,11 @@ def _pynixd_reads[R: WireRequest](
 ) -> Read | Refusal:
     reader = Lengths(case.data)
     context = ReadContext(
-        reader=reader, version=case.version, features=case.protocol, experimental_features=case.features
+        reader=reader,
+        version=case.version,
+        features=case.protocol,
+        experimental_features=case.features,
+        logger=SILENT,
     )
     try:
         request = anyio.run(request_type.from_reader, context)
@@ -569,7 +574,7 @@ def test_a_gc_action_reads_the_same(data: bytes) -> None:
     case = Case(data + rest, V38, frozenset())
     theirs = nix(case, lambda source: (str(STORE.read_gc_action_wire(source, case.version, [])),), Numbers)
     reader = Lengths(case.data)
-    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
+    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features, logger=SILENT)
     try:
         request = anyio.run(CollectGarbageRequest.from_reader, context)
     except EOFError:

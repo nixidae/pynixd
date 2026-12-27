@@ -39,6 +39,7 @@ from tests.client.parsers import (
     EMPTY_PATH_ABORTS,
     EXTENDED,
     NO_DASH,
+    SILENT,
     STANDARD,
     STORE,
     TOO_BIG,
@@ -272,7 +273,7 @@ def _pynixd_output(output: DerivationOutput) -> tuple[str, ...]:
 
 def pynixd(case: Case) -> Read | Refusal:
     reader = Lengths(case.data)
-    context = ReadContext(reader=reader, version=(1 << 8) | 38, experimental_features=case.features)
+    context = ReadContext(reader=reader, version=(1 << 8) | 38, experimental_features=case.features, logger=SILENT)
     try:
         drv = anyio.run(BasicDerivation.read, context, case.name)
     except EOFError:

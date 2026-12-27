@@ -31,6 +31,7 @@ from tests.client.parsers import (
     EMPTY_PATH_ABORTS,
     EXTENDED,
     NO_DASH,
+    SILENT,
     STANDARD,
     TOO_BIG,
     Give,
@@ -192,7 +193,7 @@ def nix(case: Case) -> Read | Refusal:
 
 def pynixd(case: Case) -> Read | Refusal:
     reader = Lengths(case.data)
-    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
+    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features, logger=SILENT)
     try:
         read = anyio.run(ValidPathInfo.from_reader, context)
     except EOFError:

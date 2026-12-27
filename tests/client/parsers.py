@@ -177,6 +177,18 @@ def enc(text: str) -> bytes:
     return text.encode(errors="surrogateescape")
 
 
+class _Silent:
+    """A :class:`~nix_daemon_protocol.logging.ProtocolLogger` that drops what it gets."""
+
+    def exception(self, event: str, /, **fields: object) -> None:
+        pass
+
+
+SILENT = _Silent()
+"""For the `ReadContext` of a drawn case. Most cases are refused, and the default logger renders each refusal's
+traceback, which costs more than both reads together (nixidae/nixidae#1741)."""
+
+
 class Give(huggorm.Source):  # type: ignore[misc]  # the type gate has no huggorm; see default.nix
     """The bytes of a case, to Nix's reader. A number in `TAKES_MEMORY` ends them and marks the case."""
 
