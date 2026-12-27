@@ -507,6 +507,15 @@ class RemoteBuild[T: Talks, L: Answers]:
             except Exception as e:
                 return RemoteOutcome(resp, log_file, pull_error=e)
             observation.pull_ms = ms_since(pull_started)
+        if charged.builds_here and (observation.inputs_bytes or observation.pull_bytes):
+            # Both ends are one store: a byte moved means a validity answer was wrong somewhere.
+            log.warning(
+                "served_store_builder_copied",
+                build_id=build.build_id,
+                store_id=charged.store_id,
+                inputs_bytes=observation.inputs_bytes,
+                pull_bytes=observation.pull_bytes,
+            )
         return RemoteOutcome(resp, log_file)
 
     async def prepare_build(self, build: QueuedBuild, store: T, conn: BuildConn, staged: Staged | None = None) -> int:
