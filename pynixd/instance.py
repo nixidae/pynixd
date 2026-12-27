@@ -12,6 +12,7 @@ import random
 import socket
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -48,6 +49,7 @@ from .config import (
     LeaseSpec,
     LocalSocketStoreSpec,
     PynixdSettings,
+    SuccessorStoreSpec,
 )
 from .context import PynixdContext
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
@@ -58,7 +60,7 @@ from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .liveness_watch import DirtyFlag, StableRootsWatch
-from .placement import StartFailure
+from .placement import StartFailure, hands_off
 from .recursive import RecursiveNix
 from .scheduler import Scheduler
 from .serde.auth import Role
@@ -72,7 +74,9 @@ from .store.bucket_store import BucketStore
 from .store.engine_store import EngineStore
 from .store.http_binary_cache import configure_transfer
 from .store.served import ServedLocalStore
+from .store.successor import SuccessorStore
 from .store_url import reference_key, substituter_spec
+from .system_features import effective_required_features
 from .tcp_listen import adopt_tcp
 from .tracing import NO_TRACING
 from .tracing_log import LoggedTracing
@@ -888,7 +892,50 @@ class Server:
         self._tcp.clear()
         if not self._passes:
             self._stop_singletons()
+        self._note_running_builds()
+        self._spawn(self._hand_off_to_successor)
         self._spawn(self._drain_watch)
+
+    def _note_running_builds(self) -> None:
+        """Log each build that runs at the drain, with its elapsed and expected seconds; ``build_completed`` names its
+        end. The numbers that would decide a cancel and reissue on the successor (docs/design/handover-queue.md)."""
+        scheduler = self.ctx.scheduler
+        if scheduler is None:
+            return
+        now = time.monotonic()
+        for build in scheduler.queue.building:
+            log.info(
+                "drain_build_running",
+                build_id=build.build_id,
+                drv_path=str(build.request.drv_path),
+                store_id=build.assigned_store_id,
+                elapsed_seconds=None if build.started_at is None else round(now - build.started_at, 3),
+                expected_seconds=None if build.expected_duration is None else build.expected_duration / 1000,
+            )
+
+    async def _hand_off_to_successor(self) -> None:
+        """Give the successor each build it can take, for as long as this process drains (docs/design/handover-queue.md).
+
+        The successor serves the daemon socket now that this process closed its listener. A successor that does not
+        answer takes nothing, and every build stays here, as without a hand-off.
+        """
+        scheduler, path = self.ctx.scheduler, self.settings.unix_path
+        if scheduler is None or path is None:
+            return
+        store = SuccessorStore(SuccessorStoreSpec(store_id=StoreId("handover-successor"), socket_path=path))
+        try:
+            async with store:
+                target = await scheduler.hand_off_to(store, self.ctx.local_store)
+                log.info(
+                    "drain_hands_off",
+                    store_id=target.store_id,
+                    feature_matrix={k: sorted(v) for k, v in target.feature_matrix.items()},
+                )
+                await anyio.sleep_forever()
+        except Exception:
+            log.warning("drain_hand_off_failed", exc_info=True)
+        finally:
+            scheduler.stop_hand_off()
 
     def _holds_work(self) -> bool:
         if len(self.ctx.sessions) or self._passes:
@@ -904,21 +951,38 @@ class Server:
         return counts.pending + counts.building > 0
 
     async def _release_reverse_builders(self) -> None:
-        """Close each reverse builder, so it registers with the successor, once no build here waits or runs.
+        """Close each reverse builder, so it registers with the successor, once no build here needs it.
 
-        Not per builder by its open connections: between a build's end and the copy of its outputs a builder has
-        none, and a release there left the client waiting for ever (tests.upgrade ``remote``). A queued build could
-        also lose the one builder of its system.
+        Not by its open connections: between a build's end and the copy of its outputs a builder has none, and a
+        release there left the client waiting for ever (tests.upgrade ``remote``). Without a hand-off, a builder goes
+        once no build here waits or runs: a queued build could lose the one builder of its system. With one, a builder
+        goes once no build runs on it and nothing is held on it, while the target takes every waiting build.
         """
         scheduler = self.ctx.scheduler
+        running: Counter[StoreId] = Counter()
         if scheduler is not None:
-            counts = scheduler.queue.counts()
-            if counts.pending or counts.building:
+            if scheduler.handoff is None:
+                counts = scheduler.queue.counts()
+                if counts.pending or counts.building:
+                    return
+            elif not self._only_the_successor_waits(scheduler):
                 return
+            running = scheduler.workers_on()
         for store_id, store in list(self.ctx.stores.items()):
-            if store.reconnects_on_close and not store.in_flight:
+            held = scheduler is not None and scheduler.queue.holds.holding(store_id)
+            if store.reconnects_on_close and not store.in_flight and not running[store_id] and not held:
                 log.info("drain_releases_reverse_builder", store_id=store_id)
                 await self.remove_store(store_id, drain_timeout=0, missing_ok=True)
+
+    @staticmethod
+    def _only_the_successor_waits(scheduler: Scheduler) -> bool:
+        """Whether the hand-off target takes each waiting build, so none needs a builder of this process."""
+        target = scheduler.handoff
+        return target is not None and all(
+            hands_off(target, b, effective_required_features(b.request.derivation))
+            for b in scheduler.queue.queue
+            if b.is_pending
+        )
 
     async def _drain_watch(self) -> None:
         started = time.monotonic()
