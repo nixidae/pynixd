@@ -48,6 +48,8 @@ KEEP_EVENTS = frozenset(
         "reverse_builder_disconnected",
         "http_cache_narinfo_upstream_hit",
         "http_cache_nar_redirect",
+        # The only record of which key logged in, and with which role.
+        "ssh_key_auth",
     },
 )
 

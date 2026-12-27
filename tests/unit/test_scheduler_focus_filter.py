@@ -33,6 +33,14 @@ def test_a_cloud_builder_launch_is_kept(name: str, event: str) -> None:
     assert scheduler_focus.filter(SimpleNamespace(name=name), "info", record) == record
 
 
+def test_who_logs_in_over_ssh_is_kept() -> None:
+    """The only record of which key logged in, and with which role."""
+    record = {"event": "ssh_key_auth", "level": "info"}
+    logger = SimpleNamespace(name="pynixd.ssh_server")
+    assert scheduler_focus.filter(logger, "info", record) == record
+    assert scheduler_focus.filter(logger, "info", record | {"event": "client_exec"}) is None
+
+
 @pytest.mark.parametrize("event", ["staging_imported", "staging_left_to_the_pull"])
 def test_what_staging_imported_is_kept(event: str) -> None:
     """The only record of which deferred inputs a build imported after all (nixidae/nixidae#2022)."""
