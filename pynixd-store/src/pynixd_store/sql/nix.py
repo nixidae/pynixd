@@ -70,6 +70,8 @@ LEFT JOIN ValidPaths vp ON vp.id = r.reference
 WHERE v.path = ?
 """
 
+# `+vp.id` keeps SQLite from a walk of `ValidPaths` in the order of its key, which saves the sort: with 300,000 paths,
+# 68 ms against 0.1 ms for a closure of a few paths.
 _SQLITE_CLOSURE_WITH_INFO = """
 WITH RECURSIVE closure(id) AS (
     SELECT id FROM ValidPaths WHERE path IN (SELECT value FROM json_each(?))
@@ -86,7 +88,7 @@ SELECT vp.path, vp.deriver, vp.hash, vp.registrationTime, vp.narSize,
         WHERE r.referrer = vp.id)
 FROM closure c
 JOIN ValidPaths vp ON c.id = vp.id
-ORDER BY vp.id ASC
+ORDER BY +vp.id ASC
 """
 
 _SQLITE_PATH_INFOS_BATCH = """
@@ -237,6 +239,12 @@ WITH RECURSIVE closure(id) AS (
 )
 """
 
+# `OFFSET 0` makes PostgreSQL look up each path of the closure. It cannot know how few they are, and a plain join reads
+# all of `ValidPaths`: with 300,000 paths, 40 to 70 ms against 0.3 ms for a closure of a few paths.
+_POSTGRES_CLOSURE_PATHS = """FROM closure c
+CROSS JOIN LATERAL (SELECT * FROM ValidPaths WHERE id = c.id OFFSET 0) vp
+"""
+
 # `postgres_schema` has `provenance` and `BuildTraceV3`, and no `Realisations`: a PostgreSQL store keys its
 # realisations by path. The `*_by_hash` statements name the table that is not there, and fail if a caller asks.
 POSTGRES = NixSql(
@@ -290,14 +298,10 @@ SELECT array_agg(path) FROM ValidPaths WHERE path = ANY(%s)
 SELECT path FROM ValidPaths WHERE path >= %s AND path < %s LIMIT 1
 """,
     path_from_nar_hash="SELECT path FROM ValidPaths WHERE hash = %s LIMIT 1",
-    closure=_POSTGRES_CLOSURE
-    + """SELECT array_agg(vp.path) FROM closure c
-JOIN ValidPaths vp ON c.id = vp.id
-""",
+    closure=_POSTGRES_CLOSURE + "SELECT array_agg(vp.path) " + _POSTGRES_CLOSURE_PATHS,
     closure_sizes=_POSTGRES_CLOSURE
-    + """SELECT array_agg(vp.path || ':' || coalesce(vp.narSize, 0)) FROM closure c
-JOIN ValidPaths vp ON c.id = vp.id
-""",
+    + "SELECT array_agg(vp.path || ':' || coalesce(vp.narSize, 0)) "
+    + _POSTGRES_CLOSURE_PATHS,
     # `array_agg` in no order, as SQLite's `group_concat`: the reader takes the references as a set.
     closure_with_info=_POSTGRES_CLOSURE
     + """SELECT vp.path, vp.deriver, vp.hash, vp.registrationTime, vp.narSize,
@@ -306,10 +310,9 @@ JOIN ValidPaths vp ON c.id = vp.id
         FROM Refs r
         JOIN ValidPaths ref_vp ON r.reference = ref_vp.id
         WHERE r.referrer = vp.id)
-FROM closure c
-JOIN ValidPaths vp ON c.id = vp.id
-ORDER BY vp.id ASC
-""",
+"""
+    + _POSTGRES_CLOSURE_PATHS
+    + "ORDER BY vp.id ASC",
     path_infos_batch="""
 SELECT vp.path, vp.deriver, vp.hash, registrationTime, narSize,
        vp.ultimate, vp.sigs, vp.ca, vp.provenance

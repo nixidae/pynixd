@@ -5,14 +5,20 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import dataclasses
+import re
+from typing import TYPE_CHECKING, Final
 
 import anyio
 
 from nix_daemon_protocol.signature import Signature
 from pynixd_store import register
+from pynixd_store.sql.nix import sqlite
+from tests._conftest.engines import sqlite_store
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import pytest
 
     from pynixd_store.local_store_db import LocalStoreDB
@@ -25,6 +31,15 @@ HASH = bytes([0x11]) * 32
 OTHER_HASH = bytes([0x22]) * 32
 SIG_A = Signature("cache-a:YWJj")
 SIG_B = Signature("cache-b:ZGVm")
+
+READ_THE_WHOLE_STORE: Final = {
+    "any_valid_path",
+    "all_valid_paths",
+    "paths_registered_since",
+    "path_from_nar_hash",
+    "dead_drv_traces",
+}
+"""The statements that may scan a table: they want all of it, or Nix has no index for what they ask."""
 
 
 def _registration(
@@ -97,6 +112,36 @@ async def test_the_reads_answer_what_the_registration_wrote(store_db: LocalStore
     assert await store_db.nix.path_in_range(lower + "-z", lower + "\x7f") is None
     assert await store_db.nix.path_from_nar_hash(HASH) is not None
     assert await store_db.nix.path_from_nar_hash(OTHER_HASH) is None
+
+
+async def test_no_other_statement_reads_a_whole_table(tmp_path: Path) -> None:
+    """``ORDER BY vp.id`` made ``closure_with_info`` read every path of the store. nixidae/nixidae#2339."""
+    db = sqlite_store(tmp_path)
+    scans: dict[str, list[str]] = {}
+    planned = 0
+    try:
+        for name, statement in dataclasses.asdict(sqlite(provenance=True)).items():
+            # The schema of this store has no `Realisations`, which an older Nix made.
+            if not isinstance(statement, str) or "Realisations" in statement:
+                continue
+            named = dict.fromkeys(re.findall(r":(\w+)", statement))
+            rows = await db.fetchall(f"EXPLAIN QUERY PLAN {statement}", named or (None,) * statement.count("?"))
+            planned += 1
+            # `c` and `closure` are the recursive tables, and a virtual table is `json_each` over the arguments.
+            found = [
+                step
+                for step in (str(row[3]) for row in rows)
+                if step.startswith("SCAN ")
+                and "VIRTUAL TABLE" not in step
+                and step not in {"SCAN c", "SCAN closure", "SCAN CONSTANT ROW"}
+            ]
+            if found:
+                scans[name] = found
+    finally:
+        await db.close_db_pool()
+
+    assert planned > 30
+    assert scans.keys() == READ_THE_WHOLE_STORE, scans
 
 
 async def test_the_writes_change_what_the_reads_answer(store_db: LocalStoreDB) -> None:
