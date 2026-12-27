@@ -16,10 +16,11 @@ import anyio
 import asyncssh
 import httpx
 import pytest
+import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec, TracingSettings
+from pynixd.config import DeveloperSettings, ExternalUnixStoreSpec, SSHSubprocessStoreSpec, TracingSettings
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
 from pynixd.store import ExternalUnixStore, SSHSubprocessStore, Store, local_store_for
 from tests._conftest.nix_config import for_test_store
@@ -157,6 +158,30 @@ async def test_a_build_reaches_victoriatraces_as_one_trace(tmp_path: Path, trace
     assert _tags(build)["pynixd.ending"] == "built"
     assert _tags(build)["pynixd.drv_path"] == drv
     assert _tags(attempt)["pynixd.store"] == "local"
+
+
+async def test_a_build_is_told_in_the_log(tmp_path: Path) -> None:
+    """``developer.trace`` needs no collector, and a server without it ends the traces of the one before."""
+    root, socket = tmp_path / "store", tmp_path / "pynixd.sock"
+    for trace, wanted in (["builds", "scheduling"], {"builds", "scheduling"}), ([], set()):
+        with structlog.testing.capture_logs() as lines:
+            async with (
+                _relayed("local", root / str(len(trace))) as local,
+                Server(
+                    stores={StoreId("local"): local},
+                    unix_path=socket,
+                    ssh_port=None,
+                    http_port=None,
+                    developer=DeveloperSettings.model_validate({"trace": trace}),
+                ),
+            ):
+                drv = await _build_through(socket, root / str(len(trace)))
+        told = [line for line in lines if "trace" in line]
+        assert {line["trace"] for line in told} == wanted
+        if wanted:
+            ours = [line for line in told if line["drv"] == drv]
+            assert [line["ending"] for line in ours if line["event"] == "build_ended"] == ["built"]
+            assert "local" in {line["store"] for line in ours if line["event"] == "placement"}
 
 
 async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp_path: Path, traces: str) -> None:

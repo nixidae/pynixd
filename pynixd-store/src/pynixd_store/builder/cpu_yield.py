@@ -19,6 +19,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from ..developer import Moves, Subsystem, tell, traced
 from . import cgroup
 from .steer import IDLE_SECONDS, Limit, steer
 
@@ -73,6 +74,7 @@ class CpuYield:
         self._last = float(self._cores)
         self._limit = Limit(builds / "cpu.max")
         self._seen = deque([self._read()], maxlen=SPAN_SAMPLES)
+        self._moves = Moves()
 
     def _read(self) -> Cpu:
         used = cgroup.fields((self._builds / "cpu.stat").read_text())["usage_usec"]
@@ -80,7 +82,18 @@ class CpuYield:
 
     def step(self) -> None:
         now = self._read()
-        self._last = quota(self._seen[0], now, self._last, self._cores, self._least)
+        first, last = self._seen[0], self._last
+        self._last = quota(first, now, last, self._cores, self._least)
+        if traced(Subsystem.YIELDING) and self._moves.due(self._last):
+            span = now.at - first.at
+            tell(
+                Subsystem.YIELDING,
+                "cpu_limit",
+                cores=round(self._last, 2),
+                cores_before=round(last, 2),
+                builds_cores=round((now.builds - first.builds) / span, 2),
+                idle_cores=round((now.idle - first.idle) / span, 2),
+            )
         self._seen.append(now)
         self._limit.write(f"{int(self._last * PERIOD_US)} {PERIOD_US}")
 

@@ -35,6 +35,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from ..developer import Moves, Subsystem, tell, traced
 from . import cgroup
 from .steer import IDLE_SECONDS, Limit, steer
 
@@ -213,6 +214,14 @@ def device_of(store: Path) -> Path | None:
     return device.resolve() if device.exists() else None
 
 
+def _label(device: Path) -> str:
+    """The volume's name in LVM or LUKS, else the kernel's name of the device."""
+    try:
+        return (device / "dm/name").read_text().strip()
+    except OSError:
+        return device.name
+
+
 def _stats(devices: set[Path]) -> dict[Path, DiskStat]:
     found = {}
     for device in devices:
@@ -238,6 +247,7 @@ class DiskYield:
         """What waited too long in the last sample."""
         self._unknown: set[Path] = set()
         """What lowered the limit by the fixed time alone."""
+        self._moves = Moves()
         self._before = self._read()
 
     def _read(self) -> dict[Path, DiskStat]:
@@ -267,10 +277,13 @@ class DiskYield:
         slow = {device for device in late if targets[device] <= self._give.target_ms or device in self._late}
         self._late = late
         others = now - self._present < PRESENT_SECONDS
+        last = self.limit
         if not hold:
             self.limit = next_limit(
                 self.limit, rate, slow=bool(slow), others=others, borne=self._borne, least=self._give.least_bytes
             )
+        if traced(Subsystem.YIELDING):
+            self._tell(last, rate, {device: (waits[device], targets[device]) for device in slow})
         if slow:
             self._borne = self.limit
             self._unknown |= {device for device in slow if not self._normal_of(device).known(now)}
@@ -284,6 +297,25 @@ class DiskYield:
             self._borne = UNLIMITED  # Their cuts said nothing about the builds.
         self._at, self._before = now, stats
         self._write(None if self.limit >= UNLIMITED else self.limit)
+
+    def _tell(self, last: float, rate: float, slow: Mapping[Path, tuple[float, float]]) -> None:
+        """Each cut, with the neighbours that caused it, and the larger rises."""
+        if self._moves.due(self.limit, always=self.limit < last):
+            tell(
+                Subsystem.YIELDING,
+                "disk_limit",
+                ios=self._ios(self.limit),
+                ios_before=self._ios(last),
+                builds_ios=round(rate / PIECE),
+                waited={
+                    _label(device): {"ms": round(wait, 2), "allowed_ms": round(target, 2)}
+                    for device, (wait, target) in slow.items()
+                },
+            )
+
+    def _ios(self, limit: float) -> int | None:
+        """I/Os each second; ``None``: no limit."""
+        return None if limit >= UNLIMITED else max(self._give.least_ios, math.ceil(limit / PIECE))
 
     def _normal_of(self, device: Path) -> Normal:
         return self._normal.setdefault(device, Normal())
@@ -304,7 +336,7 @@ class DiskYield:
 
     def _write(self, limit: float | None) -> None:
         size = "max" if limit is None else str(math.ceil(limit))
-        ios = "max" if limit is None else str(max(self._give.least_ios, math.ceil(limit / PIECE)))
+        ios = "max" if limit is None else str(self._ios(limit))
         self._file.write(f"{self._number} rbps={size} wbps={size} riops={ios} wiops={ios}")
 
     def lift(self) -> None:

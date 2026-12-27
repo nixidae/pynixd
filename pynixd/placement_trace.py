@@ -24,6 +24,7 @@ import anyio
 import structlog
 from anyio.lowlevel import checkpoint
 
+from pynixd_store.developer import Subsystem, tell, traced
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.placement_tables import DecisionWrite, ObservationWrite
 
@@ -179,6 +180,29 @@ def candidate_row(candidate: CandidateTrace) -> tuple[object, ...]:
     )
 
 
+def told(decision: PlacementDecision) -> dict[str, object]:
+    """*decision* as one line of the log: the database keeps each term of each score."""
+    return {
+        "build_id": decision.build_id,
+        "drv": decision.drv_path,
+        "attempt": decision.attempt,
+        "outcome": str(decision.outcome),
+        "reason": decision.reason,
+        "store": decision.chosen_store_id,
+        "queued_ms": decision.queued_ms,
+        "stores": [
+            {
+                "store": candidate.store_id,
+                "rank": candidate.rank,
+                "score": round(candidate.breakdown.final_score, 1) if candidate.breakdown is not None else None,
+                "roomy": candidate.roomy,
+                "reason": candidate.reason,
+            }
+            for candidate in decision.candidates
+        ],
+    }
+
+
 class PlacementTrace:
     """The buffer of decisions, and the loop that writes and sweeps it."""
 
@@ -192,6 +216,11 @@ class PlacementTrace:
 
     @property
     def enabled(self) -> bool:
+        """Whether anybody reads the decisions, in the database or in the log (``developer.trace``)."""
+        return self.stored or traced(Subsystem.SCHEDULING)
+
+    @property
+    def stored(self) -> bool:
         return self.settings.enabled and self.records is not None and self.records.writable
 
     def due(self, previous: tuple[tuple[object, ...], float] | None, decision: PlacementDecision) -> bool:
@@ -202,7 +231,9 @@ class PlacementTrace:
         return key != decision.key or time.monotonic() - at >= self.settings.repeat_interval
 
     def record(self, decision: PlacementDecision) -> None:
-        if not self.enabled:
+        if traced(Subsystem.SCHEDULING):
+            tell(Subsystem.SCHEDULING, "placement", **told(decision))
+        if not self.stored:
             return
         if len(self._buffer) >= self.settings.buffer_limit:
             self.dropped += 1
@@ -215,13 +246,13 @@ class PlacementTrace:
         Through the buffer: a build can end before the flush that writes
         its decision, and the link must follow the insert.
         """
-        if self.enabled:
+        if self.stored:
             self._buffer.append(_Observed(decision, observation_id))
 
     async def flush(self) -> int:
         """Write the buffer in one transaction; answer the decisions written."""
         records = self.records
-        if not self._buffer or records is None or not self.enabled:
+        if not self._buffer or records is None or not self.stored:
             return 0
         pending, self._buffer = self._buffer, []
         dropped, self.dropped = self.dropped, 0
@@ -249,7 +280,7 @@ class PlacementTrace:
     async def sweep(self, now_ms: int | None = None) -> int:
         """Delete the decisions older than :attr:`max_age`, chunk by chunk; answer how many."""
         records = self.records
-        if records is None or not self.enabled:
+        if records is None or not self.stored:
             return 0
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
         cutoff = now_ms - int(self.settings.max_age * 1000)

@@ -31,6 +31,7 @@ from pydantic_settings import (
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
+from pynixd_store.developer import Subsystem
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
@@ -298,6 +299,19 @@ class TracingSettings(BaseModel):
 
     slow_op_seconds: float = Field(default=1.0, ge=0)
     """A client operation other than a build or a transfer becomes a span when it takes this long, or fails."""
+
+
+class DeveloperSettings(BaseModel):
+    """Options for a person who works on pynixd, or looks for a fault in it. Any of them can change or go away in any
+    version, and no deployment needs one."""
+
+    trace: list[Subsystem | Literal["all"]] = Field(default_factory=list)
+    """Write each decision of these parts to the log, whatever :attr:`PynixdSettings.log_level` is: ``builds``,
+    ``scheduling``, ``yielding``, or ``all``."""
+
+    @property
+    def subsystems(self) -> frozenset[Subsystem]:
+        return frozenset(Subsystem) if "all" in self.trace else frozenset(map(Subsystem, self.trace))
 
 
 class PodRequestSettings(BaseModel):
@@ -3021,6 +3035,9 @@ class PynixdSettings(BaseSettings):
     # Logging (the log-level threshold; filtering is handled by plugins)
     log_level: str = "WARNING"
     """``DEBUG``, ``INFO``, ``WARNING`` or ``ERROR``."""
+
+    developer: DeveloperSettings = Field(default_factory=DeveloperSettings)
+    """Options for work on pynixd itself."""
 
     # Update Prometheus metrics (`/metrics`) on the hot paths: per-operation
     # counters and durations, per-transfer byte and path counters. On, because

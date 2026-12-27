@@ -30,6 +30,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from ..developer import Moves, Subsystem, tell, traced
 from . import cgroup
 from .steer import IDLE_SECONDS, busy, steer
 
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 MEMINFO: Final = Path("/proc/meminfo")
 RECLAIM: Final = cgroup.ROOT / "memory.reclaim"
 """Frees memory of the whole machine, for a process that sees the machine's own cgroups."""
+MIB: Final = 1024 * 1024
 SAMPLE_SECONDS: Final = 0.1
 """Seconds between two moves while a build runs. ``MemAvailable`` gives no event, and a PSI trigger fires only once tasks
 stall. What other work takes in this time comes from the floor."""
@@ -122,16 +124,26 @@ def _ancestors(builds: Path) -> list[tuple[int, Held]]:
     return found
 
 
-def move(builds: Path, floor: int, shared: Path | None = None) -> None:
-    """Write the limit once."""
+def move(builds: Path, floor: int, shared: Path | None = None, moves: Moves | None = None) -> None:
+    """Write the limit once. *moves* chooses the ones to trace."""
+    own, available = held(builds), available_bytes(MEMINFO.read_text())
     limit = builds_limit(
-        held(builds),
-        available_bytes(MEMINFO.read_text()),
+        own,
+        available,
         floor,
         _ancestors(builds),
         None if shared is None else _limited(shared),
     )
     (builds / "memory.max").write_text(str(limit))
+    if moves is not None and traced(Subsystem.YIELDING) and moves.due(limit):
+        tell(
+            Subsystem.YIELDING,
+            "memory_limit",
+            mib=limit // MIB,
+            builds_mib=own.kept // MIB,
+            available_mib=available // MIB,
+            floor_mib=floor // MIB,
+        )
 
 
 def swapless(reclaim: Path) -> str | None:
@@ -202,7 +214,7 @@ async def keep(floor: int, shared: Path | None, reclaim: Path | None = RECLAIM) 
         reclaim = None
     async with anyio.create_task_group() as tg:
         # A lowered limit reclaims, and may write dirty pages back, before the write returns. So the two loops are apart.
-        limit, lift = partial(move, builds, floor, shared), partial(_lift, builds)
+        limit, lift = partial(move, builds, floor, shared, Moves()), partial(_lift, builds)
         tg.start_soon(steer, builds, limit, lift, SAMPLE_SECONDS, IDLE_SECONDS)
         if reclaim is not None:
             # As often without a build: a server that reads its page cache back took 1 GiB in 0.5 s, and that swapped.
