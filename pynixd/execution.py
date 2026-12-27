@@ -130,6 +130,18 @@ def machine_fault(result: BuildResult) -> str | None:
     return next((words for words in _MACHINE_FAULTS if words in message), None)
 
 
+def found_no_place(places_builds: bool, result: BuildResult) -> str | None:
+    """Why a failed result says the store found no place for the build, or ``None``.
+
+    A store that places builds on stores of its own answers ``InputRejected`` when none of them takes the build
+    (``Cannot build``, :class:`~pynixd.placement.Placer`): a successor of a hand-over whose builders have not
+    come up yet. The stores here may still take it (docs/design/handover-queue.md).
+    """
+    if places_builds and result.status == BuildResultStatus.INPUT_REJECTED:
+        return "no_place_there"
+    return None
+
+
 class Named(Protocol):
     @property
     def store_id(self) -> StoreId: ...
@@ -218,6 +230,8 @@ class Builder(Placed, Protocol):
     def runs_daemon(self) -> bool: ...
     @property
     def records_its_builds(self) -> bool: ...
+    @property
+    def places_builds(self) -> bool: ...
     @property
     def cores(self) -> int | None: ...
 
@@ -1344,7 +1358,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         A build that the memory of its machine did not hold waits for none: it ran, and a builder that comes says
         nothing about its room. Only a store that is here may try it (nixidae/nixidae#1544).
         """
-        fault = machine_fault(resp.result)
+        fault = machine_fault(resp.result) or found_no_place(store.places_builds, resp.result)
         if fault is None:
             return None
         platform = build.request.derivation.platform

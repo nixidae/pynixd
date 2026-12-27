@@ -121,6 +121,7 @@ class FakeStore:
         """As :class:`pynixd.builders.Builder`'s; by default the local store's builder alone."""
         self.records_its_builds = False
         self.queues_builds = False
+        self.places_builds = False
         self.pool = pool
         self.own_pods = own_pods
         self.node_wait: str | None = None
@@ -314,6 +315,7 @@ def fake_placer(
     rng: random.Random | None = None,
     start_failures: Mapping[StoreId, StartFailure[FakeStore]] | None = None,
     local_builder: bool = True,
+    handoff: FakeStore | None = None,
 ) -> Placer[FakeStore]:
     """A placer over fake stores: a trace with no database, and no platform a builder may still register for.
 
@@ -332,6 +334,7 @@ def fake_placer(
         rng=rng or FixedRng(0.5),
         dynamic={},
         spawn=spawned,
+        handoff=lambda: handoff,
     )
 
 

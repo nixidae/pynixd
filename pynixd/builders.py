@@ -163,6 +163,10 @@ class Builder:
         return self.store.queues_builds
 
     @property
+    def places_builds(self) -> bool:
+        return self.store.places_builds
+
+    @property
     def cores(self) -> int | None:
         return self.store.cores
 

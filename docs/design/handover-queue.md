@@ -79,11 +79,16 @@ which is the point.
 the same derivation for a client of its own, op 36 joins that build. As a delegation it fails with
 `DelegationLoopError`, and the build runs twice.
 
-**Fallback.** If the successor refuses op 36, closes the connection, or is unreachable, the build fails retryable on
-the successor builder (`reset_for_retry`). After one such failure the drain clears `draining` on the old process's
-own builders, and the build runs there, as it does today. A hand-over never loses a build that it would not lose
-without this change. A successor that answers op 36 with a failed result because it cannot place the build (its
-matrix named a system that it then lost) is the same case: step 3 covers it.
+**Fallback.** If the successor closes the connection or is unreachable, the build fails retryable on the successor
+builder (`reset_for_retry`), and the successor's id goes into `build.store_failures`. `hands_off` then answers no for
+that build, and placement ranks the old process's own stores, as it does without a hand-over. A hand-over never
+loses a build that it would not lose without this change.
+
+A successor that answers op 36 with `InputRejected` found no store of its own for the build: its builders have not
+come up yet, or its matrix named a system that it then lost. The successor store says `places_builds`, so
+`found_no_place` (`execution.py`) counts that answer as a fault of the store, not of the derivation, and the build
+falls back the same way. A machine fault (`machine_fault`) falls back as it does from any builder. Any other failed
+result from the successor is the build's own, and the client gets it.
 
 **Reverse builders.** The old process releases a reverse builder once no build runs there and no waiting build
 needs the old process's own builders. A waiting build that the successor takes holds none.

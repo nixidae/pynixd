@@ -22,6 +22,7 @@ class SuccessorStore(DaemonStore):
 
     records_its_builds = True
     queues_builds = True
+    places_builds = True
     MAX_CONNECTIONS = 256
     """Each build connection holds one build that waits or runs in the successor, under the successor's limits."""
 
