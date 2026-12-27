@@ -199,6 +199,25 @@ async def test_a_strict_config_refuses_an_unknown_host(tmp_path: Path, known_hos
         await _dial(port, ssh_config=files)
 
 
+async def test_a_strict_config_takes_a_host_from_each_global_file(tmp_path: Path, known_hosts: Path) -> None:
+    """nixkube's `ssh_config` and its keys: the first file is empty, and the second names every host on every port."""
+    host_key, config = _key(), tmp_path / "config"
+    empty, shared = tmp_path / "ssh_known_hosts", tmp_path / "dynauth_known_hosts"
+    empty.write_text("")
+    config.write_text(
+        f"GlobalKnownHostsFile {empty} {shared}\n\n"
+        "Host pynixd\n  Port 22\n  StrictHostKeyChecking yes\n\nHost *\n  StrictHostKeyChecking yes\n"
+    )
+    async with _builder(host_key) as port:
+        for host in ("127.0.0.1", "localhost"):
+            shared.write_text(f"* {host_key.export_public_key().decode()}")
+            await _dial(port, host=host, ssh_config=[str(config)])
+            shared.write_text(f"* {_key().export_public_key().decode()}")
+            with pytest.raises(asyncssh.HostKeyNotVerifiable):
+                await _dial(port, host=host, ssh_config=[str(config)])
+    assert not known_hosts.exists()
+
+
 @pytest.mark.parametrize("strict", ["accept-new", "ask", "no"])
 async def test_no_other_config_turns_first_use_off_or_the_check(tmp_path: Path, known_hosts: Path, strict: str) -> None:
     config = tmp_path / "config"
