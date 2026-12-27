@@ -2226,6 +2226,11 @@ class SSHSubprocessStoreSpec(SSHStoreSpecBase):
     An ``ssh-ng://`` URL sets Nix's: ``remote-program``, ``--stdio``, then
     ``--store`` and ``remote-store`` when given (``ssh-store.cc:227``).
     """
+    expand_program: bool = False
+    """Whether the remote shell expands the words of :attr:`remote_command` before ``--stdio``, such as ``~/bin/nix-daemon``.
+
+    An ``ssh-ng://`` URL sets it: Nix's ``ssh`` quotes nothing.
+    """
 
     def reference_key(self) -> object | None:
         """Every setting an ``ssh-ng://`` URL names, and :attr:`no_schedule`, so a configured builder is never a substituter's store."""

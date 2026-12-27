@@ -6,6 +6,8 @@ Nix runs `remote-program`'s words, then `--stdio` (`ssh-store.cc:227-233`), and 
 
 from __future__ import annotations
 
+import pytest
+
 from pynixd.command_options import CommandOptions, PynixdOption, parse_command
 from pynixd.serde.auth import Role
 
@@ -16,7 +18,19 @@ def test_a_trusted_client_sets_its_pool() -> None:
 
 
 def test_the_plain_command_sets_nothing() -> None:
-    assert parse_command("nix-daemon --stdio --store /mnt", Role.ADMIN) == CommandOptions(Role.ADMIN)
+    assert parse_command("nix-daemon --stdio", Role.ADMIN) == CommandOptions(Role.ADMIN)
+
+
+@pytest.mark.parametrize("words", ["--store /mnt", "--store=/mnt"])
+def test_another_store_is_named_as_ignored(words: str) -> None:
+    """`?remote-store=/mnt` (`ssh-store.cc:229`): the client works on pynixd's own store. nixidae/nixidae#2303."""
+    (warning,) = parse_command(f"nix-daemon --stdio {words}", Role.ADMIN).warnings
+    assert warning.startswith("ignoring '--store /mnt'")
+
+
+@pytest.mark.parametrize("store", ["auto", "daemon"])
+def test_the_machines_own_store_needs_no_warning(store: str) -> None:
+    assert parse_command(f"nix-daemon --stdio --store {store}", Role.ADMIN) == CommandOptions(Role.ADMIN)
 
 
 def test_a_client_gives_up_its_trust() -> None:

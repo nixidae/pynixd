@@ -302,6 +302,29 @@ def _host_public_key(encoded: str | None) -> str | None:
     return line
 
 
+@dataclass(frozen=True, slots=True)
+class _Authority:
+    username: str | None
+    host: str
+    port: int | None
+
+
+def _authority(encoded: str) -> _Authority | None:
+    """``ParsedURL::Authority::parse`` (``url.cc:22``): the user and the host decoded, in the case they have.
+
+    ``None`` for one that ``checkValidAuthority`` (``ssh.cc:44``) refuses. :func:`urlsplit` lowers the host, and
+    ``Host`` of ssh_config matches its case.
+    """
+    userinfo, at, address = encoded.rpartition("@")
+    username = unquote(userinfo.partition(":")[0]) if at else None
+    port = urlsplit(f"//{encoded}").port
+    host = address[1 : address.index("]")] if address.startswith("[") else address.partition(":")[0]
+    host = unquote(host)
+    if username == "" or not host or any(part.startswith("-") for part in (username or "", host)):
+        return None
+    return _Authority(username, host, port)
+
+
 def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
     """Nix's ``SSHStoreConfig`` (``ssh-store.hh``), as a store that only substitutes."""
     settings = _substituter_settings(ref, _SSH_NG_PARAMS)
@@ -310,15 +333,17 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
     program = ref.params.get("remote-program", "nix-daemon").split()
     if settings is None or compress is None or ref.path not in {"", "/"} or not program:
         return None
+    if ref.authority == "localhost":
+        # Nix runs the program on this machine with no SSH (`fakeSSH`, `ssh.cc:95`), and so does the daemon.
+        return None
     if key is not None and not Path(key).is_absolute():
         return None
     try:
-        authority = urlsplit(f"//{ref.authority}")
-        host, port = authority.hostname, authority.port
+        authority = _authority(ref.authority)
         host_public_key = _host_public_key(ref.params.get("base64-ssh-public-host-key"))
     except ValueError:
         return None
-    if not host:
+    if authority is None:
         return None
     settings.setdefault("priority", 0.0)
     store = ref.params.get("remote-store")
@@ -326,8 +351,8 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
     spec = SSHSubprocessStoreSpec.model_validate(
         {
             "store_id": StoreId("ssh-ng"),
-            "host": host,
-            "port": port,
+            "host": authority.host,
+            "port": authority.port,
             "username": authority.username,
             # A URL names no host key file. The config files' apply, and OpenSSH's defaults where they name none.
             # NIX-DEVIATION (#27): `SSHMaster::addCommonSSHOpts` (`ssh.cc:95`) sets no `StrictHostKeyChecking`,
@@ -341,6 +366,7 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
             "host_public_key": host_public_key,
             "client_keys": [key] if key is not None else [],
             "remote_command": command,
+            "expand_program": True,
             "compress": compress,
             "connect_timeout": SSH_NG_CONNECT_TIMEOUT,
             "monitor": False,

@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+_UNREADABLE: Final = (asyncssh.KeyImportError, asyncssh.KeyEncryptionError, asyncssh.ConfigParseError)
+"""What :mod:`asyncssh` raises for a key or a config file it cannot read, each a :exc:`ValueError`."""
 AGENT_DIR = ".cache/pynixd"
 """Where ``pynixd-agent`` goes on a builder, relative to the login's home."""
 _USER_CONFIG = "~/.ssh/config"
@@ -488,7 +490,7 @@ class SSHStore(DaemonStore):
 
                 if self.monitor_enabled:
                     self.start_psi_polling(self.conn)
-            except (asyncssh.misc.Error, OSError):
+            except (asyncssh.misc.Error, OSError, *_UNREADABLE) as error:
                 self.last_failure = time.monotonic()
                 self.backoff = min(self.backoff * 2, self.MAX_BACKOFF)
                 self.record_failure()
@@ -497,6 +499,8 @@ class SSHStore(DaemonStore):
                     store_id=self.store_id,
                     next_retry_seconds=self.backoff,
                 )
+                if isinstance(error, _UNREADABLE):
+                    raise ConnectionError(f"cannot connect to {self.host}: {error}") from error
                 raise
             else:
                 return self.conn
@@ -636,19 +640,25 @@ class SSHSubprocessStore(SSHStore):
         self.reach(spec)
         self.nix_bin = spec.nix_bin
         self.remote_command = spec.remote_command
+        self.expand_program = spec.expand_program
         self.ssh_processes: list[asyncssh.SSHClientProcess[bytes]] = []
+
+    def command_line(self) -> str:
+        """What the remote shell runs."""
+        if self.remote_command is not None:
+            words = self.remote_command
+            program = words.index("--stdio") if self.expand_program and "--stdio" in words else 0
+            return " ".join([*words[:program], *([shlex.join(words[program:])] if words[program:] else [])])
+        if self.store_path and self.store_path != Path("/"):
+            return f"{self.nix_bin} daemon --store {self.store_path} --stdio"
+        if self.nix_bin != "nix":
+            return f"{self.nix_bin} daemon --stdio"
+        return "nix-daemon --stdio"
 
     async def create_conn(self) -> Connection:
         """Spawn a nix-daemon --stdio subprocess over the SSH connection."""
         conn_id = f"{self.store_id}-{self.conn_counter}"
-        if self.remote_command is not None:
-            cmd = shlex.join(self.remote_command)
-        elif self.store_path and self.store_path != Path("/"):
-            cmd = f"{self.nix_bin} daemon --store {self.store_path} --stdio"
-        elif self.nix_bin != "nix":
-            cmd = f"{self.nix_bin} daemon --stdio"
-        else:
-            cmd = "nix-daemon --stdio"
+        cmd = self.command_line()
         log.debug(
             "spawning_remote_daemon",
             cmd=cmd,

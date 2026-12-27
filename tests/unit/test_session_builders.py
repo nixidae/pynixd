@@ -300,3 +300,13 @@ async def test_an_unknown_pool_is_refused(tmp_path: Path) -> None:
     server = Server(tmp_path, pools=("spot",))
     with pytest.raises(SessionBuilderError, match="no provisioning pool 'spto'"):
         await server.builders.stores_for("pynixd-pool://spto")
+
+
+def test_a_builder_takes_the_settings_that_only_tune_a_client(tmp_path: Path) -> None:
+    """nixidae/nixidae#2306. pynixd pools and caches in its own way."""
+    tuned = "ssh-ng://b?max-connections=4&max-connection-age=60&path-info-cache-size=1"
+    spec = _spec(f"{tuned} - - 3 1", tmp_path)
+    assert isinstance(spec, SSHSubprocessStoreSpec)
+    assert (spec.host, spec.max_connections) == ("b", 4)
+    with pytest.raises(SessionBuilderError, match="cannot open the builder"):
+        _spec("ssh-ng://b?no-such-setting=1 - - 1 1", tmp_path)

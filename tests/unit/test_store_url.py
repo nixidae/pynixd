@@ -255,3 +255,37 @@ def test_only_cache_nixos_org_is_stable_unless_configured(url: str, stable: bool
     assert spec is not None
     assert spec.to_store("t").gc_stable is stable
     assert spec.model_copy(update={"gc_stable": not stable}).to_store("t").gc_stable is not stable
+
+
+@pytest.mark.parametrize(
+    ("url", "username", "host", "port"),
+    [
+        ("ssh-ng://a%40b@h", "a@b", "h", None),
+        ("ssh-ng://u:secret@MyBox:2222", "u", "MyBox", 2222),
+        ("ssh-ng://MyBox", None, "MyBox", None),
+        ("ssh-ng://[fe80::1%25eth0]:22", None, "fe80::1%eth0", 22),
+    ],
+)
+def test_the_authority_reads_as_nix_reads_it(url: str, username: str | None, host: str, port: int | None) -> None:
+    """`ParsedURL::Authority::parse` (`url.cc:22`) decodes the user and the host, and keeps their case."""
+    spec = _ssh(url)
+    assert (spec.username, spec.host, spec.port) == (username, host, port)
+
+
+@pytest.mark.parametrize("url", ["ssh-ng://-oX=y", "ssh-ng://-u@h", "ssh-ng://%2Du@h", "ssh-ng://@h"])
+def test_the_daemon_refuses_what_checkvalidauthority_refuses(url: str) -> None:
+    """`ssh.cc:44`: pynixd leaves the error to the daemon."""
+    assert spec_for(url) is None
+
+
+def test_the_daemon_answers_for_localhost() -> None:
+    """Nix runs the program on this machine without SSH (`fakeSSH`, `ssh.cc:95`)."""
+    assert spec_for("ssh-ng://localhost") is None
+    assert spec_for("ssh-ng://root@localhost") is not None
+
+
+async def test_the_remote_shell_expands_the_program_and_nothing_after_it() -> None:
+    """`ssh` joins the words of `remote-program` with spaces. A store URL holds `?` and `&`, so it stays quoted."""
+    store = "local%3Froot%3D/a%26b"
+    spec = _ssh(f"ssh-ng://h?remote-program=~/bin/nix-daemon%20$FLAGS&remote-store={store}")
+    assert SSHSubprocessStore(spec).command_line() == "~/bin/nix-daemon $FLAGS --stdio --store 'local?root=/a&b'"

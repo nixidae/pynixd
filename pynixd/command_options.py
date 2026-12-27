@@ -15,6 +15,7 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import pairwise
 
 from .serde.auth import Role
 
@@ -54,6 +55,8 @@ def parse_command(command: str, role: Role) -> CommandOptions:
         return CommandOptions(role, warnings=(f"ignoring the SSH command's settings: {exc}",))
     options: dict[PynixdOption, str] = {}
     warnings: list[str] = []
+    if (store := _named_store(words)) not in (None, "auto", "daemon"):
+        warnings.append(f"ignoring '--store {store}' on the SSH command: pynixd serves its own store only")
     i = 0
     while i < len(words):
         if words[i] != "--option":
@@ -73,6 +76,16 @@ def parse_command(command: str, role: Role) -> CommandOptions:
             continue
         options[option] = value
     return CommandOptions(role, options, tuple(warnings))
+
+
+def _named_store(words: list[str]) -> str | None:
+    """The value of ``--store``, which ``?remote-store=`` of an ``ssh-ng://`` URL adds (``ssh-store.cc:229``)."""
+    for word, value in pairwise([*words, ""]):
+        if word == "--store":
+            return value
+        if word.startswith("--store="):
+            return word.removeprefix("--store=")
+    return None
 
 
 @dataclass(frozen=True, slots=True)

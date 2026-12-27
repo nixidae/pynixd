@@ -21,7 +21,7 @@ import hashlib
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlencode
 
 import anyio
@@ -58,6 +58,15 @@ class SessionTarget:
 
 class SessionBuilderError(MachinesError):
     """A machine of ``builders`` that pynixd opens no store for."""
+
+
+_CLIENT_TUNING: Final = frozenset({"max-connections", "max-connection-age", "path-info-cache-size"})
+"""Settings of Nix's store client that change no answer (``remote-store.hh:36``, ``store-api.hh:286``).
+
+NIX-DEVIATION (#27): pynixd accepts them and does not follow them: it sizes and ages its pools by the machine's
+``maxJobs`` and its own settings. A builder whose URL sets one works, where a refusal would stop the build. Measure a
+builder that needs its own limit to reverse this. nixidae/nixidae#2306.
+"""
 
 
 def _features(machine: Machine) -> set[str]:
@@ -120,7 +129,7 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
 
     ref = machine.reference
     if ref.scheme == "ssh-ng":
-        params = {k: v for k, v in ref.params.items() if k != "system-features"}
+        params = {k: v for k, v in ref.params.items() if k != "system-features" and k not in _CLIENT_TUNING}
         url = f"ssh-ng://{ref.authority}{ref.path}"
         if params:
             url += "?" + urlencode(params, safe="/:@?=")

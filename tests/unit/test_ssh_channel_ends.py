@@ -181,3 +181,17 @@ async def test_monitoring_follows_the_connection() -> None:
         assert store.monitor is not first
         with anyio.fail_after(20):
             await fresh.wait()
+
+
+@pytest.mark.parametrize("field", ["client_keys", "host_public_key", "ssh_config"])
+async def test_a_file_asyncssh_cannot_read_fails_as_a_connection(tmp_path: Path, field: str) -> None:
+    """asyncssh raises a `ValueError`, which no caller takes for a transport error, and no backoff followed."""
+    bad = tmp_path / "bad"
+    bad.write_text("Port twentytwo\n")
+    async with (
+        _builder() as port,
+        _store(port, **{field: str(bad) if field == "host_public_key" else [str(bad)]}) as store,
+    ):
+        with pytest.raises(ConnectionError, match=r"127\.0\.0\.1"):
+            await store.ensure_ssh()
+        assert store.last_failure > 0
