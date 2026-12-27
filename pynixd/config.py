@@ -1182,6 +1182,15 @@ class LocalSocketStoreSpec(StoreSpecBase):
     A tuple with a plain default, not ``default_factory=list``: :func:`experiments.active` reads every store's default on
     the event loop, and pydantic finds a builtin factory's signature by parsing it (:func:`ast.parse`), which the loop
     audit refuses."""
+    gc_elsewhere: bool = False
+    """Another process collects this store: pynixd deletes no path here, whoever asks.
+
+    For a pynixd in a container that shares the store of the host. It does not see where the host's roots point, such as
+    ``/run/current-system`` or ``/home/u/result``, so the running system would count as garbage. A client's
+    ``nix store gc`` is an error, ``min-free`` starts no collection, and pynixd removes no root that looks stale.
+    ``min-free`` still says how much must be free for a new build. pynixd's own temporary roots tell the collector what
+    builds use. Only a store pynixd manages takes it, and not with :attr:`gc_allow_execute`. nixidae/nixidae#2310.
+    """
     require_own_proc: bool = False
     """Refuse a build when the sandbox cannot have a process namespace and a ``/proc`` of its own.
 
@@ -1283,6 +1292,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "runner_sandbox": self.runner_sandbox is not None,
             "enforce_sandbox": self.enforce_sandbox,
             "require_own_proc": self.require_own_proc,
+            "gc_elsewhere": self.gc_elsewhere,
         }
         if named := [name for name, set_ in served.items() if set_]:
             raise ValueError(
@@ -1293,6 +1303,10 @@ class LocalSocketStoreSpec(StoreSpecBase):
     @model_validator(mode="after")
     def _check_the_combinations(self) -> LocalSocketStoreSpec:
         read_only = self.storage.read_only
+        if self.gc_elsewhere and self.gc_allow_execute:
+            raise ValueError("gc_elsewhere takes no gc_allow_execute: another process collects this store")
+        if self.gc_elsewhere and self.bucket is not None:
+            raise ValueError("gc_elsewhere takes no bucket: no other program collects one")
         if self.enforce_sandbox and self.nix_config is not None:
             named = {
                 "sandbox": self.nix_config.sandbox or True,

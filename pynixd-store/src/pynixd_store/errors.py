@@ -26,6 +26,16 @@ class NoFiles(PynixdError):
     """A store holds no files on this machine, such as one over a bucket: what needs them has to go another way."""
 
 
+class CollectedElsewhere(PynixdError):
+    """A collection was asked of a store that another process collects (:attr:`StoreEngine.gc_elsewhere`)."""
+
+    def __init__(self, store: str) -> None:
+        super().__init__(
+            f"pynixd deletes no garbage from the store '{magenta(store)}' ('{magenta('gc_elsewhere')}'): "
+            "another process collects it"
+        )
+
+
 class NotARegularFile(PynixdError):
     """A read of a file met another kind of store object (Nix's ``NotARegularFile``)."""
 

@@ -28,7 +28,7 @@ from .asked import AskedPaths
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
-from .errors import BucketObjectDamaged, BucketObjectGone, NoFiles
+from .errors import BucketObjectDamaged, BucketObjectGone, CollectedElsewhere, NoFiles
 from .framed_dump import add_framed_dump
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
@@ -94,8 +94,12 @@ class StoreEngine:
         roots: RootWriter | None = None,
         content: Content | None = None,
         lower: Lower | None = None,
+        gc_elsewhere: bool = False,
     ) -> None:
         self.layout = layout
+        #: Another process collects this store. This one may not see what its roots name, so it deletes no path and
+        #: no root, whoever asks.
+        self.gc_elsewhere = gc_elsewhere
         #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
         self.content: Content = content if content is not None else DiskContent(layout)
         self.content.attach(self)
@@ -447,10 +451,12 @@ class StoreEngine:
         """``LocalStore::findRoots`` (``gc.cc:319``): each ``(link, target)``, ordered by target, then link.
 
         With *tidy*, the walk removes stale automatic roots and dead temporary
-        roots files, as Nix does. The answer is the same either way.
+        roots files, as Nix does. The answer is the same either way. With :attr:`gc_elsewhere` it removes nothing: an
+        automatic root looks stale where its target cannot be seen.
 
         Without :attr:`asked`: the client that asks for the roots of a path names it, and Nix lists no such root.
         """
+        tidy = tidy and not self.gc_elsewhere
         state_dir, store_dir = self.layout.state_dir, str(self.layout.store_dir)
         but = self.asked.files()
 
@@ -851,6 +857,8 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd collects no garbage")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
+        if self.gc_elsewhere:
+            raise CollectedElsewhere(self._name)
         results = await self._collect(options, settings=settings, report=report)
         await self.content.collected(report)
         return results

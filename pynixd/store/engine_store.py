@@ -168,6 +168,7 @@ class EngineStore(Store):
                 roots=self.host.root_writer,
                 content=content,
                 lower=lower,
+                gc_elsewhere=spec.gc_elsewhere,
             )
         self.managed = self.host.managed
         #: The scheduler's race over the substituters; the instance sets it at start.
@@ -186,7 +187,7 @@ class EngineStore(Store):
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
         self.auto_gc = (
             None
-            if self.bucket is not None
+            if self.bucket is not None or self.engine.gc_elsewhere
             else AutoGcService.on_disk(
                 self.engine,
                 self.layout.real_store_dir,

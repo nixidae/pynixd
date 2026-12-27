@@ -167,6 +167,13 @@ number there is a group of roots to delete, not a job for the collector.
   `--without GLOB` says the same for the roots that a pattern matches. Neither
   deletes a root.
 
+## When another process collects the store
+
+A pynixd in a container can share the store of its host. It then does not see where most roots
+of the host point, such as `/run/current-system`, and the running system would count as
+garbage. Set `gc_elsewhere` on the store, and let the host collect. pynixd then deletes nothing
+there: `nix store gc` is an error for each client, and `min-free` starts no collection.
+
 ## Bound a store in a bucket
 
 When [the whole store is in a bucket](s3.md), there is no disk to measure, and a
