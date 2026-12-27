@@ -308,6 +308,42 @@ A build is code that nobody read. The sandbox is the first wall. This table is a
   (`nixkube.nixidae.org/delegate-cgroup`). A container without that annotation gets a read-only one.
 - The builder's service account can list pods and resize them in its namespace. It cannot read a Secret or make a pod.
 
+## What the builder gets of the node
+
+The rule: the builder gets a right on the node only where builds would harm other work without it, and a test shows the harm.
+
+| It gets | Without it |
+| --- | --- |
+| its own cgroup, writable | builds have no common limit |
+| the memory limit and use of all pods, to read | the pods reach their common limit while the node has memory free, and the kernel can end the whole builder |
+| `memory.reclaim` of all pods, to write | builds that take memory had 24 to 475 MiB of an idle service swapped out, in each of eight runs. With it, nothing |
+| `vm.swappiness` and `lru_gen/enabled`, to write | a build that writes files has up to 743 MiB of other work swapped out |
+
+It does not get these:
+
+- **The node's cgroup tree, to read.** It would let pynixd walk down from the root and choose where to ask for page cache. The
+  walk is no better than the fixed choice, `kubepods.slice`:
+    - A request there does not count the protection of that cgroup itself, keeps to the protection of each pod, and takes
+      nothing from the node's services. That is so whatever the kubelet sets.
+    - The walk follows `memory.min`. With `memory.low`, or a `memory.min` that covers nine tenths, it stays at the root, and the
+      node's services still lose the most (measured with two cgroups).
+    - The kubelet's `memory.min` is a sum of requests, so the answer changes as pods come and go.
+    - The writable file has to be mounted besides, and the builder would see the use of every pod.
+
+  To reverse this: a limit on the builder's own pod that pynixd must see. Then mount the three files of that pod, as for all pods.
+- **The node's cgroup tree, to write.** Root in the container could then freeze or end each pod and the kubelet. The delegation of a
+  cgroup does not protect the cgroups outside it.
+- **`privileged`.** It does not help on each node that refuses user namespaces: pynixd's sandbox makes one as root too, and with
+  `user.max_user_namespaces` at 0 the kernel refuses root as well. It needs a sandbox without a user namespace, a second DaemonSet
+  and tests of its own, and a build that escapes would be root on the node. On such nodes, a build pod whose sandbox the
+  container runtime makes needs no privilege (`nixkube.buildPods.runner`, experimental). To reverse this: nodes for builds alone, that refuse user namespaces,
+  with builds that such a pod cannot run.
+- **`hostUsers: false`.** The builder does not need it. It needs that a process in the container can make a user namespace, which is
+  another thing.
+
+On a machine without Kubernetes, pynixd asks at the root of the cgroups. An administrator who protects a slice with `MemoryMin=` or
+`MemoryLow=` names that slice in `pressure.reclaim_file`. pynixd does not search for it, for the reasons above.
+
 ## The questions of the brief
 
 - **Where is `/build`?** On the pod's own volume on disk. Kubernetes counts an `emptyDir` as ephemeral storage, by a scan
