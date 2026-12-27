@@ -106,6 +106,42 @@ in
       ];
     };
 
+    /*
+      Every suite, in the guests a developer runs, with the slow tests that a
+      run by hand leaves out (`tests/slow.toml`, nixidae/nixidae#1247). `check`
+      also fails on a slow test that file lacks.
+
+      The one job here that runs `tests/root`, the build VM's tests and
+      `pynixd-fuse` with a real mount: they need root, /dev/kvm or /dev/fuse.
+    */
+    guests = pinned.divertedJob {
+      runs-on = "ubuntu-latest";
+      timeout-minutes = 120;
+      ghanix = {
+        openKvm.enable = true;
+        # virtiofsd holds a descriptor per inode a guest knows (nixidae/nixidae#1798).
+        limits.enable = true;
+      };
+      steps = [
+        # A container guest lives in a scope of the user's systemd, and each suite wants `io` in it
+        # beside `cpu` and `memory` (vivarium's `recipes/suite.py`). Ubuntu delegates no `io` to a user.
+        {
+          name = "Delegate every cgroup controller to the runner user";
+          run = "sudo mkdir -p /etc/systemd/system/user@.service.d; printf '[Service]\\nDelegate=yes\\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf; sudo systemctl daemon-reload; sudo systemctl restart user@$(id -u).service; systemd-run --user --scope --quiet -p Delegate=yes sh -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cgroup.controllers' | grep -w io";
+        }
+        {
+          name = "Every suite in its guest, slow tests too";
+          env.PYNIXD_SLOW = "check";
+          run = "nix run --file . internal.tests.guest.driver -- --out ./out";
+        }
+        (ghalib.steps.uploadArtifact {
+          name = "Keep the run's evidence";
+          artifactName = "pynixd-guests";
+          path = "out";
+        })
+      ];
+    };
+
     test = pinned.divertedJob {
       runs-on = "ubuntu-latest";
       # **A hang here used to cost six hours, and the log came back empty.**
