@@ -174,6 +174,8 @@ class ChildSpec(TypedDict):
     external: list[str] | None
     """An external builder's argv: the program, its :attr:`args` and the job file (``external-derivation-builder.cc:84``).
     The helper runs it in *work_dir* as the build user, with pynixd's environment, in place of *builder*."""
+    system: str
+    """The derivation's ``system``, which decides the personality of a Linux build."""
     id_range: bool
     """A build user of 65536 ids (``getUIDCount() != 1``): the builder is root and gets ``/sys`` (``:841``), and its
     *cgroup* is the root of a cgroup namespace of its own (``linux-derivation-builder.cc:899``)."""

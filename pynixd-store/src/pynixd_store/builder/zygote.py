@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn
 
 from ..add import delete_path
+from ..limits import bump_file_limit
 from . import child
 from .kill_user import kill_user
 
@@ -155,6 +156,7 @@ def serve(requests: socket.socket) -> None:
 def main() -> None:
     requests_fd, parent = int(sys.argv[1]), int(sys.argv[2])
     child.die_with(parent)
+    bump_file_limit()
     # pynixd's terminal signals are pynixd's: it ends its builds and closes the socket.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     with socket.socket(fileno=requests_fd) as requests:

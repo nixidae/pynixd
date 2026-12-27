@@ -9,6 +9,7 @@ import ctypes
 import errno
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
@@ -53,6 +54,7 @@ def _spec(root: Path, script: str, **over: object) -> ChildSpec:
         "build_user": None,
         "build_groups": [],
         "build_ids": 1,
+        "system": f"{platform.machine()}-linux",
         "id_range": False,
         "darwin": None,
         "external": None,

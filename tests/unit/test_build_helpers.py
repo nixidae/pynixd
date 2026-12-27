@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import platform
+import resource
 import signal
 import subprocess
 import sys
@@ -67,11 +69,13 @@ def _read_all(fd: int) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _started(helpers: Helpers, tmp_path: Path, script: str, name: str = "one") -> AsyncIterator[Started]:
+async def _started(
+    helpers: Helpers, tmp_path: Path, script: str, name: str = "one", **over: object
+) -> AsyncIterator[Started]:
     directory = tmp_path / name
     directory.mkdir()
     spec_file = directory / "spec.json"
-    spec_file.write_text(json.dumps(_spec(directory / "root", script)))
+    spec_file.write_text(json.dumps(_spec(directory / "root", script, **over)))
     log_read, log_write = os.pipe()
     status_read, status_write = os.pipe()
     process = await helpers.start(spec_file, log_write, status_write, None)
@@ -178,7 +182,34 @@ async def test_a_builder_inherits_no_descriptor_and_no_ignored_signal(tmp_path: 
     ):
         fds, ignored = (await helper.log()).splitlines()
     assert {name.rpartition("/")[2] for name in fds.split()} <= {"0", "1", "2", "3"}
-    assert int(ignored, 16) & (1 << (signal.SIGINT - 1)) == 0
+    ours = (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ)
+    assert [name for name in ours if int(ignored, 16) & (1 << (name - 1))] == []
+
+
+async def test_a_builder_may_open_as_many_files_as_the_hard_limit_allows(tmp_path: Path) -> None:
+    """`bumpFileLimit` (`libmain/shared.cc:130`), whatever limit the process that starts the zygote has."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(1024, hard), hard))
+    try:
+        async with Helpers() as helpers, _started(helpers, tmp_path, "ulimit -Sn; ulimit -Hn") as helper:
+            now, most = (await helper.log()).split()
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    assert now == most
+
+
+@pytest.mark.parametrize(
+    ("system", "personality"),
+    [("x86_64-linux", "00040000"), ("i686-linux", "00040008"), ("armv7l-linux", "00040008")],
+)
+async def test_a_builder_has_the_personality_that_nix_gives_it(tmp_path: Path, system: str, personality: str) -> None:
+    """`setPersonality` (`linux/personality.cc:13`)."""
+    if system == "i686-linux" and platform.machine() != "x86_64":
+        pytest.skip("Nix changes it on x86_64 alone")
+    async with Helpers() as helpers:
+        script = "read -r p < /proc/self/personality; echo $p"
+        async with _started(helpers, tmp_path, script, system=system) as helper:
+            assert (await helper.log()).strip() == personality
 
 
 async def test_a_killed_pynixd_leaves_no_helper(tmp_path: Path) -> None:

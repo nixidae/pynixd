@@ -67,6 +67,7 @@ def _spec(tmp_path: Path, script: str, *, sandbox: bool = True, **over: object) 
         "build_user": None,
         "build_groups": [],
         "build_ids": 1,
+        "system": "aarch64-darwin",
         "id_range": False,
         "external": None,
         "work_dir": str(build),

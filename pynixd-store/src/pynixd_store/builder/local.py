@@ -997,6 +997,7 @@ async def build(
             "build_groups": [] if user is None else list(user.groups),
             "build_ids": 1 if user is None else user.count,
             "external": None,
+            "system": drv.platform,
             "id_range": id_range,
             "darwin": darwin_spec,
         }

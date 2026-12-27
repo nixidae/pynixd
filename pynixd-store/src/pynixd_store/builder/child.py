@@ -95,6 +95,11 @@ POSIX_SPAWN_SETEXEC = 0x40
 CPU_TYPES = {"aarch64-darwin": 0x0100000C, "x86_64-darwin": 0x01000007}
 LINUX = sys.platform == "linux"
 BUILD_OOM_SCORE_ADJ = 900
+#: ``linux/personality.h``.
+PER_LINUX32 = 0x0008
+ADDR_NO_RANDOMIZE = 0x0040000
+PERSONALITY_ASK = 0xFFFFFFFF
+SYSTEMS_32BIT_ARM = ("armv7l-linux", "armv6l-linux", "armv5tel-linux")
 GROUP_POLL_SECONDS = 0.05
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -507,6 +512,16 @@ def _lowest_priority() -> None:
             return
 
 
+def _set_personality(system: str) -> None:
+    """``setPersonality`` (``linux/personality.cc:13``): a 32-bit build sees a 32-bit machine, and no build gets random
+    addresses, which would differ from one build to the next."""
+    if (system == "i686-linux" and platform.machine() == "x86_64") or system in SYSTEMS_32BIT_ARM:
+        _check(_libc.personality(ctypes.c_ulong(PER_LINUX32)), "cannot set 32-bit personality")
+    current = _libc.personality(ctypes.c_ulong(PERSONALITY_ASK))
+    if current != -1:
+        _libc.personality(ctypes.c_ulong(current | ADDR_NO_RANDOMIZE))
+
+
 def _run_child(spec: ChildSpec, status_fd: int) -> None:
     """``runChild`` (``unix/build/derivation-builder.cc:933``) after ``commonChildInit`` (``child.cc:10``)."""
     os.setsid()
@@ -535,6 +550,7 @@ def _run_child(spec: ChildSpec, status_fd: int) -> None:
         _filter_syscalls(spec["no_new_privileges"])
     if LINUX:
         _scope_abstract_sockets()
+        _set_personality(spec["system"])
     os.chdir(spec["work_dir"])
     _close_extra_fds(status_fd)
     resource.setrlimit(resource.RLIMIT_CORE, (0, resource.RLIM_INFINITY))
@@ -558,6 +574,10 @@ def _run_child(spec: ChildSpec, status_fd: int) -> None:
         os.write(2, f"{message}\n".encode(errors="surrogateescape"))
         os._exit(1)
     argv = [os.path.basename(builder), *spec["args"]]
+    # Python ignores them, and an ignored signal stays ignored across `execve`. Not for the builtins above, which are
+    # Python.
+    for ignored in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(ignored, signal.SIG_DFL)
     try:
         if darwin_spec is not None:
             _spawn_exec(builder, argv, spec["env"], darwin_spec["platform"])
