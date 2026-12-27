@@ -55,6 +55,7 @@ from ..provisioning.kubernetes import (
     pod_tolerations,
     runner_pod,
     template_store_paths,
+    why_none,
 )
 from ..provisioning.provider import ProviderError
 from ..provisioning.ticket import JoinTicket
@@ -266,13 +267,13 @@ class BuildPodStore(ScheduledStore):
             nodes = await self.kubernetes.ready_nodes()
         except ProviderError as error:
             raise InfrastructureError(f"{self.store_id}: {error}") from error
-        picked = first_placeable(self._placements(self.kubernetes), nodes)
+        placements = self._placements(self.kubernetes)
+        picked = first_placeable(placements, nodes)
         if picked is None and (wait := self.node_wait) is not None:
             raise NoNodeNow(f"{self.store_id}: {wait}")
         if picked is None:
             raise InfrastructureError(
-                f"{self.store_id}: no Ready node takes a pod of {self.spec.templates}: none matches the"
-                " nodeSelector and tolerates its taints"
+                f"{self.store_id}: no Ready node takes a pod of {self.spec.templates}: {why_none(placements, nodes)}"
             )
         return picked
 

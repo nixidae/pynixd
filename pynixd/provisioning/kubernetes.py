@@ -941,6 +941,8 @@ class ReadyNode:
 
     labels: Mapping[str, str]
     taints: tuple[Manifest, ...] = ()
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    """Why a label of the node says no, by the label: the annotation ``<label>-error``, as ``nixkube/userns-error``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -960,6 +962,11 @@ def _labels(node: Manifest) -> dict[str, str]:
     return dict((node.get("metadata") or {}).get("labels") or {})
 
 
+def _reasons(node: Manifest) -> dict[str, str]:
+    annotations: Mapping[str, str] = (node.get("metadata") or {}).get("annotations") or {}
+    return {label: reason for label in _labels(node) if (reason := annotations.get(f"{label}-error"))}
+
+
 def _repelling(node: Manifest) -> tuple[Manifest, ...]:
     return tuple(t for t in (node.get("spec") or {}).get("taints") or [] if t.get("effect") in _REPELLING)
 
@@ -971,7 +978,7 @@ def ready_node(node: Manifest) -> ReadyNode | None:
     conditions: list[Manifest] = (node.get("status") or {}).get("conditions") or []
     if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions):
         return None
-    return ReadyNode(labels=_labels(node), taints=_repelling(node))
+    return ReadyNode(labels=_labels(node), taints=_repelling(node), reasons=_reasons(node))
 
 
 _PASSING_TAINTS: Final = (
@@ -997,7 +1004,7 @@ class ClusterNode:
 
 def cluster_node(node: Manifest) -> ClusterNode:
     taints = tuple(t for t in _repelling(node) if not str(t.get("key") or "").startswith(_PASSING_TAINTS))
-    return ClusterNode(now=ready_node(node), later=ReadyNode(labels=_labels(node), taints=taints))
+    return ClusterNode(now=ready_node(node), later=ReadyNode(_labels(node), taints, _reasons(node)))
 
 
 def tolerates(toleration: Manifest, taint: Manifest) -> bool:
@@ -1032,6 +1039,19 @@ def first_placeable(placements: Sequence[PodPlacement], nodes: Sequence[ReadyNod
         if any(takes(placement, node) for node in nodes):
             return placement.template
     return None
+
+
+def why_none(placements: Sequence[PodPlacement], nodes: Sequence[ReadyNode]) -> str:
+    """Why :func:`first_placeable` found none, for a person: the labels that no node has, and what the nodes say of them."""
+    if not nodes:
+        return "no node is Ready and takes new pods"
+    wanted = {pair for placement in placements for pair in placement.selector.items()}
+    missing = sorted((key, value) for key, value in wanted if all(node.labels.get(key) != value for node in nodes))
+    if not missing:
+        return "none matches the nodeSelector and tolerates its taints"
+    said = "none has the label " + ", or ".join(f"{key}={value}" for key, value in missing)
+    reasons = sorted({f"{key}: {node.reasons[key]}" for key, _ in missing for node in nodes if key in node.reasons})
+    return f"{said} ({'; '.join(reasons)})" if reasons else said
 
 
 def farm_volume(pod: Manifest, volume: str) -> Manifest:

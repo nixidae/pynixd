@@ -61,6 +61,7 @@ from pynixd.provisioning.kubernetes import (
     runner_pod,
     template_store_paths,
     tolerates,
+    why_none,
 )
 from pynixd.serde import BasicDerivation
 from pynixd.staging import Staged
@@ -747,6 +748,22 @@ async def test_a_store_picks_each_pod_s_template_from_the_ready_nodes() -> None:
     kubernetes.nodes = [ReadyNode({})]
     with pytest.raises(InfrastructureError, match="no Ready node"):
         await store.pick_template()
+
+
+def test_a_node_says_why_it_takes_no_build_pod() -> None:
+    """The reason was on the node alone, and the client read that none matches the nodeSelector."""
+    refuses = _node({"nixkube/userns": "false"})
+    refuses["metadata"]["annotations"] = {"nixkube/userns-error": "unshare: No space left on device"}
+    node = ready_node(refuses)
+    assert node is not None
+    sandbox = PodPlacement("sandbox", {"nixkube/userns": "true"})
+    assert why_none([sandbox], [node, node]) == (
+        "none has the label nixkube/userns=true (nixkube/userns: unshare: No space left on device)"
+    )
+    assert why_none([sandbox], [ReadyNode({})]) == "none has the label nixkube/userns=true"
+    assert why_none([sandbox], []) == "no node is Ready and takes new pods"
+    tainted = ReadyNode({"nixkube/userns": "true"}, (GPU_TAINT,))
+    assert why_none([sandbox], [tainted]) == "none matches the nodeSelector and tolerates its taints"
 
 
 @pytest.mark.anyio
