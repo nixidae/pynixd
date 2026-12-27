@@ -81,8 +81,12 @@ class BucketNarTables:
             await session.execute(session.sql.bucket_nar.forget, {"path": path})
 
     async def unfinished(self) -> list[tuple[str, str]]:
-        """``(path, url)`` of each row whose path is not valid."""
-        async with self._db.transaction() as session:
+        """``(path, url)`` of each row whose path is not valid.
+
+        No transaction, as :meth:`usage`: on sg1 this held the write lock for 5 s. A caller that acts on a row checks
+        it again under the path's lock.
+        """
+        async with self._db.connection() as session:
             rows = await session.fetchall(session.sql.bucket_nar.unfinished)
         return [(str(row[0]), str(row[1])) for row in rows]
 
