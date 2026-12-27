@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .build_queue import QueuedBuild
-    from .execution import Answers, BuildConn, Named, Streams, Talks
+    from .execution import Answers, BuildConn, Placed, Streams, Talks
     from .monitor import ResourceMonitor
     from .output_holds import OutputHolds
     from .pressure import BuildLimit
@@ -89,12 +89,17 @@ class Builder:
     itself for a remote daemon, the served store for the local builder. It
     also answers which paths the machine holds: a daemon client with no
     daemon has no answer of its own.
+
+    *builds_here*: *builds_into* is the store pynixd serves, so the builder already did there what a build into it
+    does: the post-build hook, the log, the signatures, the record. The local builder, and the successor of a
+    hand-over (``docs/design/handover-queue.md``).
     """
 
-    def __init__(self, store: ScheduledStore, builds_into: Store) -> None:
+    def __init__(self, store: ScheduledStore, builds_into: Store, *, builds_here: bool = False) -> None:
         self.store_id: StoreId = store.store_id
         self.store = store
         self.builds_into = builds_into
+        self.builds_here = builds_here
         self.draining = False
         """No new build goes here: a drain before removal, or a single-use machine after its build."""
         self.disk_full_until = 0.0
@@ -147,6 +152,10 @@ class Builder:
     @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
+
+    @property
+    def records_its_builds(self) -> bool:
+        return self.store.records_its_builds
 
     @property
     def cores(self) -> int | None:
@@ -408,7 +417,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         self,
         build: QueuedBuild,
         target: T,
-        charged: Named,
+        charged: Placed,
         options: SetOptionsRequest | None,
         check: Callable[[BuildDerivationResponse], Awaitable[BuildDerivationResponse]] | None,
         *,

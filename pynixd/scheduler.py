@@ -175,7 +175,9 @@ class Scheduler:
         self.substitution_queue = SubstitutionQueue(ctx)
         self.local_store = ctx.local_store
         local_builder = self.local_store.local_builder
-        self.local_builder: Builder | None = None if local_builder is None else Builder(local_builder, self.local_store)
+        self.local_builder: Builder | None = (
+            None if local_builder is None else Builder(local_builder, self.local_store, builds_here=True)
+        )
         """The builder that builds into the local store, or ``None``: builds go to other stores; :attr:`local_store`
         answers its reads."""
         self._builders: dict[StoreId, Builder] = {}

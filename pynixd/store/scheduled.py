@@ -65,6 +65,10 @@ class ScheduledStore(Store):
     runs_daemon: bool = False
     """Whether a Nix daemon answers this store; :class:`DaemonStore` sets it."""
 
+    records_its_builds: bool = False
+    """Whether the store writes each build's observation into this pynixd's records itself, so pynixd writes none
+    for a build there: a successor of a hand-over shares the database (``docs/design/handover-queue.md``)."""
+
     MAX_CONNECTIONS: int = 64
     """How many connections the pool may hold at once.
 

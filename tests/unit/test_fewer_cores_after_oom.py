@@ -154,12 +154,11 @@ async def test_the_cores_it_ran_with_come_from_the_cap_then_the_client_then_the_
 
 
 def test_the_cap_reaches_the_builders_options() -> None:
-    store, local = FakeStore(BUILDER), FakeStore(StoreId("local"))
-    capped = builder_options(None, store, local, 8)
+    capped = builder_options(None, False, 8)
     assert capped is not None
     assert (capped.build_cores, capped.max_build_jobs) == (8, 1)
     client = options(4).model_copy(update={"build_cores": 4})
-    narrowed = builder_options(client, store, local, 8)
+    narrowed = builder_options(client, False, 8)
     assert narrowed is not None
     assert narrowed.build_cores == 4
 

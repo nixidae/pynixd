@@ -18,7 +18,6 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.build_resources import OutputTimes
-from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.logs import LogResult
 from nix_daemon_protocol.protocol import ResultType, Verbosity
 from nix_daemon_protocol.wire_time import TimeSpan
@@ -196,7 +195,14 @@ class Talks(Reads, Protocol):
     async def answer_handshake(self) -> None: ...
 
 
-class Builder(Named, Protocol):
+class Placed(Named, Protocol):
+    """A builder, as far as what happens to its outputs goes."""
+
+    builds_here: bool
+    """Whether it builds into the served store (:class:`pynixd.builders.Builder`)."""
+
+
+class Builder(Placed, Protocol):
     """What execution reads of a builder (``pynixd/builders.py``)."""
 
     @property
@@ -207,6 +213,8 @@ class Builder(Named, Protocol):
     def mandatory_features(self) -> frozenset[str]: ...
     @property
     def runs_daemon(self) -> bool: ...
+    @property
+    def records_its_builds(self) -> bool: ...
     @property
     def cores(self) -> int | None: ...
 
@@ -487,18 +495,19 @@ def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
 
 
 def builder_options(
-    options: SetOptionsRequest | None, builder: object, local_builder: object, cores_cap: int | None = None
+    options: SetOptionsRequest | None, builds_here: bool, cores_cap: int | None = None
 ) -> SetOptionsRequest | None:
     """The client's options, with ``max-jobs = 1`` for a builder, as the hook sends them (``build-remote.cc:97``).
 
-    The client's ``--max-jobs 0`` means "not here"; forwarded, it makes the builder refuse the build. *cores_cap*
+    The client's ``--max-jobs 0`` means "not here"; forwarded, it makes the builder refuse the build. A builder
+    that *builds_here* gets the client's own value: for it "here" is where the client asked. *cores_cap*
     bounds ``cores`` after an OOM kill; without client options it sends Nix's client defaults with that cap.
     """
     if cores_cap is not None:
         base = options or _client_defaults()
         cores = cores_cap if base.build_cores == 0 else min(base.build_cores, cores_cap)
         options = base.model_copy(update={"build_cores": cores})
-    if options is None or builder is local_builder:
+    if options is None or builds_here:
         return options
     return options.model_copy(update={"max_build_jobs": 1})
 
@@ -609,7 +618,7 @@ def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
     return {drv_path, *input_srcs}
 
 
-async def say_where_it_builds(build: QueuedBuild, store: Named) -> None:
+async def say_where_it_builds(build: QueuedBuild, store: Placed) -> None:
     """Name the backend, but only when the backend is not the local one.
 
     Nix writes ``building '<drv>'...`` for a local build, and ``building
@@ -623,7 +632,7 @@ async def say_where_it_builds(build: QueuedBuild, store: Named) -> None:
     against a recorded ``.exp`` file. The timestamp also made the output
     different on each run, so no two recordings of one build could agree.
     """
-    if store.store_id == LOCAL_STORE_ID:
+    if store.builds_here:
         return
     await build.post_log_and_fanout(LogNext(text=f"pynixd: building on {store.store_id}\n"))
 
@@ -843,7 +852,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         content-addressed fails the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
-        options = builder_options(build.options, charged, self.local_builder, build.cores_cap)
+        options = builder_options(build.options, charged.builds_here, build.cores_cap)
         may_defer = await self._may_defer(build, charged, confined=confined)
         outcome = await self.remote.build(
             build,
@@ -865,7 +874,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 return None, False
             if await self._queued_again(build, charged, resp):
                 return None, False
-        if charged is not self.local_builder:
+        if not charged.builds_here:
             await self.keep_log(build, outcome.log_file)
             if not succeeded and (warning := kept_on_the_builder(build)):
                 await build.post_log_and_fanout(LogNext(text=warning))
@@ -906,7 +915,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         from; not when the local store's post-build hook runs for the client, as it must for each built output.
         A build a goal wants here asks nothing more: :attr:`QueuedBuild.wants_here` only turns true later.
         """
-        if build.wants_here or confined or charged is self.local_builder or charged.session_only:
+        if build.wants_here or confined or charged.builds_here or charged.session_only:
             return False
         return self.post_build_hook is None or not await self.post_build_hook.configured(build.options)
 
@@ -1135,7 +1144,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         and the builder runs its own as well. ``build-remote-input-addressed.sh:35`` counts both. The local
         goal never sees the builder's status, so an :attr:`ALREADY_VALID` answer runs the hook too.
         """
-        if store is self.local_builder or self.post_build_hook is None or not result_succeeded(resp.result):
+        if store.builds_here or self.post_build_hook is None or not result_succeeded(resp.result):
             return resp
         failed = await self.post_build_hook.after(
             build.request, build.options, output_paths(build, resp), build.post_log_and_fanout
@@ -1225,14 +1234,15 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """
         # After the pull, so the record holds the pull's cost, and before
         # the pull's error, so a failed pull keeps the rest. Issue #12.
-        await self._record_observation(build, resp)
+        if not charged.records_its_builds:
+            await self._record_observation(build, resp)
         if pull_error is not None:
             raise pull_error
         all_output_paths = output_paths(build, resp)
         # The outputs alone: the pull brings their closure, which pynixd did
         # not build. A client's own builder signs nothing with pynixd's key.
         signer = self._signer()
-        if signer is not None and charged is not self.local_builder and not charged.session_only:
+        if signer is not None and not charged.builds_here and not charged.session_only:
             await signer.sign_pulled(all_output_paths)
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.

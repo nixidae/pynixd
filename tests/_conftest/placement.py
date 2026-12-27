@@ -114,8 +114,12 @@ class FakeStore:
         pool: str | None = None,
         own_pods: bool = False,
         mandatory_features: frozenset[str] = frozenset(),
+        builds_here: bool | None = None,
     ) -> None:
         self.store_id = store_id
+        self.builds_here = store_id == LOCAL_STORE_ID if builds_here is None else builds_here
+        """As :class:`pynixd.builders.Builder`'s; by default the local store's builder alone."""
+        self.records_its_builds = False
         self.pool = pool
         self.own_pods = own_pods
         self.node_wait: str | None = None
