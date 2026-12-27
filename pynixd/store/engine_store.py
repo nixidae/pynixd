@@ -172,12 +172,13 @@ class EngineStore(Store):
         self.substitution_queue: SubstitutionQueue | None = None
         #: Each layer's big lock (:func:`open_local_store`), held shared while a store with no daemon is open.
         self._big_locks: list[int] = []
-        #: Held for each write of :data:`unclean.MARKER`; ``None`` while this store keeps no marker.
-        self._marker_lock: anyio.Lock | None = None
-        #: This process is a hand-over's successor: the marker it finds is its predecessor's heartbeat, not a crash.
+        #: What tells the next start that this process did not stop cleanly; ``None`` while this store keeps none.
+        self._marker: unclean.Marker | None = None
+        #: Held for each write of :attr:`_marker`.
+        self._marker_lock = anyio.Lock()
+        #: This process is a hand-over's successor. A predecessor older than nixidae/nixidae#2311 holds no lock on its
+        #: marker, which then reads as a crash.
         self.predecessor_runs = False
-        #: This process drains for a successor, which keeps the marker: a crash of the machine stays visible.
-        self.successor_runs = False
         #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
         self._optimises = False
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
@@ -1134,7 +1135,6 @@ class EngineStore(Store):
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
             self._share_bucket_locks()
             await self._check_unclean_stop()
-            self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
             if (
                 self._deferred_optimise
@@ -1190,44 +1190,47 @@ class EngineStore(Store):
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
         state_dir = self.layout.state_dir
-        last = await anyio.to_thread.run_sync(unclean.last_heartbeat, state_dir)
-        if last is not None and not self.predecessor_runs:
-            since = max(0, last - unclean.WRITEBACK_MARGIN)
-            started = time.monotonic()
-            removed, kept = await self.engine.check_after_unclean_stop(since)
-            log.warning(
-                "unclean_stop_checked",
-                store_id=str(self.store_id),
-                since=since,
-                removed=removed,
-                kept=kept,
-                seconds=round(time.monotonic() - started, 2),
-            )
-            for path in kept:
-                log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
-        await anyio.to_thread.run_sync(unclean.beat, state_dir, int(time.time()))
+        async with unclean.checking(state_dir):
+            found = await anyio.to_thread.run_sync(unclean.find, state_dir)
+            if found.last is not None and not found.live and not self.predecessor_runs:
+                await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN))
+            self._marker = await anyio.to_thread.run_sync(unclean.Marker, state_dir)
+            await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
+            # Last: a machine that stops during the check leaves them for the next start.
+            await anyio.to_thread.run_sync(unclean.remove, found.dead)
+
+    async def _check_paths_since(self, since: int) -> None:
+        started = time.monotonic()
+        removed, kept = await self.engine.check_after_unclean_stop(since)
+        log.warning(
+            "unclean_stop_checked",
+            store_id=str(self.store_id),
+            since=since,
+            removed=removed,
+            kept=kept,
+            seconds=round(time.monotonic() - started, 2),
+        )
+        for path in kept:
+            log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
 
     async def _heartbeat(self) -> None:
         while True:
             await anyio.sleep(unclean.HEARTBEAT_SECONDS)
-            lock = self._marker_lock
-            if lock is None:
-                return
-            async with lock:
-                if self._marker_lock is None:
+            async with self._marker_lock:
+                if self._marker is None:
                     return
                 try:
-                    await anyio.to_thread.run_sync(unclean.beat, self.layout.state_dir, int(time.time()))
+                    await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
                 except OSError:
                     log.exception("unclean_marker_not_written", store_id=str(self.store_id))
 
     async def close(self) -> None:
-        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes, unless a successor runs."""
-        lock, self._marker_lock = self._marker_lock, None
-        if lock is not None and not self.successor_runs:
-            with anyio.CancelScope(shield=True):
-                async with lock:
-                    await anyio.to_thread.run_sync(unclean.clear, self.layout.state_dir)
+        """Close the SQLite databases, and let go of the big lock. A clean stop: this process's marker goes."""
+        with anyio.CancelScope(shield=True):
+            async with self._marker_lock:
+                marker, self._marker = self._marker, None
+                if marker is not None:
+                    await anyio.to_thread.run_sync(marker.clear)
         await self.db.close()
         if self.engine.lower is not None:
             await self.engine.lower.close()

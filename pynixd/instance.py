@@ -886,8 +886,6 @@ class Server:
         self._tcp.clear()
         if not self._passes:
             self._stop_singletons()
-        if isinstance(self.ctx.local_store, EngineStore):
-            self.ctx.local_store.successor_runs = True
         self._spawn(self._drain_watch)
 
     def _holds_work(self) -> bool:

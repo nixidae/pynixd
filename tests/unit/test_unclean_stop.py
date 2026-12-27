@@ -6,19 +6,24 @@ sg1's central came back from a watchdog reset with 95 valid paths whose files we
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+import sys
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Final
 
+import anyio
+import anyio.to_thread
 import pytest
 
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store import unclean
+from pynixd_store import add, unclean
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from tests.unit.test_import_off_loop import PATH, _engine, _info, _pieces, _tree
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from pynixd_store.engine import StoreEngine
@@ -98,10 +103,115 @@ async def test_a_damaged_referrer_goes_first_and_frees_what_it_refers_to(tmp_pat
         assert (removed, kept) == ([str(REFERRER), str(PATH)], [])
 
 
-def test_the_marker_says_whether_the_last_run_stopped_cleanly(tmp_path: Path) -> None:
-    assert unclean.last_heartbeat(tmp_path) is None
-    unclean.beat(tmp_path, 1_796_300_000)
-    assert unclean.last_heartbeat(tmp_path) == 1_796_300_000
-    unclean.clear(tmp_path)
-    assert unclean.last_heartbeat(tmp_path) is None
-    assert sorted(os.listdir(tmp_path)) == []
+async def test_a_path_that_another_process_writes_is_judged_after_that_write(tmp_path: Path) -> None:
+    """The machine's Nix repairs a path the check already found damaged: the repaired path stays."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add(engine, _info(nar), nar)
+        data = engine.layout.real_path(PATH) / "data"
+        good = data.read_bytes()
+        _empty(data)
+        outcome: list[tuple[list[str], list[str]]] = []
+
+        async def check() -> None:
+            outcome.append(await engine.check_after_unclean_stop(0))
+
+        other = add.PathLock(engine.layout.real_path(PATH))
+        await anyio.to_thread.run_sync(other.acquire)
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(check)
+            await anyio.wait_all_tasks_blocked()
+            await anyio.sleep(0.3)
+            assert not outcome, "the check judged the path under another writer's lock"
+            data.write_bytes(good)
+            other.release(delete=True)
+
+        assert outcome == [([], [])]
+        assert await engine.is_valid_path_uncached(str(PATH))
+
+
+_OTHER_PROCESS: Final = """
+import sys, time
+from pathlib import Path
+from pynixd_store import unclean
+marker = unclean.Marker(Path(sys.argv[1]))
+marker.beat(int(sys.argv[2]))
+print("ready", flush=True)
+time.sleep(600)
+"""
+
+
+@asynccontextmanager
+async def _other_pynixd(state_dir: Path, beat: int) -> AsyncIterator[None]:
+    """Another process that keeps a marker. It dies with SIGKILL at the end: no clean stop."""
+    process = await anyio.open_process([sys.executable, "-c", _OTHER_PROCESS, str(state_dir), str(beat)])
+    try:
+        assert process.stdout is not None
+        with anyio.fail_after(30):
+            assert await process.stdout.receive() == b"ready\n"
+        yield
+    finally:
+        process.kill()
+        with anyio.CancelScope(shield=True):
+            await process.aclose()
+
+
+def test_a_clean_stop_leaves_no_marker(tmp_path: Path) -> None:
+    assert unclean.find(tmp_path).last is None
+    marker = unclean.Marker(tmp_path)
+    marker.beat(100)
+    marker.clear()
+    assert unclean.find(tmp_path) == unclean.Found(live=False, last=None, dead=())
+
+
+async def test_a_live_process_is_no_crash_and_a_killed_one_is(tmp_path: Path) -> None:
+    async with _other_pynixd(tmp_path, 100):
+        assert unclean.find(tmp_path) == unclean.Found(live=True, last=None, dead=())
+    found = unclean.find(tmp_path)
+    assert (found.live, found.last) == (False, 100)
+    unclean.remove(found.dead)
+    assert unclean.find(tmp_path) == unclean.Found(live=False, last=None, dead=())
+
+
+async def test_a_clean_stop_leaves_the_marker_of_another_process(tmp_path: Path) -> None:
+    async with _other_pynixd(tmp_path, 100):
+        marker = unclean.Marker(tmp_path)
+        marker.beat(200)
+        marker.clear()
+    assert unclean.find(tmp_path).last == 100
+
+
+async def test_the_newest_heartbeat_of_every_crashed_run_counts(tmp_path: Path) -> None:
+    async with _other_pynixd(tmp_path, 300), _other_pynixd(tmp_path, 100):
+        pass
+    (tmp_path / unclean.SINGLE_MARKER).write_text("200\n")
+    assert unclean.find(tmp_path).last == 300
+
+
+def test_the_single_marker_of_an_older_pynixd_counts_and_goes_at_a_clean_stop(tmp_path: Path) -> None:
+    single = tmp_path / unclean.SINGLE_MARKER
+    single.write_text("100\n")
+    assert unclean.find(tmp_path).last == 100
+    marker = unclean.Marker(tmp_path)
+    marker.beat(200)
+    marker.clear()
+    assert not single.exists()
+
+
+def test_a_marker_cut_short_puts_the_whole_store_in_question(tmp_path: Path) -> None:
+    (tmp_path / unclean.SINGLE_MARKER).write_text("")
+    assert unclean.find(tmp_path).last == 0
+
+
+async def test_a_second_start_waits_for_the_first_ones_check(tmp_path: Path) -> None:
+    order: list[str] = []
+
+    async def second() -> None:
+        async with unclean.checking(tmp_path):
+            order.append("second")
+
+    async with anyio.create_task_group() as tg, unclean.checking(tmp_path):
+        tg.start_soon(second)
+        await anyio.sleep(0.3)
+        order.append("first")
+    assert order == ["first", "second"]

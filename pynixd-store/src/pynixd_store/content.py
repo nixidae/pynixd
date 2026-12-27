@@ -280,9 +280,10 @@ class DiskContent(Attached):
     async def recover(self, since: int) -> tuple[list[str], list[str]]:
         """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
 
-        Nothing else holds a path yet. The newest go first, so a damaged referrer is gone before the path it
-        refers to is judged. A damaged path that a valid path still refers to stays, as in :meth:`verify_store`:
-        removing it would break that path's closure.
+        The newest go first, so a damaged referrer is gone before the path it refers to is judged. A damaged path
+        that a valid path still refers to stays, as in :meth:`verify_store`: removing it would break that path's
+        closure. Another process may write the store meanwhile, such as the machine's Nix, so a path is judged
+        again under its lock before it goes.
         """
         engine = self.engine
         removed: list[str] = []
@@ -290,13 +291,16 @@ class DiskContent(Attached):
         for path in await engine.db.nix.paths_registered_since(since):
             if await engine.contents_good(path):
                 continue
-            referrers = {referrer.path for referrer in await engine.query_referrers(path)} - {path}
-            if referrers:
-                kept.append(path)
-                continue
-            await engine.invalidate_path(path)
-            await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
-            removed.append(path)
+            async with self.hold(path):
+                if not await engine.is_valid_path_uncached(path) or await engine.contents_good(path):
+                    continue
+                referrers = {referrer.path for referrer in await engine.query_referrers(path)} - {path}
+                if referrers:
+                    kept.append(path)
+                    continue
+                await engine.invalidate_path(path)
+                await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
+                removed.append(path)
         return removed, kept
 
     async def collected(self, report: Report) -> None:

@@ -358,7 +358,7 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | Path locks of a bucket store (`PathLocks`) | each lock in the process, then one the store database gives both (`SharedLocks`: an advisory lock on PostgreSQL, an OFD lock on `db/bucket.locks` beside SQLite) | `bucket-path-locks.md`; an old main that says no `shared_locks` gets a restart instead | OFD lock |
 | Build users (`builder/users.py`) | one build per user | as Nix | yes |
 | Build cgroups (`build-<pid>-<n>`) | names hold the pid | safe; `owned-handover` checks the successor's builds stay out of `.control` | — |
-| Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |
+| Unclean-stop marker (`unclean.Marker`) | with one marker for both, the successor took the old process's heartbeat for a crash, and the old process's clean stop removed the marker under the running successor | a marker per process, with a lock held for the process's life: a start beside a live one checks nothing, and a clean stop removes its own (nixidae/nixidae#2311). An old main from before that holds no lock, so a successor also skips the check (`EngineStore.predecessor_runs`) | `flock` |
 | SQLite (`db.sqlite`, WAL) | two writers | `BEGIN IMMEDIATE` serialises them, as with Nix's CLI beside a daemon | yes (SQLite's locks) |
 
 `tests.upgrade` runs these as the `owned` guest's phases. Each check failed once with its fix taken out, 2026-12-22:

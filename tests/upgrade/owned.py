@@ -28,7 +28,8 @@ from daemon_helpers import as_tester, restart_and_wait, start_and_wait, stop_and
 from session_move import collect, root_configurations, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
 
-MARKER = "/nix/var/nix/pynixd-running"
+MARKERS = "/nix/var/nix/pynixd-running.d"
+"""One marker for each pynixd on the store, named after its pid (``pynixd_store.unclean``)."""
 
 
 async def on_disk(vm: Machine, path: str) -> bool:
@@ -55,6 +56,21 @@ async def journal(vm: Machine) -> str:
 async def build_cgroups(vm: Machine, job: str) -> list[str]:
     """The cgroup of each running shell of *job*'s build. The agent's process list has no cgroup field."""
     return [(await read(vm, f"/proc/{pid}/cgroup")) for pid in await builder_pids(vm, job)]
+
+
+async def marker_problems(vm: Machine, main: str) -> list[str]:
+    """The running *main* keeps its marker and the lock on it, and no other process left one."""
+    names = (await vm.succeed(f"ls {MARKERS}")).stdout.split()
+    print(f"[test] unclean-stop markers with main {main}: {names}")
+    markers = [name for name in names if not name.endswith(".lock")]
+    if len(markers) != 1 or not markers[0].startswith(f"{main}-"):
+        return [f"after the old process's clean stop the markers are {names}, not the one of the successor {main}"]
+    inode = (await vm.succeed(f"stat --format %i {MARKERS}/{markers[0]}.lock")).stdout.strip()
+    locks = [line.split() for line in (await vm.succeed("cat /proc/locks")).stdout.splitlines()]
+    # `<n>: FLOCK ADVISORY WRITE <pid> <device>:<inode> 0 EOF`
+    if not any(fields[1] == "FLOCK" and fields[5].endswith(f":{inode}") for fields in locks):
+        return [f"no process holds the lock of the successor's marker {markers[0]}"]
+    return []
 
 
 async def switch(vm: Machine, name: str, problems: list[str]) -> tuple[str, str]:
@@ -120,8 +136,7 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
         problems.append(f"the old process {old} still runs after its build")
         return
     # The old process stopped cleanly, and the successor still runs: a crash now must still be checked at boot.
-    if not await vm.files.exists(MARKER):
-        problems.append("the old process's clean stop removed the marker of the running successor")
+    problems += await marker_problems(vm, new)
     state = (await vm.units.info("pynixd.service"))["ActiveState"]
     if state != "active" or await main_pid(vm, "pynixd.service") != new:
         problems.append(f"after the drain the unit is {state} with main {await main_pid(vm, 'pynixd.service')}")
