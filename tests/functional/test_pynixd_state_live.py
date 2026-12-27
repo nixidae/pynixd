@@ -41,6 +41,7 @@ async def _query(
     client = LocalSocketStore(
         LocalSocketStoreSpec(
             store_id=StoreId("cli"),
+            managed=False,
             socket_path=socket_path,
             probe=False,
             monitor=False,
@@ -66,6 +67,7 @@ async def test_state_local_sections_through_a_live_daemon(tmp_path: Path) -> Non
 
     assert payload["queue"] == {"scheduler": True, "pending": 0, "building": 0, "done": 0}
     assert payload["stores"]["local"]["healthy"] is True
+    assert payload["stores"]["local"]["managed"] is True
     assert "x86_64-linux" in payload["stores"]["local"]["systems"]
     assert "unix" in payload["sessions"]
     assert payload["transfers"]["bytes_received"] >= 0

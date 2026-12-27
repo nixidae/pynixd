@@ -126,7 +126,11 @@ def test_collect_without_scheduler_reports_none() -> None:
 
 def test_collect_names_stores_and_sessions() -> None:
     store = SimpleNamespace(
-        is_healthy=True, feature_matrix={"x86_64-linux": {"kvm"}}, daemon_client=None, optimise_progress=None
+        is_healthy=True,
+        managed=None,
+        feature_matrix={"x86_64-linux": {"kvm"}},
+        daemon_client=None,
+        optimise_progress=None,
     )
     ctx = _ctx(stores={StoreId("builder-a"): store})
     report = state_collector.collect(cast("PynixdContext", ctx), ["stores", "sessions", "no-such-section"])
@@ -135,11 +139,25 @@ def test_collect_names_stores_and_sessions() -> None:
     assert report.queue is None
 
 
+def test_a_store_row_says_whether_pynixd_manages_the_store() -> None:
+    rows: dict[object, object] = {
+        name: SimpleNamespace(
+            is_healthy=True, managed=managed, feature_matrix={}, daemon_client=None, optimise_progress=None
+        )
+        for name, managed in (("local", True), ("relay", False), ("far", None))
+    }
+    report = state_collector.collect(cast("PynixdContext", _ctx(stores=rows)), ["stores"])
+    assert report.stores is not None
+    assert {name: row.managed for name, row in report.stores.items()} == {"local": True, "relay": False, "far": None}
+
+
 def test_a_store_row_shows_its_deferred_optimise_pass() -> None:
     progress = OptimiseProgress(
         busy=True, paths=2, files_linked=30, bytes_freed=4096, link_seconds=1.5, drain_started_at=100.0
     )
-    store = SimpleNamespace(is_healthy=True, feature_matrix={}, daemon_client=None, optimise_progress=progress)
+    store = SimpleNamespace(
+        is_healthy=True, managed=None, feature_matrix={}, daemon_client=None, optimise_progress=progress
+    )
     report = state_collector.collect(cast("PynixdContext", _ctx(stores={LOCAL_STORE_ID: store})), ["stores"])
     assert report.stores is not None
     assert report.stores[str(LOCAL_STORE_ID)].deferred_optimise == DeferredOptimiseRow(
@@ -268,7 +286,9 @@ async def test_handler_refuses_an_untrusted_client() -> None:
 
 @pytest.mark.anyio
 async def test_handler_collects_local_sections() -> None:
-    store = SimpleNamespace(is_healthy=False, feature_matrix={}, daemon_client=None, optimise_progress=None)
+    store = SimpleNamespace(
+        is_healthy=False, managed=None, feature_matrix={}, daemon_client=None, optimise_progress=None
+    )
     ctx = _ctx(builds=[_build()], stores={StoreId("builder-a"): store})
     proxy = FakeProxy(await _body(["queue", "stores"], False), ctx, {})
     resp = await PynixdStateHandler().handle(FakeContext(proxy=proxy, role=Role.ADMIN))  # type: ignore[arg-type]  # fakes

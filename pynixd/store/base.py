@@ -171,6 +171,8 @@ class Store(ABC):
     """pynixd's sandbox, which builds into this store; only a store whose files are on this machine has one."""
     post_build_hook: PostBuildHook | None = None
     """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
+    managed: bool | None = None
+    """Whether pynixd manages the store (:attr:`LocalSocketStoreSpec.owned`); ``None`` for a store that is not local."""
     auto_gc: AutoGcService | None = None
     """``min-free`` collection (``auto_gc.py``), for a store whose paths are on this machine's disk."""
 

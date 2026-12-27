@@ -267,6 +267,7 @@ def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
     return {
         str(store_id): StoreRow(
             healthy=bool(store.is_healthy),
+            managed=store.managed,
             systems=sorted((store.feature_matrix or {}).keys()),
             pools={
                 pool.lane: PoolRow(

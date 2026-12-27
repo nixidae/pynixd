@@ -140,6 +140,8 @@ class DeferredOptimiseRow(_Model):
 
 class StoreRow(_Model):
     healthy: bool
+    managed: bool | None = None
+    """``True`` for a local store pynixd manages, ``False`` for a relay to a Nix daemon, ``None`` for any other store."""
     systems: list[str] = []
     pools: dict[str, PoolRow] = {}
     limit: LimitRow | None = None
