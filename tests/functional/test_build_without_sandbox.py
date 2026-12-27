@@ -11,6 +11,8 @@ import contextlib
 import json
 import os
 import re
+import shutil
+import signal
 import socket as socket_module
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +24,7 @@ from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, se
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.store import local_store_for
+from pynixd_store.builder import cgroup as build_cgroup
 from pynixd_store.builder.outputs import fallback_path
 from tests._conftest.config import NIX_GIT_BIN
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
@@ -786,3 +789,53 @@ async def test_a_setgid_build_directory_parent_leaves_the_build_directory_plain(
     """A Kubernetes `fsGroup` volume is setgid, and a directory made in it inherits the bit. Nix's seccomp filter
     refuses a chmod that keeps S_ISGID, so every stdenv unpack failed in a build pod (nixidae/nixidae#1642)."""
     assert await _setgid_probe(tmp_path, Side.pynixd) == "setgid:\n"
+
+
+@contextlib.asynccontextmanager
+async def _no_cgroup() -> AsyncIterator[None]:
+    yield None
+
+
+ENDS = {
+    "timeout": (("--timeout", "3"), "exec {sleep} 600"),
+    "log-limit": (("--max-build-log-size", "4000"), "while :; do echo more; done"),
+    "done": ((), "echo built > $out"),
+}
+
+
+@pytest.mark.parametrize("end", list(ENDS))
+@pytest.mark.parametrize("side", list(Side))
+async def test_a_build_with_no_build_user_leaves_no_process_of_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: Side, end: str
+) -> None:
+    """Nix kills the builder's process group (`setSeparatePG`, `unix-derivation-builder.cc:399`). nixidae/security#88.
+
+    A build cgroup would end what is left, so this build has none.
+    """
+    monkeypatch.setattr(build_cgroup, "build_cgroup", _no_cgroup)
+    sleep = shutil.which("sleep")
+    if sleep is None:
+        pytest.fail("no sleep on PATH, so the builder can leave nothing behind")
+    options, then = ENDS[end]
+    left = tmp_path / "left"
+    script = f"""{sleep} 600 < /dev/null > /dev/null 2>&1 &
+echo $! > {left}
+{then.format(sleep=sleep)}"""
+    async with _serve(tmp_path, side, "false") as (nix, env, _state):
+        rc, _out, err, _both = await run_subproc(
+            [*nix[:1], "build", *nix[1:], "--no-link", *options, "--expr", _drv("leaves-one", script)],
+            env=dict(env),
+            nix_config=ALONE,
+            expected_retcode=None,
+        )
+        pid = int(left.read_text())
+        try:
+            state = await anyio.Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            alive = False
+        else:
+            alive = state.rpartition(")")[2].split()[0] not in "ZX"
+        if alive:
+            os.kill(pid, signal.SIGKILL)
+    assert (rc == 0) == (end == "done"), err
+    assert not alive

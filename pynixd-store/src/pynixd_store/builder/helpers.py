@@ -124,9 +124,16 @@ class Helpers:
         A chroot of 600 mount points is 1200 short system calls. On threads of pynixd each one gives up the GIL and
         waits for it again: 138 ms of CPU per build at 16 builds at once, against 42 ms at one (nixidae/nixidae#1599).
         """
+        return await self._done({"remove": [str(path) for path in paths]})
+
+    async def kill_user(self, uid: int) -> bool:
+        """End every process of *uid*; False when that failed and the caller has to."""
+        return await self._done({"kill_uid": uid})
+
+    async def _done(self, request: ForkRequest) -> bool:
         try:
             with anyio.CancelScope(shield=True):
-                helper = await self._start_in_time({"remove": [str(path) for path in paths]})
+                helper = await self._start_in_time(request)
                 status = await helper.wait()
         except HelperStartError:
             return False

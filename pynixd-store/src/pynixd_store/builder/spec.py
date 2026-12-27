@@ -108,7 +108,14 @@ class RemoveRequest(TypedDict):
     remove: list[str]
 
 
-type ForkRequest = RunRequest | RemoveRequest
+@final
+class KillRequest(TypedDict):
+    """End every process of a build user."""
+
+    kill_uid: int
+
+
+type ForkRequest = RunRequest | RemoveRequest | KillRequest
 """What pynixd asks of the zygote (``zygote.py``), beside the descriptors that come with it."""
 
 

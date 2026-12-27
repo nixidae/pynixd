@@ -138,9 +138,9 @@ def acquire_auto(
 
 
 def chown_to(user: BuildUser | None, path: Path) -> None:
-    """``chownToBuilder``: nothing without a build user."""
+    """``chownToBuilder``: nothing without a build user. The path itself, never what a link there names."""
     if user is not None:
-        os.chown(path, user.uid, user.gid)
+        os.chown(path, user.uid, user.gid, follow_symlinks=False)
 
 
 def chown_each(user: BuildUser | None, paths: Iterable[Path]) -> None:

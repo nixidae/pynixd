@@ -110,6 +110,9 @@ USER_POLL_SECONDS = 0.5
 EXIT_GRACE = 1.0
 """Seconds a builder has to exit once its log ends, before pynixd kills it; Nix gives none."""
 
+STOP_GRACE = 5.0
+"""How long the helper of a stopped build may take to end the builder's processes."""
+
 DISK_FULL_BYTES = 8 * 1024 * 1024
 """Less free space than this after a failure is a full disk (``decideWhetherDiskFull``, ``derivation-builder.cc:304``)."""
 
@@ -600,10 +603,30 @@ def _binds(
 
 
 def _write_builder_files(tmp: Path, files: Mapping[str, str], user: build_users.BuildUser | None) -> None:
-    """``writeBuilderFile`` (``derivation-builder.cc:918``): the build user owns each, so stdenv may chmod it."""
+    """``writeBuilderFile`` (``unix-derivation-builder.cc:832``): the build user owns each, so stdenv may chmod it.
+
+    The directory is the build user's: a file or link that is there already fails the build, and the owner changes
+    through the descriptor.
+    """
     for name, contents in files.items():
-        (tmp / name).write_text(contents, encoding="utf-8")
-        build_users.chown_to(user, tmp / name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        with open(os.open(tmp / name, flags, 0o666), "w", encoding="utf-8") as file:
+            file.write(contents)
+            if user is not None:
+                os.fchown(file.fileno(), user.uid, user.gid)
+
+
+async def _end_processes(user: build_users.BuildUser, helpers: Helpers | None) -> None:
+    """``killUser`` (``processes.cc:160``): end every process of *user*."""
+    if helpers is not None and not DARWIN and await helpers.kill_user(user.uid):
+        return
+    argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("kill_user.py")), str(user.uid)]
+    with anyio.CancelScope(shield=True):
+        ended = await anyio.run_process(argv, check=False)
+    if ended.returncode != 0:
+        raise build_users.BuildUserError(
+            ended.stderr.decode(errors="replace").strip() or f"cannot kill processes for uid '{user.uid}'"
+        )
 
 
 def _write_spec(spec_file: Path, text: str) -> None:
@@ -786,6 +809,8 @@ async def build(
             try:
                 while (user := await anyio.to_thread.run_sync(take)) is None:
                     await anyio.sleep(USER_POLL_SECONDS)
+                # `prepareUser` (`unix-derivation-builder.cc:259`): before the user gets any file of this build.
+                await _end_processes(user, helpers)
             except build_users.BuildUserError as e:
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
         # `PathStatus` (`derivation-building-goal.cc:1340`): *present* is valid or corrupt, *valid* only valid.
@@ -1623,9 +1648,16 @@ async def _run(
     finally:
         with anyio.CancelScope(shield=True):
             if not log_ended:
-                # A limit, a set-up error, or a cancelled build: the builder dies with its helper.
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
+                # A limit, a set-up error, or a cancelled build. Here on the host the helper ends the builder and what
+                # it left; elsewhere the builder dies with its helper.
+                if isinstance(site, HostSite):
+                    with contextlib.suppress(ProcessLookupError):
+                        process.send_signal(signal.SIGTERM)
+                    with anyio.move_on_after(STOP_GRACE):
+                        await process.wait()
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
             elif site.waits_for_exit:
                 # NIX-DEFECT (#23): `unprepareBuild` (`derivation-builder.cc:187`) kills the builder as its log
                 # ends, since a builder that closed its log may live on. A builder still on its way out then fails
@@ -1639,6 +1671,12 @@ async def _run(
             await process.wait()
             os.close(master)
             tracked.close()
+            if user is not None and process.returncode != 0:
+                # `killChild` (`unix-derivation-builder.cc:126`): the helper may have died before it did this itself.
+                try:
+                    await _end_processes(user, helpers)
+                except build_users.BuildUserError as e:
+                    _log.warning("build_user_not_ended", drv=str(drv_path), uid=user.uid, error=str(e))
     # A site reads its status files to say how the set-up ended.
     setup_error = await anyio.to_thread.run_sync(site.setup_error, paths, launch)
     if timed_out is not None:

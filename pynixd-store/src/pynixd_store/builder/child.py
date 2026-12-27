@@ -18,6 +18,7 @@ sandbox as host root until it becomes the sandbox uid, as Nix's child does.
 Without the chroot (:attr:`ChildSpec.chroot`), the helper does what ``LinuxDerivationBuilder`` does: no namespace, and
 the builder runs as the build user itself. No PID namespace ends what the builder leaves, so the helper kills
 the build user's processes after the builder too (``killSandbox``, ``unix/build/derivation-builder.cc:156``).
+Without a build user it ends the builder's process group (:func:`_end_group`).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from ..hintfmt import magenta, show_error
 from ..limits import bump_file_limit
 from . import buildenv, cgroup as build_cgroup, darwin, fetchurl, unpack_channel
+from .kill_user import KillError, kill_user
 from .spec import REAPI_PORT, ChildSpec, DarwinSpec
 from .usage import UsageSample, from_rusage, write_usage
 
@@ -93,6 +95,7 @@ POSIX_SPAWN_SETEXEC = 0x40
 CPU_TYPES = {"aarch64-darwin": 0x0100000C, "x86_64-darwin": 0x01000007}
 LINUX = sys.platform == "linux"
 BUILD_OOM_SCORE_ADJ = 900
+GROUP_POLL_SECONDS = 0.05
 
 _libc = ctypes.CDLL(None, use_errno=True)
 #: Where the open descriptors are listed: darwin's fdesc file system holds only the process's own.
@@ -140,78 +143,6 @@ def _map_ids(spec: ChildSpec, uid: int, gid: int) -> None:
     Path("/proc/self/gid_map").write_text(f"{spec['sandbox_gid']} {gid} 1")
 
 
-_LINUX_CAPABILITY_VERSION_3 = 0x20080522
-
-
-class _CapHeader(ctypes.Structure):
-    _fields_ = (("version", ctypes.c_uint32), ("pid", ctypes.c_int))
-
-
-class _CapData(ctypes.Structure):
-    _fields_ = (("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32), ("inheritable", ctypes.c_uint32))
-
-
-def _drop_capabilities() -> None:
-    """Drop every capability of this process.
-
-    ``setuid`` from root drops them on its own (``capabilities(7)``), as in Nix's ``killUser``. In the sandbox's user
-    namespace the helper is not root there but the overflow uid, so ``setuid`` keeps them, and a ``kill(-1)`` with
-    ``CAP_KILL`` reached the helper too: every build on sg1's static builders failed with signal 9.
-    """
-    data = (_CapData * 2)()
-    _check(_libc.capset(ctypes.byref(_CapHeader(_LINUX_CAPABILITY_VERSION_3, 0)), data), "dropping capabilities")
-
-
-def _kill_all() -> None:
-    """``kill(-1, SIGKILL)``, the caller left out.
-
-    darwin's libc ``kill`` follows POSIX, and a POSIX ``kill(-1)`` signals the caller too: the killer died, and every
-    build user's build failed with "cannot kill processes". Nix calls the system call with ``posix`` false
-    (``processes.cc:181``). Not through ``syscall()``: it is variadic, and on arm64 darwin passes variadic arguments
-    on the stack, which ctypes cannot do. libc's ``__kill(pid, sig, posix)`` is that system call, not variadic.
-    """
-    if LINUX:
-        os.kill(-1, signal.SIGKILL)
-        return
-    kill = _libc.__kill
-    kill.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
-    if kill(-1, signal.SIGKILL, 0) == -1:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
-
-
-def _kill_user(uid: int) -> None:
-    """``killUser`` (``processes.cc:160``): ``kill(-1)`` as *uid* reaches every process of *uid*."""
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.setuid(uid)
-            if LINUX:
-                _drop_capabilities()
-            while True:
-                try:
-                    _kill_all()
-                    break
-                except OSError as e:
-                    if e.errno in (errno.ESRCH, errno.EPERM):
-                        break
-                    if e.errno != errno.EINTR:
-                        raise
-        except (OSError, SetupError) as e:
-            os.write(2, f"pynixd: killing the processes of uid {uid}: {e}\n".encode())
-            os._exit(1)
-        os._exit(0)
-    _pid, status = os.waitpid(pid, 0)
-    if status != 0:
-        # `processes.cc:198` adds `statusToString` (`processes.cc:378`).
-        if os.WIFSIGNALED(status):
-            sig = os.WTERMSIG(status)
-            ended = f"failed due to signal {sig} ({signal.strsignal(sig)})"
-        else:
-            ended = f"failed with exit code {os.waitstatus_to_exitcode(status)}"
-        raise SetupError(f"cannot kill processes for uid '{uid}': {ended}")
-
-
 def uid_left_running(spec: ChildSpec) -> int | None:
     """The uid whose processes the helper kills once the builder exited, in the helper's own namespace; ``None``: none.
 
@@ -229,7 +160,11 @@ def uid_left_running(spec: ChildSpec) -> int | None:
 def _kill_sandbox(spec: ChildSpec, uid: int) -> None:
     """``killSandbox``: the build user's processes, and on darwin its System V IPC objects
     (``darwin-derivation-builder.cc:304``)."""
-    _kill_user(uid)
+    try:
+        # pynixd waits for them when it gives the user its directory (`local._end_processes`).
+        kill_user(uid, wait=False)
+    except KillError as e:
+        raise SetupError(str(e)) from None
     if spec["darwin"] is not None:
         darwin.cleanup_sysv_ipc(uid)
 
@@ -781,17 +716,47 @@ def _drop_terminal() -> None:
     os.close(null)
 
 
-def _kill_on_term(pid: int) -> None:
-    """pynixd sends SIGTERM when the log ends (``unprepareBuild``, ``derivation-builder.cc:187``).
+def _kill_group(pid: int) -> None:
+    """``Pid::kill`` with ``setSeparatePG`` (``processes.cc:109``): the builder and all that is in its process group.
 
-    A builder that has exited stays a zombie until ``wait4``, so the kill leaves its status as it was.
+    A builder that has exited stays a zombie until ``wait4``, so the kill leaves its status as it was, and no other
+    group can have its id.
     """
-
-    def kill(_sig: int, _frame: object) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        # It has not made its group yet.
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
 
-    signal.signal(signal.SIGTERM, kill)
+
+def _kill_on_term(pid: int) -> None:
+    """pynixd sends SIGTERM when the log ends (``unprepareBuild``, ``derivation-builder.cc:187``), and to stop a build."""
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: _kill_group(pid))
+
+
+def _others_in_group(leader: int) -> bool:
+    """Whether the process group of *leader* holds a process that runs, *leader* left out."""
+    for name in os.listdir("/proc"):
+        if name.isdigit() and int(name) != leader:
+            with contextlib.suppress(OSError):
+                state, _parent, group = Path("/proc", name, "stat").read_text().rpartition(")")[2].split()[:3]
+                if int(group) == leader and state not in "ZX":
+                    return True
+    return False
+
+
+def _end_group(pid: int) -> None:
+    """End what a builder that has exited left in its process group, once its log has ended.
+
+    Not at once: such a process may still write the end of the log, as Nix lets it. SIGTERM says that the log ended.
+    Before ``wait4``, which frees the group's id. A poll: the kernel tells nobody that a process group is empty.
+    """
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    while _others_in_group(pid):
+        if signal.sigtimedwait({signal.SIGTERM}, GROUP_POLL_SECONDS) is not None:
+            _kill_group(pid)
+            break
 
 
 def _exit_like(status: int) -> None:
@@ -883,9 +848,12 @@ def run(spec_path: str, status_fd: int, control: socket.socket | None, *, parent
     # `wait4` alone waits.
     if LINUX:
         anyio.run(_wait_serving, spec, pid, control, samples)
+        if spec["build_user"] is None and not (spec["chroot"] and spec["pid_namespace"]):
+            _end_group(pid)
     # The sandbox's pid 1 reaps its orphans, so its usage holds theirs too.
     _pid, status, rusage = os.wait4(pid, 0)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     if (leftover_uid := uid_left_running(spec)) is not None:
         try:
             _kill_sandbox(spec, leftover_uid)

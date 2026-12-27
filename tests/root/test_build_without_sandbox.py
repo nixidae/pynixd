@@ -10,13 +10,16 @@ import contextlib
 import grp
 import os
 import pwd
+import signal
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, set_store_dir, store_dir
-from pynixd_store.builder import cgroup as build_cgroup
+from pynixd_store.builder import cgroup as build_cgroup, local, users as build_users
+from pynixd_store.builder.helpers import Helpers
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
@@ -141,3 +144,103 @@ async def test_an_unsandboxed_build_user_build_writes_what_the_daemons_writes(tm
     assert there[0] in _build_uids()
     assert here_out.stat().st_uid == there_out.stat().st_uid == 0
     assert _processes_of(here[0]) == _processes_of(there[0]) == []
+
+
+@contextlib.asynccontextmanager
+async def _no_cgroup() -> AsyncIterator[None]:
+    yield None
+
+
+def _alive(uid: int) -> list[int]:
+    """The processes of *uid*, without those that only wait for their parent to reap them."""
+    found = []
+    for pid in _processes_of(uid):
+        with contextlib.suppress(OSError):
+            if Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX":
+                found.append(pid)
+    return found
+
+
+STOPPED = {
+    "timeout": (("--timeout", "3"), f"exec {SLEEP} 600"),
+    "silent": (("--max-silent-time", "3"), f"exec {SLEEP} 600"),
+    "log-limit": (("--max-build-log-size", "4000"), "while :; do echo more; done"),
+}
+
+
+@pytest.mark.parametrize("stop", list(STOPPED))
+@pytest.mark.parametrize("side", list(Side))
+async def test_a_stopped_build_leaves_no_process_of_the_build_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: Side, stop: str
+) -> None:
+    """The next build of that user would share its processes with this one, one in a session of its own included.
+
+    Nix ends them each time a build ends (`killChild`, `unix-derivation-builder.cc:115`). nixidae/security#88.
+    """
+    monkeypatch.setattr(build_cgroup, "build_cgroup", _no_cgroup)
+    options, then = STOPPED[stop]
+    script = f"""{SLEEP.with_name("setsid")} {SLEEP} 600 < /dev/null > /dev/null 2>&1 &
+{SLEEP} 600 < /dev/null > /dev/null 2>&1 &
+{SLEEP} 0.5
+echo left two behind
+{then}"""
+    expr = (
+        f'derivation {{ name = "stopped-{side.name}"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        f"args = [ (builtins.toFile \"stopped.sh\" ''\n{script}\n'') ]; }}"
+    )
+    async with _serve(tmp_path, side) as (build, env, _store):
+        rc, _out, err, _both = await run_subproc(
+            [*build, "--no-link", "--print-build-logs", *options, "--expr", expr],
+            env=dict(env),
+            nix_config={"substituters": ""},
+            expected_retcode=None,
+        )
+        left = {uid: _alive(uid) for uid in _build_uids()}
+    assert rc != 0, err
+    assert "left two behind" in err, "the builder left nothing, so this test proves nothing"
+    assert {uid: pids for uid, pids in left.items() if pids} == {}
+
+
+async def test_a_build_user_has_no_process_when_it_gets_its_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root writes in that directory next, so nothing may run that could put a link there first.
+
+    `prepareUser` (`unix-derivation-builder.cc:259`): "must be done before any chownToBuilder() calls".
+    nixidae/security#89.
+    """
+    old = [subprocess.Popen([SLEEP, "600"], user=uid) for uid in sorted(_build_uids())]
+    given: list[tuple[int, bool]] = []
+    chown_to = build_users.chown_to
+
+    def watched(user: build_users.BuildUser | None, path: Path) -> None:
+        if user is not None:
+            uids = sorted(_build_uids())
+            given.append((user.uid, old[uids.index(user.uid)].poll() is None))
+        chown_to(user, path)
+
+    monkeypatch.setattr(build_users, "chown_to", watched)
+    try:
+        await _build_who(tmp_path, Side.pynixd)
+    finally:
+        for process in old:
+            process.kill()
+            process.wait()
+    assert given, "nothing was given to a build user, so this test proves nothing"
+    assert [uid for uid, alive in given if alive] == []
+
+
+@pytest.mark.parametrize("zygote", [True, False], ids=["zygote", "own-process"])
+async def test_ending_a_users_processes_ends_that_users_alone(zygote: bool) -> None:
+    """With the store's zygote, and in a process of its own where there is none."""
+    first, second, *_ = sorted(_build_uids())
+    old = [subprocess.Popen([SLEEP, "600"], user=uid) for uid in (first, second)]
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            helpers = await stack.enter_async_context(Helpers()) if zygote else None
+            await local._end_processes(build_users.BuildUser(first, 0, -1), helpers)
+        assert [process.poll() for process in old] == [-signal.SIGKILL, None]
+    finally:
+        for process in old:
+            process.kill()
+            process.wait()

@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from pynixd_store.builder.child import _drop_capabilities, uid_left_running
+from pynixd_store.builder.child import uid_left_running
+from pynixd_store.builder.kill_user import drop_capabilities
 from pynixd_store.builder.spec import ChildSpec
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the chroot helper is Linux's")
@@ -141,7 +142,7 @@ def test_the_killer_keeps_no_capability_in_the_sandbox_s_namespace() -> None:
         try:
             os.unshare(os.CLONE_NEWUSER)
             code = 2 if _effective_capabilities() == 0 else 1
-            _drop_capabilities()
+            drop_capabilities()
             code = 0 if _effective_capabilities() == 0 else 1
         finally:
             os._exit(code)

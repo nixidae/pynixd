@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Final, NoReturn
 
 from ..add import delete_path
 from . import child
+from .kill_user import kill_user
 
 if TYPE_CHECKING:
     from .spec import ForkRequest
@@ -82,6 +83,17 @@ def _remove(paths: list[str], zygote: int) -> NoReturn:
     os._exit(0)
 
 
+def _kill_user(uid: int, zygote: int) -> NoReturn:
+    """End the processes of *uid* in this forked process, and never return."""
+    try:
+        child.die_with(zygote)
+        kill_user(uid, wait=True)
+    except BaseException:  # noqa: BLE001 -- nothing above this frame may run in the fork, SystemExit included
+        # The caller tries again in a process of its own, which says why it failed.
+        os._exit(1)
+    os._exit(0)
+
+
 def _start(request: ForkRequest, fds: list[int]) -> _Running | None:
     """Fork a helper for *request*; ``None`` when the kernel refuses, which the build's socket is told."""
     answers_fd, *others = fds
@@ -92,6 +104,8 @@ def _start(request: ForkRequest, fds: list[int]) -> _Running | None:
         if pid == 0:
             if "remove" in request:
                 _remove(request["remove"], zygote)
+            if "kill_uid" in request:
+                _kill_user(request["kill_uid"], zygote)
             terminal, status_fd, *control = others
             _become_helper(request["spec"], zygote, terminal, status_fd, control[0] if control else None)
     except OSError as e:
