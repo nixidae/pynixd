@@ -13,6 +13,8 @@ from vivarium_runner import Machine, Machines
 
 NIX = "/nix/var/nix/profiles/default/bin/nix"
 FIRST_OUT = "/var/tmp/installer-first-out"
+NIX_DAEMON_OPEN_FILES = 1048576
+"""``LimitNOFILE=`` of Nix's own ``nix-daemon.service``."""
 
 
 async def as_tester(vm: Machine, command: str) -> str:
@@ -37,9 +39,14 @@ def expression(python: str, system: str) -> str:
 
 
 def pass_as_file(python: str, system: str) -> str:
-    """A build that chmods its `passAsFile` file, as stdenv does with `.attr-*` (nixidae/nixidae#1198)."""
+    """A build that chmods its `passAsFile` file, as stdenv does with `.attr-*` (nixidae/nixidae#1198).
+
+    Its output holds the file's text, then the most files the build may open.
+    """
     script = (
-        "import os; p = os.environ['notePath']; os.chmod(p, 0o644); open(os.environ['out'], 'w').write(open(p).read())"
+        "import os, resource; p = os.environ['notePath']; os.chmod(p, 0o644); "
+        "print(open(p).read(), resource.getrlimit(resource.RLIMIT_NOFILE)[1], "
+        "sep='\\\\n', file=open(os.environ['out'], 'w'))"
     )
     return (
         "derivation {"
@@ -90,9 +97,13 @@ async def work(vms: Machines, vm: Machine) -> None:
     # pynixd writes the file as root; the build user must own it, as under Nix's `writeBuilderFile`.
     noted_expr = shlex.quote(pass_as_file(settings["python"], settings["system"]))
     noted = await as_tester(vm, f"{NIX} build --no-link --print-out-paths --impure --expr {noted_expr}")
-    if (await vm.files.read_text(noted)).strip() != "owned by the build user":
+    note, open_files = (await vm.files.read_text(noted)).splitlines()
+    if note != "owned by the build user":
         raise AssertionError(f"{noted} holds the wrong text")
     print("[test] a build chmodded its passAsFile file")
+    if int(open_files) != NIX_DAEMON_OPEN_FILES:
+        raise AssertionError(f"a build may open {open_files} files; under nix-daemon's unit, {NIX_DAEMON_OPEN_FILES}")
+    print("[test] a build may open as many files as under nix-daemon")
 
     # Signed: a client cannot turn off `require-sigs`, but a trusted one may name the key.
     await as_tester(vm, f"{NIX} key generate-secret --key-name check > /tmp/check.key")

@@ -110,6 +110,10 @@ let
     # A cgroup per build, below pynixd's own (`pynixd_store/builder/cgroup.py`).
     Delegate=yes
     KillMode=mixed
+    # nix-daemon.service's own limits: a build inherits them. A virtual machine test's virtiofsd holds
+    # a descriptor per inode, and a GitHub runner's default of 65536 is too few.
+    LimitNOFILE=1048576
+    TasksMax=1048576
 
     [Install]
     WantedBy=multi-user.target
