@@ -11,7 +11,12 @@
 }:
 
 let
-  pynixd = name: {
+  # By hand, an older pynixd for `pynixd-a`, which opens the store first: `pynixd-b` then runs its schema steps on a
+  # store in use. `PYNIXD_OLDER=/nix/store/...-pynixd-0.1.0`, a path of this store.
+  olderPath = builtins.getEnv "PYNIXD_OLDER";
+  older = if olderPath == "" then package else builtins.storePath olderPath;
+
+  pynixd = name: program: {
     description = "pynixd ${name}, one of two on the machine's store";
     # The phase `beside` starts them, one after the other.
     after = [ "nix-daemon.socket" ];
@@ -39,7 +44,7 @@ let
       Type = "notify";
       # `unshare` is the main process, and pynixd its child.
       NotifyAccess = "all";
-      ExecStart = "${lib.getExe' pkgs.util-linux "unshare"} --pid --fork --kill-child --mount-proc ${lib.getExe package} daemon";
+      ExecStart = "${lib.getExe' pkgs.util-linux "unshare"} --pid --fork --kill-child --mount-proc ${program}/bin/pynixd daemon";
       RuntimeDirectory = "pynixd-${name}";
       StateDirectory = "pynixd-${name}";
       Delegate = true;
@@ -68,6 +73,7 @@ vivariumLib.mkTest {
   defaults = vivariumLib.settingsClosure;
   settings = {
     busybox = "${pkgs.busybox}";
+    older = olderPath;
     inherit (pkgs.stdenv.hostPlatform) system;
   };
 
@@ -101,7 +107,7 @@ vivariumLib.mkTest {
       # Rooted by the system: every build here runs busybox.
       pkgs.busybox
     ];
-    systemd.services.pynixd-a = pynixd "a";
-    systemd.services.pynixd-b = pynixd "b";
+    systemd.services.pynixd-a = pynixd "a" older;
+    systemd.services.pynixd-b = pynixd "b" package;
   };
 }

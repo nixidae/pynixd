@@ -105,7 +105,7 @@ async def intact(vm: Machine, paths: Sequence[str], problems: list[str]) -> None
             problems.append(f"{path} is valid and damaged: {done.stdout[-300:]}")
 
 
-async def beside(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+async def beside(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """The second pynixd starts while the first and nix-daemon serve, and changes nothing for either."""
     await root_configurations(vm)
     made = [await add(vm, "nix-daemon", "from-nix-daemon")]
@@ -120,7 +120,8 @@ async def beside(vm: Machine, _settings: Mapping[str, str], problems: list[str])
         problems.append(f"the two pids differ ({inner_a}, {inner_b}): the phases no longer test equal ones")
     if (await pids(vm, "pynixd-a"))[0] != before:
         problems.append("the first pynixd was replaced when the second started")
-    if "unclean_stop_checked" in await journal(vm, "pynixd-b"):
+    # A pynixd older than nixidae/nixidae#2311 holds no lock on its marker, which then reads as a crash's.
+    if not settings["older"] and "unclean_stop_checked" in await journal(vm, "pynixd-b"):
         problems.append("the second pynixd took the running first one for an unclean stop")
     for server, url in SERVERS.items():
         for path in made:
