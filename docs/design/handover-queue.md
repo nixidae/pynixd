@@ -117,3 +117,15 @@ successor reaches it. op 36's delegation-loop check stays as it is.
 3. Successor first: a build the successor's matrix covers goes there, a check or repair build included; any other
    build stays with the old process's own builders. Marking every own builder draining would lose check builds and
    builds for a system that only the old process's reverse builders have.
+4. Two properties, not one successor case. **Builds into the served store** (`Builder.builds_here`) is the
+   executor's: no second hook, log, signature, observation or output location, options unchanged, and the build
+   starts at the builder's first build activity, not when op 36 is sent. The relay-mode local builder has it too.
+   **Hand-off target** (`Scheduler.hand_off_to`, `stop_hand_off`) is placement's: a healthy target whose matrix
+   covers a build, and which has not failed it, takes it before any ranking; any other build takes today's path.
+   That is the fallback, so no "clear draining" step exists. A peer pynixd in a Kubernetes drain would have the
+   second property alone; option C changes only the target's transport. A build that holds a slot but has not
+   started yet (waits for a connection or sends inputs) goes back to the queue and to the target. A reverse builder
+   is released once no build runs on it, nothing is held on it, and no waiting build needs it alone.
+5. No cancel and reissue of running builds now. Under A the session stays in the old process, so a reissued build
+   always answers later than the rest of its run. Each drain logs, for each running build, its elapsed and its
+   expected seconds, and the actual seconds at its end. The decision waits for option B and those numbers.
