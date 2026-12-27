@@ -80,33 +80,40 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
     def _is_allowed_path(self, path: str) -> bool:
         return path in _ALLOWED_PATHS or path in _ALLOWED_DIRS
 
-    async def _check_allowed(self, path: bytes) -> None:
-        if not self._is_allowed_path(await self._resolve(path)):
+    async def _allowed(self, path: bytes) -> bytes:
+        """The path that *path* resolves to, when it is allowed.
+
+        A handler acts on this answer and never on *path*: a link in *path* can change after the check, and no
+        user can place a link under ``/proc`` or ``/sys``. nixidae/security#92.
+        """
+        resolved = await self._resolve(path)
+        if not self._is_allowed_path(resolved):
             raise asyncssh.SFTPError(FX_NO_SUCH_FILE, "Access denied")
+        return resolved.encode()
 
     async def open(self, path: bytes, pflags: int, attrs: asyncssh.SFTPAttrs) -> object:  # type: ignore[override]  # asyncssh awaits it
         """Open a file for read-only access, checking against allowed paths."""
-        await self._check_allowed(path)
+        allowed = await self._allowed(path)
         if pflags & (FXF_WRITE | FXF_CREAT | FXF_TRUNC):
             raise asyncssh.SFTPError(FX_PERMISSION_DENIED, "Read only")
-        return await anyio.to_thread.run_sync(super().open, path, pflags, attrs)
+        return await anyio.to_thread.run_sync(super().open, allowed, pflags, attrs)
 
     async def stat(self, path: bytes) -> _StatResult:  # type: ignore[override]  # asyncssh awaits it
         """Stat a file, restricted to allowed paths."""
-        await self._check_allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().stat, path))
+        allowed = await self._allowed(path)
+        return await _awaited(await anyio.to_thread.run_sync(super().stat, allowed))
 
     async def lstat(self, path: bytes) -> _StatResult:  # type: ignore[override]  # asyncssh awaits it
-        """Lstat a file, restricted to allowed paths (does not follow symlinks)."""
-        await self._check_allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().lstat, path))
+        """Lstat a file, restricted to allowed paths; a link outside them answers for what it names."""
+        allowed = await self._allowed(path)
+        return await _awaited(await anyio.to_thread.run_sync(super().lstat, allowed))
 
     async def scandir(self, path: bytes) -> AsyncIterator[asyncssh.SFTPName]:
         """List directory entries, filtering out disallowed paths."""
-        await self._check_allowed(path)
-        parent = Path(await self._resolve(path))
+        allowed = await self._allowed(path)
+        parent = Path(allowed.decode())
         # asyncssh types its generator as an `AsyncIterator`.
-        entries_gen = cast("AsyncGenerator[asyncssh.SFTPName]", super().scandir(path))
+        entries_gen = cast("AsyncGenerator[asyncssh.SFTPName]", super().scandir(allowed))
         async with contextlib.aclosing(entries_gen) as entries:
             async for entry in entries:
                 entry_name = entry.filename.decode() if isinstance(entry.filename, bytes) else entry.filename
@@ -177,13 +184,13 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
 
     async def readlink(self, path: bytes) -> bytes:  # type: ignore[override]  # asyncssh awaits it
         """Read a link, restricted to allowed paths."""
-        await self._check_allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().readlink, path))
+        allowed = await self._allowed(path)
+        return await _awaited(await anyio.to_thread.run_sync(super().readlink, allowed))
 
     async def realpath(self, path: bytes) -> bytes:  # type: ignore[override]  # asyncssh awaits it
         """Resolve a path, restricted to allowed paths: a resolution names what a link points at."""
-        await self._check_allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().realpath, path))
+        allowed = await self._allowed(path)
+        return await _awaited(await anyio.to_thread.run_sync(super().realpath, allowed))
 
     async def exists(self, path: bytes) -> bool:
         """Whether an allowed path exists; nothing is said of any other."""
@@ -195,4 +202,4 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
         resolved = await self._resolve(path)
         if not self._is_allowed_path(resolved) and resolved != str(await AsyncPath(store_dir()).resolve()):
             raise asyncssh.SFTPError(FX_NO_SUCH_FILE, "Access denied")
-        return await _awaited(await anyio.to_thread.run_sync(super().statvfs, path))
+        return await _awaited(await anyio.to_thread.run_sync(super().statvfs, resolved.encode()))

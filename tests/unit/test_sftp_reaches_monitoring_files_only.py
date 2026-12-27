@@ -7,12 +7,15 @@ otherwise, and at SFTP version 3 it offers `posix-rename@openssh.com` and `lsets
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import io
 import os
 from typing import TYPE_CHECKING
 
 import asyncssh
 import pytest
+from asyncssh.constants import FXF_READ
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import store_dir
@@ -90,6 +93,30 @@ async def test_nothing_else_is_read_or_resolved(sftp: asyncssh.SFTPClient, tmp_p
         await sftp.realpath(str(tmp_path / "link"))
     with pytest.raises(asyncssh.SFTPError):
         await sftp.open(str(tmp_path / "secret"), "r")
+
+
+async def test_a_path_that_changes_after_the_check_opens_what_was_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/security#92."""
+    link, other = tmp_path / "link", tmp_path / "other"
+    other.write_text("other")
+    link.symlink_to("/proc/meminfo")
+    server = object.__new__(PSIMonitorSFTPServer)
+    monkeypatch.setattr(server, "_chroot", None, raising=False)
+    resolve = server._resolve
+
+    async def resolve_then_change(path: bytes) -> str:
+        resolved = await resolve(path)
+        link.unlink(missing_ok=True)
+        link.symlink_to(other)
+        return resolved
+
+    monkeypatch.setattr(server, "_resolve", resolve_then_change)
+    file = await server.open(str(link).encode(), FXF_READ, asyncssh.SFTPAttrs())
+    assert isinstance(file, io.IOBase)
+    with contextlib.closing(file):
+        assert b"MemTotal" in file.read()
 
 
 _NO_FILE = {"read", "write", "close", "fstat", "fsetstat", "fstatvfs", "fsync", "lock", "unlock"} | {
