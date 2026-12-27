@@ -178,6 +178,8 @@ class _Job:
     """What it said with no client to hear it: the response carries these."""
     said: float = field(default_factory=time.monotonic)
     """When :meth:`deleted` last said something."""
+    spared: int = 0
+    """Paths the last plan left out: a process, a build or a client uses them."""
 
     async def say(self, text: str) -> None:
         """One line: to the session's client as it happens, or into the response when no client listens."""
@@ -322,10 +324,11 @@ class Collector:
         # hold is the rebuild the tier exists to prevent (#1417); the upload-ahead loop covers more
         # each round, and the next pass takes what it covered.
         metrics.GC_STOPPED_SHORT.inc()
-        log.warning("gc_stopped_short", target=target, used=usage[0], total=usage[1])
+        log.warning("gc_stopped_short", target=target, used=usage[0], total=usage[1], in_use=job.spared)
+        in_use = f"{job.spared} unrooted paths are in use, and " if job.spared else ""
         await job.say(
             f"usage {usage[0] / usage[1]:.3f} is over the target {target}, "
-            "but the cold tier holds no more of the dead paths: stopping short"
+            f"but {in_use}the cold tier holds no more of the dead paths: stopping short"
         )
         return response
 
@@ -522,6 +525,7 @@ class Collector:
                     f"volatile veto: rechecked {len(volatile)} living roots, spared {plan.spared} planned paths"
                 )
                 log.info("gc_volatile_veto", fresh=len(volatile), spared=plan.spared)
+                job.spared = plan.spared
                 now = int(time.time())
                 rows = await plan.weighed(order=self.order, now=now, bound=None, limit=limit)
                 if rows is None:

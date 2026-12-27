@@ -612,7 +612,7 @@ GC_BYTES_FREED = Counter(
 
 GC_STOPPED_SHORT = Counter(
     "pynixd_gc_stopped_short_total",
-    "Collector passes that ended over their target because the cold tier held no more dead paths",
+    "Collector passes that ended over their target because the cold tier held no more dead paths that nothing uses",
 )
 
 GC_TRIGGER_SKIPPED = Counter(

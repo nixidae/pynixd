@@ -106,7 +106,7 @@ A pass that pynixd started writes the reason to the [log](monitoring.md#the-log)
 | `gc_no_disk_usage` | pynixd cannot read how full the store is, so a pass with a target deletes nothing. |
 | `gc_target_over_watermark` | `gc_target_usage` is not below `gc_high_watermark`, so the watermark frees nothing. pynixd says so when it starts. |
 | `gc_freed_nothing` | The disk usage did not fall in two passes in a row, so the run ended over its target. A snapshot holds the deleted files, or other programs write as much as the passes delete. The next run tries again. |
-| `gc_stopped_short` | The store is over its target, but the cold tier does not hold the other paths yet. A later pass deletes them after their upload. |
+| `gc_stopped_short` | The store is over its target, but every other path is in use, or not in the cold tier yet. `in_use` counts the paths that a connected client, a build or a process uses and no root keeps. A later pass deletes a path after its use ends and its upload is done. |
 | `gc_pass_failed` | The pass stopped, and the error follows. One cause is a root on a mount that does not answer, such as a home on NFS. Repair the mount: until then, no pass deletes anything. |
 | `gc_leftover_kept` | An earlier pass could not delete the files of this path, and neither could this one. A later pass tries again. |
 

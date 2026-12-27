@@ -17,6 +17,7 @@ from botocore.credentials import Credentials
 
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.logs import LogNext
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server, cold_tier, gc as gc_module, metrics
@@ -189,6 +190,25 @@ async def test_over_the_target_it_stops_short_of_what_the_bucket_lacks(
     texts = [message.text for message in deleted.logs.messages if isinstance(message, LogNext)]
     assert sum(text.endswith("bytes freed") for text in texts) == 1
     assert texts[-1].endswith("stopping short")
+    assert "in use" not in texts[-1]
+
+
+async def test_a_run_that_stops_short_counts_the_paths_a_client_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bucket holds every dead path; a connected client named one, and that one alone stays."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with (
+            _pynixd(lab, tmp_path, bucket.endpoint, target=1e-9) as (server, tier),
+            _client(tmp_path) as client,
+        ):
+            await tier.upload_closure({StorePath(path) for path in (lab.stale, lab.parent, lab.fresh)})
+            await client.call(IsValidPathRequest(path=StorePath(lab.stale)), raise_on_error=True)
+            deleted = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+    assert {str(path) for path in deleted.store_paths} == {lab.parent, lab.child, lab.fresh}
+    texts = [message.text for message in deleted.logs.messages if isinstance(message, LogNext)]
+    assert "but 1 unrooted paths are in use, and the cold tier" in texts[-1]
 
 
 async def test_a_run_that_frees_nothing_does_not_blame_the_bucket(
