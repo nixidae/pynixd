@@ -31,6 +31,15 @@ from vivarium_runner import Machine, Machines
 MARKER = "/nix/var/nix/pynixd-running"
 
 
+async def on_disk(vm: Machine, path: str) -> bool:
+    """Whether *path* is in the store directory, read without asking pynixd.
+
+    Not :func:`valid`: with PostgreSQL, ``nix-store --check-validity`` asks pynixd, and a path that pynixd tells a
+    client of is kept by every policy pass for 900 s (``pynixd_store.asked``, nixidae/nixidae#2248).
+    """
+    return await vm.files.exists(path)
+
+
 async def alive(vm: Machine, pid: str) -> bool:
     return await vm.proc.alive(int(pid))
 
@@ -158,18 +167,18 @@ async def policy(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
     if new == old:
         return
     await policy_collect(vm, problems)
-    if not await valid(vm, held):
+    if not await on_disk(vm, held):
         problems.append("the successor's own collection deleted the input of the old process's running build")
     await release([vm], "owned-user")
     rc, tail = await client_outcome(vm, "client-owned-user", 120)
-    if rc != "0" or not await valid(vm, out):
+    if rc != "0" or not await on_disk(vm, out):
         problems.append(f"the build failed across the switch and the collection: rc {rc}: {tail}")
     if await until(lambda: gone(vm, old), 60) is None:
         problems.append(f"the old process {old} still runs after its build")
         return
     # The control: no build runs, and the same pass deletes the input and the output.
     await policy_collect(vm, problems)
-    if await valid(vm, held):
+    if await on_disk(vm, held):
         problems.append("pynixd's collection kept the input with no build and no root: it proves nothing")
 
 
