@@ -9,8 +9,8 @@
 # Linux runners: the guard and the installer need systemd. No checkout: the job
 # needs nothing of the repository but the secret `PYNIXD_TICKET_KEY`.
 # nixidae renders this to `.github/workflows/pynixd-builder.yml`.
-{ ghalib, ... }:
-ghalib.evalWorkflow {
+{ ... }:
+{
   name = "builder";
   run-name = "pynixd-builder \${{ inputs.tags }}";
 

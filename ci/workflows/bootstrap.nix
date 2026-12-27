@@ -7,37 +7,24 @@
 # here so that the second one cannot start the same way.
 #
 # `nixVersion`: a release, or an expression that gives one when the job runs.
-# `null` takes the action's newest, for a job that runs no test of pynixd.
+# `null` takes pynixd as the daemon, as every other job of nixidae does
+# (nixidae's nix/ci.nix), for a job that runs no test of pynixd against the
+# daemon of the machine.
 {
   lib,
   nixVersion ? null,
 }:
 rec {
   /*
-    The Nix every job runs with.
+    **A job that runs pynixd's tests runs the Nix this repository pins, with
+    nix-daemon.** The tests compare pynixd with it, and fifteen of them talk
+    to the store of the machine through its socket.
 
-    cachix/install-nix-action, and not nixbuild/nix-quick-install-action,
-    which is what this repository used until now. The difference is a daemon.
-
-    **The suite is written against a machine that has one.** Fifteen tests
-    talk to the store of the machine through
-    `/nix/var/nix/daemon-socket/socket`, and a single-user install has no
-    such socket, so they answered `System Nix daemon socket does not exist`
-    and `cannot connect to socket` in run 35195978356 and in no run on a
-    developer machine. A hand-started `nix daemon` covered that, and this
-    covers it by installing the shape the tests assume.
-
-    It is also what `trusted-users` is for. A daemon refuses
-    `BuildDerivation` to a client outside that list, with `you are not
-    privileged to build input-addressed derivations`, and 149 tests failed
-    at their fixture for that reason. Issue #47.
-
-    **And it installs the Nix this repository pins, not the newest one.**
     The suite assumes one version of Nix on the machine: the client is
     `NIX_BIN`, the daemons the tests spawn are `NIX_BIN`, and an
     `ssh-ng://` peer is whatever `nix-daemon --stdio` the login PATH
-    starts. Those agree on a developer machine by construction. The action
-    installed 2.35.2 beside a 2.34.8 client, and sixteen tests answered
+    starts. Those agree on a developer machine by construction. With 2.35.2
+    beside a 2.34.8 client, sixteen tests answered
 
         error: the daemon is missing the 'realisation-with-path-not-hash'
         protocol feature, needed to support content-addressing derivations
@@ -60,22 +47,18 @@ rec {
       "root"
       "runner"
     ];
-    # nixidae is the cache that nixidae's sources push to, and lillecarl holds
-    # what they pushed before it. nixkube's is
-    # here because the test suite names it as a substituter of its own, in
-    # `tests/_conftest/nix_config.py`, so a job that cannot read it builds
-    # from source what a cache already holds.
+    # nixkube's is here because the test suite names it as a substituter of its
+    # own, in `tests/_conftest/nix_config.py`, so a job that cannot read it
+    # builds from source what a cache already holds.
     trusted-public-keys = [
       "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
       "nixkube.cachix.org-1:H8UE0jlI9pxHexK/NhDmEoLDarJXp1WTymQrsajlh7M="
       "nixidae.cachix.org-1:uCaVnitr9gF6HEQsBCFO7nAFaTpKMq9kiIFFvmh1tuA="
-      "lillecarl.cachix.org-1:NN/LLMg7mbyvZCu32Qlo8LpSHqNw7Rr3VBCEYQvRpT0="
     ];
     substituters = [
       "https://cache.nixos.org?priority=1"
       "https://nixkube.cachix.org?priority=2"
       "https://nixidae.cachix.org?priority=3"
-      "https://lillecarl.cachix.org?priority=4"
     ];
   };
 
@@ -88,7 +71,8 @@ rec {
       enable = true;
       version = nixVersion;
       inherit experimentalFeatures settings;
-    };
+    }
+    // lib.optionalAttrs (nixVersion != null) { daemon = "nix"; };
   };
 
   /*

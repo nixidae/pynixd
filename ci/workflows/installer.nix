@@ -15,8 +15,28 @@
   ghalib,
 }:
 let
-  # Any Nix builds the tarball; the runner jobs install pynixd's own.
+  # nix-daemon builds the tarball: a pynixd that cannot build must not hold back
+  # the tarball that repairs it.
   inherit (import ./bootstrap.nix { inherit lib; }) bootstrap settings;
+  tarballBootstrap = lib.mkMerge [
+    bootstrap
+    { nix.install.daemon = "nix"; }
+  ];
+
+  # The daemon of the tarball under test, alone: a builder or a second cache
+  # could do the work that a job here proves pynixd does.
+  underTest = install: {
+    checkout.enable = true;
+    nix.cachix.enable = false;
+    remoteBuilder.enable = false;
+    nix.install = {
+      enable = true;
+      daemon = "pynixd";
+      pynixdGhaCache = false;
+      inherit settings;
+    }
+    // install;
+  };
   inherit (ghalib) steps;
 
   linuxRows = [
@@ -54,7 +74,7 @@ let
       matrix.include = rows;
     };
     timeout-minutes = 60;
-    ghanix = bootstrap;
+    ghanix = tarballBootstrap;
     steps = [
       {
         name = "Build the tarball";
@@ -82,16 +102,10 @@ let
       matrix.include = rows;
     };
     timeout-minutes = 60;
-    ghanix = {
-      checkout.enable = true;
-      nix.install = {
-        enable = true;
-        daemon = "pynixd";
-        pynixdArtifact = artifactName;
-        # A Linux row has no `volume`; the step reads it on macOS alone.
-        macosVolume = "\${{ matrix.volume }}";
-        inherit settings;
-      };
+    ghanix = underTest {
+      pynixdArtifact = artifactName;
+      # A Linux row has no `volume`; the step reads it on macOS alone.
+      macosVolume = "\${{ matrix.volume }}";
     };
     steps = [
       {
@@ -184,15 +198,9 @@ let
     runs-on = "ubuntu-latest";
     timeout-minutes = 30;
     env.RUN = "\${{ github.run_id }}-\${{ github.run_attempt }}";
-    ghanix = {
-      checkout.enable = true;
-      nix.install = {
-        enable = true;
-        daemon = "pynixd";
-        pynixdArtifact = "pynixd-tarball-x86_64-linux";
-        pynixdGhaCache = true;
-        inherit settings;
-      };
+    ghanix = underTest {
+      pynixdArtifact = "pynixd-tarball-x86_64-linux";
+      pynixdGhaCache = true;
     };
     steps = steps ++ [
       {
@@ -203,7 +211,7 @@ let
     ];
   };
 in
-ghalib.evalWorkflow {
+{
   name = "installer";
 
   on = {

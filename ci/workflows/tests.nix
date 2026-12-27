@@ -27,7 +27,7 @@ let
     run = "nix develop --impure --file shell.nix --command pytest ${lib.concatStringsSep " " paths}";
   };
 in
-ghalib.evalWorkflow {
+{
   name = "tests";
 
   on = {

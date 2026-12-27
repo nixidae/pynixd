@@ -11,12 +11,14 @@
 }:
 let
   pinned = import ./pinned.nix { inherit lib ghalib; };
+  # Guests in the Nix sandbox, which read nothing of the machine's daemon.
+  inherit (import ./bootstrap.nix { inherit lib; }) divertedStores;
 
   suites = lib.filterAttrs (
     _: suite: (suite.extended or false) && (suite.user or "tester") != "root"
   ) (builtins.fromTOML (builtins.readFile ../../tests/suites.toml));
 in
-ghalib.evalWorkflow {
+{
   name = "extended";
 
   on = {
@@ -29,9 +31,10 @@ ghalib.evalWorkflow {
   # Builders launched on demand through vivarium's cloud API, in the Nix
   # sandbox: UML guests need user namespaces and no /dev/kvm. nixidae/nixidae#1198.
   # About 9 minutes of guest time; the UML kernel comes from the cache or is built first.
-  jobs.provisioning = pinned.divertedJob {
+  jobs.provisioning = {
     runs-on = "ubuntu-latest";
     timeout-minutes = 90;
+    ghanix = divertedStores;
     steps = [
       {
         name = "Provision, interrupt, crash and restart builders";
@@ -66,10 +69,13 @@ ghalib.evalWorkflow {
 
   # What a busy machine and a burst of builds do to placement: QEMU guests, for four processors each.
   # nixidae/nixidae#2023.
-  jobs.busy-machine = pinned.divertedJob {
+  jobs.busy-machine = {
     runs-on = "ubuntu-latest";
     timeout-minutes = 45;
-    ghanix.openKvm.enable = true;
+    ghanix = lib.mkMerge [
+      divertedStores
+      { openKvm.enable = true; }
+    ];
     steps = [
       {
         name = "Build on a machine that other work keeps busy";

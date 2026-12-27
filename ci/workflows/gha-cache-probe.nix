@@ -23,7 +23,7 @@ let
     ];
   };
 in
-ghalib.evalWorkflow {
+{
   name = "gha-cache-probe";
 
   on.workflow_dispatch.inputs.recheck = {
