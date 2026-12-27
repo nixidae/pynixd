@@ -182,9 +182,15 @@ let
 
 in
 {
-  simple = pkgs.writeShellApplication {
+  # No nixpkgs: `dag` is the build that sends the `.drv` closure of a `stdenv`.
+  simple = derivation {
     name = "test-${ts}";
-    text = "hello ${ts}";
+    inherit system;
+    builder = "/bin/sh";
+    args = [
+      "-c"
+      "echo hello ${ts} > $out"
+    ];
   };
 
   dag = root;

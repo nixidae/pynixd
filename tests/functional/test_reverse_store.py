@@ -174,9 +174,14 @@ async def test_reverse_wrong_builder_key_registers_nothing(tmp_path: Path) -> No
             rmtree_robust(STORE_PREFIX / builder_store_id)
 
 
-_DELEGATED_EXPR = """with import <nixpkgs> {}; runCommand "pynixd-delegation-probe" {} "echo delegated > $out"
+_DELEGATED_EXPR = """derivation {
+  name = "pynixd-delegation-probe"; system = builtins.currentSystem; builder = "/bin/sh";
+  args = [ "-c" "echo delegated > $out" ];
+}
 """
-"""A trivial build the test routes to the reverse builder."""
+"""A trivial build the test routes to the reverse builder.
+
+Not of nixpkgs: the client then adds the thousands of `.drv` files of its `stdenv` first."""
 
 _CONTROLLER_STORE = STORE_PREFIX / "delegation-controller"
 
@@ -462,10 +467,14 @@ async def test_a_reverse_builder_builds_each_shape_of_derivation(shape: Shape, t
 
 def _stages(tag: str, *, refer: bool) -> str:
     """Stage A, which only stage B reads, and stage B; B names A in its output when *refer*."""
-    copy = "echo ${a} > $out" if refer else "cp ${a} $out"
-    return f"""with import <nixpkgs> {{}}; let
-      a = runCommand "deferred-a-{tag}" {{}} "head -c 1048576 /dev/urandom > $out";
-    in {{ inherit a; b = runCommand "deferred-b-{tag}" {{}} "{copy}"; }}"""
+    copy = "echo ${a} > $out" if refer else "read -r x < ${a}; echo $x > $out"
+    return f"""let
+      run = name: script: derivation {{
+        inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+      }};
+      # 1 MiB, with what the shell has built in.
+      a = run "deferred-a-{tag}" "x=x; for i in {" ".join(map(str, range(20)))}; do x=$x$x; done; echo $x > $out";
+    in {{ inherit a; b = run "deferred-b-{tag}" "{copy}"; }}"""
 
 
 async def _valid_on(uri: str, path: str) -> bool:

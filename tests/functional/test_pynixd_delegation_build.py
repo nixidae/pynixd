@@ -146,10 +146,11 @@ async def test_pynixd_delegation_build(tmp_path: Path) -> None:
             uri = f"unix://{unix_path_a}?root={store_a_path}"
 
             nix_expr = """
-            with import <nixpkgs> {};
-            runCommand "delegation-test" {
+            derivation {
+                name = "delegation-test"; system = builtins.currentSystem; builder = "/bin/sh";
                 ts = builtins.currentTime;
-            } "echo 'delegated build' > $out"
+                args = [ "-c" "echo 'delegated build' > $out" ];
+            }
             """
             expr_file = tmp_path / "test.nix"
             expr_file.write_text(nix_expr)

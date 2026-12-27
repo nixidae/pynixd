@@ -52,10 +52,11 @@ async def test_nix_build_via_unix(pynixd_server: tuple[Server, Path, Path]) -> N
     uri = f"unix://{socket_path}?root={store_path}"
 
     nix_expr = """
-    with import <nixpkgs> {};
-    runCommand "pynixd-test" {
+    derivation {
+        name = "pynixd-test"; system = builtins.currentSystem; builder = "/bin/sh";
         ts = builtins.currentTime;
-    } "echo 'hello from pynixd' > $out"
+        args = [ "-c" "echo 'hello from pynixd' > $out" ];
+    }
     """
     expr_path = Path("/tmp/pynixd-it-test.nix")
     expr_path.write_text(nix_expr)  # noqa: ASYNC240 — test setup

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from tests.conftest import CLIENT_BIN, DEFAULT_SSH_OPTS, run_subproc, server_uri
+from tests.conftest import CLIENT_BIN, DEFAULT_SSH_OPTS, NIX_BIN, run_subproc, server_uri
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -49,21 +49,13 @@ async def test_many_path_first_push_completes(
         for j in range(FILES_PER_DIR):
             (sub / f"file-{j:02d}.bin").write_bytes(blob)
 
-    paths: list[str] = []
-    for i in range(DIR_COUNT):
-        rc, out, _, _ = await run_subproc(
-            [
-                str(CLIENT_BIN),
-                "--store",
-                str(store),
-                "store",
-                "add-path",
-                str(payload / f"dir-{i:03d}"),
-            ],
-            env=env,
-        )
-        assert rc == 0
-        paths.append(out.strip().split()[-1])
+    # One command for all: 150 `nix store add-path` took longer than the push.
+    rc, out, _, _ = await run_subproc(
+        [str(NIX_BIN.with_name("nix-store")), "--store", str(store), "--add", *map(str, sorted(payload.iterdir()))],  # noqa: ASYNC240 -- test setup
+        env=env,
+    )
+    assert rc == 0
+    paths = out.split()
     assert len(paths) == DIR_COUNT
 
     with anyio.fail_after(600):
