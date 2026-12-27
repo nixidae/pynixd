@@ -16,14 +16,11 @@ let
   configFile = common.configFileFor { inherit (cfg) package settings; };
 
   replace = cfg.mode == "replace";
-  # The machine's own store has its database on a PostgreSQL server: no Nix can open it itself. A store under
-  # another root (tests.ha-build-pods: /var/lib/pynixd-ha) leaves the machine's store to Nix.
-  local = cfg.settings.stores.local or { };
-  machineStore = (local.store_path or "/") == "/" && (local.store_dir or null) == null;
-  onServer = (local.postgres or null) != null && machineStore;
-  # `LocalSocketStoreSpec.owned`: pynixd serves the store and builds for it, with no daemon.
-  managed = local.managed or null;
-  owned = if managed == null then !machineStore else managed;
+  # `onServer`: the machine's own store has its database on a PostgreSQL server, and no Nix can open it itself.
+  # `owned`: pynixd serves the store and builds for it, with no daemon.
+  inherit (common.localStoreOf cfg) onServer owned;
+  # nix-daemon behind pynixd: for a relay alone.
+  upstream = replace && !owned;
   nixPackage = config.nix.package.out;
   daemon = config.systemd.services.nix-daemon;
 
@@ -67,6 +64,7 @@ in
     # `store = daemon` below reaches every Nix on the machine. In `beside`
     # nix-daemon.service reads it too, and connects to its own socket.
     assertions = [
+      (common.decidedAssertion cfg)
       {
         assertion = replace || !onServer;
         message = ''services.pynixd: the machine's store has its database on PostgreSQL (settings.stores.local.postgres), so it needs mode = "replace". In "beside", nix-daemon reads store = daemon and connects to itself.'';
@@ -88,8 +86,8 @@ in
     };
 
     /*
-      `replace`: nix-daemon listens behind pynixd, under other unit names,
-      and Nix's own two units are masked.
+      `replace`: Nix's own two units are masked. Behind a relay, nix-daemon
+      listens under other unit names (`upstream`).
 
       Not a changed `ListenStream` on nix-daemon.socket.
       switch-to-configuration never restarts a changed socket
@@ -105,8 +103,8 @@ in
     */
     systemd.sockets.nix-daemon.enable = lib.mkIf replace false;
     systemd.services.nix-daemon.enable = lib.mkIf replace false;
-    systemd.packages = lib.mkIf replace [ upstreamUnit ];
-    systemd.sockets.nix-daemon-upstream = lib.mkIf replace {
+    systemd.packages = lib.mkIf upstream [ upstreamUnit ];
+    systemd.sockets.nix-daemon-upstream = lib.mkIf upstream {
       wantedBy = [ "sockets.target" ];
       before = [ "multi-user.target" ];
       unitConfig = {
@@ -119,17 +117,15 @@ in
       # unit's own name it listened on nothing and every client hung.
       socketConfig.FileDescriptorName = "nix-daemon.socket";
     };
-    systemd.services.nix-daemon-upstream = lib.mkIf replace {
+    systemd.services.nix-daemon-upstream = lib.mkIf upstream {
       inherit (daemon)
         path
         serviceConfig
         restartTriggers
         stopIfChanged
         ;
-      # PATH is made from `path` again here. A local store on PostgreSQL settings: never pynixd (`store` below).
-      environment =
-        removeAttrs daemon.environment [ "PATH" ]
-        // lib.optionalAttrs onServer { NIX_CONFIG = "store = local"; };
+      # PATH is made from `path` again here.
+      environment = removeAttrs daemon.environment [ "PATH" ];
     };
     /*
       The default socket is bound in `sockets.target`, before any ordinary
@@ -147,7 +143,7 @@ in
     };
 
     # Without build users, the roots daemon starts with the daemon.
-    systemd.sockets.nix-roots-daemon.wantedBy = lib.mkIf (replace && config.nix.daemonUser != "root") [
+    systemd.sockets.nix-roots-daemon.wantedBy = lib.mkIf (upstream && config.nix.daemonUser != "root") [
       "nix-daemon-upstream.service"
     ];
 
@@ -157,8 +153,7 @@ in
       A store whose database is on PostgreSQL has no `db.sqlite` that Nix can
       open, so root's Nix (`nix path-info`, `nixos-rebuild` through sudo) goes
       to pynixd as every other user's does. `store` in nix.conf, not
-      `NIX_REMOTE`: sudo drops the variable. Nix's own daemon keeps a local
-      store, so it never dials itself. docs/design/database-move.md.
+      `NIX_REMOTE`: sudo drops the variable. docs/design/database-move.md.
 
       Not `nix.settings.store`: a machine's `stores.local.system_features` may
       read `nix.settings`, which would then depend on itself.
@@ -177,19 +172,19 @@ in
       # `pynixd.socket` as a requirement, not only through sockets.target:
       # switch-to-configuration starts a new service before a new socket,
       # and the socket of a running service refuses to start.
-      # The upstream socket for a relay alone: a switch that removes a unit
+      # Never the upstream socket of a managed store: a switch that removes a unit
       # stops it before systemd reads the new units, and that stops every
       # running unit that requires it, with its builds.
       after =
         if replace then
-          [ "pynixd.socket" ] ++ lib.optional (!owned) "nix-daemon-upstream.socket"
+          [ "pynixd.socket" ] ++ lib.optional upstream "nix-daemon-upstream.socket"
         else
           [
             "nix-daemon.socket"
             "nix-daemon.service"
           ];
       requires = lib.mkIf replace (
-        [ "pynixd.socket" ] ++ lib.optional (!owned) "nix-daemon-upstream.socket"
+        [ "pynixd.socket" ] ++ lib.optional upstream "nix-daemon-upstream.socket"
       );
       # In `replace` mode this is the daemon, so it is up before anything
       # that uses one.

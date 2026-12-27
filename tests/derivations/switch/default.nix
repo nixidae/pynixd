@@ -11,17 +11,19 @@
   lib ? pkgs.lib,
   package,
   vivariumLib,
-  # Every supported Nix, by attribute name. Replace mode moves through each
+  # Every supported Nix, by attribute name. A relay moves through each
   # and back: a new Nix changes nix-daemon's unit under a running pynixd.
   nixVersions,
 }:
 
 let
-  pynixd = mode: {
+  # `managed` null leaves the module's own default, which `replace` alone has.
+  pynixd = mode: managed: {
     imports = [ ../../../nix/nixos/default.nix ];
     services.pynixd = {
       enable = true;
       inherit mode package;
+      settings.stores = lib.optionalAttrs (managed != null) { local = { inherit managed; }; };
       # The guest's store is smaller than the 2 GiB default, which no build
       # would pass.
       settings.ranking.min_free_bytes = 0;
@@ -37,12 +39,12 @@ let
       mode = "stock";
     }
     {
-      name = "stock-to-replace";
-      to = "replace";
-      mode = "replace";
+      name = "stock-to-relay";
+      to = "relay";
+      mode = "relay";
     }
     {
-      name = "replace-to-stock";
+      name = "relay-to-stock";
       to = null;
       mode = "stock";
     }
@@ -52,43 +54,49 @@ let
       mode = "beside";
     }
     {
-      name = "beside-to-replace";
-      to = "replace";
-      mode = "replace";
+      name = "beside-to-relay";
+      to = "relay";
+      mode = "relay";
     }
     {
-      name = "replace-to-beside";
+      name = "relay-to-beside";
       to = "beside";
       mode = "beside";
     }
   ]
   ++ lib.mapAttrsToList (version: nix: {
-    name = "to-replace-${version}";
-    to = "replace-${version}";
-    mode = "replace";
+    name = "to-relay-${version}";
+    to = "relay-${version}";
+    mode = "relay";
     nix = nix.version;
   }) nixVersions
   ++ [
     {
-      name = "back-to-replace";
+      name = "back-to-relay";
+      to = "relay";
+      mode = "relay";
+    }
+    # The default, with no nix-daemon, then its fallback and back: each reads what the other built.
+    {
+      name = "relay-to-replace";
       to = "replace";
       mode = "replace";
     }
-    # Daemonless, then its fallback and back: each reads what the other built.
     {
-      name = "replace-to-daemonless";
-      to = "daemonless";
-      mode = "daemonless";
-    }
-    {
-      name = "daemonless-to-fallback";
+      name = "replace-to-fallback";
       to = "fallback";
       mode = "stock";
     }
     {
-      name = "fallback-to-daemonless";
-      to = "daemonless";
-      mode = "daemonless";
+      name = "fallback-to-replace";
+      to = "replace";
+      mode = "replace";
+    }
+    # `managed = false` puts nix-daemon behind pynixd again.
+    {
+      name = "replace-to-relay";
+      to = "relay";
+      mode = "relay";
     }
   ];
 in
@@ -138,23 +146,17 @@ vivariumLib.mkTest {
       substituters = lib.mkForce [ ];
     };
     vivarium.configurations = {
-      beside = pynixd "beside";
-      replace = pynixd "replace";
-      daemonless = {
-        imports = [ (pynixd "replace") ];
-        services.pynixd = {
-          fallback = true;
-          settings = {
-            pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
-            stores.local.managed = true;
-          };
-        };
+      beside = pynixd "beside" false;
+      relay = pynixd "replace" false;
+      replace = {
+        imports = [ (pynixd "replace" null) ];
+        services.pynixd.fallback = true;
       };
     }
     // lib.mapAttrs' (
       version: nix:
-      lib.nameValuePair "replace-${version}" {
-        imports = [ (pynixd "replace") ];
+      lib.nameValuePair "relay-${version}" {
+        imports = [ (pynixd "replace" false) ];
         # Above `tests.switchByNix`'s mkForce on every guest's Nix.
         nix.package = lib.mkOverride 40 nix;
       }

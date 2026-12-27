@@ -949,6 +949,18 @@ DerivationPluginSpec = Annotated[
 """One entry of :attr:`derivation_plugins`, by its :attr:`kind`."""
 
 
+class UndecidedStoreError(ValueError):
+    """A store at ``/`` whose settings say neither who serves it nor who builds for it."""
+
+    def __init__(self, store_id: str) -> None:
+        key = f"stores.{store_id}.managed"
+        super().__init__(
+            f"{key} is not set, and the store at / needs it. true: pynixd serves the store itself and runs its builds,"
+            " with no Nix daemon behind it. false: pynixd relays each operation to the Nix daemon of the machine,"
+            f" which runs the builds. On NixOS and nix-darwin the option is services.pynixd.settings.{key}"
+        )
+
+
 class LocalSocketStoreSpec(StoreSpecBase):
     """A store on this machine: one pynixd manages and serves with no daemon, or a relay to a Nix daemon.
 
@@ -1065,29 +1077,17 @@ class LocalSocketStoreSpec(StoreSpecBase):
     allows only for the store at ``/``.
     """
 
-    managed: Annotated[
-        bool | None,
-        Experiment(
-            replaces="a store at / is the machine's, and its Nix daemon answers every operation",
-            issue=1155,
-            tests=("tests/unit/test_store_cells.py", "tests/functional/test_no_daemon_refusals.py"),
-        ),
-    ] = None
+    managed: bool | None = None
     """Whether pynixd serves the store itself, with no daemon, rather than relaying to a daemon.
 
-    ``None`` derives it: a relocated store, or a store root that is not ``/``, is
-    always ours to serve. That inference reads a store at ``/`` as the store of
-    the machine, whose daemon pynixd relays to.
+    ``True``: pynixd reads and writes the store and its database, and runs the
+    builds in its own sandbox. ``False``: pynixd relays to a daemon, which does
+    both: the machine's, or the one :attr:`socket_path` names.
 
-    Set ``True`` where that premise is false. A container can hold its own store
-    at ``/``, with its own ``db/db.sqlite`` and root in its own namespace, and no
-    system daemon at all. Nothing about the store path says so, which is why
-    the inference cannot see it. ``False`` relays to a daemon: the machine's, or
-    the one :attr:`socket_path` names.
-
-    nixkube's builder Pods are the case this exists for: each one mounts a
-    copy-on-write volume seeded from the node store, keeping the same store
-    prefix and the same path hashes, and runs no daemon.
+    ``None`` is ``True`` for a relocated store, or a store root that is not ``/``.
+    A store at ``/`` needs a value, and pynixd does not start without it: nothing
+    about ``/`` says whether a Nix daemon writes to the store too. The NixOS module
+    sets ``True`` with ``mode = "replace"``.
     """
 
     nix_config: NixConfig | None = None
@@ -1282,9 +1282,11 @@ class LocalSocketStoreSpec(StoreSpecBase):
         """A store pynixd manages runs no daemon; any other store relays to its daemon. Nothing between."""
         if self.owned:
             return self
-        manage = "or set managed = true for a store pynixd serves itself"
+        manage = "managed = true makes it one, with no Nix daemon"
         if (self.store_dir is not None or self.store_path != Path("/")) and not self.socket_path.is_absolute():
-            raise ValueError(f"a relay to a store other than the machine's needs its daemon's socket_path, {manage}")
+            raise ValueError(
+                "a relay (managed = false) to a store other than the machine's needs its daemon's socket_path"
+            )
         served = {
             "read_only": self.read_only,
             "overlay": self.overlay is not None,
@@ -1305,7 +1307,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         }
         if named := [name for name, set_ in served.items() if set_]:
             raise ValueError(
-                f"{named[0]} needs a store pynixd serves, and a relay leaves the store to its daemon: {manage}"
+                f"{named[0]} needs a store pynixd serves ({manage}), and a relay leaves the store to its daemon"
             )
         return self
 
@@ -1381,12 +1383,20 @@ class LocalSocketStoreSpec(StoreSpecBase):
     def owned(self) -> bool:
         """Whether pynixd manages the store: :attr:`managed`, else a relocated store or a root other than ``/``.
 
-        The inference reads a store at ``/`` as the machine's, whose daemon pynixd relays to. A container that holds
-        its own store at ``/`` with no daemon says ``managed = true``: nixkube's daemonless node does.
+        ``False`` for a store that is :attr:`undecided`, and :meth:`to_store` refuses that one.
         """
         if self.managed is not None:
             return self.managed
         return self.store_dir is not None or self.store_path != Path("/")
+
+    @property
+    def undecided(self) -> bool:
+        """Whether the store is at ``/`` and :attr:`managed` has no value.
+
+        The validator does not refuse it: nixkube's entry points lay ``stores.local`` over the store of the pod
+        after they read the settings, and that store is managed.
+        """
+        return self.managed is None and not self.owned
 
     @property
     def storage(self) -> Storage:
@@ -1421,6 +1431,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
         from .store.local_daemon import LocalStore
         from .store.served import local_store_for
 
+        if self.undecided:
+            raise UndecidedStoreError(store_id)
         spec = self.model_copy(update={"store_id": StoreId(store_id)})
         if spec.owned:
             return local_store_for(spec)
@@ -3238,23 +3250,26 @@ class PynixdSettings(BaseSettings):
             )
         return self
 
+    def undecided_store(self) -> UndecidedStoreError | None:
+        """Why :meth:`to_stores` refuses these settings, or ``None``.
+
+        No validator: each command of the CLI loads settings, and only the daemon opens the local store.
+        """
+        specs = {str(LOCAL_STORE_ID): LocalSocketStoreSpec(), **self.stores}
+        for name, spec in specs.items():
+            if isinstance(spec, LocalSocketStoreSpec) and spec.undecided:
+                return UndecidedStoreError(name)
+        return None
+
     def to_stores(self) -> dict[StoreId, Store]:
-        """Convert all store specs to live Store instances."""
+        """Convert all store specs to live Store instances; :exc:`UndecidedStoreError` for :meth:`undecided_store`."""
+        if undecided := self.undecided_store():
+            raise undecided
         stores: dict[StoreId, Store] = {}
         for key, spec in self.stores.items():
             spec.settings = self
             store = spec.to_store(store_id=key)
             stores[store.store_id] = store
-
-        if LOCAL_STORE_ID not in stores:
-            spec = LocalSocketStoreSpec(
-                store_id=LOCAL_STORE_ID,
-                monitor=False,
-                settings=self,
-            )
-            # Not `LocalStore(spec)`: the implicit store must build as a configured one does (nixidae/nixidae#202).
-            stores[LOCAL_STORE_ID] = spec.to_store(store_id=str(LOCAL_STORE_ID))
-
         return stores
 
 

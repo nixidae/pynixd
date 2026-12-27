@@ -72,12 +72,11 @@ def test_immutable_storage_needs_read_only() -> None:
 @pytest.mark.parametrize(
     "fields",
     [
-        pytest.param({}, id="the-machine-s-store"),
         pytest.param({"managed": False}, id="unmanaged-at-root"),
         pytest.param({"store_path": ROOT, "managed": False, "socket_path": SOCKET}, id="another-root-with-its-socket"),
     ],
 )
-def test_any_other_store_relays_to_its_daemon(fields: dict[str, Any]) -> None:
+def test_an_unmanaged_store_relays_to_its_daemon(fields: dict[str, Any]) -> None:
     spec = _spec(**fields)
     assert not spec.owned
     assert type(spec.to_store("cell")).__name__ == "LocalStore"

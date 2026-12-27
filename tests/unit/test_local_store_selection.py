@@ -1,51 +1,58 @@
-"""The local store is the same class, whichever way it is built.
+"""Which local store the settings give, and that pynixd refuses to guess one.
 
-`PynixdSettings.to_stores` and `Server.__init__` both build the implicit local
-store; when they disagreed, `pynixd daemon` ignored its spec (nixidae/nixidae#202).
+A store at `/` says who serves it (nixidae/nixidae#2315). `PynixdSettings.to_stores`
+and `Server.__init__` agree on that: when each built a default of its own, `pynixd
+daemon` ignored its spec (nixidae/nixidae#202).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd.config import LocalSocketStoreSpec, PynixdSettings
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings, UndecidedStoreError
+from pynixd.instance import Server
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.local_store_db import LocalStoreDB, resolve_db_path
 from pynixd_store.store_layout import StoreLayout
 
 
-def test_the_implicit_local_store_relays_to_the_machine_s_daemon() -> None:
-    """The default store at `/` is the machine's: pynixd reads none of its database and writes nothing."""
-    stores = PynixdSettings(unix_path=None).to_stores()
-    local = stores[StoreId("local")]
-    assert type(local) is LocalStore
-    assert isinstance(local.spec, LocalSocketStoreSpec)
-    assert not local.spec.owned
+@pytest.mark.parametrize(("managed", "store"), [(True, LocalEngineStore), (False, LocalStore)])
+def test_a_store_at_root_is_what_its_settings_say(managed: bool, store: type) -> None:
+    settings = PynixdSettings(unix_path=None, stores={"local": LocalSocketStoreSpec(managed=managed)})
+    assert settings.undecided_store() is None
+    assert type(settings.to_stores()[StoreId("local")]) is store
 
 
-def test_a_configured_local_store_builds_as_the_implicit_one() -> None:
-    settings = PynixdSettings(
-        unix_path=None,
-        stores={"local": LocalSocketStoreSpec()},
-    )
-    assert type(settings.to_stores()[StoreId("local")]) is LocalStore
+@pytest.mark.parametrize("stores", [{}, {"local": LocalSocketStoreSpec()}])
+def test_a_store_at_root_with_no_value_is_refused(stores: dict[str, LocalSocketStoreSpec]) -> None:
+    """The text names the setting and says what each value does. The settings still load: a CLI command needs them."""
+    settings = PynixdSettings.model_validate({"unix_path": None, "stores": stores})
+    said = str(settings.undecided_store())
+    with pytest.raises(UndecidedStoreError) as refusal:
+        settings.to_stores()
+    assert str(refusal.value) == said
+    assert "stores.local.managed" in said
+    assert "true: pynixd serves the store itself" in said
+    assert "false: pynixd relays" in said
 
 
-def test_both_construction_paths_agree() -> None:
-    """The defect was a disagreement, so this is the property to hold.
+@pytest.mark.parametrize("stores", [None, {}])
+def test_a_server_refuses_the_implicit_store_too(stores: dict[StoreId, Any] | None) -> None:
+    with pytest.raises(UndecidedStoreError, match=r"stores\.local\.managed"):
+        Server(stores=stores)
 
-    `Server.__init__` builds the implicit local store from the same spec.
-    Comparing the classes states that neither may drift again.
-    """
-    from_settings = PynixdSettings(unix_path=None).to_stores()[StoreId("local")]
-    spec = LocalSocketStoreSpec(store_id=StoreId("local"), monitor=False)
-    from_server = spec.to_store(str(StoreId("local")))
-    assert type(from_settings) is type(from_server)
+
+def test_a_store_of_another_type_or_root_needs_no_value() -> None:
+    relocated = LocalSocketStoreSpec(store_path=Path("/tmp/pynixd-stores/undecided"))
+    assert not relocated.undecided
+    assert PynixdSettings(unix_path=None, stores={"local": relocated}).undecided_store() is None
 
 
 class TestOverlayRefusal:

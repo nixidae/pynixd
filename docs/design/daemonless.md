@@ -10,7 +10,8 @@ the end lists those cases.
 
 ## Who answers
 
-A local store spec names one of two cells, and `managed` picks it.
+A local store spec names one of two cells, and `managed` picks it. A store
+at `/` with no value is refused; the NixOS module's `replace` sets `true`.
 
 1. **An engine store** (`EngineStore`: `LocalEngineStore`, or `BucketStore`
    for a bucket) is a store pynixd manages. It runs no daemon. Its host is

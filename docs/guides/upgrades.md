@@ -64,6 +64,56 @@ listen`. That is normal: the restart starts the socket, and the switch succeeds.
 `systemctl restart pynixd` always restarts. A build in nix-daemon stops when the
 switch changes nix-daemon.
 
+(when-pynixd-starts-to-manage-the-store)=
+
+## When pynixd starts to manage the store
+
+From 28 December 2026, `mode = "replace"` manages the store by default: pynixd writes
+the store and [runs the builds, with no nix-daemon](no-daemon.md). Before, nix-daemon did
+both, behind pynixd. A configuration that already sets `stores.local.managed` keeps its
+value.
+
+**Choose before you upgrade.** To stay with nix-daemon, add this line first:
+
+```nix
+services.pynixd.settings.stores.local.managed = false;
+```
+
+Without the line, the upgrade does this:
+
+- It restarts pynixd once. **Builds that run at that time stop.**
+- The builds then run in `pynixd.service`. A limit on `nix-daemon.service`, such as
+  `MemoryMax`, no longer counts. Put it on `pynixd.service`.
+- pynixd does not take everything that NixOS gives nix-daemon. Stay with
+  nix-daemon if this machine needs a [proxy](https://github.com/nixidae/nixidae/issues/2327)
+  to reach a binary cache, or if you set `nix.envVars` or
+  [`nix.daemonCPUSchedPolicy`](https://github.com/nixidae/nixidae/issues/2328).
+- No path is deleted that was not deleted before. pynixd collects garbage by itself
+  only when you set `gc_allow_execute`.
+- pynixd starts with no build history, and learns the time and memory of each build
+  again. The old records stay in `/var/lib/pynixd/instance.sqlite`.
+- Each cold start takes some seconds longer. pynixd first runs small builds that show
+  what the machine can build, and it opens its SSH port after them. This took 4 to 7
+  seconds on a busy machine with 16 cores, and about 20 seconds with one slow core.
+  [Fewer of these builds](https://github.com/nixidae/nixidae/issues/2351) are planned.
+
+Set `services.pynixd.fallback = true` before the upgrade. It keeps
+[a system with nix-daemon alone](no-daemon.md#go-back) ready, and the way back then needs
+no build. nix-daemon reads the store that pynixd wrote.
+
+A machine that already had `managed = true` keeps its builds in this upgrade only if it
+ran a version from 27 December 2026, 23:00 CET or later first. From an older version, pynixd
+restarts once.
+
+With `mode = "beside"`, and on nix-darwin, there is no default. The build of the system
+fails until you set `stores.local.managed`, and the running pynixd stays. `false` keeps
+nix-daemon, as before. If your settings had no `stores.local` at all, pynixd now also
+reads the load of the machine, and starts fewer builds when it is short of memory or
+disk speed. `stores.local.monitor = false` turns that off.
+
+Without a module, pynixd does not start on the store at `/` until the setting has a
+value. `pynixd check-settings` says so before you update.
+
 ## When the settings name something unknown
 
 From 27 December 2026, pynixd does not start with a setting that it does not know.

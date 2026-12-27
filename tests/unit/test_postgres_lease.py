@@ -19,7 +19,7 @@ import pytest
 from psycopg import sql
 from pydantic import SecretStr
 
-from pynixd.config import LeaseSpec, PostgresSpec, PynixdSettings
+from pynixd.config import LeaseSpec, LocalSocketStoreSpec, PostgresSpec, PynixdSettings
 from pynixd.instance import Server, StandbyStopped
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import SCHEMA_TABLE
@@ -294,7 +294,8 @@ def _standby(conninfo: str) -> tuple[Server, EngineStore]:
         lease=LeaseSpec(holder="b", ttl=FAST.ttl, renew=FAST.renew, grace=FAST.grace, bucket_seconds=FAST.grace / 2),
     )
     store = cast("EngineStore", SimpleNamespace(postgres=spec))
-    return Server(settings=PynixdSettings(unix_path=None, ssh_port=None)), store
+    settings = PynixdSettings(unix_path=None, ssh_port=None, stores={"local": LocalSocketStoreSpec(managed=False)})
+    return Server(settings=settings), store
 
 
 @pytest.mark.parametrize("when", ["before", "during"])

@@ -9,5 +9,7 @@ in
   services.pynixd = {
     enable = true;
     package = pynixd.packages.pynixd;
+    mode = "replace";
+    fallback = true;
   };
 }

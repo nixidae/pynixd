@@ -49,15 +49,19 @@ let
     delegator = "10.44.0.4";
   };
 
-  # pynixd in `replace` mode. The guest's store is smaller than the 2 GiB
-  # `ranking.min_free_bytes`, which no build would pass.
+  # pynixd in `replace` mode, a relay to the nix-daemon behind it. The guest's
+  # store is smaller than the 2 GiB `ranking.min_free_bytes`, which no build
+  # would pass.
   pynixdGuest = {
     imports = [ ../../../nix/nixos/default.nix ];
     services.pynixd = {
       enable = true;
       mode = "replace";
       inherit package;
-      settings.ranking.min_free_bytes = 0;
+      settings = {
+        stores.local.managed = false;
+        ranking.min_free_bytes = 0;
+      };
     };
   };
 

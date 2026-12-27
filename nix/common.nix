@@ -19,9 +19,40 @@ let
   # nix-daemon.socket's `ConditionPathIsReadWrite`.
   daemonSocket = "/nix/var/nix/daemon-socket/socket";
   upstreamSocket = "/nix/var/nix/daemon-socket/upstream";
+
+  # What the settings of the local store say, by the rules of
+  # `LocalSocketStoreSpec` in `pynixd/config.py`.
+  localStoreOf =
+    cfg:
+    let
+      local = cfg.settings.stores.local or { };
+      managed = local.managed or null;
+    in
+    rec {
+      # The machine's own store, and not one under another root.
+      machineStore = (local.store_path or "/") == "/" && (local.store_dir or null) == null;
+      # pynixd serves the store and builds for it, with no daemon.
+      owned = if managed == null then !machineStore else managed;
+      undecided = managed == null && machineStore;
+      onServer = (local.postgres or null) != null && machineStore;
+    };
 in
 {
-  inherit jsonFormat daemonSocket upstreamSocket;
+  inherit
+    jsonFormat
+    daemonSocket
+    upstreamSocket
+    localStoreOf
+    ;
+
+  # pynixd refuses to start without the value. `replace` sets it.
+  decidedAssertion = cfg: {
+    assertion = !(localStoreOf cfg).undecided;
+    message = ''
+      services.pynixd: with mode = "beside", set settings.stores.local.managed. Both values serve the machine's store at /.
+        true: pynixd serves the store itself and runs its builds in its own sandbox. nix-daemon keeps its own socket, and writes the same store.
+        false: pynixd relays each operation to nix-daemon, which runs the builds.'';
+  };
 
   # `options.services.pynixd`, whole. Each platform module assigns this to
   # that attribute and adds nothing.
@@ -46,11 +77,13 @@ in
         Everything else still talks to nix-daemon.
 
         `replace`: pynixd takes nix-daemon's socket,
-        `/nix/var/nix/daemon-socket/socket`, and nix-daemon moves to
-        `daemon-socket/upstream` behind it, as `nix-daemon-upstream.socket`
-        and `.service`. Nix's own two units are masked, so that
-        `switch-to-configuration` moves the sockets in both directions.
-        Every client that uses the
+        `/nix/var/nix/daemon-socket/socket`, and Nix's own two units are
+        masked. pynixd serves the machine's store itself and runs its
+        builds, with no nix-daemon. With
+        `settings.stores.local.managed = false`, pynixd relays to
+        nix-daemon instead. nix-daemon then moves to
+        `daemon-socket/upstream`, as `nix-daemon-upstream.socket` and
+        `.service`, and runs the builds. Every client that uses the
         daemon then talks to pynixd: `nix build` as a user, `ssh-ng://`
         through `nix-daemon --stdio`, remote builds. NixOS only.
 
@@ -63,11 +96,12 @@ in
         `store = daemon` too and connects to itself, so the module refuses
         it.
 
-        For the machine's store at `/`, pynixd builds nothing itself in
-        either mode: every build and every write to that store goes to
-        nix-daemon, with its build users and its sandbox. A store that
-        pynixd serves itself, a relocated one or one with `managed`, builds
-        in pynixd's own sandbox.
+        `beside` has no default for `settings.stores.local.managed`, and
+        the build fails until you set it. With `true`, pynixd serves the
+        machine's store itself and runs the builds of its own clients,
+        while nix-daemon writes the same store. With `false`, pynixd relays
+        each operation to nix-daemon. A store under another root needs no
+        value: pynixd serves it itself.
       '';
     };
 
@@ -196,15 +230,19 @@ in
         unix_path = "/run/pynixd/pynixd.sock";
         ssh_port = null;
         http_port = null;
+        # So `stores.local.managed` is all that `decidedAssertion` asks for.
+        stores.local.type = "local-socket";
       }
       // lib.optionalAttrs (cfg.mode == "replace") {
         unix_path = daemonSocket;
-        # `managed = false` with an absolute path: pynixd connects to the
-        # system daemon there and starts none of its own.
+        # `socket_path` says where nix-daemon is for `managed = false`. A managed
+        # store never reads it, and keeps it: the hand-over compares it
+        # (`LOCATION_FIELDS` in `pynixd/handover.py`), so a host that
+        # loses it restarts pynixd.
         stores.local = {
           type = "local-socket";
           socket_path = upstreamSocket;
-          managed = false;
+          managed = true;
         };
       }
       // lib.optionalAttrs cfg.metrics.enable {

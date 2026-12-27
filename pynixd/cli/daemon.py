@@ -54,6 +54,8 @@ def daemon_main(_args: argparse.Namespace) -> None:
     """CLI entry point for ``pynixd daemon`` — sets up logging and runs the async loop."""
     startup.prepare()
     settings = load_settings()
+    if undecided := settings.undecided_store():
+        raise SystemExit(f"pynixd daemon: {undecided}")
     setup_logging(settings)
 
     if os.environ.get("PYNIXD_BENCH"):

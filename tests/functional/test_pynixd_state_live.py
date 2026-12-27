@@ -73,7 +73,6 @@ async def test_state_local_sections_through_a_live_daemon(tmp_path: Path) -> Non
     assert payload["transfers"]["bytes_received"] >= 0
     assert set(payload["totals"]) == {"builds_completed", "sessions_accepted"}
     assert payload["experiments"] == [row.model_dump(mode="json") for row in ctrl_local.experiments]
-    assert "managed" in {row["switch"] for row in payload["experiments"] if row["store"] == "local"}
 
 
 async def test_the_cli_reaches_a_live_daemon_with_no_nix_on_path(

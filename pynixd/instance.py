@@ -50,6 +50,7 @@ from .config import (
     LocalSocketStoreSpec,
     PynixdSettings,
     SuccessorStoreSpec,
+    UndecidedStoreError,
 )
 from .context import PynixdContext
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
@@ -330,12 +331,9 @@ class Server:
             log.warning("unknown_setting_skipped", setting=name)
 
         if stores is None:
-            spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID)
-            stores = {LOCAL_STORE_ID: spec.to_store(str(LOCAL_STORE_ID))}
+            stores = settings.to_stores()
         elif LOCAL_STORE_ID not in stores:
-            stores = dict(stores)
-            spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID)
-            stores[LOCAL_STORE_ID] = spec.to_store(str(LOCAL_STORE_ID))
+            raise UndecidedStoreError(LOCAL_STORE_ID)
 
         local_store = stores[LOCAL_STORE_ID]
         _adopt_store_dir(local_store)
@@ -1634,16 +1632,15 @@ class Server:
             if self.ctx.settings.instance_db is not None:
                 self._instance_db = await InstanceDB.open(self.ctx.settings.instance_db)
             self.ctx.instance_state = None if self._instance_db is None else InstanceState(self._instance_db)
-            # A relay to the machine's daemon, the default at `/`, or a caller that named `LocalStore(spec)`
-            # (nixkube's entry points did, nixidae/nixidae#202). Each loses the same, so the line says what.
+            # A relay to a daemon, or a caller that named `LocalStore(spec)` (nixidae/nixidae#202). Each loses the
+            # same, so the line says what.
             log.warning(
                 "local_store_db_disabled",
                 store_id=str(local_store.store_id),
                 store_type=type(local_store).__name__,
                 reason=(
                     "pynixd relays the local store to its daemon: no SQLite fast path, no GC tick or liveness,"
-                    " and outputs pulled from builders stay unsigned; set managed = true for a store pynixd"
-                    " serves itself"
+                    " and outputs pulled from builders stay unsigned. Only a store with managed = true has them"
                 ),
                 instance_records=None if self._instance_db is None else str(self.ctx.settings.instance_db),
             )

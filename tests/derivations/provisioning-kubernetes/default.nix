@@ -183,39 +183,42 @@ vivariumLib.mkTest {
       inherit package;
       settings = {
         # A fresh root, not `/`: there pynixd would take the guest's database, whose paths are on disk.
-        stores.local = lib.mkIf (central != null) (
-          lib.mkForce (
-            {
-              type = "local-socket";
-              store_path = centralRoot;
-              managed = true;
-              # Builds run on build pods, never here: sg1's setting.
-              no_schedule = true;
-            }
-            // lib.optionalAttrs (!bucket) {
-              # Signs each output pulled from a pod: the bucket kinds sign with the bucket's key instead.
-              nix_config.secret-key-files = [ centralKey ];
-            }
-            // lib.optionalAttrs bucket {
-              bucket =
-                if s3 then
-                  {
-                    type = "s3-binary-cache";
-                    bucket = s3Bucket;
-                    endpoint = s3Endpoint;
-                    region = "us-east-1";
-                    addressing_style = "path";
-                    secret_key = centralKey;
-                  }
-                else
-                  {
-                    type = "local-binary-cache";
-                    path = bucketDir;
-                    secret_key = centralKey;
-                  };
-            }
-          )
-        );
+        # The other kinds are the relay with build pods (`tests/modes.toml`).
+        stores.local =
+          if central == null then
+            { managed = false; }
+          else
+            (lib.mkForce (
+              {
+                type = "local-socket";
+                store_path = centralRoot;
+                managed = true;
+                # Builds run on build pods, never here: sg1's setting.
+                no_schedule = true;
+              }
+              // lib.optionalAttrs (!bucket) {
+                # Signs each output pulled from a pod: the bucket kinds sign with the bucket's key instead.
+                nix_config.secret-key-files = [ centralKey ];
+              }
+              // lib.optionalAttrs bucket {
+                bucket =
+                  if s3 then
+                    {
+                      type = "s3-binary-cache";
+                      bucket = s3Bucket;
+                      endpoint = s3Endpoint;
+                      region = "us-east-1";
+                      addressing_style = "path";
+                      secret_key = centralKey;
+                    }
+                  else
+                    {
+                      type = "local-binary-cache";
+                      path = bucketDir;
+                      secret_key = centralKey;
+                    };
+              }
+            ));
         # The phase's client substitutes from central as an untrusted user.
         ssh_user_keys = lib.mkIf (central != null) [ "${clientKey}.pub" ];
         # The phases read info lines from the journal: `build_pod_done` (pod-farm).

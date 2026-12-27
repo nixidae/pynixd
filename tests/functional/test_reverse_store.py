@@ -16,6 +16,7 @@ import structlog
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import (
+    LocalSocketStoreSpec,
     PynixdSettings,
     ReverseAcceptorSettings,
     ReverseInitiatorSettings,
@@ -48,6 +49,7 @@ def _controller_settings(tmp_path: Path, builder_pub: Path) -> PynixdSettings:
     return PynixdSettings(
         ssh_port=None,
         unix_path=tmp_path / "controller.sock",
+        stores={"local": LocalSocketStoreSpec(managed=False)},
         reverse_acceptor=ReverseAcceptorSettings(
             enabled=True,
             host="127.0.0.1",

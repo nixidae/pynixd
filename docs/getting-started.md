@@ -1,7 +1,7 @@
 # Getting started
 
-pynixd runs as a NixOS service in front of nix-daemon. The module is
-`nixosModules.default`, and the package is `packages.pynixd`.
+pynixd runs as a NixOS service in the place of nix-daemon, or beside it. The module
+is `nixosModules.default`, and the package is `packages.pynixd`.
 
 ## Enable the service
 
@@ -16,18 +16,29 @@ A flake configuration takes the same two values from
 `inputs.pynixd.nixosModules.default` and
 `inputs.pynixd.packages.${system}.pynixd`.
 
-## Send a client to pynixd
+With `mode = "replace"`, pynixd takes the socket of nix-daemon, so the commands of
+every user go to pynixd. pynixd manages the store and runs the builds, and no
+nix-daemon runs. [Run without nix-daemon](guides/no-daemon.md) says what changes.
+`fallback` keeps a system without pynixd ready, as your way back.
 
-The default mode is `beside`. pynixd listens on its own socket, and
-nix-daemon keeps its socket. A client selects pynixd with `--store`:
+Root's commands open the store directly. Add `--store daemon` to send them to
+pynixd too.
+
+## Keep nix-daemon
+
+With `mode = "beside"`, pynixd listens on its own socket, and nix-daemon keeps its
+socket. This mode needs one more setting, and the build of the system fails without it:
+
+- `settings.stores.local.managed = false`: pynixd passes each operation to nix-daemon,
+  which runs the builds.
+- `settings.stores.local.managed = true`: pynixd reads and writes the store itself, and
+  runs the builds of its own clients.
+
+A client selects pynixd with `--store`:
 
 ```console
 $ nix store info --store unix:///run/pynixd/pynixd.sock
 ```
-
-Set `services.pynixd.mode = "replace"` to send the commands of every user to pynixd.
-pynixd then takes the socket of nix-daemon, and nix-daemon runs behind it. Root's
-commands open the store directly: add `--store daemon` to send them to pynixd too.
 
 ## Next steps
 

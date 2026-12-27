@@ -81,8 +81,12 @@ let
           enable = true;
           mode = "replace";
           package = cfg.pynixd;
-          # The guest's store is smaller than the 2 GiB floor, which no build would pass.
-          settings.ranking.min_free_bytes = 0;
+          settings = {
+            # What an upgrade does to the nix-daemon behind a relay is half of the subject.
+            stores.local.managed = false;
+            # The guest's store is smaller than the 2 GiB floor, which no build would pass.
+            ranking.min_free_bytes = 0;
+          };
         };
         systemd.services = {
           # The module sets `false`; `b` keeps NixOS's default, `true`, to measure it.

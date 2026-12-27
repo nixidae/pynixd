@@ -21,7 +21,7 @@ builds = ["here", "ssh-ng", "build-pods"]
 [[mode]]
 store = "relay"
 builds = "here"
-note = "The NixOS module's `replace` mode: nix-daemon writes the store and builds."
+note = "The NixOS module's `replace` mode with `managed = false`: nix-daemon writes the store and builds."
 tests = [{ test = "tests/switch/step.py::test", level = "guest" }]
 
 [[mode]]

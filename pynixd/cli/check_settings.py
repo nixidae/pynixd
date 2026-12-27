@@ -33,5 +33,8 @@ def check_main(args: argparse.Namespace) -> None:
         for fault in e.errors(include_input=False, include_url=False):
             print(f"{args.file}: {dotted(fault['loc'])}: {fault['msg']}", file=sys.stderr)  # noqa: T201
         raise SystemExit(1) from None
+    if undecided := settings.undecided_store():
+        print(f"{args.file}: {undecided}", file=sys.stderr)  # noqa: T201
+        raise SystemExit(1)
     report = {"stores": sorted(settings.stores), "unknown_settings": list(settings.unknown_settings)}
     print(json.dumps(report))  # noqa: T201

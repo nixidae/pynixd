@@ -116,7 +116,10 @@ vivariumLib.mkTest {
       })
     ];
     networking.firewall.allowedTCPPorts = [ sshPort ];
-    nix.settings.extra-system-features = [ feature ];
+    # A managed pynixd builds a probe per system, and one for `kvm` on each, before it opens its SSH port.
+    # With NixOS' defaults that is twelve builds: 22 s of a start on a busy host, and `outage` leaves 15 s.
+    nix.settings.system-features = lib.mkForce [ feature ];
+    nix.settings.extra-platforms = lib.mkForce [ ];
   };
 
   # A hub, so the `vanish` phase can cut the builder off.

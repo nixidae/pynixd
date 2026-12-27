@@ -97,7 +97,7 @@ let
     "stay"
   ];
 
-  # The store pynixd manages itself (`managed = true`), as on dynhetz: two processes serve it during a drain.
+  # The store pynixd manages itself, as on dynhetz: two processes serve it during a drain.
   ownedPhases = [
     "owned-handover"
     "owned-idle"
@@ -115,7 +115,6 @@ let
     imports = [ upgrade ];
     vivarium.memory = "1024M";
     services.pynixd.settings = {
-      stores.local.managed = true;
       # As on dynhetz: `owned-policy` runs pynixd's own collection.
       stores.local.gc_allow_execute = true;
       pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
@@ -138,13 +137,9 @@ let
     };
     networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];
     vivarium.configurations = {
-      # The upstream units go too: the switch stops them with systemd still on the old units, and a
-      # pynixd.service that requires one stops with it.
       b = {
         upgrade.tag = "B";
         upgrade.pynixd = pynixdB;
-        systemd.sockets.nix-daemon-upstream.enable = false;
-        systemd.services.nix-daemon-upstream.enable = false;
       };
       c.upgrade.tag = "C";
       # pynixd's own pass plans a dead path by age only with `gc_max_age` (dynhetz: 86400). A store setting the switch
@@ -357,6 +352,8 @@ vivariumLib.mkTest {
       addresses = [ "10.9.0.1/24" ];
     };
     networking.firewall.allowedTCPPorts = [ acceptorPort ];
+    # The relay; `owned` and `ownedPg` are the store pynixd manages.
+    services.pynixd.settings.stores.local.managed = false;
     vivarium.configurations = {
       b = {
         upgrade.tag = "B";

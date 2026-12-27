@@ -93,7 +93,10 @@ def test_the_switch_skips_each_unknown_setting_and_the_start_logs_it(
     where: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config: dict[str, Any] = {
-        "stores": {"b": {**_BUILDER, "nope": 1, "connect_timeout": 3, "pressure": {"pod_request": {"later": 1}}}}
+        "stores": {
+            "b": {**_BUILDER, "nope": 1, "connect_timeout": 3, "pressure": {"pod_request": {"later": 1}}},
+            "local": {"type": "local-socket", "managed": False},
+        }
     }
     # The model it is in forbids an unknown key by itself, and still needs its own required ones.
     config["stores"]["b"]["pressure"]["pod_request"] |= {"selector": "a=b", "container": "c"}
@@ -127,10 +130,20 @@ def test_check_settings_answers_before_a_daemon_reads_the_file(
         args = build_parser().parse_args(["check-settings", str(path)])
         args.func(args)
 
-    path.write_text(json.dumps({"stores": {"b": _BUILDER}}))
+    local = {"type": "local-socket", "managed": True}
+    path.write_text(json.dumps({"stores": {"b": _BUILDER, "local": local}}))
     check()
     # The file alone: the caller's environment is not the daemon's.
-    assert json.loads(capsys.readouterr().out) == {"stores": ["b"], "unknown_settings": []}
+    assert json.loads(capsys.readouterr().out) == {"stores": ["b", "local"], "unknown_settings": []}
+
+    # The daemon opens a local store that the file does not name.
+    path.write_text(json.dumps({"stores": {"b": _BUILDER}}))
+    with pytest.raises(SystemExit) as ended:
+        check()
+    assert ended.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "stores.local.managed is not set" in captured.err
 
     path.write_text(json.dumps({"stores": {"b": {**_BUILDER, "nope": "hunter2"}}}))
     with pytest.raises(SystemExit) as ended:

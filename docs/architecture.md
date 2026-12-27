@@ -2,7 +2,9 @@
 
 pynixd serves the Nix daemon protocol, from version 1.35. A store it manages has no Nix daemon, and pynixd answers
 every operation from its own store engine (nixidae/nixidae#1155). Any other store is a relay: its Nix daemon reads
-and writes the store and does the local builds. pynixd's own goals run each `BuildPaths` and `BuildPathsWithResults` on
+and writes the store and does the local builds. The setting `managed` names one of the two. A store at `/` with no
+value is refused (`UndecidedStoreError`, `pynixd/config.py`), and the NixOS module's `replace` sets `true`
+(nixidae/nixidae#2315). pynixd's own goals run each `BuildPaths` and `BuildPathsWithResults` on
 both. It also places builds on other stores: SSH builders, reverse builders, and the stores a client names in
 `builders`.
 
@@ -117,7 +119,6 @@ this table to the declarations.
 | `bucket` | each path's NAR and narinfo in a binary cache, and no file here; no daemon, no local build |
 | `seed` | another Nix store whose paths this one takes in when a read names one |
 | `deferred_optimise` | with `auto-optimise-store`, each built output linked after its build answers, while no build runs on the store; a provisioning pool gives it to its builders, and `pynixd state --federated` shows each pass |
-| `managed` | at `true`: pynixd serves a store at `/` itself, with no daemon |
 | `read_only` | a read-only store; `immutable` when its storage cannot change |
 | `build_vm` | sandboxed builds in a libkrun microVM |
 | `darwin_build_vm` | sandboxed darwin builds in a macOS guest |

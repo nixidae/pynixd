@@ -940,14 +940,48 @@ let
               system.stateVersion = lib.trivial.release;
             }
           )).config;
-        # A unit that pynixd.service requires stops pynixd when a switch removes it.
-        requiresUpstream =
-          managed:
-          lib.elem "nix-daemon-upstream.socket"
-            (eval {
-              mode = "replace";
-              settings.stores.local = { inherit managed; };
-            }).systemd.services.pynixd.requires;
+        # Where nix-daemon sits behind pynixd, and what waits for it: with a relay all of it, else nothing.
+        upstream =
+          local:
+          let
+            inherit
+              (eval {
+                mode = "replace";
+                settings.stores = { inherit local; };
+              })
+              systemd
+              ;
+            name = "nix-daemon-upstream";
+          in
+          [
+            (systemd.sockets ? ${name})
+            (systemd.services ? ${name})
+            (lib.any (p: lib.hasInfix name (p.name or "")) systemd.packages)
+            (lib.elem "${name}.socket" systemd.services.pynixd.requires)
+            (lib.elem "${name}.socket" systemd.services.pynixd.after)
+          ];
+        # `pynixd check-settings` runs in the build of each: `managed` alone is enough.
+        settingsFiles =
+          map
+            (
+              { mode, local }:
+              (eval {
+                inherit mode;
+                settings.stores = { inherit local; };
+              }).environment.etc."pynixd/pynixd.json".source
+            )
+            (
+              lib.cartesianProduct {
+                mode = [
+                  "beside"
+                  "replace"
+                ];
+                local = [
+                  { managed = true; }
+                  { managed = false; }
+                ];
+              }
+            );
         nixConf =
           local:
           (eval {
@@ -965,12 +999,20 @@ let
           managed = true;
         });
       # A relay's builds run in the daemon's unit. A store that pynixd serves makes a cgroup of its own.
-      assert buildCgroup "beside" null == "${slice}/nix-daemon.service";
-      assert buildCgroup "replace" null == "${slice}/nix-daemon-upstream.service";
+      assert buildCgroup "beside" { managed = false; } == "${slice}/nix-daemon.service";
+      assert buildCgroup "replace" { managed = false; } == "${slice}/nix-daemon-upstream.service";
       assert buildCgroup "replace" { managed = true; } == null;
+      assert buildCgroup "replace" null == null;
       assert buildCgroup "beside" relocated == null;
-      assert requiresUpstream false && !requiresUpstream true;
-      pkgs.runCommand "pynixd-check-nixos-module" { } "touch $out";
+      assert lib.all lib.id (upstream {
+        managed = false;
+      });
+      assert !lib.any lib.id (upstream { });
+      assert
+        !lib.any lib.id (upstream {
+          managed = true;
+        });
+      pkgs.runCommand "pynixd-check-nixos-module" { inherit settingsFiles; } "touch $out";
     # `lib.buildbarn.render`'s markers through real Jsonnet: `env` becomes the
     # value of the environment variable, a `*File` option the file's text.
     # The frontend's client-certificate check carries its expression.
@@ -1059,7 +1101,8 @@ let
         touch $out
       '';
     # A machine store on PostgreSQL needs `mode = "replace"`
-    # (nixidae/nixidae#2227); a store under another root does not.
+    # (nixidae/nixidae#2227); a store under another root does not. The
+    # machine's store needs a `managed` value in `beside` (nixidae/nixidae#2315).
     nixosAssertions =
       let
         failed =
@@ -1078,7 +1121,11 @@ let
               }).config.assertions
           );
         postgres.conninfo = "host=db dbname=store";
-        refused = failed "beside" { inherit postgres; };
+        refused = failed "beside" {
+          inherit postgres;
+          managed = true;
+        };
+        undecided = failed "beside" { };
         cases = {
           beside = refused != [ ] && lib.hasInfix "mode = \"replace\"" (lib.head refused);
           replace = failed "replace" { inherit postgres; } == [ ];
@@ -1087,7 +1134,11 @@ let
               inherit postgres;
               store_path = "/var/lib/pynixd-ha";
             } == [ ];
-          sqlite = failed "beside" { } == [ ];
+          undecided = lib.length undecided == 1 && lib.hasInfix "stores.local.managed" (lib.head undecided);
+          managed = failed "beside" { managed = true; } == [ ];
+          relay = failed "beside" { managed = false; } == [ ];
+          replaceDefault = failed "replace" { } == [ ];
+          replaceRelay = failed "replace" { managed = false; } == [ ];
         };
         wrong = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
       in

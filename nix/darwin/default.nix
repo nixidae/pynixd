@@ -28,6 +28,7 @@ in
   # a package while it is disabled cannot be imported and left alone.
   config = lib.mkIf cfg.enable {
     assertions = [
+      (common.decidedAssertion cfg)
       {
         assertion = cfg.mode == "beside";
         message = "services.pynixd.mode = \"replace\" is NixOS only: it moves nix-daemon's systemd socket.";
@@ -53,7 +54,7 @@ in
         # exit alone. `ThrottleInterval` is the `RestartSec = "5s"`.
         #
         # Load-bearing, and not a general safety net. It is the retry path for
-        # the default store, which relays to the system Nix daemon:
+        # a relay (`managed = false`) to the system Nix daemon:
         # `LocalStore.ensure_daemon` raises at once, with no retry of its own,
         # when that daemon's socket does not exist yet. launchd cannot order
         # one job after another the way systemd orders units, so the restart

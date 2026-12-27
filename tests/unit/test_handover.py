@@ -35,8 +35,12 @@ from pynixd.tcp_listen import adopt_tcp, bind_tcp
 from pynixd_store.db_migrations import REQUIRED_VERSION
 
 
+def _relay_server() -> Server:
+    return Server(settings=PynixdSettings(unix_path=None, stores={"local": LocalSocketStoreSpec(managed=False)}))
+
+
 async def test_a_schema_change_refuses_the_overlap() -> None:
-    server = Server()
+    server = _relay_server()
     assert await server.handover_refusal(Offer.of(server.settings)) is None
     refusal = await server.handover_refusal(Offer(schema_version=REQUIRED_VERSION + 1))
     assert refusal is not None
@@ -44,7 +48,7 @@ async def test_a_schema_change_refuses_the_overlap() -> None:
 
 
 async def test_a_moved_daemon_socket_refuses_the_overlap() -> None:
-    server = Server()
+    server = _relay_server()
     offer = Offer.of(server.settings)
     offer.unix_path = "/run/elsewhere.sock"
     refusal = await server.handover_refusal(offer)
@@ -53,14 +57,14 @@ async def test_a_moved_daemon_socket_refuses_the_overlap() -> None:
 
 
 async def test_a_changed_local_store_refuses_the_overlap() -> None:
-    server = Server()
+    server = _relay_server()
     offer = Offer.of(server.settings)
     offer.local_store = '{"socket_path": "/nix/var/nix/daemon-socket/upstream"}'
     assert await server.handover_refusal(offer) == "the local store's settings change"
 
 
 async def test_an_offer_from_an_older_handover_checks_the_schema_only() -> None:
-    assert await Server().handover_refusal(Offer(schema_version=REQUIRED_VERSION)) is None
+    assert await _relay_server().handover_refusal(Offer(schema_version=REQUIRED_VERSION)) is None
 
 
 async def test_a_store_pynixd_manages_overlaps(tmp_path: Path) -> None:
@@ -95,7 +99,7 @@ async def test_a_lease_refuses_the_overlap(lease: dict[str, object] | None, refu
 
 
 async def test_a_draining_process_refuses_a_second_hand_over() -> None:
-    server = Server()
+    server = _relay_server()
     server.draining = True
     assert await server.handover_refusal(Offer.of(server.settings)) == "it is draining already"
 
@@ -111,7 +115,7 @@ class StubProvisioner:
 
 @pytest.mark.parametrize("live", [0, 1])
 async def test_live_provisioned_builders_refuse_and_none_hold_launches(live: int) -> None:
-    server = Server()
+    server = _relay_server()
     provisioner = StubProvisioner(live)
     server.provisioner = provisioner  # type: ignore[assignment]  # the two members a refusal reads
     refusal = await server.handover_refusal(Offer.of(server.settings))
@@ -163,7 +167,7 @@ def test_a_moved_port_binds_anew_and_closes_the_old_socket() -> None:
 
 async def _drain_around_a_loop(drain_inside: bool) -> tuple[int, int]:
     """Drain a server whose one singleton loop runs passes; answers (passes started, passes finished)."""
-    server = Server()
+    server = _relay_server()
     started = finished = 0
     inside = anyio.Event()
     release = anyio.Event()

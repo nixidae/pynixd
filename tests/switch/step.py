@@ -22,9 +22,10 @@ DEFAULT = "/nix/var/nix/daemon-socket/socket"
 UPSTREAM = "/nix/var/nix/daemon-socket/upstream"
 BESIDE = "/run/pynixd/pynixd.sock"
 FALLBACK = "fallback"
-"""A step's `to` for the daemonless system's specialisation with nix-daemon alone (`services.pynixd.fallback`)."""
+"""A step's `to` for the specialisation of `replace` with nix-daemon alone (`services.pynixd.fallback`)."""
 FALLBACK_NAME = "nix-daemon"
-PYNIXD_HOLDS_DEFAULT = frozenset({"replace", "daemonless"})
+PYNIXD_HOLDS_DEFAULT = frozenset({"replace", "relay"})
+"""``replace``: pynixd manages the store, with no nix-daemon. ``relay``: the same mode with ``managed = false``."""
 DEFERRED_RESTART = "restarting pynixd.service instead"
 """What ``pynixd handover`` prints when it falls back to a restart (``restart_instead``)."""
 
@@ -71,7 +72,7 @@ async def test(vms: Machines) -> None:
     pid_before = (await vm.units.info("pynixd.service"))["MainPID"]
     refusals_before = len(await vm.units.messages(pattern=DEFERRED_RESTART))
 
-    if mode == "daemonless":
+    if mode == "replace":
         # As NixOS mounts it, which a vivarium guest does not: pynixd must remount it for itself.
         await vm.succeed("findmnt --noheadings --options ro /nix/store || mount --bind -o ro /nix/store /nix/store")
         if (await vm.execute("touch /nix/store/.writable")).returncode == 0:
@@ -109,13 +110,22 @@ async def test(vms: Machines) -> None:
     if mode in PYNIXD_HOLDS_DEFAULT:
         if not is_pynixd(default):
             problems.append(f"pynixd does not hold {DEFAULT}: {default!r}")
+    elif "systemd" not in default:
+        problems.append(f"nix-daemon.socket does not hold {DEFAULT}: {default!r}")
+    if mode == "relay":
         if "systemd" not in upstream:
             problems.append(f"nix-daemon.socket is not on {UPSTREAM}: {upstream!r}")
     else:
-        if "systemd" not in default:
-            problems.append(f"nix-daemon.socket does not hold {DEFAULT}: {default!r}")
         if upstream:
             problems.append(f"something still listens on {UPSTREAM}: {upstream!r}")
+        # Gone, and not idle: a client that a socket still waits for would start a second writer.
+        for unit in ("nix-daemon-upstream.socket", "nix-daemon-upstream.service"):
+            loaded = (await vm.succeed(f"systemctl show --property LoadState --value {unit}")).stdout.strip()
+            state = await vm.units.state(unit)
+            if loaded != "not-found" or state != "inactive":
+                problems.append(f"{unit} is {loaded} and {state} with no relay")
+        if mode == "replace" and (daemons := await vm.proc.count("nix-daemon")):
+            problems.append(f"{daemons} nix-daemon processes run beside a pynixd that manages the store")
 
     if nix := step.get("nix"):
         # The daemon that answered the build above, not the one configured.
@@ -136,10 +146,6 @@ async def test(vms: Machines) -> None:
         if not is_pynixd(beside):
             problems.append(f"pynixd does not hold {BESIDE}: {beside!r}")
 
-    if mode == "daemonless":
-        # An earlier mode's client left it running; its socket starts it again only for a client.
-        await vm.units.stop("nix-daemon-upstream.service", wait=120)
-
     # A user's build through the default socket, whoever holds it. Root
     # would open the store directly and reach no daemon at all.
     try:
@@ -154,17 +160,11 @@ async def test(vms: Machines) -> None:
 
     # The machine's own daemon is described by its nix.conf: probe builds
     # before READY=1 wait for build slots on a busy machine (#58). A
-    # daemonless pynixd proves its own sandbox with them (nixidae/nixidae#1541).
+    # pynixd that manages the store proves its own sandbox with them (nixidae/nixidae#1541).
     # pynixd's journal holds warnings only.
     new_probes = sorted(set(await probes(vm)) - probes_before)
-    if new_probes and mode != "daemonless":
+    if new_probes and mode != "replace":
         problems.append(f"pynixd probed the machine's own daemon with {len(new_probes)} builds: {new_probes[:3]}")
-
-    if mode == "daemonless":
-        # No client came to the upstream socket, so pynixd built alone.
-        upstream_daemon = await vm.units.state("nix-daemon-upstream.service")
-        if upstream_daemon != "inactive":
-            problems.append(f"nix-daemon-upstream.service is {upstream_daemon} under a daemonless pynixd")
 
     # Whoever serves the store now reads what each earlier mode built, and its files are intact.
     for earlier, by, path in vms.shared.get("built", []):

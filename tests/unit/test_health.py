@@ -18,7 +18,7 @@ import anyio
 import anyio.lowlevel
 import anyio.to_thread
 
-from pynixd.config import PynixdSettings
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.health import HealthReport, LoopLagMonitor, WorkerThreadMonitor
 from pynixd.instance import Server
 
@@ -36,9 +36,14 @@ def _server_with_lag(lag: float, settings: PynixdSettings) -> Server:
     return server
 
 
-def _stock() -> PynixdSettings:
+def _settings(**fields: float) -> PynixdSettings:
     """Settings that serve nothing, so `health()` reports the loop alone."""
-    return PynixdSettings(unix_path=None, ssh_port=None)
+    relay = {"local": LocalSocketStoreSpec(managed=False)}
+    return PynixdSettings.model_validate({"unix_path": None, "ssh_port": None, "stores": relay, **fields})
+
+
+def _stock() -> PynixdSettings:
+    return _settings()
 
 
 def test_a_report_names_the_check_that_failed() -> None:
@@ -178,7 +183,7 @@ class TestTheConfiguredThreshold:
 
     def test_a_lowered_limit_makes_the_same_stall_unhealthy(self) -> None:
         """The same 1 s stall, and the only difference is the setting."""
-        lowered = PynixdSettings(unix_path=None, ssh_port=None, health_loop_lag_max=0.5)
+        lowered = _settings(health_loop_lag_max=0.5)
 
         report = _server_with_lag(1.0, lowered).health()
 
@@ -188,7 +193,7 @@ class TestTheConfiguredThreshold:
     def test_a_raised_limit_tolerates_a_stall_the_default_refuses(self) -> None:
         """The direction an operator reaches for: a node whose transfers
         stall longer than a laptop's, told so rather than restarted."""
-        raised = PynixdSettings(unix_path=None, ssh_port=None, health_loop_lag_max=30.0)
+        raised = _settings(health_loop_lag_max=30.0)
 
         assert not _server_with_lag(6.0, _stock()).health().ok
         assert _server_with_lag(6.0, raised).health().ok
@@ -196,7 +201,7 @@ class TestTheConfiguredThreshold:
     def test_the_window_setting_reaches_the_monitor(self) -> None:
         """The other half. A window nothing reads leaves every stall counted
         for 30 s whatever the configuration says."""
-        settings = PynixdSettings(unix_path=None, ssh_port=None, health_loop_lag_window=7.5)
+        settings = _settings(health_loop_lag_window=7.5)
 
         server = Server(settings=settings)
 
@@ -234,19 +239,19 @@ class TestAStallThatFailsHealthIsDumped:
 
     def test_a_raised_health_limit_raises_the_dump_threshold(self) -> None:
         """A node told to tolerate 30 s stalls does not dump every 5 s one."""
-        raised = PynixdSettings(unix_path=None, ssh_port=None, health_loop_lag_max=30.0)
+        raised = _settings(health_loop_lag_max=30.0)
         server = Server(settings=raised)
 
         assert not _dumped_while_running(server, 5.0)
         assert _dumped_while_running(server, 30.01)
 
     def test_an_explicit_threshold_wins(self) -> None:
-        settings = PynixdSettings(unix_path=None, ssh_port=None, stall_traceback_seconds=60.0)
+        settings = _settings(stall_traceback_seconds=60.0)
         server = Server(settings=settings)
 
         assert not _dumped_while_running(server, 30.0)
 
     def test_zero_still_disables_it(self) -> None:
-        settings = PynixdSettings(unix_path=None, ssh_port=None, stall_traceback_seconds=0)
+        settings = _settings(stall_traceback_seconds=0)
 
         assert Server(settings=settings).stall_watchdog is None
