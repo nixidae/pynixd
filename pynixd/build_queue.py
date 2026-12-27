@@ -224,6 +224,9 @@ class QueuedBuild:
         self.finished_at: float | None = None
         self.slot_of: StorePath | None = None
         """The derivation of a running build that waits for this one, and whose slot it may use."""
+        self.lane_since: float | None = None
+        """When the running attempt took a slot of the lane for small builds; ``None``: it has a normal slot
+        (:mod:`~pynixd.small_lane`)."""
         self.retries = 0
         self.trace: BuildTrace = NO_TRACE
         """What happens to the build, as trace spans; :attr:`BuildQueue.tracing` makes it."""

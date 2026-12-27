@@ -73,6 +73,10 @@ class BuildRow(_Model):
     store_failures: dict[str, int] = {}
     """Failures per store; a store at the retry limit takes this build no more."""
     building_s: float | None = None
+    small: bool = False
+    """Whether the history expects a short build that holds little memory, which may take a lane."""
+    lane: bool = False
+    """Whether it runs in the lane for small builds, beside the store's build limit."""
     waits_for: str | None = None
     """A :data:`WaitReason` for a pending build. A plain string, because a daemon
     from before the keys sent the sentence itself."""

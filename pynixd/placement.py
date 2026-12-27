@@ -52,6 +52,7 @@ from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
+from .small_lane import in_the_lane, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
 from .system_features import BUILTIN_SYSTEM, effective_required_features
@@ -450,9 +451,14 @@ def has_build_room(
     store: PlacedStore,
     running_builds: Mapping[StoreId, int],
     assigned_this_pass: Mapping[StoreId, int],
+    building: Iterable[QueuedBuild] = (),
 ) -> bool:
-    """Whether the build limit of *store* lets one more build start. Issue #98."""
+    """Whether the build limit of *store* lets one more build start. Issue #98.
+
+    Those of *building* in the lane for small builds do not count (:mod:`~pynixd.small_lane`).
+    """
     running = running_builds.get(store.store_id, 0) + assigned_this_pass.get(store.store_id, 0)
+    running -= in_the_lane(building, store.store_id)
     return store.build_limit.has_room(running) and not leaves_builds_nothing(store)
 
 
@@ -671,18 +677,32 @@ class Placer[S: PlacedStore]:
         self._placed_bytes = {}
 
         for build in schedulable:
-            # One build that raises fails alone. The pass ran on, and the next
-            # pass met the same build first, so no build anywhere started.
-            try:
-                if await self._assign_one(build, running_builds, assigned_this_pass, reserved):
-                    waiting_slot.append(build)
-            except Exception as e:
-                log.exception("build_assignment_crashed", build_id=build.build_id)
-                reason = error_text(e)
-                await build.post_log_and_fanout(LogNext(text=f"pynixd: internal error, failing build: {reason}\n"))
-                await self.queue.fail(build.build_id, f"pynixd internal error: {reason}")
+            if await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved):
+                waiting_slot.append(build)
+        await self._fill_the_lanes(waiting_slot, running_builds, assigned_this_pass, reserved)
+        return [build for build in waiting_slot if build.is_pending]
 
-        return waiting_slot
+    async def _assign_or_fail(
+        self,
+        build: QueuedBuild,
+        running_builds: dict[StoreId, int],
+        assigned_this_pass: dict[StoreId, int],
+        reserved: dict[StoreId, int],
+        *,
+        lane: bool = False,
+    ) -> bool:
+        """:meth:`_assign_one`, where a build that raises fails alone.
+
+        Without it the pass ended there, and the next one met the same build first, so no build anywhere started.
+        """
+        try:
+            return await self._assign_one(build, running_builds, assigned_this_pass, reserved, lane=lane)
+        except Exception as e:
+            log.exception("build_assignment_crashed", build_id=build.build_id)
+            reason = error_text(e)
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: internal error, failing build: {reason}\n"))
+            await self.queue.fail(build.build_id, f"pynixd internal error: {reason}")
+            return False
 
     async def _assign_one(
         self,
@@ -690,14 +710,22 @@ class Placer[S: PlacedStore]:
         running_builds: dict[StoreId, int],
         assigned_this_pass: dict[StoreId, int],
         reserved: dict[StoreId, int],
+        *,
+        lane: bool = False,
     ) -> bool:
-        """Start *build* on a store, or fail it; answer whether it waits for a slot."""
+        """Start *build* on a store, or fail it; answer whether it waits for a slot.
+
+        *lane*: in the lane for small builds and nowhere else. A build that finds no slot there leaves no decision:
+        the pass has recorded why it has no normal one.
+        """
         if build.is_building:
             return False
         notes: _Notes[S] = _Notes()
         try:
-            return await self._place(build, running_builds, assigned_this_pass, reserved, notes)
+            return await self._place(build, running_builds, assigned_this_pass, reserved, notes, lane=lane)
         finally:
+            if lane and notes.outcome is Outcome.WAITING:
+                notes.outcome = None
             if notes.outcome is Outcome.WAITING:
                 build.trace.waiting(notes.reason or "waiting")
                 if notes.claimed_by is not None:
@@ -712,6 +740,8 @@ class Placer[S: PlacedStore]:
         assigned_this_pass: dict[StoreId, int],
         reserved: dict[StoreId, int],
         notes: _Notes[S],
+        *,
+        lane: bool = False,
     ) -> bool:
         build_features = effective_required_features(build.request.derivation)
         running_builds = with_lent_slots(self.queue, build, running_builds)
@@ -786,7 +816,8 @@ class Placer[S: PlacedStore]:
         free = {
             c.store.pool
             for c in ranked
-            if c.store.pool is not None and has_build_room(c.store, running_builds, assigned_this_pass)
+            if c.store.pool is not None
+            and has_build_room(c.store, running_builds, assigned_this_pass, self.queue.building)
         }
         claimed = self.claim(build, expected, self._pool_load(running_builds, assigned_this_pass), free)
         if claimed is not None:
@@ -821,6 +852,10 @@ class Placer[S: PlacedStore]:
                 [c for c in ranked if c.store_id not in build.store_failures]
                 + [c for c in ranked if c.store_id in build.store_failures]
             )
+        if lane:
+            ranked = RankedStores([c for c in ranked if self._lane_takes(c.store, build)], ranked.excluded)
+            if not ranked:
+                return True
         # The local store is ranked like the others (nixidae/nixidae#1001). An
         # empty ranking with a local store that can build means the ranking
         # dropped it, for pressure or for disk, and it waits: full is full.
@@ -838,7 +873,11 @@ class Placer[S: PlacedStore]:
             return False
 
         if ranked:
-            roomy = [c for c in ranked if has_build_room(c.store, running_builds, assigned_this_pass)]
+            roomy = [
+                c
+                for c in ranked
+                if lane or has_build_room(c.store, running_builds, assigned_this_pass, self.queue.building)
+            ]
             notes.roomy = {c.store_id for c in roomy}
             if any(not c.store.last_resort for c in roomy):
                 build.last_resort_from = None
@@ -927,13 +966,17 @@ class Placer[S: PlacedStore]:
                     draw=self.rng.random(),
                     pick=self.rng.random(),
                 )
-                if share > 0 and not prefer_local
+                if share > 0 and not prefer_local and not lane
                 else None
             )
             if explored is not None:
                 rs = explored
             notes.chosen = rs.store_id
-            notes.end(Outcome.ASSIGNED, "exploration" if explored is not None else fit.reason)
+            build.lane_since = time.monotonic() if lane else None
+            notes.end(
+                Outcome.ASSIGNED,
+                "the lane for small builds" if lane else "exploration" if explored is not None else fit.reason,
+            )
             log.debug(
                 "build_assigned_to_store",
                 build_id=build.build_id,
@@ -1027,6 +1070,7 @@ class Placer[S: PlacedStore]:
         notes.chosen = target.store_id
         notes.end(Outcome.ASSIGNED, "the hand-off target takes it")
         build.assigned_store_id = target.store_id
+        build.lane_since = None
         build.trace.assigned(
             str(target.store_id),
             attempt=build.retries,
@@ -1037,6 +1081,30 @@ class Placer[S: PlacedStore]:
         self.spawn(build, target)
         assigned_this_pass[target.store_id] = assigned_this_pass.get(target.store_id, 0) + 1
         return False
+
+    async def _fill_the_lanes(
+        self,
+        waiting: Iterable[QueuedBuild],
+        running_builds: dict[StoreId, int],
+        assigned_this_pass: dict[StoreId, int],
+        reserved: dict[StoreId, int],
+    ) -> None:
+        """Start the small builds of *waiting* that a build limit holds in the lanes, first come first served.
+
+        After the pass, so a small build takes a normal slot where there is one. By arrival and not by name, so a
+        client's small builds wait for those that came before them, and for no other.
+        """
+        held = [build for build in waiting if build.build_id in self.held_by_pressure]
+        for build in sorted(held, key=lambda b: (b.enqueued_at, int(b.build_id))):
+            if not any(self._lane_takes(store, build) for store in self.stores().values()):
+                continue
+            if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
+                self.held_by_pressure.discard(build.build_id)
+
+    def _lane_takes(self, store: S, build: QueuedBuild) -> bool:
+        return not leaves_builds_nothing(store) and lane_takes(
+            store, build, self.queue.building, self.settings.memory_headroom_bytes
+        )
 
     def _node_wait(self, excluded: Iterable[ExcludedStore]) -> str | None:
         """Why the first store that waits for a node does, or ``None`` when none does. nixidae/nixidae#2202."""
@@ -1093,7 +1161,9 @@ class Placer[S: PlacedStore]:
             roomy = candidate.store_id in notes.roomy if notes.roomy is not None else None
             # Read before the assignment counted: the chosen store had room.
             has_room = (
-                roomy if roomy is not None else has_build_room(candidate.store, running_builds, assigned_this_pass)
+                roomy
+                if roomy is not None
+                else has_build_room(candidate.store, running_builds, assigned_this_pass, self.queue.building)
             )
             candidates[candidate.store_id] = CandidateTrace(
                 store_id=str(candidate.store_id),

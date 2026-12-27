@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pynixd.small_lane import lane_slots
 from tests._conftest.simulation import DYNHETZ_RANKING, GIB, MIB, Machine, Simulation, Work
 
 if TYPE_CHECKING:
@@ -22,8 +23,6 @@ BUSY = Machine(cpu_some=lambda _now: 80.0, memory_bytes=256 * GIB)
 LANE = 2
 """The slots for small builds beside the build limit, on 16 cores."""
 
-no_lane_yet = pytest.mark.xfail(strict=True, reason="a full store holds small builds too: nixidae/nixidae#2336")
-
 
 def _waits(ran: dict[str, Ran], prefix: str) -> list[float]:
     return [one.waited for name, one in ran.items() if name.startswith(prefix)]
@@ -33,7 +32,6 @@ def _most_over_the_limit(ran: dict[str, Ran]) -> int:
     return max(one.beside + 1 - one.limit for one in ran.values() if one.started is not None)
 
 
-@no_lane_yet
 @pytest.mark.parametrize("name", ["a-small", "z-small"])
 async def test_a_lone_small_build_waits_for_no_compile(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Whatever its name: the queue goes by name, so one after `m-compile` waited for each waiting compile too."""
@@ -44,15 +42,25 @@ async def test_a_lone_small_build_waits_for_no_compile(monkeypatch: pytest.Monke
     assert ran[name].waited == 0.0, dict(ran[name].held_by)
 
 
-@no_lane_yet
-async def test_a_lone_small_build_waits_for_no_load_score(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Under `min_schedule_score` a busy store is no candidate at all, as on a node that other work fills."""
+async def test_min_schedule_score_keeps_small_builds_off_a_busy_machine_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operator asked for no build there, and the lane is no way around it."""
     busy = replace(BUSY, cpu_some=lambda now: 80.0 if now > 5 else 0.0)
     sim = Simulation(monkeypatch, busy, ranking=DYNHETZ_RANKING.model_copy(update={"min_schedule_score": -100.0}))
 
     ran = await sim.run([*COMPILES, Work("a-small", 1.0, arrives=30.0, client=2)], until=100)
 
-    assert ran["a-small"].waited == 0.0, dict(ran["a-small"].held_by)
+    assert set(ran["a-small"].held_by) == {"no store is a candidate now"}
+
+
+async def test_the_lane_goes_by_the_cores_of_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`build_cores` limits one build, and says nothing of how many fit."""
+    sim = Simulation(monkeypatch, BUSY)
+    sim.store.cores = 4
+
+    assert lane_slots(sim.store) == 1  # no sample yet
+    await sim.run([], until=0)
+
+    assert lane_slots(sim.store) == LANE
 
 
 async def test_the_clients_own_max_jobs_still_holds_its_small_build(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,7 +72,6 @@ async def test_the_clients_own_max_jobs_still_holds_its_small_build(monkeypatch:
     assert set(ran["a-small"].held_by) == {"the local slot is full, and no other candidate has room"}
 
 
-@no_lane_yet
 async def test_a_flood_of_small_builds_waits_for_itself_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     sim = Simulation(monkeypatch, BUSY)
     flood = Work("a-flood", 1.0, arrives=10.0, client=2).times(100)
@@ -90,7 +97,6 @@ async def test_small_builds_cost_the_large_ones_no_slot(monkeypatch: pytest.Monk
     assert {limit for _, limit in sim.limits} == {16}
 
 
-@no_lane_yet
 async def test_a_wrong_prediction_gives_the_way_back(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two builds expected at 2 s take 100 s. The next small build waits until they count as large ones."""
     sim = Simulation(monkeypatch, BUSY)
@@ -132,7 +138,6 @@ async def test_what_is_not_small_waits_for_a_slot(monkeypatch: pytest.MonkeyPatc
     assert ran[small.name].waited == pytest.approx(90.0)
 
 
-@no_lane_yet
 async def test_small_builds_never_take_memory_that_is_not_free(monkeypatch: pytest.MonkeyPatch) -> None:
     """The compiles leave 2.5 GiB: one build of 900 MiB fits beside the headroom of 1 GiB, and two do not.
 

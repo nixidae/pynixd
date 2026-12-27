@@ -167,7 +167,8 @@ What to do about each one:
   build starts when another build ends or the limit rises. To start it sooner, stop
   other work on the machine, or add a builder.
 - `local_slot`: give the client a higher `max-jobs`, or add a builder. A build on a
-  builder takes no local slot.
+  builder takes no local slot. `max-jobs` may be higher than the number of cores: the
+  build limit protects the machine, and small builds then start beside large ones.
 - `memory`: look at the rows with the state `building` and the store `local`. The build
   starts when enough of them end.
 - `no_store`: look at `healthy` and at `disk_free_mb` in `limit` of each store. Then
@@ -185,6 +186,14 @@ The points choose between stores and keep no build back: a machine that is busy
 with other work still gets the builds that only it can do. The build limit
 protects the machine. It starts at the number of cores and falls when memory or
 disk is under pressure.
+
+A small build does not wait for large ones to end. When a store is at its build limit,
+it still takes a few small builds: one for each 8 cores of the machine, and at least
+one. A build is small when its history says so: under 5 seconds, and under 1 GiB of
+memory. A build without a history is not small. The memory must be free, and the
+`max-jobs` of the client still counts. A build that takes longer than expected counts
+against the build limit after 25 seconds. In `pynixd state --section builds`, `small`
+and `lane` show which builds these are.
 
 Set `ranking.min_schedule_score` to keep builds off a busy machine. A store with
 fewer points gets no build, and the build waits with `no_store`, also when no

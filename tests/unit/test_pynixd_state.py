@@ -82,7 +82,7 @@ def _ctx(
 ) -> SimpleNamespace:
     queue = SimpleNamespace(queue=list(builds or []), _queue=list(builds or []))
     queue.counts = lambda: BuildQueue.counts(cast("Any", queue))
-    scheduler = SimpleNamespace(queue=queue)
+    scheduler = SimpleNamespace(queue=queue, placer=SimpleNamespace(local=None))
     return SimpleNamespace(
         scheduler=scheduler,
         stores=stores or {},

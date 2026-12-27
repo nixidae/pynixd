@@ -37,6 +37,7 @@ from pynixd.serde import (
     BuildResultStatus,
     StorePath,
 )
+from pynixd.small_lane import in_the_lane
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.memory_model import MemoryModel
 from tests._conftest.placement import FakeMonitor, FakeStore, Spawned, fake_placer, options
@@ -205,7 +206,9 @@ class Simulation:
     @property
     def running(self) -> int:
         """The count :attr:`builds_running` gives the build limit."""
-        return running_builds(self.queue.queue).get(LOCAL_STORE_ID, 0)
+        return running_builds(self.queue.queue).get(LOCAL_STORE_ID, 0) - in_the_lane(
+            self.queue.building, LOCAL_STORE_ID
+        )
 
     @property
     def free_bytes(self) -> int:

@@ -22,6 +22,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from . import metrics
 from .daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from .daemon_extensions.pynixd_state import PynixdStateRequest
+from .small_lane import in_the_lane, is_small
 from .state_models import (
     KNOWN_SECTIONS,
     Allocation,
@@ -144,6 +145,8 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
     if scheduler is None:
         return []
     queue = scheduler.queue
+    here = scheduler.placer.local
+    cores = None if here is None else here.cores
     now = time.monotonic()
     rows: list[BuildRow] = []
     for build in queue.queue:
@@ -163,6 +166,10 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
                 retries=build.retries,
                 store_failures={str(store_id): count for store_id, count in build.store_failures.items()},
                 building_s=None if build.started_at is None else round(now - build.started_at, 1),
+                small=is_small(build, cores),
+                lane=build.is_building
+                and build.assigned_store_id is not None
+                and in_the_lane([build], build.assigned_store_id) == 1,
                 waits_for=None if build.is_building else pending_reason(scheduler, build, wanters),
             )
         )

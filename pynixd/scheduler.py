@@ -59,6 +59,7 @@ from .serde import (
 )
 from .service import served
 from .session import detached
+from .small_lane import in_the_lane
 from .staging import Stager
 from .store import DaemonStore, ScheduledStore, is_build_pod_store
 from .store.engine_store import EngineStore, write_router
@@ -422,8 +423,8 @@ class Scheduler:
         store.sample_listeners.add(self.on_sample)
 
     def running_on(self, store_id: StoreId) -> int:
-        """The builds that hold a slot of *store_id* now."""
-        return running_builds(self.queue.queue).get(store_id, 0)
+        """The builds that count against the build limit of *store_id* now."""
+        return running_builds(self.queue.queue).get(store_id, 0) - in_the_lane(self.queue.building, store_id)
 
     def on_store_added(self, store: ScheduledStore, dynamic: bool = False) -> None:
         """Hook called by Server when a new store is added.

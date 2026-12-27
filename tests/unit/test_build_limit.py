@@ -8,6 +8,8 @@ gates only the start of a build.
 
 from __future__ import annotations
 
+import time
+
 import anyio
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
@@ -18,6 +20,7 @@ from pynixd.monitor import DummyResourceMonitor, GenericResourcePoller
 from pynixd.pressure import BuildLimit, LimitReason
 from pynixd.psi import MemInfo, PsiMetric, PsiSnapshot, SystemHealth
 from pynixd.scheduler import Scheduler
+from pynixd_store.memory_model import MemoryModel
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import _options, _request
 
@@ -190,6 +193,25 @@ async def test_a_store_at_its_limit_holds_the_build_and_says_why() -> None:
     builds = state_collector.collect(ctx, ["builds"]).builds
     assert builds is not None
     assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
+
+
+async def test_the_state_names_a_small_build_and_its_lane() -> None:
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    for name in ("1", "2"):
+        build_id, _ = await scheduler.queue.enqueue(_request(name), from_goal_path=True, goal_request_id=RequestId(7))
+        build = scheduler.queue.by_id[build_id]
+        build.assigned_store_id = LOCAL_STORE_ID
+        build.worker = anyio.CancelScope()
+    build.expected_duration, build.memory_model = 1000, MemoryModel(2**20, 0.0)
+    build.lane_since = time.monotonic()
+
+    builds = state_collector.collect(ctx, ["builds"]).builds
+
+    assert builds is not None
+    assert [(row.small, row.lane) for row in builds] == [(False, False), (True, True)]
+    assert scheduler.running_on(LOCAL_STORE_ID) == 1
 
 
 async def test_a_build_killed_for_memory_waits_for_room_and_says_why() -> None:
