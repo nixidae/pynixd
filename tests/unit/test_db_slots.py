@@ -129,6 +129,8 @@ async def test_long_holders_that_began_before_the_wait_are_named(slots: Database
             await anyio.wait_all_tasks_blocked()
             assert (slots.in_use, slots.waiting) == (SIZE, 2)
             assert slots.longest_wait_s() > 0
+            # Longer than a short read holds its slot on a busy machine: the report puts the longest holder first.
+            await anyio.sleep(0.2)
             done.set()
 
     [report] = _reports(logs)
