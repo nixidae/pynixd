@@ -1106,6 +1106,7 @@ class EngineStore(Store):
                     self.engine.content.lease = self.lease
             else:
                 self.engine.db = await LocalStoreDB.open(self.layout)
+            metrics.STORE_DATABASES.register(self.store_id, self.engine.db)
             schema = self.engine.db.schema
             if schema.newer and not self.storage.read_only:
                 await self.engine.db.close()

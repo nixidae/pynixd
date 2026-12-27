@@ -62,6 +62,7 @@ if TYPE_CHECKING:
 
     from .background import Background
     from .database import SyncSession
+    from .db_slots import DatabaseSlots
     from .root_labels import LabeledRoot
     from .sql import Statements
 
@@ -270,6 +271,11 @@ class LocalStoreDB:
     def db_path(self) -> Path | None:
         """The SQLite file, or ``None`` for a database that is not one."""
         return self._backend.db_path if isinstance(self._backend, SqliteBackend) else None
+
+    @property
+    def slots(self) -> DatabaseSlots | None:
+        """The connection slots of the SQLite file, or ``None`` for a database that is not one."""
+        return self._backend.slots if isinstance(self._backend, SqliteBackend) else None
 
     @property
     def sql(self) -> Statements:

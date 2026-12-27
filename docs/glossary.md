@@ -61,6 +61,9 @@ The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pyn
 ### Lower
 The part of a `StoreEngine` for a read-only store under it, as Nix's `LocalOverlayStore` holds `lowerStore` (`Lower`, `pynixd-store/src/pynixd_store/lower.py`). It has two kinds: an overlay's lower store, and a build pod's farm. The engine consults it for validity (a miss copies the lower closure up), files, delete and realisations.
 
+### Database Slot, Episode
+A slot is the right to use one connection of a store database's pool (`DatabaseSlots`, `pynixd-store/src/pynixd_store/db_slots.py`). An episode is the time from the first caller that finds no free slot until nobody waits. An episode with a long wait logs `db_slots_waited_for`, which names who had the slots.
+
 ### Framed Dump
 A dump that a store with no files takes as a NAR (`pynixd-store/src/pynixd_store/framed_dump.py`). The engine spools and hashes the dump. A flat or text dump is one file, so its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The engine then adds that NAR as any other add. A disk store writes the dump as a tree instead (`add.add_dump`).
 

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
-from weakref import WeakSet
+from weakref import WeakKeyDictionary, WeakSet
 
 import structlog
 from prometheus_client import (
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
     from prometheus_client.metrics_core import Metric
 
+    from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.memo import MemoStats
 
     from .build_queue import BuildQueue
@@ -913,6 +914,46 @@ class StorePoolCollector:
 
 STORE_POOLS = StorePoolCollector()
 REGISTRY.register(STORE_POOLS)
+
+
+class StoreDatabaseCollector:
+    """The connection slots of each store's SQLite database, read at a scrape (nixidae/nixidae#2281).
+
+    A store whose database is a server, or that has none, gives no series.
+    """
+
+    def __init__(self) -> None:
+        self._databases: WeakKeyDictionary[LocalStoreDB, str] = WeakKeyDictionary()
+
+    def register(self, store_id: object, db: LocalStoreDB) -> None:
+        self._databases[db] = str(store_id)
+
+    def collect(self) -> Iterable[Metric]:
+        """Yield the slots, their use and the waits of each live database."""
+        labels = ["store_id"]
+        size = GaugeMetricFamily("pynixd_store_db_slots", "Connection slots of the store's database", labels=labels)
+        in_use = GaugeMetricFamily("pynixd_store_db_slots_in_use", "Connection slots taken now", labels=labels)
+        waiting = GaugeMetricFamily("pynixd_store_db_slot_waiters", "Callers that wait for a slot now", labels=labels)
+        longest = GaugeMetricFamily(
+            "pynixd_store_db_slot_wait_seconds_max", "Longest current wait for a slot", labels=labels
+        )
+        waits = CounterMetricFamily("pynixd_store_db_slot_waits", "Checkouts that found no free slot", labels=labels)
+        waited = CounterMetricFamily("pynixd_store_db_slot_wait_seconds", "Time those checkouts waited", labels=labels)
+        # One sample per store: a store that opens its database again leaves the old one here until it is collected,
+        # and two samples with the same labels make Prometheus reject the whole scrape.
+        latest = {store_id: db.slots for db, store_id in list(self._databases.items()) if db.slots is not None}
+        for store_id, slots in latest.items():
+            size.add_metric([store_id], slots.size)
+            in_use.add_metric([store_id], slots.in_use)
+            waiting.add_metric([store_id], slots.waiting)
+            longest.add_metric([store_id], slots.longest_wait_s())
+            waits.add_metric([store_id], slots.waits)
+            waited.add_metric([store_id], slots.waited_s)
+        yield from (size, in_use, waiting, longest, waits, waited)
+
+
+STORE_DATABASES = StoreDatabaseCollector()
+REGISTRY.register(STORE_DATABASES)
 
 BUILD_LIMIT_CHANGES = Counter(
     "pynixd_store_build_limit_changes_total",

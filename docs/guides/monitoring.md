@@ -127,3 +127,26 @@ the level `WARNING`, say who keeps the others out:
 
 To register a path, pynixd tries again for up to an hour, as Nix does. So a line
 `db_write_lock_timeout` does not mean that a build failed.
+
+### When reads of the store database wait
+
+All of pynixd shares eight connections to that database. When they are all in use, the next
+caller waits, a client's request too. The event `db_slots_waited_for`, at the level
+`WARNING`, comes when a caller waited for more than a second. It covers the time until
+nobody waited, or the last ten seconds when `over` is `false`:
+
+| field | means |
+| --- | --- |
+| `longest_wait_s`, `longest_waiter` | the longest wait, and who waited |
+| `waits`, `most_waiting` | how many callers waited, and how many at once |
+| `episode_s` | the seconds that the line covers, up to the time of the line |
+| `users` | who had the connections: the query and who asked for it, how often, and for how many seconds together. The eight largest, the largest first |
+| `held_s` | the seconds of all users together |
+
+A few `checkouts` with a large `held_s` are long holders. Thousands of `checkouts` are a
+burst of short reads. When the `held_s` of the line is much smaller than `slots` times
+`episode_s`, connections were free and pynixd was late to hand them over: its event loop
+was busy.
+
+The metrics `pynixd_store_db_slots_in_use`, `pynixd_store_db_slot_waiters` and
+`pynixd_store_db_slot_wait_seconds_total` show the same with no names.

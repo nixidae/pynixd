@@ -1,0 +1,307 @@
+"""A long wait for a connection of the store database names who had the connections (nixidae/nixidae#2281).
+
+On dynhetz `AddToStore` of a valid path waited for seconds behind reads that nobody could name.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+
+import anyio
+import pytest
+import structlog
+from anyio.lowlevel import checkpoint
+from prometheus_client import REGISTRY
+
+from nix_daemon_protocol.derived_path import DerivedPath
+from nix_daemon_protocol.ids import StoreId
+from pynixd import metrics
+from pynixd.config import LocalSocketStoreSpec
+from pynixd.goals.engine import GoalEngine
+from pynixd.serde import BuildMode, BuildPathsRequest
+from pynixd.serde.auth import Role
+from pynixd.store.local_engine_store import LocalEngineStore
+from pynixd_store import db_slots
+from pynixd_store.db_slots import DatabaseSlots
+from tests._conftest.engines import sqlite_store
+from tests._conftest.sqlite import sqlite_backend
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from pynixd.context import PynixdContext
+    from pynixd_store.local_store_db import LocalStoreDB
+
+pytestmark = pytest.mark.anyio
+
+SIZE = 2
+
+
+@pytest.fixture
+def slots() -> DatabaseSlots:
+    return DatabaseSlots(Path("/db.sqlite"), SIZE)
+
+
+@pytest.fixture
+async def db(tmp_path: Path) -> AsyncIterator[LocalStoreDB]:
+    store = sqlite_store(tmp_path)
+    await store.backend.probe()
+    yield store
+    await store.close_db_pool()
+
+
+@pytest.fixture
+def every_wait_is_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(db_slots, "LONG_WAIT_S", 0.0)
+
+
+class Reports:
+    """Takes the log's place, to wait for a report and not poll for it."""
+
+    def __init__(self) -> None:
+        self.lines: list[dict[str, Any]] = []
+        self.two = anyio.Event()
+
+    def warning(self, _event: str, **fields: Any) -> None:
+        self.lines.append(fields)
+        if len(self.lines) == 2:
+            self.two.set()
+
+
+@pytest.fixture
+def timer_reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
+    """The reports of an episode that does not end, which come after a moment."""
+    reports = Reports()
+    monkeypatch.setattr(db_slots, "log", reports)
+    monkeypatch.setattr(db_slots, "LONG_WAIT_S", 0.01)
+    monkeypatch.setattr(db_slots, "REPORT_EVERY_S", 0.05)
+    return reports
+
+
+def _reports(logs: list[Any]) -> list[Any]:
+    return [entry for entry in logs if entry["event"] == "db_slots_waited_for"]
+
+
+def _users(report: Any) -> dict[str, int]:
+    return {user["who"]: user["checkouts"] for user in report["users"]}
+
+
+async def a_long_pass(slots: DatabaseSlots, done: anyio.Event) -> None:
+    checkout = await slots.acquire()
+    try:
+        await done.wait()
+    finally:
+        slots.release(checkout)
+
+
+async def a_short_read(slots: DatabaseSlots) -> None:
+    checkout = await slots.acquire()
+    try:
+        await checkpoint()
+    finally:
+        slots.release(checkout)
+
+
+async def _is_unused(slots: DatabaseSlots) -> bool:
+    """Every slot is there to take, and nothing of an episode is left."""
+    waits = slots.waits
+    taken = [await slots.acquire() for _ in range(slots.size)]
+    for checkout in taken:
+        slots.release(checkout)
+    left = (slots.in_use, slots.waiting, slots._episode, slots._next_report)
+    return slots.waits == waits and left == (0, 0, None, None)
+
+
+@pytest.mark.usefixtures("every_wait_is_long")
+async def test_long_holders_that_began_before_the_wait_are_named(slots: DatabaseSlots) -> None:
+    done = anyio.Event()
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            for _ in range(SIZE):
+                tg.start_soon(a_long_pass, slots, done)
+            await anyio.wait_all_tasks_blocked()
+            tg.start_soon(a_short_read, slots)
+            tg.start_soon(a_short_read, slots)
+            await anyio.wait_all_tasks_blocked()
+            assert (slots.in_use, slots.waiting) == (SIZE, 2)
+            assert slots.longest_wait_s() > 0
+            done.set()
+
+    [report] = _reports(logs)
+    assert report["log_level"] == "warning"
+    assert _users(report)["a_long_pass"] == SIZE
+    assert report["users"][0]["who"] == "a_long_pass"
+    assert (report["waits"], report["most_waiting"], report["over"]) == (2, 2, True)
+    assert report["longest_waiter"] == "a_short_read"
+    # Only the time in the episode counts, not what the holders had before it.
+    assert report["held_s"] <= SIZE * report["episode_s"] + 0.02
+    assert await _is_unused(slots)
+
+
+@pytest.mark.usefixtures("every_wait_is_long")
+async def test_a_burst_of_short_reads_is_counted(slots: DatabaseSlots) -> None:
+    reads = 3000
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            for _ in range(reads):
+                tg.start_soon(a_short_read, slots)
+
+    [report] = _reports(logs)
+    # The last read to wait ends the episode when it gets its slot, so it is no user of it.
+    assert reads - SIZE <= _users(report)["a_short_read"] <= reads
+    assert (report["waits"], report["most_waiting"]) == (reads - SIZE, reads - SIZE)
+    assert slots.waits == reads - SIZE
+    assert slots.waited_s >= slots.waits * report["longest_wait_s"] / 10
+    assert await _is_unused(slots)
+
+
+async def test_holders_that_never_finish_are_named(slots: DatabaseSlots, timer_reports: Reports) -> None:
+    """Nobody comes and nobody goes, so only the timer can say it."""
+    done = anyio.Event()
+    async with anyio.create_task_group() as tg:
+        for _ in range(SIZE):
+            tg.start_soon(a_long_pass, slots, done)
+        await anyio.wait_all_tasks_blocked()
+        tg.start_soon(a_short_read, slots)
+        with anyio.fail_after(30):
+            await timer_reports.two.wait()
+        first, second = timer_reports.lines[:2]
+        done.set()
+
+    for report in (first, second):
+        assert not report["over"]
+        assert _users(report) == {"a_long_pass": SIZE}
+        assert (report["waits"], report["most_waiting"]) == (1, 1)
+    assert second["longest_wait_s"] > first["longest_wait_s"]
+    assert await _is_unused(slots)
+
+
+async def a_query_that_never_ends(db: LocalStoreDB) -> None:
+    await db.fetchall("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n WHERE i < 0")
+
+
+async def test_a_query_that_runs_is_named(db: LocalStoreDB, timer_reports: Reports) -> None:
+    """Its task waits for SQLite's thread, so no running frame leads to it."""
+    slots = sqlite_backend(db).slots
+    async with anyio.create_task_group() as tg:
+        for _ in range(slots.size):
+            tg.start_soon(a_query_that_never_ends, db)
+        await anyio.wait_all_tasks_blocked()
+        tg.start_soon(a_short_read, slots)
+        with anyio.fail_after(30):
+            await timer_reports.two.wait()
+        tg.cancel_scope.cancel()
+    assert _users(timer_reports.lines[1]) == {"a_query_that_never_ends": slots.size}
+    assert await _is_unused(slots)
+
+
+async def test_a_short_wait_is_not_logged(slots: DatabaseSlots) -> None:
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            for _ in range(10):
+                tg.start_soon(a_short_read, slots)
+    assert not _reports(logs)
+    assert slots.waits == 10 - SIZE
+    assert await _is_unused(slots)
+
+
+async def test_a_cancelled_waiter_and_a_cancelled_holder_leave_no_slot_taken(slots: DatabaseSlots) -> None:
+    done = anyio.Event()
+    async with anyio.create_task_group() as holders:
+        for _ in range(SIZE):
+            holders.start_soon(a_long_pass, slots, done)
+        await anyio.wait_all_tasks_blocked()
+        async with anyio.create_task_group() as waiters:
+            waiters.start_soon(a_short_read, slots)
+            await anyio.wait_all_tasks_blocked()
+            waiters.cancel_scope.cancel()
+        assert (slots.in_use, slots.waiting) == (SIZE, 0)
+        holders.cancel_scope.cancel()
+    assert await _is_unused(slots)
+
+
+async def test_a_waiter_cancelled_as_it_gets_the_slot_leaves_none_taken(slots: DatabaseSlots) -> None:
+    taken = [await slots.acquire() for _ in range(SIZE)]
+    async with anyio.create_task_group() as waiters:
+        waiters.start_soon(a_short_read, slots)
+        await anyio.wait_all_tasks_blocked()
+        # The slot is the waiter's from here, and the cancellation comes before it runs.
+        slots.release(taken.pop())
+        waiters.cancel_scope.cancel()
+    slots.release(taken.pop())
+    assert await _is_unused(slots)
+
+
+@pytest.mark.usefixtures("every_wait_is_long")
+async def test_a_report_that_fails_leaves_no_slot_taken(slots: DatabaseSlots, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any, **_fields: Any) -> None:
+        raise OSError("the log is full")
+
+    monkeypatch.setattr(db_slots, "log", SimpleNamespace(warning=refuse))
+    done = anyio.Event()
+    async with anyio.create_task_group() as holders:
+        for _ in range(SIZE):
+            holders.start_soon(a_long_pass, slots, done)
+        await anyio.wait_all_tasks_blocked()
+        holders.start_soon(_refused, slots)
+        await anyio.wait_all_tasks_blocked()
+        done.set()
+    assert await _is_unused(slots)
+
+
+async def _refused(slots: DatabaseSlots) -> None:
+    with pytest.raises(OSError, match="the log is full"):
+        await a_short_read(slots)
+
+
+@pytest.mark.usefixtures("every_wait_is_long")
+async def test_a_burst_of_goals_is_named_through_the_whole_store(db: LocalStoreDB, tmp_path: Path) -> None:
+    """The reads go from the goals through the store's operations and its engine to the pool, as in the daemon."""
+    paths = [f"/nix/store/{n:032d}-valid" for n in range(50)]
+    with closing(sqlite3.connect(tmp_path / "db.sqlite")) as conn, conn:
+        conn.executemany(
+            "INSERT INTO ValidPaths (path, hash, registrationTime, narSize) VALUES (?, 'sha256:0', 1, 1)",
+            [(path,) for path in paths],
+        )
+    store = LocalEngineStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path))
+    store.engine.db = db
+    ctx = cast("PynixdContext", SimpleNamespace(local_store=store, scheduler=None, stores={}))
+    request = BuildPathsRequest(derived_paths=[DerivedPath(path) for path in paths], build_mode=BuildMode.NORMAL)
+
+    with structlog.testing.capture_logs() as logs:
+        await GoalEngine(ctx, Role.ADMIN).build_paths(request)
+
+    [report] = _reports(logs)
+    assert report["users"][0]["who"] == "NixTables.is_valid_path for EnsureDerivedPathGoal._ensure_opaque"
+    assert report["users"][0]["checkouts"] >= len(paths) - report["slots"]
+
+
+async def test_the_pool_counts_a_real_read(db: LocalStoreDB) -> None:
+    slots = sqlite_backend(db).slots
+    async with db.connection() as session:
+        assert slots.in_use == 1
+        assert await session.fetchone("SELECT 1") is not None
+    assert await _is_unused(slots)
+
+
+async def test_the_metrics_show_the_slots_of_the_database(db: LocalStoreDB) -> None:
+    metrics.STORE_DATABASES.register("test-db-slots", db)
+
+    def value(name: str) -> float | None:
+        return REGISTRY.get_sample_value(f"pynixd_store_db_{name}", {"store_id": "test-db-slots"})
+
+    slots = sqlite_backend(db).slots
+    taken = [await slots.acquire() for _ in range(slots.size)]
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(a_short_read, slots)
+        await anyio.wait_all_tasks_blocked()
+        assert (value("slots"), value("slots_in_use"), value("slot_waiters")) == (slots.size, slots.size, 1)
+        assert (value("slot_wait_seconds_max") or 0) > 0
+        for checkout in taken:
+            slots.release(checkout)
+    assert (value("slots_in_use"), value("slot_waiters"), value("slot_waits_total")) == (0, 0, 1)
+    assert (value("slot_wait_seconds_total") or 0) > 0

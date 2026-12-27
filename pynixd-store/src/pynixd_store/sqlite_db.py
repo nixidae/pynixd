@@ -20,6 +20,7 @@ import structlog
 
 from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
+from .db_slots import DatabaseSlots
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
 from .write_lock import caller, holding, report_timeout
@@ -400,7 +401,7 @@ class SqliteBackend:
         self._all_conns: list[aiosqlite.Connection] = []
         self._idle_conns: list[aiosqlite.Connection] = []
         self._pool_lock = anyio.Lock()
-        self._sem = anyio.Semaphore(max_conns)
+        self.slots = DatabaseSlots(db_path, max_conns)
         self._shared_locks: FileSharedLocks | None = None
 
     @asynccontextmanager
@@ -412,7 +413,7 @@ class SqliteBackend:
         this file is Nix's own database, and a pooled connection that kept a
         transaction held its lock for four hours on 2026-10-06 (#697).
         """
-        await self._sem.acquire()
+        checkout = await self.slots.acquire()
         conn: aiosqlite.Connection | None = None
         clean = False
         try:
@@ -431,11 +432,11 @@ class SqliteBackend:
             clean = True
         finally:
             # Shielded: a cancellation landing here must not strand the
-            # connection or the semaphore with it.
+            # connection or the slot with it.
             with anyio.CancelScope(shield=True):
                 if conn is not None:
                     await self._checkin(conn, clean=clean)
-                self._sem.release()
+                self.slots.release(checkout)
 
     async def _apply_writer_pragmas(self, conn: aiosqlite.Connection) -> None:
         """The pragmas are the connection's own, so each writing connection takes them once."""
