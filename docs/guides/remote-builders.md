@@ -111,7 +111,7 @@ services.pynixd.settings.stores.local.managed = true;
 nix.settings.auto-optimise-store = true;
 ```
 
-- `managed` is an experiment: read [Run without nix-daemon](no-daemon.md) first.
+- `managed` changes who writes the store: read [Run without nix-daemon](no-daemon.md) first.
 - pynixd must log in to the builder as a user that the builder trusts. A
   [reverse builder](reverse-builder.md) works too.
 - Run `nix store optimise` once on each machine. It indexes the files that are in

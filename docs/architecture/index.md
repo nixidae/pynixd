@@ -59,7 +59,7 @@ One fact decides who does the work on the local store. It is one of two kinds:
   This is the default for the store of the machine.
 - **A managed store.** pynixd does the work itself, and no `nix-daemon` runs. You
   get this for a store in another place than the machine's own, or with
-  `managed = true`. For the machine's own store it is an experiment.
+  `managed = true`. On NixOS, it is the recommended kind for the machine's own store.
   [Run without nix-daemon](../guides/no-daemon.md) shows how.
 
 | Who does this? | Relay | Managed store |

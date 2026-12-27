@@ -1,11 +1,13 @@
 # Run without nix-daemon
 
-In the default setup, nix-daemon does the work on the store, and pynixd passes
-each write and each build to it. pynixd can also *manage* the store: it reads and
-writes the store itself, and builds in a sandbox of its own.
+pynixd can *manage* the store of the machine: it reads and writes the store itself,
+and builds in a sandbox of its own. No nix-daemon runs. On NixOS, with
+`mode = "replace"`, this is the recommended setup.
 
-This is an experiment. It changes who writes `/nix/store`, so read the page before
-you start.
+The default is a *relay*: nix-daemon does the work on the store, and pynixd passes
+each write and each build to it. You can stay with that setup.
+
+The switch changes who writes `/nix/store`, so read the page before you start.
 
 ## What you get
 
@@ -26,11 +28,26 @@ you start.
   switch to `managed` itself restarts pynixd.
 - A few operations of nix-daemon have no answer. They fail with the text `runs no
   Nix daemon`. [The inventory](../design/daemonless.md) lists them.
+- pynixd does not run a `pre-build-hook`, and gives no error
+  ([nixidae#1370](https://github.com/nixidae/nixidae/issues/1370)). If your `nix.conf`
+  sets one, stay with the relay.
 - `nix.conf` still counts. pynixd reads the sandbox, the build users, the
   substituters and the keys from there.
 
 pynixd keeps the database as Nix keeps it. It adds tables of its own, and Nix does
 not read them.
+
+## What stays compatible with Nix
+
+- pynixd speaks the protocol of the Nix daemon, from version 1.35, over a unix socket
+  and over SSH. A Nix client needs no change.
+- pynixd writes its temporary roots as Nix does: a file for each client in
+  `/nix/var/nix/temproots`, which pynixd holds locked. The garbage collector of a
+  nix-daemon on the same store reads them, and keeps the paths that pynixd's clients use.
+
+More than one daemon on one store has known gaps
+([nixidae#2317](https://github.com/nixidae/nixidae/issues/2317)). Until they are closed,
+let one daemon manage the store.
 
 ## Keep the machine usable while it builds
 
@@ -71,7 +88,8 @@ The [settings](../settings.md) have the details.
 
 `fallback` adds a second system without pynixd to the closure. It is your way back.
 
-After the switch, a build must work, and `pynixd state` must show the experiment:
+After the switch, a build must work, and `managed` must be in this list of the
+settings that differ from the default:
 
 ```console
 $ nix build --no-link nixpkgs#hello --rebuild
