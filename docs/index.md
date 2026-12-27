@@ -91,6 +91,7 @@ Designs that no code follows yet.
 
 design/liveness
 design/plugins
+design/handover-queue
 ```
 
 What was tried and measured, kept for contributors. Newer pages replace parts

@@ -1,0 +1,94 @@
+# A hand-over passes unstarted builds to the successor
+
+Proposal for nixidae/nixidae#2253. Not built.
+
+## The problem
+
+During a hand-over ([](upgrade-handover.md)) the draining process keeps its queue. It runs every build that has not
+started yet itself, with the code and the settings that the switch replaced. The successor gets only new clients
+and idle sessions.
+
+- **Twice the build limit.** Each process counts only its own builds against a store's `build_limit`, so a builder
+  can get up to twice its jobs while the drain lasts. [](upgrade-handover.md) names this as an accepted shortcoming.
+- **Old code for new work.** A queued build that starts ten minutes after the switch still runs on the replaced
+  pynixd, with its bugs and its settings.
+- **Reverse builders stay late.** The old process releases its reverse builders only when its queue is empty.
+
+Measured on dynhetz, 2026-12-24 to 2026-12-26: six hand-overs drained in 29 s to 30 min.
+
+## What cannot move, and why
+
+A client waits inside an operation (`BuildPathsWithResults`, `BuildDerivation`) in the old process. The Nix wire
+protocol has no resume, so that session stays where it is until the operation answers
+([](upgrade-handover.md), "Idle sessions": only a session between operations moves). A build that runs stays too:
+its builder connection, its sandbox and its cgroup belong to the old process.
+
+What can move is the *execution* of a build that has not started. The old process keeps the waiting session, the
+goals and the `QueuedBuild`; the successor runs the build.
+
+## Options
+
+| Option | Cost | Gain |
+| --- | --- | --- |
+| **A. The successor is a builder of the draining process** (recommended) | a builder kind, a drain rule in placement, a fallback | one scheduler places every new build; queued builds run on the new code; reuses placement, the executor, log streaming and retries |
+| B. Move a waiting session in the middle of its operation | the successor repeats the operation from the decoded request; activity ids, partly sent stderr frames and the client's progress state must match; a new kind of session move | the old process ends when its last *running* build ends, not when the last *waited-for* build ends |
+| C. A shared build queue in the store database | a build table, claims, and a protocol for a build that one process runs for a session of the other | also works across an HA takeover (Question 3, option C, in [](upgrade-handover.md)) |
+
+A is a step towards B and C, not a detour: B still needs the successor to run what the old process queued, and C
+replaces only the way a build reaches the successor.
+
+## Design of A
+
+**The successor builder.** At drain the old process adds one builder, `successor`. Its store is a daemon client of
+the daemon socket (`unix_path`): the old process closed its listener, so the path reaches the successor. pynixd runs
+as root, so the successor's `SO_PEERCRED` check gives the connection `Role.ADMIN`, which may send `BuildDerivation`
+(op 36). Its `builds_into` is the served store, as for the local builder of relay mode: both processes serve the same
+store, so an output the successor builds is valid for the old process at once.
+
+**Placement during a drain.** Every other builder of the old process gets `draining = True`, which
+`allocator.py` already reads: no new build goes there, and a running build finishes where it runs. The successor
+builder takes every new build. It has no `build_limit` of its own in the old process: the successor's scheduler
+places the build on its own stores, under its own limits. So from the drain on, one scheduler counts every new build.
+
+**The executor.** The old process runs the build through `Executor._build_remote` on the successor builder. To
+verify in step 2: the input check (`query_valid_paths` on the successor) finds every input valid, and the pull of
+the outputs finds every output valid in the served store, so neither copies a byte. The successor streams the build's
+log over op 36, and the old process relays it to its subscribers as it relays any remote build's log.
+
+**Options.** The build carries its client's `SetOptions` (`QueuedBuild.options`); the builder connection sends them,
+as it does for any daemon store. The successor applies its own settings, which is the point.
+
+**Fallback.** If the successor refuses op 36, closes the connection, or is unreachable, the build fails retryable on
+the successor builder (`reset_for_retry`). After one such failure the drain clears `draining` on the old process's
+own builders, and the build runs there, as it does today. A hand-over never loses a build that it would not lose
+without this change.
+
+**Reverse builders.** The old process releases a reverse builder once no build of its own runs there. A pending
+build no longer holds it, since no pending build goes there any more.
+
+**Recursion.** The successor never sends a build back: the old process has no listener, so no store of the
+successor reaches it. op 36's delegation-loop check stays as it is.
+
+## What A does not change
+
+- **The drain ends when the last waited-for build ends**, as today: the session that waits for it is in the old
+  process. A does not shorten the drain; option B would.
+- **Running builds are still counted twice.** A build that ran at the switch counts in the old process only, and the
+  successor may place another build on the same store. To fix it, the offer could carry the old process's running
+  builds per store, and the successor could count them until the old process reports their end on the control
+  socket. That is a separate step (step 4).
+- **A takeover on Kubernetes** (two pods, one lease) is not a hand-over: the old pod is gone. That needs option C.
+
+## Steps
+
+1. A `tests.upgrade` phase, `queued`: build limit 1 on the local store; a long build runs and a second one waits;
+   the switch; the waiting build starts in the successor (its cgroup, one builder start), its client gets the
+   result, and the old process exits after the long build. It fails today: the waiting build starts in the old process.
+2. The successor builder and the placement rule. Verify that no copy runs.
+3. The fallback, with a phase where the successor refuses op 36.
+4. Optional: the successor counts the old process's running builds.
+
+## Questions for the owner
+
+1. A, B or C first? Recommended: A, then B if drains stay long in practice.
+2. Step 4, counting running builds across the overlap: now, or after A has run on dynhetz?
