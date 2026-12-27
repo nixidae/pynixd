@@ -17,6 +17,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.from_thread
 import anyio.to_thread
 from anyio.lowlevel import checkpoint
 
@@ -510,7 +511,10 @@ class Collection:
     async def _sweep_links(self) -> None:
         """The ``.links`` sweep (``gc.cc:896``): an entry with one link is no file's any more."""
         await self.report(Verbosity.INFO, "deleting unused links...")
-        sweep = await anyio.to_thread.run_sync(collect.sweep_unused_links, self.engine.layout.links_dir)
+        # A thread runs on after a cancel, and the lock with it, while the roots server is gone: every build waits.
+        sweep = await anyio.to_thread.run_sync(
+            collect.sweep_unused_links, self.engine.layout.links_dir, anyio.from_thread.check_cancelled
+        )
         await self.engine.db.links.forget(sweep.gone)
         await self._say_unlinked(name for _, name in sweep.gone)
         await self.report(Verbosity.INFO, f"note: hard linking is currently saving {render_size(sweep.saving)}")

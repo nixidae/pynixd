@@ -13,7 +13,7 @@ import stat
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 from anyio.streams.buffered import BufferedByteReceiveStream
@@ -514,13 +514,21 @@ class LinksSweep:
         return self.unshared_size - self.actual_size - self.overhead
 
 
-def sweep_unused_links(links_dir: Path) -> LinksSweep:
+_ENTRIES_PER_CHECK: Final = 256
+
+
+def sweep_unused_links(links_dir: Path, check: Callable[[], None] = lambda: None) -> LinksSweep:
     """Unlink each ``.links`` entry no store file shares any more: a link count of 1 (``gc.cc:896``).
 
     Nix throws when the directory is missing; so does this.
+
+    *check* raises to end the sweep. A sweep takes minutes on millions of entries. The index rows of what an
+    ended sweep unlinked stay: a reader of the index drops a row whose entry is gone.
     """
     sweep = LinksSweep()
-    for name in os.listdir(links_dir):
+    for count, name in enumerate(os.listdir(links_dir)):
+        if count % _ENTRIES_PER_CHECK == 0:
+            check()
         path = links_dir / name
         st = os.lstat(path)
         if st.st_nlink != 1:

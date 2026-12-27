@@ -11,12 +11,15 @@ import dataclasses
 import fcntl
 import os
 import sqlite3
+import time
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import anyio
+import anyio.from_thread
+import anyio.lowlevel
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
@@ -248,6 +251,41 @@ async def test_dying_links_free_only_what_the_deletes_leave_unshared(tmp_path: P
     # No placement recorded these entries, so the listing indexes them.
     assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"', "indexing 3 links..."]
     assert "deleting unused links..." not in lines.at(Verbosity.INFO)
+
+
+async def test_a_cancel_in_the_sweep_ends_it_and_frees_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that leaves during the sweep: the roots server is gone, so a held lock stops every new build (#2272)."""
+    store = _Store(tmp_path)
+    store.add(A)
+    entries = 1024
+    for number in range(entries):
+        (store.layout.links_dir / f"{number}").write_bytes(b"")
+    read: list[str] = []
+    began = anyio.Event()
+    lstat, on_loop = os.lstat, anyio.lowlevel.current_token()
+
+    def slow_lstat(path: Any, **kwargs: Any) -> os.stat_result:
+        if os.path.dirname(path) == str(store.layout.links_dir):
+            if not read:
+                anyio.from_thread.run_sync(began.set, token=on_loop)
+            read.append(str(path))
+            time.sleep(0.001)
+        return lstat(path, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", slow_lstat)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_collect, store, GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A})), _Lines(), None)
+        await began.wait()
+        tg.cancel_scope.cancel()
+
+    assert len(read) < entries
+    lock = verify.open_gc_lock(store.layout.state_dir)
+    try:
+        assert try_gc_lock_exclusive(lock)
+    finally:
+        os.close(lock)
 
 
 def _optimised(store: _Store, *paths: str) -> OptimiseStats:
