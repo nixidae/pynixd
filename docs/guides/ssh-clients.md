@@ -36,10 +36,13 @@ The key decides, not the user name. A client can send any name in the address.
 The options in front of a key apply as in `sshd`:
 
 - `from` limits the addresses, and `expiry-time` ends the key.
-- `command` runs in place of the client's command. With
-  `command="nix-daemon --stdio --force-untrusted"`, a key in `ssh_admin_keys` is not trusted.
-- pynixd accepts the options about terminals and forwarding, which it does not have.
-- Any other option refuses the key, and the log says why.
+- `command` replaces the command that the client sends. With
+  `command="nix-daemon --stdio --force-untrusted"`, the client is not trusted, also with
+  a key in `ssh_admin_keys`.
+- Options about terminals and forwarding, such as `no-pty`, have no effect: pynixd has
+  neither.
+- With any other option, pynixd refuses the key and logs the reason. The other keys of
+  the file still work.
 
 ## Connect
 
