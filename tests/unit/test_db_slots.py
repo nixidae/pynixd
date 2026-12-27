@@ -56,7 +56,9 @@ async def db(tmp_path: Path) -> AsyncIterator[LocalStoreDB]:
 
 @pytest.fixture
 def every_wait_is_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each episode has the one report of its end, however slow the machine is."""
     monkeypatch.setattr(db_slots, "LONG_WAIT_S", 0.0)
+    monkeypatch.setattr(db_slots, "REPORT_EVERY_S", 3600.0)
 
 
 class Reports:
