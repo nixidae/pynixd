@@ -91,7 +91,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 COMING_BUILDER_WAITS = 2
-"""How many stores a build may fail on and still wait for a builder that has not registered yet.
+"""On how many stores a build fails before it waits no more for a builder that has not registered yet.
 
 Each nixkube builder pod is a new store, so without a bound a build that a
 machine fault fails on every machine moves from pod to pod forever."""
@@ -222,6 +222,8 @@ class Builder(Placed, Protocol):
 
     @property
     def session_only(self) -> bool: ...
+    @property
+    def no_schedule(self) -> bool: ...
     @property
     def pool(self) -> str | None: ...
     @property
@@ -1348,11 +1350,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
         The local store is a store like the others here: a remote's fault
         may fall back to it, and its own fault may move to a remote. It stays
-        out when the client forbids local builds (``--max-jobs 0``).
+        out when the client forbids local builds (``--max-jobs 0``). A store with ``no_schedule`` takes no build,
+        so to wait for its try has no end.
 
         A builder that a pool launches or a dynamic platform registers counts,
         for a build that has failed on fewer than :data:`COMING_BUILDER_WAITS`
-        stores: placement waits for it. sg1's pynixd-0 failed a build to the
+        stores, *store* included: placement waits for it, with no end. sg1's pynixd-0 failed a build to the
         client 48 s before its first builder pod registered. nixidae/nixidae#1542.
 
         A build that the memory of its machine did not hold waits for none: it ran, and a builder that comes says
@@ -1369,6 +1372,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             for other in self._stores().values()
             if other.store_id != store.store_id
             and (other.store_id == self.local_id or outside_the_session(other, build) is None)
+            and not other.no_schedule
             and other.store_id not in build.store_failures
             and not (other.store_id == self.local_id and local_forbidden)
             and other.supports_derivation(platform, features)
@@ -1376,7 +1380,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         ]
         killed = any(marker in str(resp.result.error_msg) for marker in KILLED_MARKERS)
         coming = (
-            not killed and len(build.store_failures) < COMING_BUILDER_WAITS and self.builder_may_come(build, features)
+            not killed
+            and len(build.store_failures.keys() | {store.store_id}) < COMING_BUILDER_WAITS
+            and self.builder_may_come(build, features)
         )
         return fault if untried or coming else None
 

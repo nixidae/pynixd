@@ -1164,7 +1164,8 @@ class Placer[S: PlacedStore]:
         compatible = [
             s
             for s in self._stores_of(build)
-            if s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
+            if not s.no_schedule
+            and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
         ]
         if compatible and all(build.is_blacklisted(s.store_id) for s in compatible):
             return compatible
@@ -1183,7 +1184,8 @@ class Placer[S: PlacedStore]:
         compatible = [
             s
             for s in self._stores_of(build)
-            if s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
+            if not s.no_schedule
+            and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
         ]
         if not compatible:
             return None

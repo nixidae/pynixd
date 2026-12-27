@@ -115,6 +115,7 @@ class FakeStore:
         own_pods: bool = False,
         mandatory_features: frozenset[str] = frozenset(),
         builds_here: bool | None = None,
+        no_schedule: bool = False,
     ) -> None:
         self.store_id = store_id
         self.builds_here = store_id == LOCAL_STORE_ID if builds_here is None else builds_here
@@ -135,7 +136,7 @@ class FakeStore:
         self.priority = 1.0
         self.is_healthy = True
         self.draining = False
-        self.no_schedule = False
+        self.no_schedule = no_schedule
         self.last_resort = last_resort
         self.last_resort_systems = last_resort_systems
         self.session_only = session_only

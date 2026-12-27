@@ -79,6 +79,14 @@ async def test_a_build_waits_for_a_coming_builder_only_so_often() -> None:
     assert await _retry(failed, LOCAL_STORE_ID, FULL, stores=ALONE, coming=True) is None
 
 
+async def test_a_build_that_both_builders_failed_waits_for_no_third() -> None:
+    """The platforms of node builders are dynamic, so one more may always come: a build that both builders of a
+    cluster refused waited for ever. nixidae/nixidae#2343."""
+    builders = {store_id: STORES[store_id] for store_id in (SG1, StoreId("sg1-n2"))}
+    assert await _retry({}, SG1, FULL, stores=builders, coming=True) == "No space left on device"
+    assert await _retry({"sg1-n2": 1}, SG1, FULL, stores=builders, coming=True) is None
+
+
 async def test_a_build_the_memory_floor_ended_goes_to_a_store_that_is_here_or_fails() -> None:
     """With one builder of its feature, a build that eats memory waited for another for ever (nixidae/nixidae#1544)."""
     killed, transient = "Reason: builder failed due to signal 9 (Killed).", BuildResultStatus.TRANSIENT_FAILURE
@@ -103,6 +111,14 @@ async def test_a_local_fault_moves_to_a_remote() -> None:
 
 async def test_it_stops_once_every_store_has_failed() -> None:
     assert await _retry({"sg1-n2": 1, "local": 1}, SG1, FULL) is None
+
+
+async def test_a_store_that_takes_no_build_is_not_waited_for() -> None:
+    """A build that both builders of a cluster refused waited for ever for central's own store, which is `no_schedule`.
+    nixidae/nixidae#2343."""
+    stores = STORES | {LOCAL_STORE_ID: FakeStore(LOCAL_STORE_ID, no_schedule=True)}
+    assert await _retry({"sg1-n2": 1}, SG1, FULL) == "No space left on device"
+    assert await _retry({"sg1-n2": 1}, SG1, FULL, stores=stores) is None
 
 
 async def test_max_jobs_zero_keeps_the_local_store_out() -> None:
