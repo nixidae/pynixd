@@ -24,7 +24,7 @@ def test_a_builder_file_never_writes_through_what_is_there(tmp_path: Path, link:
     link(other, directory / ".attrs.json")
 
     with pytest.raises(FileExistsError):
-        local._write_builder_files(directory, {".attrs.json": "{}"}, None)
+        local._write_builder_files(directory, {".attrs.json": b"{}"}, None)
     assert other.read_text() == "kept"
 
 

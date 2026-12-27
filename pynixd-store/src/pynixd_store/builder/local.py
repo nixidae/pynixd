@@ -624,7 +624,7 @@ def _binds(
     return [(target, source, optional) for target, (source, optional) in sorted(binds.items())]
 
 
-def _write_builder_files(tmp: Path, files: Mapping[str, str], user: build_users.BuildUser | None) -> None:
+def _write_builder_files(tmp: Path, files: Mapping[str, bytes], user: build_users.BuildUser | None) -> None:
     """``writeBuilderFile`` (``unix-derivation-builder.cc:832``): the build user owns each, so stdenv may chmod it.
 
     The directory is the build user's: a file or link that is there already fails the build, and the owner changes
@@ -632,7 +632,7 @@ def _write_builder_files(tmp: Path, files: Mapping[str, str], user: build_users.
     """
     for name, contents in files.items():
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        with open(os.open(tmp / name, flags, 0o666), "w", encoding="utf-8") as file:
+        with open(os.open(tmp / name, flags, 0o666), "wb") as file:
             file.write(contents)
             if user is not None:
                 os.fchown(file.fileno(), user.uid, user.gid)

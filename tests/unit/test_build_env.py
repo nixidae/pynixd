@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from nix_daemon_protocol.store_path import StorePath
@@ -62,7 +64,7 @@ def test_pass_as_file_moves_the_value_into_the_build_directory() -> None:
     ((name, contents),) = built.files.items()
     assert name.startswith(".attr-")
     assert built.variables["textPath"] == f"/build/{name}"
-    assert contents == "hello"
+    assert contents == b"hello"
 
 
 def test_only_an_unsandboxed_derivation_sees_impure_variables() -> None:
@@ -97,15 +99,39 @@ def test_structured_attrs_reach_the_builder_as_two_files_and_nothing_else() -> N
     assert built.variables["NIX_ATTRS_JSON_FILE"] == "/build/.attrs.json"
     assert built.variables["NIX_ATTRS_SH_FILE"] == "/build/.attrs.sh"
     dev = hash_placeholder("dev")
-    assert built.files[".attrs.json"] == (
+    assert built.files[".attrs.json"].decode() == (
         '{"a":{"k":true},"b":[1,"x"],"dest":"/nix/store/x-out/foo",'
         f'"outputs":{{"dev":"{dev}","out":"/nix/store/x-out"}}}}'
     )
-    assert built.files[".attrs.sh"] == (
+    assert built.files[".attrs.sh"].decode() == (
         "declare -A a=(['k']=1 )\n"
         "declare -a b=(1 'x' )\n"
         "declare dest='/nix/store/x-out/foo'\n"
         f"declare -A outputs=(['dev']='{dev}' ['out']='/nix/store/x-out' )\n"
+    )
+
+
+@pytest.mark.parametrize("piece", [1, 7, 1000])
+def test_a_long_value_written_in_pieces_is_the_same_file(monkeypatch: pytest.MonkeyPatch, piece: int) -> None:
+    """A cut may fall inside a placeholder, or beside a character that JSON or Bash escapes."""
+    monkeypatch.setattr(env_module, "_PIECE", piece)
+    text = f"it's \"{hash_placeholder('out')}\" \\ \n å \U0001f600 'x'"
+    built = build_env(
+        {"__json": json.dumps({"text": text}), "passAsFile": "ignored"},
+        outputs=[],
+        store_dir="/nix/store",
+        build_cores=1,
+        rewrites={hash_placeholder("out"): "/nix/store/x-out"},
+        fixed_output=False,
+        sandboxed=True,
+        impure_source={},
+        exported={},
+    )
+    assert built.files[".attrs.json"].decode() == (
+        '{"outputs":{},"text":"it\'s \\"/nix/store/x-out\\" \\\\ \\n å \U0001f600 \'x\'"}'
+    )
+    assert built.files[".attrs.sh"].decode() == (
+        "declare -A outputs=()\ndeclare text='it'\\''s \"/nix/store/x-out\" \\ \n å \U0001f600 '\\''x'\\'''\n"
     )
 
 

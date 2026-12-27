@@ -20,7 +20,7 @@ from ..signing import nar_hash_for_a_fingerprint
 from ..utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -65,7 +65,7 @@ def rewrite_strings(text: str, rewrites: Mapping[str, str]) -> str:
 @dataclass(frozen=True)
 class BuildEnv:
     variables: dict[str, str]
-    files: dict[str, str] = field(default_factory=dict)
+    files: dict[str, bytes] = field(default_factory=dict)
     """Files written into the build directory before the builder starts, by name."""
 
 
@@ -459,20 +459,61 @@ def dump_float(value: float) -> str:
     return f"{mantissa}e{'-' if n - 1 < 0 else '+'}{abs(n - 1):02d}"
 
 
+_PIECE = 1 << 20
+"""The most characters one C call here handles.
+
+:func:`build_env` of a large derivation runs on a worker thread, which hands the GIL over between calls only. A turn of
+the event loop asks for the GIL after each system call, so it can wait for several calls in a row. Measured with a 28 MB
+manifest and whole-text calls of up to 0.12 s: a turn of 16 system calls took up to 0.31 s (nixidae/nixidae#2319).
+"""
+
+
+def _cut(text: str) -> Iterator[str]:
+    """*text*, one :data:`_PIECE` at a time."""
+    return (text[start : start + _PIECE] for start in range(0, len(text), _PIECE))
+
+
+def _json_pieces(value: Any) -> Iterator[str]:  # Any: a JSON value
+    if isinstance(value, float):
+        yield dump_float(value)
+    elif isinstance(value, dict):
+        yield "{"
+        for at, key in enumerate(sorted(value)):
+            if at:
+                yield ","
+            yield from _json_pieces(key)
+            yield ":"
+            yield from _json_pieces(value[key])
+        yield "}"
+    elif isinstance(value, list):
+        yield "["
+        for at, item in enumerate(value):
+            if at:
+                yield ","
+            yield from _json_pieces(item)
+        yield "]"
+    elif isinstance(value, str) and len(value) > _PIECE:
+        yield '"'
+        # JSON escapes each character alone, so a cut changes nothing.
+        for piece in _cut(value):
+            yield json.dumps(piece, ensure_ascii=False)[1:-1]
+        yield '"'
+    else:
+        yield json.dumps(value, ensure_ascii=False)
+
+
 def dump_json(value: Any) -> str:
     """nlohmann's ``dump()``: keys sorted (``std::map``), no spaces, UTF-8 left unescaped."""
-    if isinstance(value, float):
-        return dump_float(value)
-    if isinstance(value, dict):
-        return "{" + ",".join(f"{dump_json(k)}:{dump_json(value[k])}" for k in sorted(value)) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(dump_json(item) for item in value) + "]"
-    return json.dumps(value, ensure_ascii=False)
+    return "".join(_json_pieces(value))
+
+
+def _escape_quotes(text: str) -> str:
+    return text.replace("'", "'\\''")
 
 
 def _shell_quote(text: str) -> str:
     """``escapeShellArgAlways`` (``util.cc:216``)."""
-    return "'" + text.replace("'", "'\\''") + "'"
+    return f"'{_escape_quotes(text)}'"
 
 
 def _shell_simple(value: Any) -> str | None:
@@ -492,24 +533,42 @@ def _shell_simple(value: Any) -> str | None:
     return None
 
 
-def write_shell(attrs: Mapping[str, Any]) -> str:
-    """``StructuredAttrs::writeShell`` (``parsed-derivations.cc``): each value Bash can declare."""
-    lines: list[str] = []
+def _shell_pieces(attrs: Mapping[str, Any]) -> Iterator[str]:  # Any: JSON values
     for key in sorted(attrs):
         if not _SH_VAR_NAME.fullmatch(key):
             continue
         value = attrs[key]
-        if (simple := _shell_simple(value)) is not None:
-            lines.append(f"declare {key}={simple}\n")
+        if isinstance(value, str) and len(value) > _PIECE:
+            yield f"declare {key}='"
+            yield from map(_escape_quotes, _cut(value))
+            yield "'\n"
+        elif (simple := _shell_simple(value)) is not None:
+            yield f"declare {key}={simple}\n"
         elif isinstance(value, list):
             items = [_shell_simple(item) for item in value]
             if all(item is not None for item in items):
-                lines.append(f"declare -a {key}=({''.join(f'{item} ' for item in items)})\n")
+                yield f"declare -a {key}=({''.join(f'{item} ' for item in items)})\n"
         elif isinstance(value, dict):
             pairs = {k: _shell_simple(v) for k, v in sorted(value.items())}
             if all(item is not None for item in pairs.values()):
-                lines.append(f"declare -A {key}=({''.join(f'[{_shell_quote(k)}]={v} ' for k, v in pairs.items())})\n")
-    return "".join(lines)
+                yield f"declare -A {key}=({''.join(f'[{_shell_quote(k)}]={v} ' for k, v in pairs.items())})\n"
+
+
+def write_shell(attrs: Mapping[str, Any]) -> str:
+    """``StructuredAttrs::writeShell`` (``parsed-derivations.cc``): each value Bash can declare."""
+    return "".join(_shell_pieces(attrs))
+
+
+def _contents(pieces: Iterable[str], rewrites: Mapping[str, str]) -> bytes:
+    """The file that *pieces* make, after :func:`rewrite_strings` over the whole of it.
+
+    Joined once and in UTF-8: one character outside the 16-bit range makes a :class:`str` of 28 MB take 110 MB, and
+    each copy of it holds the GIL.
+    """
+    contents = b"".join([piece.encode() for piece in pieces])
+    for old in sorted(rewrites):
+        contents = contents.replace(old.encode(), rewrites[old].encode())
+    return contents
 
 
 def build_env(
@@ -537,7 +596,7 @@ def build_env(
         "NIX_STORE": store_dir,
         "NIX_BUILD_CORES": str(build_cores),
     }
-    files: dict[str, str] = {}
+    files: dict[str, bytes] = {}
     impure: list[str]
     if "__json" in env:
         # `DesugaredEnv::create`: the JSON and its shell form, and nothing of `drv.env`.
@@ -545,8 +604,8 @@ def build_env(
         attrs["outputs"] = {name: hash_placeholder(name) for name in outputs}
         for key, infos in exported.items():
             attrs[key] = path_info_json(infos)
-        files[".attrs.sh"] = rewrite_strings(write_shell(attrs), rewrites)
-        files[".attrs.json"] = rewrite_strings(dump_json(attrs), rewrites)
+        files[".attrs.sh"] = _contents(_shell_pieces(attrs), rewrites)
+        files[".attrs.json"] = _contents(_json_pieces(attrs), rewrites)
         variables["NIX_ATTRS_SH_FILE"] = f"{build_dir}/.attrs.sh"
         variables["NIX_ATTRS_JSON_FILE"] = f"{build_dir}/.attrs.json"
         impure = list(attrs.get("impureEnvVars", ()))
@@ -555,12 +614,12 @@ def build_env(
         for name, value in env.items():
             if name in pass_as_file:
                 file_name = ".attr-" + nix32_encode(hashlib.sha256(name.encode()).digest())
-                files[file_name] = rewrite_strings(value, rewrites)
+                files[file_name] = _contents(_cut(value), rewrites)
                 variables[name + "Path"] = f"{build_dir}/{file_name}"
             else:
                 variables[name] = value
         for file_name, infos in exported.items():
-            files[file_name] = rewrite_strings(validity_registration(infos), rewrites)
+            files[file_name] = _contents(_cut(validity_registration(infos)), rewrites)
         impure = env.get("impureEnvVars", "").split()
 
     variables["NIX_BUILD_TOP"] = build_dir
