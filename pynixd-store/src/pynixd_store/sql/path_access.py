@@ -6,6 +6,15 @@ from dataclasses import dataclass
 
 from ..db_migrations import PATH_ACCESS_TABLE
 
+SQLITE_SEEN = "max(COALESCE(a.lastReferencedAt, v.registrationTime), COALESCE(v.registrationTime, a.lastReferencedAt))"
+"""When ``ValidPaths v`` was last used, by ``PynixdPathAccess a``: never before it was registered.
+
+The access row outlives the path. A path that comes back after a collection has the date from before it, and by that date
+the next pass deletes it first: 13,673 paths on dynhetz had one."""
+
+POSTGRES_SEEN = "GREATEST(a.lastReferencedAt, v.registrationTime)"
+""":data:`SQLITE_SEEN` on PostgreSQL, whose ``GREATEST`` skips a ``NULL``."""
+
 
 @dataclass(frozen=True, slots=True)
 class PathAccessSql:
@@ -90,14 +99,14 @@ ON CONFLICT (path) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 SELECT path FROM ValidPaths WHERE id IN ({_SQLITE_REFERRERS_OF_SEEDS})
 """,
     weights=f"""
-SELECT v.path, v.narSize, COALESCE(a.lastReferencedAt, v.registrationTime) FROM ValidPaths v
+SELECT v.path, v.narSize, {SQLITE_SEEN} FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
 WHERE v.path IN (SELECT value FROM json_each(?))
 """,
     unreferenced_since=f"""
 SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
-WHERE COALESCE(a.lastReferencedAt, v.registrationTime) < ?
+WHERE {SQLITE_SEEN} < ?
 """,
     prune_candidates=f"""
 SELECT a.path, a.lastReferencedAt FROM {PATH_ACCESS_TABLE} a
@@ -159,14 +168,14 @@ ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 SELECT path FROM ValidPaths WHERE id IN ({_POSTGRES_REFERRERS_OF_SEEDS})
 """,
     weights=f"""
-SELECT v.path, v.narSize, COALESCE(a.lastReferencedAt, v.registrationTime) FROM ValidPaths v
+SELECT v.path, v.narSize, {POSTGRES_SEEN} FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
 WHERE v.path = ANY(%s)
 """,
     unreferenced_since=f"""
 SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
-WHERE COALESCE(a.lastReferencedAt, v.registrationTime) < %s
+WHERE {POSTGRES_SEEN} < %s
 """,
     prune_candidates=None,
     prune=None,

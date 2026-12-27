@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..db_migrations import HELD_BY_TABLE, PATH_ACCESS_TABLE
+from .path_access import POSTGRES_SEEN, SQLITE_SEEN
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -59,7 +60,7 @@ SQLITE = GcSql(
     load_ids="INSERT OR IGNORE INTO {table} SELECT id FROM ValidPaths WHERE path IN (SELECT value FROM json_each(?))",
     load_dead=f"""
 INSERT INTO gc_dead
-SELECT v.id, v.path, COALESCE(v.narSize, 0), COALESCE(a.lastReferencedAt, v.registrationTime)
+SELECT v.id, v.path, COALESCE(v.narSize, 0), {SQLITE_SEEN}
 FROM ValidPaths v LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
 WHERE v.id NOT IN (SELECT id FROM gc_live)
 """,
@@ -77,7 +78,7 @@ SELECT
     (SELECT count(*) FROM ValidPaths),
     (SELECT count(*) FROM gc_live),
     (SELECT count(*) FROM ValidPaths v LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
-        WHERE :cutoff IS NOT NULL AND COALESCE(a.lastReferencedAt, v.registrationTime) < :cutoff),
+        WHERE :cutoff IS NOT NULL AND {SQLITE_SEEN} < :cutoff),
     (SELECT count(*) FROM gc_planned),
     (SELECT count(*) FROM gc_planned WHERE id IN (SELECT id FROM gc_veto)),
     (SELECT COALESCE(sum(size), 0) FROM gc_dead WHERE id NOT IN (SELECT id FROM gc_veto))
@@ -169,7 +170,7 @@ POSTGRES = GcSql(
     load_ids=("INSERT INTO {table} SELECT id FROM ValidPaths WHERE path = ANY(%s) ON CONFLICT DO NOTHING"),
     load_dead=f"""
 INSERT INTO gc_dead
-SELECT v.id, v.path, COALESCE(v.narSize, 0), COALESCE(a.lastReferencedAt, v.registrationTime)
+SELECT v.id, v.path, COALESCE(v.narSize, 0), {POSTGRES_SEEN}
 FROM ValidPaths v LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
 WHERE v.id NOT IN (SELECT id FROM gc_live)
 """,
@@ -187,7 +188,7 @@ SELECT
     (SELECT count(*) FROM ValidPaths),
     (SELECT count(*) FROM gc_live),
     (SELECT count(*) FROM ValidPaths v LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
-        WHERE %(cutoff)s::bigint IS NOT NULL AND COALESCE(a.lastReferencedAt, v.registrationTime) < %(cutoff)s::bigint),
+        WHERE %(cutoff)s::bigint IS NOT NULL AND {POSTGRES_SEEN} < %(cutoff)s::bigint),
     (SELECT count(*) FROM gc_planned),
     (SELECT count(*) FROM gc_planned WHERE id IN (SELECT id FROM gc_veto)),
     (SELECT COALESCE(sum(size), 0) FROM gc_dead WHERE id NOT IN (SELECT id FROM gc_veto))

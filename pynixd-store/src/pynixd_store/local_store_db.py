@@ -608,7 +608,7 @@ class LocalStoreDB:
         one read of both per pass: indexed, and bounded by the candidate set.
         Not path infos: those carry every reference, and a 105k-path plan
         loaded 9.2M reference rows to read one column (nixidae#1133).
-        The date is the access row when one exists, else the registration
+        The date is the later of the access row and the registration
         time -- the same resolution the staleness query uses, so the planner
         and the weigher never disagree about a path's age. A path neither
         table dates carries ``None``, which the caller treats as age zero

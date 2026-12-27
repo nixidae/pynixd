@@ -45,6 +45,10 @@ async def _backdate(store_path: Path, paths: set[str], age: int) -> None:
             f"INSERT OR REPLACE INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt) VALUES (?, ?)",
             [(path, int(time.time()) - age) for path in sorted(paths)],
         )
+        await conn.executemany(
+            "UPDATE ValidPaths SET registrationTime = ? WHERE path = ?",
+            [(int(time.time()) - age, path) for path in sorted(paths)],
+        )
         await conn.commit()
 
 

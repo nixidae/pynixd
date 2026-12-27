@@ -552,8 +552,8 @@ class TestAskingTheTable:
             assert stale is not None
             assert {str(p) for p in stale} == set()
 
-    async def test_a_row_wins_over_registration_time_either_way(self, tmp_path: Path) -> None:
-        """The access row is the witnessed date; Nix's column loses on conflict."""
+    async def test_the_later_of_the_row_and_the_registration_dates_a_path(self, tmp_path: Path) -> None:
+        """A row outlives its path: one that came back after a collection is as young as its registration."""
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             now = int(time.time())
@@ -573,8 +573,8 @@ class TestAskingTheTable:
 
             assert stale is not None
             # HELLO: seen just now, registered at time zero -- the row spares it.
-            # LIBC: seen long ago, registered just now -- the row condemns it.
-            assert {str(p) for p in stale} == {LIBC}
+            # LIBC: seen long ago, registered just now -- it came back, and somebody wants it.
+            assert stale == set()
 
     async def test_weights_date_by_registration_time_without_a_row(self, tmp_path: Path) -> None:
         """The weigher resolves age the same way the planner does."""

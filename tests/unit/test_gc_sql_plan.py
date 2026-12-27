@@ -136,7 +136,8 @@ async def _store(tmp_path: Path, seed: int, conninfo: str | None, count: int = 1
         database = await _sqlite(tmp_path / f"db-{seed}.sqlite", path_rows, ref_rows, list(accessed.items()))
     else:
         database = await _postgres(conninfo, path_rows, ref_rows, list(accessed.items()))
-    seen = registered | accessed
+    # A path that came back after a collection has an access row from before its registration.
+    seen = {path: max(at, accessed.get(path, 0)) for path, at in registered.items()}
     return Store(database, paths, refs, size, seen, live, vetoed)
 
 

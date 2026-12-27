@@ -108,6 +108,10 @@ async def _backdate(store_path: Path, paths: set[str], age: int) -> None:
             f"INSERT OR REPLACE INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt) VALUES (?, ?)",
             [(path, int(time.time()) - age) for path in sorted(paths)],
         )
+        await conn.executemany(
+            "UPDATE ValidPaths SET registrationTime = ? WHERE path = ?",
+            [(int(time.time()) - age, path) for path in sorted(paths)],
+        )
         await conn.commit()
 
 
@@ -125,11 +129,17 @@ ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 """
         async with db.transaction() as session:
             await session.execute(statement, (when, sorted(paths)))
+            await session.execute(
+                "UPDATE ValidPaths SET registrationTime = %s WHERE path = ANY(%s)", (when, sorted(paths))
+            )
         return
     async with db.transaction() as session:
         await session.executemany(
             f"INSERT OR REPLACE INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt) VALUES (?, ?)",
             [(path, when) for path in sorted(paths)],
+        )
+        await session.executemany(
+            "UPDATE ValidPaths SET registrationTime = ? WHERE path = ?", [(when, path) for path in sorted(paths)]
         )
 
 
