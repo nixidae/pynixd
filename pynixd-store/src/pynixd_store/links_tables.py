@@ -7,8 +7,7 @@ error of the operation that wrote or read it: the collector lists ``.links`` for
 from __future__ import annotations
 
 from functools import partial
-from itertools import batched
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from anyio.to_thread import run_sync
@@ -19,7 +18,7 @@ from .utils import NIX32_CHARS, nix32_decode, nix32_encode
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable
 
-    from .database import Row
+    from .database import Row, SyncSession
     from .local_store_db import LocalStoreDB
 
 log = structlog.get_logger(__name__)
@@ -31,6 +30,8 @@ _LOOP_ROWS = 1_000
 """The rows a call converts on the event loop, a few milliseconds. More go to a thread: a collection on dynhetz stalled
 the loop 3 s in each conversion (nixidae/nixidae#2151)."""
 
+_LISTING_ENTRIES: Final = 10_000
+"""The entries of a listing that :meth:`LinkTables.record_all` holds and asks the database about at once."""
 
 _NAME_LEN = 52
 """A SHA-256 in Nix32: the name of every entry :mod:`optimise` makes."""
@@ -118,13 +119,31 @@ class LinkTables:
         return None if row is None else int(row[0])
 
     def record_all(self, links: Iterable[tuple[int, str]]) -> None:
-        """:meth:`record` from a worker thread, for a whole listing: one transaction per :data:`_TRANSACTION_ROWS`."""
+        """From a worker thread, a row for each ``(inode, name)`` of a whole listing that has none.
+
+        It asks first and converts only what is missing. On dynhetz 25 of 3.4 million entries had no row, and a pass
+        that decoded and wrote them all took 3 minutes, with 28 full collections by Python's memory collector
+        (nixidae/nixidae#2169). One dict holds a part of the listing, because the collector counts containers, and an
+        object per entry would start it. A row that names an old entry of its inode stays: the reader drops it.
+        """
         if not self.usable:
             return
         try:
             with self._db.sync_session(write=True) as session:
-                for chunk in batched(links, _TRANSACTION_ROWS, strict=False):
-                    with session.transaction():
-                        session.executemany(session.sql.links.record, _rows(chunk))
+                names: dict[int, str] = {}
+                for inode, name in links:
+                    names[inode] = name
+                    if len(names) == _LISTING_ENTRIES:
+                        _record_missing(session, names)
+                        names = {}
+                if names:
+                    _record_missing(session, names)
         except DatabaseError:
             log.warning("links_not_backfilled", exc_info=True)
+
+
+def _record_missing(session: SyncSession, names: dict[int, str]) -> None:
+    missing = session.fetchall(session.sql.links.unrecorded, {"inodes": session.sql.codec.integers(names)})
+    if rows := _rows((inode, names[inode]) for (inode,) in missing):
+        with session.transaction("links_record_all"):
+            session.executemany(session.sql.links.record, rows)

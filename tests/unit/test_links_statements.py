@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 from typing import TYPE_CHECKING
 
@@ -9,7 +10,7 @@ import anyio.to_thread
 
 from pynixd_store import links_tables
 from pynixd_store.db_migrations import LINK_TABLE
-from pynixd_store.utils import nix32_encode
+from pynixd_store.utils import nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
     import pytest
@@ -53,8 +54,47 @@ async def test_a_name_no_optimiser_made_gets_no_row(store_db: LocalStoreDB) -> N
 async def test_a_thread_records_a_whole_listing(store_db: LocalStoreDB) -> None:
     links = store_db.links
     await links.record([(5, ONE)])
-    await anyio.to_thread.run_sync(links.record_all, iter([(5, TWO), (6, ONE), (7, "unused")]))
-    assert await links.named([5, 6, 7]) == {5: TWO, 6: ONE}
+    await anyio.to_thread.run_sync(links.record_all, iter([(5, ONE), (6, TWO), (BIG_INODE, ONE), (7, "unused")]))
+    assert await links.named([5, 6, 7, BIG_INODE]) == {5: ONE, 6: TWO, BIG_INODE: ONE}
+
+
+async def test_a_listing_converts_only_the_entries_with_no_row(
+    store_db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One missing row of a large store made each collection decode and write every row again (#2169)."""
+    count = 200_000
+    links = store_db.links
+    async with store_db.transaction() as session:
+        await session.executemany(
+            session.sql.links.record, ({"inode": inode, "digest": bytes(32)} for inode in range(1, count))
+        )
+    decoded: list[str] = []
+
+    def decode(name: str) -> bytes:
+        decoded.append(name)
+        return nix32_decode(name)
+
+    monkeypatch.setattr(links_tables, "nix32_decode", decode)
+    collections: list[int] = []
+
+    def collected(phase: str, info: dict[str, int]) -> None:
+        if phase == "start":
+            collections.append(info["generation"])
+
+    zero = nix32_encode(bytes(32))
+    listing = ((inode, ONE if inode == count else zero) for inode in range(1, count + 1))
+    gc.collect()
+    gc.callbacks.append(collected)
+    try:
+        await anyio.to_thread.run_sync(links.record_all, listing)
+    finally:
+        gc.callbacks.remove(collected)
+
+    assert decoded == [ONE]
+    assert await links.named([1, count]) == {1: zero, count: ONE}
+    assert await links.count() == count
+    # A container per entry starts one for each few thousand entries.
+    assert len(collections) < 10, collections
 
 
 async def test_a_database_that_refuses_costs_rows_and_no_collection(store_db: LocalStoreDB) -> None:
