@@ -120,7 +120,6 @@ def nix_conf(
     darwin: bool,
     case_sensitive: bool,
     builder: bool = False,
-    record_built: bool = False,
 ) -> str:
     """The machine's `nix.conf`.
 
@@ -159,7 +158,6 @@ def nix_conf(
     required = [
         *users,
         f"extra-trusted-users = {' '.join(['root', *trusted_users])}",
-        *([f"post-build-hook = {bundle.record_built}"] if record_built else []),
     ]
     body = extra if not extra or extra.endswith("\n") else extra + "\n"
     return "\n".join(defaults) + "\n" + body + "\n".join(required) + "\n"
@@ -172,13 +170,15 @@ def pynixd_conf(
     gc: StoreGc | None = None,
     *,
     deferred_optimise: bool = False,
+    record_built: Path | None = None,
 ) -> dict[str, object]:  # object: JSON, which `PynixdSettings` parses
     """pynixd on the daemon socket, serving the machine's store `/` with no daemon under it.
 
     With *gha_cache*, also the job's GitHub Actions cache, from `GHA_CACHE_CREDENTIALS`. With
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
     With *derivation_plugins*, the store loads them. With *gc*, the store collects its garbage. With
-    *deferred_optimise*, the store links a built output after its build answers.
+    *deferred_optimise*, the store links a built output after its build answers. With *record_built*, it is
+    pynixd's post-build hook.
     """
     local: dict[str, object] = {
         "type": "local-socket",
@@ -195,6 +195,10 @@ def pynixd_conf(
         local["gc_allow_execute"] = True
     if deferred_optimise:
         local["deferred_optimise"] = True
+    if record_built is not None:
+        # Not in nix.conf: a user's own Nix reads that, and a build into a private store would run the hook as
+        # the user and fail. Not `nix_config`: pynixd then stops reading nix.conf's substituters.
+        local["extra_env"] = {"NIX_CONFIG": f"post-build-hook = {record_built}"}
     stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}
@@ -431,7 +435,6 @@ def install(
             darwin=DARWIN,
             case_sensitive=case_sensitive(ROOT),
             builder=reverse_initiator is not None,
-            record_built=record_built,
         ),
     )
     if record_built:
@@ -439,7 +442,12 @@ def install(
         BUILT.write_text("")
         BUILT.chmod(0o644)
     conf = pynixd_conf(
-        gha_cache is not None, reverse_initiator, derivation_plugins, gc, deferred_optimise=deferred_optimise
+        gha_cache is not None,
+        reverse_initiator,
+        derivation_plugins,
+        gc,
+        deferred_optimise=deferred_optimise,
+        record_built=bundle.record_built if record_built else None,
     )
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)

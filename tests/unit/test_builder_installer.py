@@ -148,13 +148,16 @@ def test_a_remembered_store_collects_by_age_and_pressure() -> None:
     assert PynixdSettings.model_validate_json(json.dumps(plain)).gc_high_watermark is None
 
 
-@pytest.mark.parametrize("recorded", [True, False])
-def test_only_a_recording_install_sets_the_hook(tmp_path: Path, recorded: bool) -> None:
-    bundle = install.Bundle(
-        *(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot", "record"))
-    )
-    conf = install.nix_conf(bundle, [], "", darwin=False, case_sensitive=True, record_built=recorded)
-    assert (f"post-build-hook = {tmp_path / 'record'}" in conf.splitlines()) == recorded
+def test_only_a_recording_install_sets_the_hook(tmp_path: Path) -> None:
+    record_built = tmp_path / "record"
+    hook = {"NIX_CONFIG": f"post-build-hook = {record_built}"}
+    assert _local(install.pynixd_conf(False, record_built=record_built)).environment == hook
+    assert _local(install.pynixd_conf(False)).environment == {}
+
+
+def test_the_hook_leaves_the_machine_s_substituters() -> None:
+    """A ``nix_config`` on the store replaces the substituters of nix.conf, so the hook does not go there."""
+    assert _local(install.pynixd_conf(False, record_built=Path("/record"))).nix_config is None
 
 
 def test_the_three_programs_name_one_record() -> None:

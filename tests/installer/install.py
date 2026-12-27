@@ -125,6 +125,9 @@ async def work(vms: Machines, vm: Machine) -> None:
     built = (await vm.files.read_text("/nix/var/nix/pynixd-built")).split()
     if sorted(built) != sorted([out, noted]):
         raise AssertionError(f"pynixd noted {built}, and it built {[out, noted]}")
+    # The hook is pynixd's alone: in a user's own build it runs as the user, and the build fails.
+    if hook := await as_tester(vm, f"{NIX} config show post-build-hook"):
+        raise AssertionError(f"a user's own Nix runs {hook} after a build")
     # A stand-in for cachix, which the guest has no network to fetch.
     await vm.files.write_text("/tmp/cachix", '#!/bin/sh\necho "$@" > /tmp/pushed-args\ncat > /tmp/pushed\n', mode=0o755)
     await as_tester(vm, "CACHIX_AUTH_TOKEN=x /nix/.pynixd/push example --exclude pass-as-file --cachix /tmp/cachix")
