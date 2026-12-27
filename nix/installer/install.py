@@ -39,6 +39,9 @@ GHA_CACHE_CREDENTIALS: Final = Path("/etc/pynixd/gha-cache.json")
 """Not under `/run/pynixd`: the unit's `RuntimeDirectory`, which systemd empties when pynixd stops."""
 UNIT_DIR: Final = Path("/etc/systemd/system")
 JOIN_TICKET: Final = Path("/etc/pynixd/join-ticket.json")
+USERNS_RESTRICTION: Final = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+"""Ubuntu's AppArmor switch, on by default there: a process with no profile cannot make a user namespace."""
+USERNS_SYSCTL: Final = Path("/etc/sysctl.d/60-pynixd-userns.conf")
 IDLE_LEASE: Final = Path("/run/pynixd-idle/lease.json")
 """The idle guard's `LEASE`. Not under `/run/pynixd`, which systemd empties when pynixd stops."""
 # `--sealed-join-ticket` reads these: a CI job passes a secret through its environment, not its command line.
@@ -359,6 +362,19 @@ def start_systemd(bundle: Bundle, idle_poweroff: float | None, spot_notice: bool
     _run([systemctl, "start", *UNITS, *extra])
 
 
+def allow_build_userns() -> None:
+    """Lift Ubuntu's user-namespace restriction now and on every boot. A builder's machine is pynixd's alone.
+
+    A build that runs ``bwrap`` makes a user namespace of its own, and fails under the restriction
+    (nixidae/nixidae#2250). A kernel without the switch needs nothing.
+    """
+    if not USERNS_RESTRICTION.exists():
+        return
+    USERNS_SYSCTL.parent.mkdir(parents=True, exist_ok=True)
+    USERNS_SYSCTL.write_text("kernel.apparmor_restrict_unprivileged_userns = 0\n")
+    USERNS_RESTRICTION.write_text("0\n")
+
+
 def install(
     bundle: Bundle,
     trusted_users: list[str],
@@ -406,6 +422,8 @@ def install(
     )
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)
+    if reverse_initiator is not None and not DARWIN:
+        allow_build_userns()
     if DARWIN:
         start_launchd(bundle)
     else:

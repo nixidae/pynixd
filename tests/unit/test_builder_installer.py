@@ -88,6 +88,49 @@ def test_a_conf_without_the_initiator_keeps_it_off() -> None:
     assert not PynixdSettings.model_validate_json(json.dumps(install.pynixd_conf(False))).reverse_initiator.enabled
 
 
+def _userns_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restriction: str | None) -> tuple[Path, Path]:
+    knob = tmp_path / "apparmor_restrict_unprivileged_userns"
+    if restriction is not None:
+        knob.write_text(restriction)
+    conf = tmp_path / "sysctl.d" / "60-pynixd-userns.conf"
+    monkeypatch.setattr(install, "USERNS_RESTRICTION", knob)
+    monkeypatch.setattr(install, "USERNS_SYSCTL", conf)
+    return knob, conf
+
+
+def test_a_builder_lets_its_builds_make_user_namespaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """nixidae/nixidae#2250: Ubuntu's AppArmor restriction fails every ``bwrap`` a build runs."""
+    knob, conf = _userns_paths(tmp_path, monkeypatch, "1\n")
+    install.allow_build_userns()
+    assert knob.read_text().strip() == "0"
+    assert "kernel.apparmor_restrict_unprivileged_userns = 0" in conf.read_text().splitlines()
+
+
+def test_a_kernel_without_the_restriction_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _knob, conf = _userns_paths(tmp_path, monkeypatch, None)
+    install.allow_build_userns()
+    assert not conf.exists()
+
+
+@pytest.mark.parametrize(
+    ("initiator", "lifted"), [({"join_ticket": "/etc/pynixd/join-ticket.json"}, True), (None, False)]
+)
+def test_only_a_builder_install_lifts_the_restriction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initiator: dict[str, object] | None, lifted: bool
+) -> None:
+    """A plain install leaves the host's own security policy as it is."""
+    knob, _conf = _userns_paths(tmp_path, monkeypatch, "1\n")
+    monkeypatch.setattr(install, "_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(install, "_write", lambda *_a: None)
+    monkeypatch.setattr(install, "nix_conf", lambda *_a, **_k: "")
+    monkeypatch.setattr(install, "case_sensitive", lambda _root: True)
+    monkeypatch.setattr(install, "start_systemd", lambda *_a, **_k: None)
+    monkeypatch.setattr(install, "DAEMON_SOCKET", tmp_path / "daemon-socket" / "socket")
+    bundle = install.Bundle(*(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot")))
+    install.install(bundle, [], "", reverse_initiator=initiator)
+    assert (knob.read_text().strip() == "0") == lifted
+
+
 def test_a_remembered_store_collects_by_age_and_pressure() -> None:
     gc = install.StoreGc(max_age=86400, target_usage=0.8, high_watermark=0.9)
     conf = install.pynixd_conf(False, {"join_ticket": "/etc/pynixd/join-ticket.json"}, None, gc)
