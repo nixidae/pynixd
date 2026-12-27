@@ -858,6 +858,27 @@ class TestAPreferLocalBuildBesideAReservation:
         assert placer.short_of_memory == {build_id}
 
 
+@pytest.mark.anyio
+async def test_small_builds_of_one_pass_count_each_other() -> None:
+    """The free memory shows none of the builds a pass places: three of 600 MiB in 1.5 GiB, and the third waits."""
+    queue = BuildQueue()
+    client = ClientConn(w=cast("NixWriter", None))
+    client.on_this_machine = True
+    builds = []
+    for n in (1, 2, 3):
+        build_id, _ = await queue.enqueue(_request(n, {"preferLocalBuild": "1"}), askers=[client])
+        queue.by_id[build_id].memory_model = MemoryModel(600.0 * MIB, 0.0)
+        builds.append(queue.by_id[build_id])
+    local, remote = _with_memory(LOCAL_STORE_ID, 1536 * MIB), _with_memory(REMOTE, None)
+    spawned = Spawned()
+    placer = fake_placer(queue, FixedRanking(lambda _build: [local, remote]), spawned, local=local.store)
+
+    await placer.assign(builds, {})
+
+    assert spawned.stores == [LOCAL_STORE_ID, LOCAL_STORE_ID]
+    assert placer.short_of_memory == {builds[2].build_id}
+
+
 class LocalShortOfDisk(FixedRanking):
     """The remote alone, and the local store excluded for disk."""
 

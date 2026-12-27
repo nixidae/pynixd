@@ -603,6 +603,9 @@ class Placer[S: PlacedStore]:
         claims, and the pools with a ranked store that has room (:meth:`Provisioner.claim`). nixidae/nixidae#1736."""
         self._claimed: dict[str, int] = {}
         """Builds this pass left waiting for each pool's machine."""
+        self._placed_bytes: dict[StoreId, int] = {}
+        """The expected peaks of the builds this pass placed, per store: started too late for the free memory to
+        show them (:func:`fit_memory`)."""
         self.spawn = spawn
         """Starts a placed build on its store."""
         self.held_by_pressure: set[BuildId] = set()
@@ -645,6 +648,7 @@ class Placer[S: PlacedStore]:
         self.short_of_memory = set()
         self.next_wake = None
         self._claimed = {}
+        self._placed_bytes = {}
 
         for build in schedulable:
             # One build that raises fails alone. The pass ran on, and the next
@@ -851,6 +855,7 @@ class Placer[S: PlacedStore]:
                 build.memory_model.peak(1) if build.memory_model else None,
                 reserved,
                 small_bytes=self.settings.memory_headroom_bytes,
+                placed=self._placed_bytes,
             )
             roomy = fit.stores
             notes.short_of_memory = fit.short
@@ -941,6 +946,7 @@ class Placer[S: PlacedStore]:
             assigned_this_pass[rs.store_id] = assigned_this_pass.get(rs.store_id, 0) + 1
             if build.expected_peak_bytes:
                 reserved[rs.store_id] = reserved.get(rs.store_id, 0) + build.expected_peak_bytes
+                self._placed_bytes[rs.store_id] = self._placed_bytes.get(rs.store_id, 0) + build.expected_peak_bytes
         else:
             # All compatible stores are busy, or this build can't be placed
             # A builder of a dynamic platform can still register, and its

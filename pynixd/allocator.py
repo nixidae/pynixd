@@ -556,6 +556,7 @@ def fit_memory[S: Candidate](
     reserved: Mapping[StoreId, int],
     *,
     small_bytes: int = 0,
+    placed: Mapping[StoreId, int] | None = None,
 ) -> MemoryFit[S]:
     """Leave out each candidate whose room is below the build's expected peak.
 
@@ -564,13 +565,15 @@ def fit_memory[S: Candidate](
     most room first, so a build never waits on an estimate. User's design,
     nixidae/nixidae#1187.
 
-    A build that peaks at most *small_bytes* needs only the free memory: the reservations of the running builds
-    are what they may still grow by, and a guest test reserved more than its host had free, so builds expected
-    at 0 and 104 MiB waited for it for minutes (nixidae/nixidae#2335). A larger build counts them.
+    A build that peaks at most *small_bytes* needs only the free memory less *placed*: the reservations of the
+    running builds are what they may still grow by, and a guest test reserved more than its host had free, so
+    builds expected at 0 and 104 MiB waited for it for minutes (nixidae/nixidae#2335). *placed*, a part of
+    *reserved*, holds the peaks of the builds this pass placed, which the free memory cannot show yet: without it
+    each small build of one pass saw the same figure. A larger build counts all of *reserved*.
     """
     if not expected_peak_bytes:
         return MemoryFit(ranked, {})
-    counted = {} if small_build(expected_peak_bytes, small_bytes) else reserved
+    counted = (placed or {}) if small_build(expected_peak_bytes, small_bytes) else reserved
     room = {c.store_id: memory_room(c.store, counted.get(c.store_id, 0)) for c in ranked}
     fits = [c for c in ranked if (free := room[c.store_id]) is None or free >= expected_peak_bytes]
     if fits:
