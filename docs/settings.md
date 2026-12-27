@@ -28,21 +28,21 @@ system:
 pynixd check-settings pynixd.json
 ```
 
-pynixd does not start with a setting inside `stores` that it does not know, such as
-a misspelt one. The error names each of them:
+pynixd does not start with a setting that it does not know, such as a misspelt one.
+The error names each of them:
 
 ```
 stores.builder.host_publik_key
-  unknown setting 'host_publik_key'. Correct or remove it, or set allow_unknown_store_settings = true to skip it
+  unknown setting 'host_publik_key'. Correct or remove it, or set allow_unknown_settings = true to skip it
 ```
 
-Set `allow_unknown_store_settings` when versions of pynixd that know different
-settings read one file. pynixd then skips the setting, and logs a warning that names
-it at each start.
+Set `allow_unknown_settings` when versions of pynixd that know different settings
+read one file, or `PYNIXD_ALLOW_UNKNOWN_SETTINGS=1` in the environment. pynixd then
+skips the setting, and logs a warning that names it at each start. `check-settings`
+and the modules read the file alone, so for them put it in the file.
 
-Outside `stores`, pynixd ignores most names that it does not know, on the first level and
-in a block such as `pressure` or `reverse_initiator`. `check-settings` does not report
-them, so compare the spelling with the list below.
+pynixd ignores an environment variable with a misspelt name, because other programs
+also use names that start with `PYNIXD_`. Compare the spelling with the list below.
 
 Each entry gives the name, the type and the default. An *experiment* is a switch
 that can change or go away; [](architecture.md) lists them. The words are in the

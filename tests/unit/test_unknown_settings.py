@@ -1,4 +1,4 @@
-"""pynixd refuses a store setting it does not know, and ``allow_unknown_store_settings`` skips it."""
+"""pynixd refuses a setting it does not know, and ``allow_unknown_settings`` skips it."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import structlog
 from pydantic import TypeAdapter, ValidationError
 
 from pynixd.__main__ import build_parser
-from pynixd.config import LocalSocketStoreSpec, PynixdSettings, SSHSocketStoreSpec, StoreSpec
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings, SSHSocketStoreSpec, StoreSpec, settings_of_file
 from pynixd.instance import Server
 
 if TYPE_CHECKING:
@@ -74,7 +74,7 @@ def test_every_unknown_setting_is_named_at_once_and_none_of_their_values() -> No
 def test_a_removed_setting_keeps_its_own_reason_and_no_setting_skips_it() -> None:
     local = {"type": "local-socket", "use_db": True}
     with pytest.raises(ValidationError, match="use_db is gone"):
-        PynixdSettings.model_validate({"stores": {"local": local}, "allow_unknown_store_settings": True})
+        PynixdSettings.model_validate({"stores": {"local": local}, "allow_unknown_settings": True})
 
 
 def test_known_settings_load_under_each_of_their_names() -> None:
@@ -85,7 +85,7 @@ def test_known_settings_load_under_each_of_their_names() -> None:
     assert isinstance(local, LocalSocketStoreSpec)
     assert local.nix_config is not None
     assert (local.nix_config.max_jobs, local.nix_config.auto_optimise_store) == (1, True)
-    assert settings.unknown_store_settings == ()
+    assert settings.unknown_settings == ()
 
 
 @pytest.mark.parametrize("where", ["file", "environment"])
@@ -98,9 +98,9 @@ def test_the_switch_skips_each_unknown_setting_and_the_start_logs_it(
     # The model it is in forbids an unknown key by itself, and still needs its own required ones.
     config["stores"]["b"]["pressure"]["pod_request"] |= {"selector": "a=b", "container": "c"}
     if where == "file":
-        config["allow_unknown_store_settings"] = True
+        config["allow_unknown_settings"] = True
     else:
-        monkeypatch.setenv("PYNIXD_ALLOW_UNKNOWN_STORE_SETTINGS", "1")
+        monkeypatch.setenv("PYNIXD_ALLOW_UNKNOWN_SETTINGS", "1")
     path = tmp_path / "pynixd.json"
     path.write_text(json.dumps(config))
     monkeypatch.setenv("PYNIXD_CONFIG", str(path))
@@ -111,10 +111,10 @@ def test_the_switch_skips_each_unknown_setting_and_the_start_logs_it(
     assert isinstance(builder, SSHSocketStoreSpec)
     assert builder.connect_timeout == 3
     skipped = {"stores.b.nope", "stores.b.pressure.pod_request.later"}
-    assert set(settings.unknown_store_settings) == skipped
+    assert set(settings.unknown_settings) == skipped
     with structlog.testing.capture_logs() as logs:
         Server(settings=settings)
-    assert {e["setting"] for e in logs if e["event"] == "unknown_store_setting_skipped"} == skipped
+    assert {e["setting"] for e in logs if e["event"] == "unknown_setting_skipped"} == skipped
 
 
 def test_check_settings_answers_before_a_daemon_reads_the_file(
@@ -130,7 +130,7 @@ def test_check_settings_answers_before_a_daemon_reads_the_file(
     path.write_text(json.dumps({"stores": {"b": _BUILDER}}))
     check()
     # The file alone: the caller's environment is not the daemon's.
-    assert json.loads(capsys.readouterr().out) == {"stores": ["b"], "unknown_store_settings": []}
+    assert json.loads(capsys.readouterr().out) == {"stores": ["b"], "unknown_settings": []}
 
     path.write_text(json.dumps({"stores": {"b": {**_BUILDER, "nope": "hunter2"}}}))
     with pytest.raises(SystemExit) as ended:
@@ -142,8 +142,47 @@ def test_check_settings_answers_before_a_daemon_reads_the_file(
     assert "hunter2" not in captured.err
 
 
-def test_the_first_level_still_ignores_an_unknown_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("config", "unknown"),
+    [
+        ({"http_htpasword": "/run/keys/htpasswd"}, {"http_htpasword"}),
+        ({"http_metrics_no_aut": False}, {"http_metrics_no_aut"}),
+        ({"pressure": {"nope": 1}}, {"pressure.nope"}),
+        ({"ranking": {"nope": 1}}, {"ranking.nope"}),
+        ({"reverse_initiator": {"nope": 1}}, {"reverse_initiator.nope"}),
+        ({"more_reverse_initiators": {"b": {"nope": 1}}}, {"more_reverse_initiators.b.nope"}),
+        ({"nope": 1, "stores": {"b": {**_BUILDER, "nope": 1}}}, {"nope", "stores.b.nope"}),
+    ],
+)
+def test_an_unknown_setting_outside_the_stores_is_refused(
+    config: dict[str, Any], unknown: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/security#84. By the daemon and by ``check-settings``, and the switch skips each of them."""
     path = tmp_path / "pynixd.json"
-    path.write_text('{"nope": 1, "http_port": 8080}')
+    path.write_text(json.dumps({"http_port": 8080, **config}))
+    with pytest.raises(ValidationError) as raised:
+        settings_of_file(path)
+    assert _unknown(raised.value) == unknown
+
     monkeypatch.setenv("PYNIXD_CONFIG", str(path))
-    assert PynixdSettings().http_port == 8080
+    with pytest.raises(ValidationError) as raised:
+        PynixdSettings()
+    assert _unknown(raised.value) == unknown
+
+    monkeypatch.setenv("PYNIXD_ALLOW_UNKNOWN_SETTINGS", "true")
+    settings = PynixdSettings()
+    assert set(settings.unknown_settings) == unknown
+    assert settings.http_port == 8080
+
+
+def test_a_block_in_an_environment_variable_is_held_to_the_same_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYNIXD_PRESSURE", '{"nope": 1}')
+    with pytest.raises(ValidationError) as raised:
+        PynixdSettings()
+    assert _unknown(raised.value) == {"pressure.nope"}
+
+
+def test_an_environment_variable_that_is_no_setting_is_no_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kubernetes sets ``PYNIXD_SERVICE_HOST`` in each pod beside a Service of the name ``pynixd``."""
+    monkeypatch.setenv("PYNIXD_SERVICE_HOST", "10.0.0.1")
+    assert PynixdSettings().unknown_settings == ()

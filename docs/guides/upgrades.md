@@ -64,10 +64,14 @@ switch changes nix-daemon.
 
 ## When the settings name something unknown
 
-From 26 December 2026, pynixd does not start with a setting inside `stores` that it
-does not know. An older pynixd ignored it. The NixOS and nix-darwin modules check
-the settings when they build the system, so the build fails and the running pynixd
-stays. The error names each setting: correct it or remove it.
+From 27 December 2026, pynixd does not start with a setting that it does not know.
+From 26 December, that was so inside `stores` only. An older pynixd ignored it. The
+NixOS and nix-darwin modules check the settings when they build the system, so the
+build fails and the running pynixd stays. The error names each setting: correct it or
+remove it.
+
+`allow_unknown_settings` lets pynixd start anyway. It replaces
+`allow_unknown_store_settings`, which is now an unknown setting itself.
 
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.

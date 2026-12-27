@@ -1,7 +1,7 @@
 """Which keys of a raw configuration no model reads.
 
-pydantic's ``extra="forbid"`` cannot do this for a store: :class:`~pynixd.config.PressureSettings` is also a setting
-outside the stores, a model that forbids cannot be told to allow, and a missing required key hides the misspelt one.
+pydantic's ``extra="forbid"`` cannot do this: a model that forbids cannot be told to allow, and a missing required key
+hides the misspelt one.
 """
 
 from __future__ import annotations
