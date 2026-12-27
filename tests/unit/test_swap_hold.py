@@ -37,8 +37,12 @@ class Node:
     def dirty(self, size: int) -> None:
         (self.builds.parent / "memory.stat").write_text(f"anon 1\nfile_dirty {size}\n")
 
-    def values(self) -> tuple[int, int]:
-        return int(self.swappiness.read_text()), int(self.lru_gen.read_text(), 0)
+    def values(self) -> tuple[int, int] | None:
+        """``None`` while ``keep`` writes: a plain file stands in for ``/proc``, and its write truncates first."""
+        swappiness, lru_gen = self.swappiness.read_text(), self.lru_gen.read_text()
+        if not swappiness or not lru_gen:
+            return None
+        return int(swappiness), int(lru_gen, 0)
 
 
 @pytest.fixture
