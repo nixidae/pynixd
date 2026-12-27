@@ -70,6 +70,7 @@ from .outputs import (
     measured,
     ms_since,
     output_checks,
+    output_locks,
     output_rewrites,
     place_outputs,
     scratch_paths,
@@ -716,7 +717,7 @@ async def build(
     settings: BuildSettings,
     *,
     on_lines: Callable[[list[Output]], Awaitable[None]],
-    realised: Mapping[str, StorePath],
+    realised: Callable[[], Awaitable[Mapping[str, StorePath]]],
     check: bool = False,
     repair: bool = False,
     recursive: RecursiveServer | None = None,
@@ -733,8 +734,8 @@ async def build(
     *on_lines* receives the builder's output as it comes: Nix's log lines and its ``@nix`` events.
     *on_usage* receives what the builder used, once it has ended, when the helper measured it.
     In a cgroup, it holds a sample of the running build every *sample_seconds*; 0 takes none.
-    *realised* is the path of each output the store holds a realisation for (``checkPathValidity``,
-    ``derivation-building-goal.cc:1329``). With *check*, each output is valid, and the build
+    *realised* asks for the path of each output the store holds a realisation for (``checkPathValidity``,
+    ``derivation-building-goal.cc:1329``), under the output locks: another process may have built one meanwhile. With *check*, each output is valid, and the build
     compares what it makes with it and registers nothing new. With *repair*, an output is valid only when
     its contents match its registered hash (``derivation-building-goal.cc:1334``); the build replaces the rest.
     *recursive* serves the builder of a ``recursive-nix`` or ``builder-rpc-v0`` derivation; it must be given for one.
@@ -768,9 +769,7 @@ async def build(
     # `ExternalDerivationBuilder` is a `DerivationBuilderImpl`: no chroot, whatever `sandbox` says.
     chroot = external is None and use_sandbox and not darwin_host and runner is None
     impure = any(o.kind is OutputKind.IMPURE for o in drv.outputs.values())
-    known = known_paths(drv, realised, drv_name)
-    held = {path: PathLock(layout.real_path(path)) for path in known.values()}
-    locks = list(held.values())
+    locks = [PathLock(path) for path in output_locks(drv_path, drv, layout)]
     await acquire_all(locks)
     paths: BuildPaths | None = None
     user: build_users.BuildUser | None = None
@@ -782,6 +781,14 @@ async def build(
     times = OutputTimes()
     ended: float | None = None
     try:
+        known = known_paths(drv, await realised(), drv_name)
+        by_file = {lock.path: lock for lock in locks}
+        # A realised path: Nix takes no lock on it, but pynixd repairs one in place.
+        found = [PathLock(real) for real in sorted({layout.real_path(p) for p in known.values()} - by_file.keys())]
+        await acquire_all(found)
+        locks.extend(found)
+        by_file |= {lock.path: lock for lock in found}
+        held = {path: by_file[layout.real_path(path)] for path in known.values()}
         if build_users.use_build_users(settings.build_users_group, settings.auto_allocate_uids):
             auto = settings.auto_allocate_uids
             if (refused := _user_refusal(settings, auto=auto)) is not None:
@@ -847,9 +854,9 @@ async def build(
         redirected = {path: scratch[name] for name, path in known.items() if path != scratch[name]}
         for path in redirected.values():
             await anyio.to_thread.run_sync(delete_path, layout.real_path(path))
-        # A floating output builds at a fixed fallback path that no output lock covers, and a build killed mid-way
-        # leaves it in the store: Nix then fails every later build of the derivation (Lillecarl/nix#433, #1400).
-        # The lock keeps a concurrent build of the same derivation from losing its scratch output to this delete.
+        # A floating output builds at a fixed fallback path, and a build killed mid-way leaves it in the store: Nix
+        # then fails every later build of the derivation (Lillecarl/nix#433, #1400). The lock is for a pynixd older
+        # than nixidae/nixidae#2318, which takes this one alone.
         floating = [PathLock(layout.real_path(scratch[name])) for name in drv.outputs if name not in known]
         await acquire_all(floating)
         locks.extend(floating)

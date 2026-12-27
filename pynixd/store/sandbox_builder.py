@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio
@@ -382,7 +383,6 @@ class SandboxBuilder:
                 drv_path,
                 added,
             )
-        realised = await self._realised(request)
         checking = request.build_mode == BuildMode.CHECK
         repairing = request.build_mode == BuildMode.REPAIR
         activity = BuildActivity(drv_path, on_log, verbosity, checking=checking, repairing=repairing)
@@ -399,7 +399,7 @@ class SandboxBuilder:
                     request.derivation,
                     settings,
                     on_lines=activity.emit,
-                    realised=realised,
+                    realised=partial(self._realised, request),
                     check=checking,
                     repair=repairing,
                     recursive=recursive,

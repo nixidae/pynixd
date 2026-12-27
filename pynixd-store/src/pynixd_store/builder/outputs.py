@@ -71,6 +71,8 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.derivation_output import DerivationOutput
 
+    from ..store_layout import StoreLayout
+
 
 @dataclass
 class BuildFailure(Exception):
@@ -151,6 +153,20 @@ def known_paths(drv: BasicDerivation, realised: Mapping[str, StorePath], drv_nam
         elif output.path:
             known[name] = StorePath(output.path)
     return known
+
+
+def output_locks(drv_path: StorePath, drv: BasicDerivation, layout: StoreLayout) -> list[Path]:
+    """What a build of *drv* locks before it touches the store, as every Nix on the store does.
+
+    ``acquireResources`` (``derivation-building-goal.cc:447``): the output's path, or ``<drv>.<output>`` for one the
+    derivation gives no path. The lock also covers ``<drv>.chroot``, which each build of *drv* deletes and makes.
+    In path order, so two builds that share outputs never wait for each other.
+    """
+    real = layout.real_path(drv_path)
+    return sorted(
+        layout.real_path(output.path) if output.path else real.with_name(f"{real.name}.{name}")
+        for name, output in drv.outputs.items()
+    )
 
 
 def scratch_paths(
