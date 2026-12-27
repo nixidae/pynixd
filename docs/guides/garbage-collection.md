@@ -68,6 +68,21 @@ A dry run lists the whole plan, even when the disk is under the target. The
 `--execute now` line says what a pass takes of that plan now. With a target, it
 also says how full the disk is before and after the pass.
 
+`--json` prints one object in place of this text:
+
+| Key | Holds |
+| --- | --- |
+| `action` | `"dry-run"` or `"execute"` |
+| `paths`, `bytes` | the whole plan in a dry run, and what the pass deleted with `--execute` |
+| `execute` | what `--execute` would do now: `permitted` is `gc_allow_execute`, and `paths` and `bytes` are the part of the plan that it would take |
+| `used_bytes`, `capacity_bytes`, `target_bytes` | how full the store is, its size, and the target in bytes |
+| `dead_bytes` | the size of every dead path, also of those that the plan leaves |
+| `held_back_paths` | how many paths wait for their copy in the cold tier |
+| `store_paths` | the paths, with `--show-paths` only |
+
+Only a dry run has `execute` and the rows from `used_bytes` to `held_back_paths`. A number
+that pynixd does not know is `null`.
+
 Set `gc_allow_execute`, and delete a few paths by hand:
 
 ```console

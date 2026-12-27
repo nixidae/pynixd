@@ -27,6 +27,7 @@ guides/remote-builders
 guides/reverse-builder
 guides/cloud-builders
 guides/binary-cache
+guides/ssh-clients
 guides/no-daemon
 guides/garbage-collection
 guides/s3

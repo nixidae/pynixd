@@ -13,6 +13,10 @@ or on Kubernetes, write it yourself:
 PYNIXD_CONFIG=pynixd.json pynixd daemon
 ```
 
+The defaults on this page are those of the program. The modules set three of their own:
+`ssh_port` and `http_port` are `null` there, and `unix_path` is `/run/pynixd/pynixd.sock`,
+or the socket of nix-daemon with `mode = "replace"`.
+
 A setting on the first level is also an environment variable, with `PYNIXD_` in
 front: `PYNIXD_HTTP_PORT=8080`. The environment wins over the file. The value of
 a list or an object is JSON.

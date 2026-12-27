@@ -137,7 +137,10 @@ in
       description = ''
         Extra settings serialized to JSON and passed to pynixd via PYNIXD_CONFIG.
         See PynixdSettings in pynixd/config.py for the full list.
-        Defaults: { unix_path = "/run/pynixd/pynixd.sock" }
+
+        The module sets three of them itself: `unix_path` is the socket that
+        `mode` names, and `ssh_port` and `http_port` are `null`, so pynixd
+        listens on no network port until you set one.
       '';
       example = lib.literalExpression ''
         {

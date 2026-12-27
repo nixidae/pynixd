@@ -1,0 +1,55 @@
+# Let other machines use it over SSH
+
+pynixd has an SSH server of its own. A Nix client on another machine reaches the store
+through it with an `ssh-ng://` address, and needs no account on this machine.
+
+## Configure the server
+
+```{literalinclude} ssh-clients.nix
+:language: nix
+```
+
+- `ssh_port` turns the server on. The module leaves it off. The usual port is 2234, so
+  OpenSSH keeps 22.
+- `ssh_host` is the address to listen on. Empty is every interface. Without it, only this
+  machine can connect.
+- `ssh_host_key` is the private key of the server. pynixd makes the file at the first
+  start. Without the setting it makes a new key at each start, and every client then
+  refuses the server.
+- The module does not open the firewall, so the example does.
+
+## Who may connect
+
+Both lists name files in the format of `authorized_keys`. pynixd reads them at each login,
+so a new key needs no restart. With no key in either list, nobody can log in.
+
+| Setting | The client is | Like |
+| --- | --- | --- |
+| `ssh_admin_keys` | trusted | a user in `trusted-users` of Nix |
+| `ssh_user_keys` | not trusted | every other user |
+
+Give a key trust with care: a trusted client can add paths that nobody signed, and can
+change settings of the daemon. For Nix that is the same as root on this machine.
+
+The key decides, not the user name. A client can send any name in the address.
+
+## Connect
+
+Get the host key of the server, over a way that you trust:
+
+```console
+$ sudo ssh-keygen -y -f /var/lib/pynixd/ssh_host_key
+```
+
+On the client, add it to `known_hosts` as `[nix.example.org]:2234 ssh-rsa AAAA...`. Then
+name the store:
+
+```console
+$ nix store info --store ssh-ng://nix@nix.example.org:2234
+$ nix build --store ssh-ng://nix@nix.example.org:2234 nixpkgs#hello
+```
+
+The second command builds on the server, and the result stays there. To use the server as a
+builder for the client's own store, name the same address in `builders` of the client. The
+nix-daemon of the client connects then, as root, so the key and `known_hosts` are those of
+root.
