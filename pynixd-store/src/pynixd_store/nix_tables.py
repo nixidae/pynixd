@@ -21,6 +21,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
 from . import register
+from .coalesce import CoalescedReads
 from .database import DatabaseBusy
 
 if TYPE_CHECKING:
@@ -61,9 +62,18 @@ class NixTables:
 
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
+        self._validity = CoalescedReads(self._valid)
+        self._traces = {
+            True: CoalescedReads(self._realisations_by_path),
+            False: CoalescedReads(self._realisations_by_hash),
+        }
 
     async def is_valid_path(self, path: str) -> bool:
-        return await self._db.fetchone(self._db.sql.nix.is_valid_path, (path,)) is not None
+        return await self._validity.get(path) is not None
+
+    async def _valid(self, paths: list[str]) -> dict[str, bool]:
+        row = await self._db.fetchone(self._db.sql.nix.valid_paths, (self._db.sql.codec.path_set(paths),))
+        return {} if row is None else dict.fromkeys(self._db.sql.codec.strings(row[0]), True)
 
     async def path_info(self, path: str) -> ValidPathInfo | None:
         rows = await self._db.fetchall(self._db.sql.nix.path_info_with_refs, (path,))
@@ -127,11 +137,23 @@ class NixTables:
 
     async def realisation(self, drv: str, output_name: str, *, by_path: bool) -> tuple[StorePath, list[str]] | None:
         """One realisation's output path and its signatures as Nix stored them; *drv* keys the table *by_path* picks."""
-        query = self._db.sql.nix.realisation_by_path if by_path else self._db.sql.nix.realisation_by_hash
-        row = await self._db.fetchone(query, (drv, output_name))
-        if row is None:
+        found = await self._traces[by_path].get((drv, output_name))
+        if found is None:
             return None
-        return StorePath(path=row[0]), self._db.sql.codec.strings(row[1])
+        return StorePath(path=found[0]), self._db.sql.codec.strings(found[1])
+
+    async def _realisations_by_path(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, object]]:
+        return await self._realisations(self._db.sql.nix.realisations_by_path, keys)
+
+    async def _realisations_by_hash(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, object]]:
+        return await self._realisations(self._db.sql.nix.realisations_by_hash, keys)
+
+    async def _realisations(self, query: str, keys: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[str, object]]:
+        """Every output of the derivations in *keys*, with its path and its signatures as the column holds them."""
+        codec = self._db.sql.codec
+        row = await self._db.fetchone(query, (codec.path_set({drv for drv, _ in keys}),))
+        rows = [] if row is None else codec.json_rows(row[0])
+        return {(drv, output): (path, signatures) for drv, output, path, signatures in rows}
 
     async def derivation_outputs(self, drv_path: str) -> dict[str, StorePath] | None:
         """The static outputs of a derivation, or ``None`` when the derivation is not valid."""

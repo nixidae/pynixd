@@ -209,6 +209,17 @@ async def test_a_short_wait_is_not_logged(slots: DatabaseSlots) -> None:
     assert await _is_unused(slots)
 
 
+async def test_many_short_waits_are_logged_by_their_sum(slots: DatabaseSlots, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(db_slots, "LONG_WAITS_S", 0.0)
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            for _ in range(10):
+                tg.start_soon(a_short_read, slots)
+    [report] = _reports(logs)
+    assert report["waits"] == 10 - SIZE
+    assert report["longest_wait_s"] < db_slots.LONG_WAIT_S
+
+
 async def test_a_cancelled_waiter_and_a_cancelled_holder_leave_no_slot_taken(slots: DatabaseSlots) -> None:
     done = anyio.Event()
     async with anyio.create_task_group() as holders:
@@ -259,8 +270,8 @@ async def _refused(slots: DatabaseSlots) -> None:
 
 
 @pytest.mark.usefixtures("every_wait_is_long")
-async def test_a_burst_of_goals_is_named_through_the_whole_store(db: LocalStoreDB, tmp_path: Path) -> None:
-    """The reads go from the goals through the store's operations and its engine to the pool, as in the daemon."""
+async def test_a_goal_that_waits_is_named_through_the_whole_store(db: LocalStoreDB, tmp_path: Path) -> None:
+    """The read goes from the goal through the store's operations and its engine to the pool, as in the daemon."""
     paths = [f"/nix/store/{n:032d}-valid" for n in range(50)]
     with closing(sqlite3.connect(tmp_path / "db.sqlite")) as conn, conn:
         conn.executemany(
@@ -272,12 +283,23 @@ async def test_a_burst_of_goals_is_named_through_the_whole_store(db: LocalStoreD
     ctx = cast("PynixdContext", SimpleNamespace(local_store=store, scheduler=None, stores={}))
     request = BuildPathsRequest(derived_paths=[DerivedPath(path) for path in paths], build_mode=BuildMode.NORMAL)
 
-    with structlog.testing.capture_logs() as logs:
+    slots = sqlite_backend(db).slots
+
+    async def build() -> None:
         await GoalEngine(ctx, Role.ADMIN).build_paths(request)
 
+    taken = [await slots.acquire() for _ in range(slots.size)]
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(build)
+            await anyio.wait_all_tasks_blocked()
+            # One read for all the goals waits, not one for each.
+            assert slots.waiting == 1
+            for checkout in taken:
+                slots.release(checkout)
+
     [report] = _reports(logs)
-    assert report["users"][0]["who"] == "NixTables.is_valid_path for EnsureDerivedPathGoal._ensure_opaque"
-    assert report["users"][0]["checkouts"] >= len(paths) - report["slots"]
+    assert report["longest_waiter"] == "NixTables._valid for EnsureDerivedPathGoal._ensure_opaque"
 
 
 async def test_the_pool_counts_a_real_read(db: LocalStoreDB) -> None:

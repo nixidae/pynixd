@@ -26,6 +26,9 @@ class NixSql:
     derivation_outputs: str
     realisation_by_hash: str
     realisation_by_path: str
+    realisations_by_hash: str
+    """One row, as :attr:`closure`: a JSON array of each output of a ``path_set`` of derivations."""
+    realisations_by_path: str
     register_build_trace_by_path: str
     update_build_trace_by_path: str
     register_realisation_by_hash: str
@@ -125,6 +128,15 @@ def sqlite(*, provenance: bool) -> NixSql:
             "where drvPath = ? and outputName = ?"
         ),
         realisation_by_path="select outputPath, signatures from BuildTraceV3 where drvPath = ? and outputName = ?",
+        realisations_by_hash=(
+            "select json_group_array(json_array(drvPath, outputName, Output.path, Realisations.signatures)) "
+            "from Realisations inner join ValidPaths as Output on Output.id = Realisations.outputPath "
+            "where drvPath in (select value from json_each(?))"
+        ),
+        realisations_by_path=(
+            "select json_group_array(json_array(drvPath, outputName, outputPath, signatures)) from BuildTraceV3 "
+            "where drvPath in (select value from json_each(?))"
+        ),
         # `registerDrvOutput` (`local-store.cc:664`). The feature picks the table, as
         # the reads above do. `BuildTraceV3.outputPath` is the whole path as text; Nix
         # 2.34's `Realisations.outputPath` is a `ValidPaths` id, filled by the
@@ -249,6 +261,15 @@ WHERE v.path = %s
         "where drvPath = %s and outputName = %s"
     ),
     realisation_by_path="select outputPath, signatures from BuildTraceV3 where drvPath = %s and outputName = %s",
+    realisations_by_hash=(
+        "select json_agg(json_build_array(drvPath, outputName, Output.path, Realisations.signatures)) "
+        "from Realisations inner join ValidPaths as Output on Output.id = Realisations.outputPath "
+        "where drvPath = ANY(%s)"
+    ),
+    realisations_by_path=(
+        "select json_agg(json_build_array(drvPath, outputName, outputPath, signatures)) from BuildTraceV3 "
+        "where drvPath = ANY(%s)"
+    ),
     register_build_trace_by_path=(
         "insert into BuildTraceV3 (drvPath, outputName, outputPath, signatures) values (%s, %s, %s, %s)"
     ),

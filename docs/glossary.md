@@ -64,6 +64,9 @@ The part of a `StoreEngine` for a read-only store under it, as Nix's `LocalOverl
 ### Database Slot, Episode
 A slot is the right to use one connection of a store database's pool (`DatabaseSlots`, `pynixd-store/src/pynixd_store/db_slots.py`). An episode is the time from the first caller that finds no free slot until nobody waits. An episode with a long wait logs `db_slots_waited_for`, which names who had the slots.
 
+### Coalesced Read
+One query that answers every caller who asked before it began (`CoalescedReads`, `pynixd-store/src/pynixd_store/coalesce.py`). `NixTables` reads validity and realisations so: the goals of a large build then use one database slot for each kind of read, not one for each goal, and clients find a free slot.
+
 ### Framed Dump
 A dump that a store with no files takes as a NAR (`pynixd-store/src/pynixd_store/framed_dump.py`). The engine spools and hashes the dump. A flat or text dump is one file, so its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The engine then adds that NAR as any other add. A disk store writes the dump as a tree instead (`add.add_dump`).
 

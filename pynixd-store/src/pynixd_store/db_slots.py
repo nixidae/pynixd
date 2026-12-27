@@ -26,10 +26,13 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["LONG_WAIT_S", "REPORT_EVERY_S", "Checkout", "DatabaseSlots"]
+__all__ = ["LONG_WAITS_S", "LONG_WAIT_S", "REPORT_EVERY_S", "Checkout", "DatabaseSlots"]
 
 LONG_WAIT_S: Final = 1.0
 """An episode in which a caller waited for longer gets a warning."""
+
+LONG_WAITS_S: Final = 10.0
+"""So does one whose waits come to more than this together: a hundred callers that wait 0.1 s each."""
 
 REPORT_EVERY_S: Final = 10.0
 """An episode that does not end gets a warning this often."""
@@ -171,6 +174,7 @@ class _Episode:
     began: float
     most_waiting: int = 0
     waits: int = 0
+    waited_s: float = 0.0
     longest_s: float = 0.0
     longest_waiter: _Asker | None = None
     uses: dict[_Asker, _Use] = field(default_factory=dict)
@@ -183,6 +187,7 @@ class _Episode:
     def waited(self, checkout: Checkout, now: float) -> None:
         self.waits += 1
         waited = now - checkout.since
+        self.waited_s += waited
         if waited >= self.longest_s:
             self.longest_s = waited
             self.longest_waiter = checkout.asked_by()
@@ -293,7 +298,7 @@ class DatabaseSlots:
         self._report(episode, now, over=False)
 
     def _report(self, episode: _Episode, now: float, *, over: bool) -> None:
-        if episode.longest_s < LONG_WAIT_S:
+        if episode.longest_s < LONG_WAIT_S and episode.waited_s < LONG_WAITS_S:
             return
         for checkout in self._held:
             episode.used(checkout, now)
@@ -303,6 +308,7 @@ class DatabaseSlots:
             longest_wait_s=round(episode.longest_s, 2),
             longest_waiter=str(episode.longest_waiter),
             waits=episode.waits,
+            waited_s=round(episode.waited_s, 2),
             most_waiting=episode.most_waiting,
             episode_s=round(now - episode.began, 2),
             over=over,

@@ -132,13 +132,14 @@ To register a path, pynixd tries again for up to an hour, as Nix does. So a line
 
 All of pynixd shares eight connections to that database. When they are all in use, the next
 caller waits, a client's request too. The event `db_slots_waited_for`, at the level
-`WARNING`, comes when a caller waited for more than a second. It covers the time until
+`WARNING`, comes when a caller waited for more than a second, or when many short waits come to more
+than ten seconds together. It covers the time until
 nobody waited, or the last ten seconds when `over` is `false`:
 
 | field | means |
 | --- | --- |
 | `longest_wait_s`, `longest_waiter` | the longest wait, and who waited |
-| `waits`, `most_waiting` | how many callers waited, and how many at once |
+| `waits`, `waited_s`, `most_waiting` | how many callers waited, for how many seconds together, and how many at once |
 | `episode_s` | the seconds that the line covers, up to the time of the line |
 | `users` | who had the connections: the query and who asked for it, how often, and for how many seconds together. The eight largest, the largest first |
 | `held_s` | the seconds of all users together |

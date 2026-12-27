@@ -60,6 +60,7 @@ GROUPS: dict[str, tuple[object, object]] = {
 REFUSED: dict[str, dict[str, str]] = {
     "nix": {
         "realisation_by_hash": _NO_REALISATIONS,
+        "realisations_by_hash": _NO_REALISATIONS,
         "register_realisation_by_hash": _NO_REALISATIONS,
         "update_realisation_by_hash": _NO_REALISATIONS,
     },

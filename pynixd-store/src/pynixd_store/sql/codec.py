@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -41,6 +41,10 @@ class Codec(Protocol):
 
     def strings(self, value: object) -> list[str]:
         """A column of signatures, or of paths an aggregate collected, as a list."""
+        ...
+
+    def json_rows(self, value: object) -> list[list[Any]]:
+        """The rows an aggregate collected as one JSON array; the column types are the statement's."""
         ...
 
     def string_list(self, values: Sequence[str]) -> object:
@@ -78,6 +82,9 @@ class SqliteCodec:
     def strings(self, value: object) -> list[str]:
         return str(value).split() if value else []
 
+    def json_rows(self, value: object) -> list[list[Any]]:
+        return json.loads(str(value)) if value else []
+
     def string_list(self, values: Sequence[str]) -> object:
         return json.dumps(list(values))
 
@@ -108,6 +115,9 @@ class PostgresCodec:
         return flag
 
     def strings(self, value: object) -> list[str]:
+        return list(value) if isinstance(value, list) else []
+
+    def json_rows(self, value: object) -> list[list[Any]]:
         return list(value) if isinstance(value, list) else []
 
     def string_list(self, values: Sequence[str]) -> object:
