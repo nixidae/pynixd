@@ -16,8 +16,8 @@ if TYPE_CHECKING:
     from vivarium_runner import Machine
 
 POOL_TAG = "pynixd-pool"
-DB = "/var/lib/pynixd/instance.sqlite"
-"""The controller's instance records: a `replace`-mode store is a relay, so they are pynixd's own file."""
+RELAY_DB = "/var/lib/pynixd/instance.sqlite"
+STORE_DB = "/nix/var/nix/db/db.sqlite"
 TABLE = "PynixdProvisionedInstance"
 API = "curl --silent --show-error --unix-socket /run/vivarium/cloud.sock --write-out '\\n%{http_code}'"
 
@@ -34,11 +34,17 @@ async def pool_instances(vm: Machine) -> list[dict[str, Any]]:
     return list(listed["instances"])
 
 
+async def records_db(vm: Machine) -> str:
+    """The database of the provisioner's rows: pynixd's own file beside a relay, else the store's. Not `sqlite3` on
+    each: it makes a file that is not there."""
+    return RELAY_DB if await exists(vm, RELAY_DB) else STORE_DB
+
+
 async def rows(vm: Machine) -> list[dict[str, Any]]:
     """The provisioner's rows, oldest first."""
     out = (
         await vm.succeed(
-            f"sqlite3 -json {DB} 'SELECT id, state, storeId, endReason, launchedAtMs, registeredAtMs FROM {TABLE} ORDER BY launchedAtMs, id'"
+            f"sqlite3 -json {await records_db(vm)} 'SELECT id, state, storeId, endReason, launchedAtMs, registeredAtMs FROM {TABLE} ORDER BY launchedAtMs, id'"
         )
     ).stdout
     return list(json.loads(out or "[]"))

@@ -11,7 +11,7 @@ import base64
 import json
 import shlex
 
-from cloud_helpers import DB, TABLE, feature_drv, until
+from cloud_helpers import TABLE, feature_drv, records_db, until
 from gha_helpers import RUN_NAME_PREFIX, completed, pool_runs, runs, set_ticket_key
 from vivarium_runner import Machines
 
@@ -45,7 +45,7 @@ async def test(vms: Machines) -> None:
 
     async def row_ended() -> bool:
         nonlocal row
-        [row] = json.loads((await controller.succeed(f'sqlite3 -json {DB} "{query}"')).stdout)
+        [row] = json.loads((await controller.succeed(f'sqlite3 -json {await records_db(controller)} "{query}"')).stdout)
         return bool(row["state"] == "ended")
 
     await until(row_ended, 60)

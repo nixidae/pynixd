@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 
-from cloud_helpers import DB, TABLE, call, feature_drv, until
+from cloud_helpers import TABLE, call, feature_drv, records_db, until
 from vivarium_runner import Machines
 
 WAIT_SECONDS = 60
@@ -45,7 +45,7 @@ async def test(vms: Machines) -> None:
     rows = json.loads(
         (
             await controller.succeed(
-                f"sqlite3 -json {DB} \"SELECT providerId, state, storeId, endReason FROM {TABLE} WHERE pool = 'broken'\""
+                f"sqlite3 -json {await records_db(controller)} \"SELECT providerId, state, storeId, endReason FROM {TABLE} WHERE pool = 'broken'\""
             )
         ).stdout
     )
