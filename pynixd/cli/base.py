@@ -106,7 +106,7 @@ async def open_pynixd(settings: PynixdSettings, explicit: Path | None, operation
             tried.append(f"{path}: no such socket")
             continue
         dialer = LocalSocketStore(
-            LocalSocketStoreSpec(store_id=StoreId("cli"), socket_path=path, probe=False, monitor=False),
+            LocalSocketStoreSpec(store_id=StoreId("cli"), managed=False, socket_path=path, probe=False, monitor=False),
         )
         try:
             conn = await dialer.create_conn()

@@ -41,7 +41,7 @@ _CONCURRENCY_LEVELS = [1, 4, 8]
 async def _make_store(store_type: str) -> DaemonStore:
     """Create a store that reads from the system store."""
     if store_type == "local-socket":
-        return LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("local-socket")))
+        return LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("local-socket"), managed=False))
     raise ValueError(f"Unknown store type: {store_type}")
 
 

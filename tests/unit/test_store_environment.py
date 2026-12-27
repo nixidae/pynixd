@@ -14,6 +14,7 @@ from pynixd.nix_config import NixConfig
 def test_nix_config_goes_after_the_nix_config_extra_env_sets() -> None:
     spec = LocalSocketStoreSpec(
         store_id=LOCAL_STORE_ID,
+        managed=False,
         nix_config=NixConfig(system_features=["pynixd-helper"]),
         extra_env={"NIX_CONFIG": "max-jobs = 2", "HOME": "/build"},
     )
@@ -22,7 +23,7 @@ def test_nix_config_goes_after_the_nix_config_extra_env_sets() -> None:
 
 
 def test_no_nix_config_leaves_extra_env_alone() -> None:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, extra_env={"HOME": "/build"})
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, managed=False, extra_env={"HOME": "/build"})
 
     assert spec.environment == {"HOME": "/build"}
-    assert LocalSocketStoreSpec(store_id=LOCAL_STORE_ID).environment == {}
+    assert LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, managed=False).environment == {}

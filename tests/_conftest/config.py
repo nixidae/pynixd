@@ -161,6 +161,7 @@ def make_test_spec(
     owned = kwargs.get("managed")
     if owned is None:
         owned = "store_dir" in kwargs or store_path != Path("/")
+        kwargs["managed"] = owned
     spec = LocalSocketStoreSpec(
         store_id=StoreId(store_id),
         store_path=store_path,

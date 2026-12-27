@@ -19,7 +19,7 @@ REQUEST = b"GET /nix-cache-info HTTP/1.1\r\nHost: cache\r\n\r\n"
 
 
 async def test_a_peer_that_trickles_its_next_request_is_closed() -> None:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, managed=False, monitor=False)
     server = PynixdHttpServer(LocalStore(spec), idle_timeout=1)
     runner, port = await server.start(host="127.0.0.1", port=0)
     try:
@@ -40,7 +40,7 @@ async def test_a_peer_that_trickles_its_next_request_is_closed() -> None:
 
 @pytest.mark.parametrize("sent", [b"", REQUEST[:20]], ids=["nothing", "part of a request"])
 async def test_a_peer_that_never_completes_its_first_request_is_closed(sent: bytes) -> None:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, managed=False, monitor=False)
     server = PynixdHttpServer(LocalStore(spec), idle_timeout=1)
     runner, port = await server.start(host="127.0.0.1", port=0)
     try:

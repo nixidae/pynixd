@@ -78,7 +78,7 @@ class RecordingStore(DaemonStore):
         from nix_daemon_protocol.ids import StoreId
         from pynixd.config import LocalSocketStoreSpec
 
-        super().__init__(LocalSocketStoreSpec(store_id=StoreId("test")))
+        super().__init__(LocalSocketStoreSpec(store_id=StoreId("test"), managed=False))
         self.sent: list[str] = []
         # Paths the fake daemon reports as deleted, for `collect_garbage`.
         self.deleted: set[StorePath] = set()

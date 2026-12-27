@@ -27,7 +27,7 @@ _STORE_TYPES = ["local-socket"]
 async def _make_store(store_type: str) -> Store:
     """Create a store that reads from the system store."""
     if store_type == "local-socket":
-        return LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("local-socket")))
+        return LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("local-socket"), managed=False))
     raise ValueError(f"Unknown store type: {store_type}")
 
 
@@ -120,7 +120,7 @@ async def test_bench_local_socket_overhead() -> None:
     """
 
     # 1. pynixd overhead
-    s = LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("managed"), store_path=Path("/")))
+    s = LocalSocketStore(LocalSocketStoreSpec(store_id=StoreId("managed"), store_path=Path("/"), managed=False))
     start = time.perf_counter()
     await s.execute(QueryAllValidPathsRequest())
     pynixd_elapsed = time.perf_counter() - start
