@@ -21,6 +21,8 @@ from .constants import SSH_KNOWN_HOSTS_FILE, SSH_KNOWN_HOSTS_FILE_ENV
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from asyncssh.known_hosts import _KnownHostsResult as KnownHostsResult
+
     from .config import PynixdSettings
 
 log = structlog.get_logger(__name__)
@@ -62,9 +64,18 @@ def read_known_hosts(paths: Sequence[Path]) -> asyncssh.SSHKnownHosts:
     return known
 
 
-def named_keys(known: asyncssh.SSHKnownHosts, host: str, addr: str, port: int | None) -> list[asyncssh.SSHKey] | None:
+def match_name(known: asyncssh.SSHKnownHosts, host: str, port: int | None) -> KnownHostsResult:
+    """The entries of *known* for the name *host* alone, as ``ssh`` looks one up.
+
+    :meth:`SSHKnownHosts.match` with the peer's address adds that address's entries, and a machine that is listed
+    by address then stands for any name that leads to it. nixidae/security#95.
+    """
+    return known.match(host, "", port)
+
+
+def named_keys(known: asyncssh.SSHKnownHosts, host: str, port: int | None) -> list[asyncssh.SSHKey] | None:
     """The host keys *known* trusts for the host, or ``None`` when no entry names the host."""
-    host_keys, ca_keys, _revoked, certs, _revoked_certs, subjects, _revoked_subjects = known.match(host, addr, port)
+    host_keys, ca_keys, _revoked, certs, _revoked_certs, subjects, _revoked_subjects = match_name(known, host, port)
     if host_keys or ca_keys or certs or subjects:
         return list(host_keys)
     return None
@@ -81,7 +92,7 @@ def record(path: Path, host: str, port: int | None, key: asyncssh.SSHKey) -> boo
         # Two first dials of one host, in this process or in another.
         fcntl.flock(file, fcntl.LOCK_EX)
         file.seek(0)
-        keys = named_keys(_load(asyncssh.SSHKnownHosts(), file.read(), path), host, "", port)
+        keys = named_keys(_load(asyncssh.SSHKnownHosts(), file.read(), path), host, port)
         if keys is not None:
             if key.public_data in {named.public_data for named in keys}:
                 return False
@@ -105,21 +116,33 @@ async def record_first_use(path: Path, host: str, port: int | None, key: asyncss
 
 
 class FirstUseClient(asyncssh.SSHClient):
-    """An SSH client that admits a host key no entry of *known* names, and holds it for :meth:`settle`."""
+    """An SSH client that admits a host key no entry of *known* names, and holds it for :meth:`settle`.
 
-    def __init__(self, known: asyncssh.SSHKnownHosts, path: Path) -> None:
+    With *strict* it admits only a key that an entry names: ``StrictHostKeyChecking yes``. nixidae/security#96.
+    """
+
+    def __init__(self, known: asyncssh.SSHKnownHosts, path: Path, *, strict: bool = False) -> None:
         self._known = known
+        self._strict = strict
         self._path = path
         self._unrecorded: tuple[str, int | None, asyncssh.SSHKey] | None = None
 
     def validate_host_public_key(self, host: str, addr: str, port: int, key: asyncssh.SSHKey) -> bool:
         # asyncssh asks only about a key that no entry trusts.
-        if named_keys(self._known, host, addr, port) is not None:
+        if named_keys(self._known, host, port) is not None:
             log.warning(
                 "ssh_host_key_changed",
                 host=host_pattern(host, port),
                 fingerprint=key.get_fingerprint(),
                 detail="a known_hosts entry names this host with another key",
+            )
+            return False
+        if self._strict:
+            log.warning(
+                "ssh_host_key_unknown",
+                host=host_pattern(host, port),
+                fingerprint=key.get_fingerprint(),
+                detail="no known_hosts entry names this host, and ssh_config sets StrictHostKeyChecking",
             )
             return False
         self._unrecorded = (host, port, key)

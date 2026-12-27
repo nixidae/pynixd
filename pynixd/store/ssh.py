@@ -18,7 +18,7 @@ import anyio
 import anyio.to_thread
 import asyncssh
 import structlog
-from asyncssh.config import SSHClientConfig
+from asyncssh.config import SSHClientConfig, SSHConfig
 
 from .. import wire
 from ..agent import AgentMonitor, AgentUnavailableError, agent_for
@@ -39,7 +39,7 @@ from ..constants import (
 )
 from ..monitor import DummyResourceMonitor, GenericResourcePoller, ResourceMonitor
 from ..psi import DiskSpace
-from ..ssh_known_hosts import FirstUseClient, read_known_hosts, record_file, settle
+from ..ssh_known_hosts import FirstUseClient, match_name, read_known_hosts, record_file, settle
 from ..wire import SSHNixReader, SSHNixWriter
 from .daemon import SSHD_DEFAULT_MAX_SESSIONS, DaemonStore
 
@@ -56,6 +56,8 @@ log = structlog.get_logger(__name__)
 
 AGENT_DIR = ".cache/pynixd"
 """Where ``pynixd-agent`` goes on a builder, relative to the login's home."""
+_USER_CONFIG = "~/.ssh/config"
+"""What :mod:`asyncssh` reads for a store without config files of its own."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,17 @@ class OpenSSHConfig:
     known_hosts: tuple[str, ...]
     identity_files: tuple[str, ...] | None
     """``None`` when no file sets ``IdentityFile``: :mod:`asyncssh` then tries ``~/.ssh/id_*``, as OpenSSH does."""
+    strict: bool = False
+    """``StrictHostKeyChecking yes``: a host no known-hosts entry names is refused, not trusted on first use."""
+
+
+class _ClientConfig(SSHClientConfig):
+    """asyncssh's reader, which skips an option it does not know, with the host key check beside its own."""
+
+    _handlers = {  # noqa: RUF012 -- asyncssh's own class variable
+        **SSHClientConfig._handlers,
+        "stricthostkeychecking": ("StrictHostKeyChecking", SSHConfig._set_string),
+    }
 
 
 def _present(paths: Sequence[str]) -> tuple[str, ...]:
@@ -78,7 +91,7 @@ def _present(paths: Sequence[str]) -> tuple[str, ...]:
 def read_openssh_config(files: Sequence[str], host: str, port: int | None, username: str | None) -> OpenSSHConfig:
     """The settings *files* give *host*, as ``ssh`` reads them; a missing file is skipped. Blocking: run it in a thread."""
     present = _present(files)
-    config = SSHClientConfig.load(
+    config = _ClientConfig.load(
         None,
         [Path(path) for path in present],
         False,
@@ -109,6 +122,8 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
             ]
         ),
         identity_files=None if identity is None else _present(named("IdentityFile", ())),
+        # Any other value keeps first use, which never takes a changed key: stricter than `no`.
+        strict=str(config.get("StrictHostKeyChecking")).lower() in ("yes", "true"),
     )
 
 
@@ -416,8 +431,9 @@ class SSHStore(DaemonStore):
                 if self.connect_timeout is not None:
                     connect_kwargs["connect_timeout"] = self.connect_timeout
                 if isinstance(known_hosts, asyncssh.SSHKnownHosts):
-                    path = self.known_hosts_file
-                    connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path)
+                    path, strict = self.known_hosts_file, (openssh or await self._read_config([_USER_CONFIG])).strict
+                    connect_kwargs["known_hosts"] = lambda host, _addr, port: match_name(known_hosts, host, port)
+                    connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path, strict=strict)
                 conn = await asyncssh.connect(**connect_kwargs)
                 await settle(conn)
                 self.conn = conn
@@ -445,7 +461,10 @@ class SSHStore(DaemonStore):
         """What :attr:`ssh_config` sets for this host; ``None`` without one."""
         if not self.ssh_config:
             return None
-        files, host, port, username = self.ssh_config, self.host, self.port, self.username
+        return await self._read_config(self.ssh_config)
+
+    async def _read_config(self, files: Sequence[str]) -> OpenSSHConfig:
+        host, port, username = self.host, self.port, self.username
         return await anyio.to_thread.run_sync(lambda: read_openssh_config(files, host, port, username))
 
     async def _known_hosts(self, openssh: OpenSSHConfig | None = None) -> KnownHostsArg:

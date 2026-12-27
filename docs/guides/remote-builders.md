@@ -21,7 +21,8 @@ The builder needs Nix and an SSH login. It does not need pynixd.
 
 - `host_public_key` pins one key of the builder. `known_hosts` names a file
   instead. With neither, pynixd records the first key it sees and refuses any
-  other key later.
+  other key later. `StrictHostKeyChecking yes` in root's `~/.ssh/config` turns that off:
+  pynixd then refuses a builder that no file names.
 - `systems` and `system_features` say what the builder can build. Without
   `systems`, pynixd finds out with small test builds when it starts. With it, name
   every feature: pynixd sends the builder no build that needs another one. Nix code

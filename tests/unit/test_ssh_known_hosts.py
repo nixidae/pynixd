@@ -167,3 +167,60 @@ def test_a_racing_first_dial_with_another_key_is_refused(tmp_path: Path) -> None
     with pytest.raises(KnownHostsError):
         record(path, "builder", 2222, second)
     assert path.read_text() == _line("builder", 2222, first)
+
+
+async def test_a_key_listed_for_the_address_alone_does_not_stand_for_the_name(
+    tmp_path: Path, known_hosts: Path
+) -> None:
+    """`ssh` checks the name it was given. nixidae/security#95."""
+    shown, named = _key(), _key()
+    configured = tmp_path / "builders.known_hosts"
+    async with _builder(shown) as port:
+        configured.write_text(_line("localhost", port, named) + _line("127.0.0.1", port, shown))
+        with pytest.raises(asyncssh.HostKeyNotVerifiable):
+            await _dial(port, host="localhost", known_hosts=str(configured))
+        await _dial(port, host="127.0.0.1", known_hosts=str(configured))
+    assert not known_hosts.exists()
+
+
+@pytest.mark.parametrize("strict", ["yes", "true"])
+async def test_a_strict_config_refuses_an_unknown_host(tmp_path: Path, known_hosts: Path, strict: str) -> None:
+    """`StrictHostKeyChecking yes` of ssh_config turns first use off. nixidae/security#96."""
+    host_key, config = _key(), tmp_path / "config"
+    files = [str(config)]
+    async with _builder(host_key) as port:
+        listed = tmp_path / "listed"
+        listed.write_text("")
+        config.write_text(f"Host 127.0.0.1\n  StrictHostKeyChecking {strict}\n  UserKnownHostsFile {listed}\n")
+        with pytest.raises(asyncssh.HostKeyNotVerifiable):
+            await _dial(port, ssh_config=files)
+        assert not known_hosts.exists()
+        listed.write_text(_line("127.0.0.1", port, host_key))
+        await _dial(port, ssh_config=files)
+
+
+@pytest.mark.parametrize("strict", ["accept-new", "ask", "no"])
+async def test_no_other_config_turns_first_use_off_or_the_check(tmp_path: Path, known_hosts: Path, strict: str) -> None:
+    config = tmp_path / "config"
+    config.write_text(f"StrictHostKeyChecking {strict}\nUserKnownHostsFile {tmp_path / 'none'}\n")
+    async with _builder(_key()) as port:
+        await _dial(port, ssh_config=[str(config)])
+        assert known_hosts.exists()
+        known_hosts.write_text(_line("127.0.0.1", port, _key()))
+        with pytest.raises(asyncssh.HostKeyNotVerifiable):
+            await _dial(port, ssh_config=[str(config)])
+
+
+async def test_a_store_without_config_files_follows_the_users(
+    tmp_path: Path, known_hosts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    async with _builder(_key()) as port:
+        (tmp_path / ".ssh/config").write_text("StrictHostKeyChecking yes\n")
+        with pytest.raises(asyncssh.HostKeyNotVerifiable):
+            await _dial(port)
+        assert not known_hosts.exists()
+        (tmp_path / ".ssh/config").unlink()
+        await _dial(port)
+    assert known_hosts.exists()

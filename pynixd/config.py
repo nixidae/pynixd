@@ -2205,7 +2205,9 @@ class SSHStoreSpecBase(StoreSpecBase):
     ``UserKnownHostsFile`` and ``GlobalKnownHostsFile``, where this spec sets
     none, with OpenSSH's defaults for the host key files. Empty keeps the
     host key files of :attr:`known_hosts` alone, and :mod:`asyncssh` reads
-    ``~/.ssh/config`` for the other settings.
+    ``~/.ssh/config`` for the other settings. ``StrictHostKeyChecking yes``
+    refuses a host that no host key file names; any other value trusts it on
+    first use.
     """
 
 

@@ -151,7 +151,7 @@ def controller_pins(settings: ReverseInitiatorSettings, ticket_key: str | None) 
 
 def first_use(path: Path, host: str, port: int) -> FirstUse:
     """What the record at *path* names for the acceptor at *host*:*port*. Blocking: run it in a thread."""
-    return FirstUse(path, host, port, named_keys(read_known_hosts([path]), host, "", port))
+    return FirstUse(path, host, port, named_keys(read_known_hosts([path]), host, port))
 
 
 def _reconnect_delay(last: float, connected: float, settings: ReverseInitiatorSettings) -> float:
