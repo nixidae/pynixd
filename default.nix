@@ -910,7 +910,40 @@ let
           type = "local-socket";
           store_path = "/var/lib/pynixd-store";
         };
+        # hetztop's store takes its features from nix.conf's settings.
+        readsNixSettings =
+          (pkgs.nixos (
+            { config, ... }:
+            {
+              imports = [ ./nix/nixos ];
+              services.pynixd = {
+                enable = true;
+                mode = "replace";
+                inherit package;
+                settings.stores.local = {
+                  managed = true;
+                  system_features = lib.unique config.nix.settings.system-features;
+                };
+              };
+              system.stateVersion = lib.trivial.release;
+            }
+          )).config;
+        nixConf =
+          local:
+          (eval {
+            mode = "replace";
+            settings.stores = { inherit local; };
+          }).nix.extraOptions;
       in
+      assert readsNixSettings.services.pynixd.settings.stores.local.system_features != [ ];
+      assert lib.hasInfix "store = daemon" (nixConf {
+        managed = true;
+        postgres = { };
+      });
+      assert
+        !lib.hasInfix "store = daemon" (nixConf {
+          managed = true;
+        });
       # A relay's builds run in the daemon's unit. A store that pynixd serves makes a cgroup of its own.
       assert buildCgroup "beside" null == "${slice}/nix-daemon.service";
       assert buildCgroup "replace" null == "${slice}/nix-daemon-upstream.service";

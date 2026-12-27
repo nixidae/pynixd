@@ -159,8 +159,11 @@ in
       to pynixd as every other user's does. `store` in nix.conf, not
       `NIX_REMOTE`: sudo drops the variable. Nix's own daemon keeps a local
       store, so it never dials itself. docs/design/database-move.md.
+
+      Not `nix.settings.store`: a machine's `stores.local.system_features` may
+      read `nix.settings`, which would then depend on itself.
     */
-    nix.settings.store = lib.mkIf onServer "daemon";
+    nix.extraOptions = lib.mkIf onServer "store = daemon";
 
     specialisation = lib.mkIf cfg.fallback {
       nix-daemon.configuration.services.pynixd.enable = lib.mkForce false;
