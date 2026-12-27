@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 HURTS_MIB: Final = 50
 """Swapped out without a limit, or the case proves nothing."""
+READS_AGAIN_MIB: Final = 200
+"""Of a file of 300 MiB, which the service reads all the time."""
 CACHE_RUNS: Final = 3
 CACHE_RUNS_MOST: Final = 8
 WHERE: Final = ("/mnt/etcd", "/mnt/store")
@@ -116,6 +118,11 @@ async def _memory(vm: Machine, case: Case) -> None:
         all(one["swapped_out_mib"] == 0 for one in held), "a build that writes files had other work swapped out", *held
     )
     _require(all(one["settings"][0] == "1" for one in held), "the settings were not held", *held)
+    # The kubelet can protect the memory of all pods together, and pynixd's own page cache with it. What pynixd then asks of
+    # the machine comes from the node's services alone (nixidae/nixidae#2276).
+    taken, kept = [await case(frees, "/mnt/data", name="reserved") for frees in ("machine", "pods")]
+    _require(taken["read_again_mib"] > READS_AGAIN_MIB, "a request to the machine takes nothing from a service", taken)
+    _require(kept["read_again_mib"] < READS_AGAIN_MIB / 4, "a service lost its page cache to pynixd", taken, kept)
     # The hold must not have the kernel kill what could swap, as `vm.swappiness` at 0 does.
     for options, name in ((("400",), "crowded"), (("2000",), "crowded"), ((), "limited")):
         on = await case("on", *options, name=name)

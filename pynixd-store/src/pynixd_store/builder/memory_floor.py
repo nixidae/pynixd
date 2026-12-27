@@ -14,12 +14,18 @@ it, so the build hangs (``tests/benchmark/memory_floor.py``).
 swaps out what other work has not touched for a while: with 2 GB of page cache in use, a build pushed 500 MiB of an idle
 service to swap, with the floor held. So :class:`Ahead` keeps the floor free of page cache too. It asks the kernel for that
 before the machine runs short, and says that nothing may be swapped (``memory.reclaim``).
+
+Whose page cache it asks for matters. The kernel never takes what ``memory.min`` protects, and the kubelet can protect all
+pods of a node together. A request at the root of the cgroups then takes from the node's own services alone: containerd and
+the kubelet read their programs from the disk again, 1.5 GB/s for an hour (nixidae/nixidae#2276). A request at the cgroup of
+all pods does not count that cgroup's own protection, and takes nothing from outside it.
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import mmap
 import time
 from dataclasses import dataclass
 from functools import partial
@@ -35,7 +41,7 @@ from . import cgroup
 from .steer import IDLE_SECONDS, busy, steer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable
 
 MEMINFO: Final = Path("/proc/meminfo")
 RECLAIM: Final = cgroup.ROOT / "memory.reclaim"
@@ -49,6 +55,19 @@ AFTER_SECONDS: Final = 30.0
 lost, and that swapped out 80 MiB of an idle service when nothing made room."""
 LEAST_CACHE: Final = 16 * 1024 * 1024
 """With less page cache than this in ``builds``, the kernel would search it in vain."""
+OWN_CACHE: Final = 256 * 1024 * 1024
+"""The page cache that pynixd keeps: its own program, and the paths that it reads now."""
+BITE: Final = 512 * 1024 * 1024
+"""The most that one request takes where others use the page cache. The next comes a sample later."""
+LEAST_MISSED: Final = 64 * 1024 * 1024
+MISSED_SHARE: Final = 0.25
+"""Page cache is in use when more than this part of what was taken, and more than :data:`LEAST_MISSED`, is read again."""
+COUNT_SECONDS: Final = 10.0
+"""How long the two are counted before the count starts again."""
+LEAST_PAUSE: Final = 1.0
+MOST_PAUSE: Final = 64.0
+FORGET_SECONDS: Final = 2 * MOST_PAUSE
+"""After this long without a request, what came back since says nothing about the last one."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -148,6 +167,9 @@ def move(builds: Path, floor: int, shared: Path | None = None, moves: Moves | No
 
 def swapless(reclaim: Path) -> str | None:
     """Why the kernel does not free memory through *reclaim* without swapping; ``None``: it does. It frees nothing."""
+    # A write would make a plain file, which frees nothing.
+    if not reclaim.exists():
+        return "no such file"
     try:
         reclaim.write_text("0 swappiness=0")
     except OSError as e:
@@ -156,49 +178,112 @@ def swapless(reclaim: Path) -> str | None:
     return None
 
 
+class Cache:
+    """Page cache that others use too, taken for as long as nobody misses it.
+
+    A cgroup may have none left that the kernel can take, and what is taken from a program in use is read from the disk
+    again at once. To ask again then frees nothing, and keeps the disk busy. So a request that failed, or whose pages came
+    back, is followed by a pause, twice as long each time. After it one request tries again.
+    """
+
+    def __init__(self, reclaim: Path) -> None:
+        self._reclaim, self._stat = reclaim, reclaim.with_name("memory.stat")
+        self._last = 0.0
+        self._pause = 0.0
+        self._next = 0.0
+        self._taken = 0
+        self._failed = False
+        self._mark: tuple[float, int] | None = None
+        """When the kept count of :attr:`_taken` began, and the pages that had come back until then."""
+
+    def free(self, size: int) -> None:
+        """Ask for up to *size* bytes, unless it is no use now."""
+        now = time.monotonic()
+        if size <= 0 or now < self._next:
+            return
+        if now - self._last > FORGET_SECONDS:
+            self._pause, self._mark = 0.0, None
+        back = cgroup.fields(self._stat.read_text())["workingset_refault_file"] * mmap.PAGESIZE
+        if self._mark is not None:
+            begun, before = self._mark
+            missed = back - before
+            if self._failed or missed > max(LEAST_MISSED, self._taken * MISSED_SHARE):
+                self._pause = min(MOST_PAUSE, max(LEAST_PAUSE, self._pause * 2))
+                self._next, self._mark = now + self._pause, None
+                tell(
+                    Subsystem.YIELDING,
+                    "reclaim_pause",
+                    path=str(self._reclaim),
+                    seconds=self._pause,
+                    taken_mib=self._taken // MIB,
+                    missed_mib=missed // MIB,
+                )
+                return
+            if self._pause or now - begun > COUNT_SECONDS:
+                self._mark = None
+                self._pause = self._pause / 2 if self._pause > LEAST_PAUSE else 0.0
+        if self._mark is None:
+            self._mark, self._taken = (now, back), 0
+        size = min(size, BITE)
+        self._last = now
+        self._failed = not _asked(self._reclaim, size)
+        self._taken += size
+        if self._pause:
+            self._next = now + LEAST_PAUSE
+
+
+def _asked(reclaim: Path, size: int) -> bool:
+    """Whether the kernel freed *size* bytes of page cache."""
+    try:
+        reclaim.write_text(f"{size} swappiness=0")
+    except OSError as e:
+        if e.errno != errno.EAGAIN:
+            raise
+        return False
+    return True
+
+
 class Ahead:
     """Keeps *floor* bytes of the machine free with page cache alone.
 
+    What the builds read and wrote goes first, then what the rest of pynixd did, such as the paths that it copied into its
+    store. *shared*, the ``memory.reclaim`` of a cgroup with other work, is last.
+
     Without a build too: one in a pod of its own gets no limit from here, and its memory comes from the same machine. But
-    then only while the machine has page cache to spare. Other work that fills a machine by itself needs its last.
+    then others give way only while the machine has page cache to spare. Other work that fills a machine by itself needs
+    its last.
     """
 
-    def __init__(self, builds: Path, floor: int, machine: Path) -> None:
-        self._builds, self._floor, self._machine = builds, floor, machine
+    def __init__(self, builds: Path, floor: int, shared: Path | None, *, own: bool = True) -> None:
+        self._builds, self._floor = builds, floor
+        self._own = Cache(builds.parent / "memory.reclaim") if own else None
+        self._shared = None if shared is None else Cache(shared)
         self._until = 0.0
 
     def step(self) -> None:
         if busy(self._builds):
             self._until = time.monotonic() + AFTER_SECONDS
-        if self._short() <= 0:
+        if (short := self._short()) <= 0:
             return
-        if time.monotonic() >= self._until and available_bytes(MEMINFO.read_text()) < self._floor:
-            return
-        # What the builds read and wrote goes first.
-        own = [self._builds / "memory.reclaim"] if held(self._builds).cache >= LEAST_CACHE else []
-        self._free([*own, self._machine])
+        if held(self._builds).cache >= LEAST_CACHE:
+            _asked(self._builds / "memory.reclaim", short)
+        if self._own is not None:
+            self._own.free(min(self._short(), held(self._builds.parent).cache - OWN_CACHE))
+        spare = available_bytes(MEMINFO.read_text()) >= self._floor
+        if self._shared is not None and (spare or time.monotonic() < self._until):
+            self._shared.free(self._short())
 
     def _short(self) -> int:
         return self._floor - meminfo_bytes(MEMINFO.read_text(), "MemFree")
-
-    def _free(self, files: Sequence[Path]) -> None:
-        for file in files:
-            if (short := self._short()) <= 0:
-                return
-            try:
-                file.write_text(f"{short} swappiness=0")
-            except OSError as e:
-                # Less page cache than asked for: the limit on the builds is what is left.
-                if e.errno != errno.EAGAIN:
-                    raise
 
 
 async def keep(floor: int, shared: Path | None, reclaim: Path | None = RECLAIM) -> None:
     """Move the limit of every build of this process until cancelled; return at once where builds get no cgroup.
 
     *shared* is a directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup above this
-    process that its cgroup namespace hides. *reclaim* is the ``memory.reclaim`` of the cgroup of all the machine's work;
-    ``None``: the kernel alone chooses what goes when memory is short, and may swap.
+    process that its cgroup namespace hides. *reclaim* is the ``memory.reclaim`` of a cgroup with other work, beside its
+    ``memory.stat``; ``None``: only the page cache of pynixd and its builds goes ahead of the kernel's choice, which may
+    be to swap.
     """
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None:
@@ -212,13 +297,16 @@ async def keep(floor: int, shared: Path | None, reclaim: Path | None = RECLAIM) 
     if reclaim is not None and (reason := await anyio.to_thread.run_sync(swapless, reclaim)) is not None:
         _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
         reclaim = None
+    own = builds.parent / "memory.reclaim"
+    if (reason := await anyio.to_thread.run_sync(swapless, own)) is not None:
+        _log.warning("memory_floor_keeps_cache", reason=reason, path=str(own))
     async with anyio.create_task_group() as tg:
         # A lowered limit reclaims, and may write dirty pages back, before the write returns. So the two loops are apart.
         limit, lift = partial(move, builds, floor, shared, Moves()), partial(_lift, builds)
         tg.start_soon(steer, builds, limit, lift, SAMPLE_SECONDS, IDLE_SECONDS)
-        if reclaim is not None:
+        if reclaim is not None or reason is None:
             # As often without a build: a server that reads its page cache back took 1 GiB in 0.5 s, and that swapped.
-            ahead = Ahead(builds, floor, reclaim)
+            ahead = Ahead(builds, floor, reclaim, own=reason is None)
             tg.start_soon(steer, builds, ahead.step, None, SAMPLE_SECONDS, SAMPLE_SECONDS)
 
 

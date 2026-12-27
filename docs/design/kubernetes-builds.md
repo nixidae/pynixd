@@ -183,8 +183,12 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
 - **CPU.** Builds get what is idle. By weight they would count as the builder pod's request, 250m, which is more than a pod
   without a request has. So pynixd moves `cpu.max` of all builds (`pressure.yield_cpu`).
 - **Swap.** `MemAvailable` counts page cache, and to use it the kernel swaps out idle work too. So pynixd drops page cache
-  ahead of the builds, with `memory.reclaim` and `swappiness=0` (`pressure.reclaim_file`). It also has the
-  kernel swap only as its last resort while builds run (`pressure.swap_hold`).
+  ahead of the builds, with `memory.reclaim` and `swappiness=0`: that of the builds, then its own, then that of all pods
+  (`pressure.reclaim_file`). It also has the kernel swap only as its last resort while builds run (`pressure.swap_hold`).
+- **Not the root's `memory.reclaim`.** The kubelet can give `kubepods.slice` a `memory.min` as large as all requests
+  (`memoryReservationPolicy: TieredReservation`). A request at the root then takes from the node's services alone, and
+  containerd and the kubelet read their programs from the disk again and again (nixidae/nixidae#2276). A request that
+  frees too little, or whose pages come back at once, is followed by a longer and longer pause.
 - **Disk.** pynixd moves `io.max` of all builds by how long other volumes on the same disk wait (`pressure.yield_disk_ms`).
   It needs a file system of its own for the store.
 

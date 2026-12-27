@@ -73,9 +73,24 @@ IDLE_MIB: Final = 500
 """What the node's service holds and does not touch again: the first that the kernel swaps out."""
 FLOOR_MIB: Final = 1024
 CROWD_MIB: Final = 4200
+RESERVED_MIB: Final = 3200
+"""The protection of all pods, as the kubelet sets it with ``memoryReservationPolicy: TieredReservation``: the sum of the
+requests, hard for all together, and again soft for the burstable ones."""
+PROGRAM_MIB: Final = 300
+"""The file that the node's service reads all the time, as it does its own program."""
+PODS_RECLAIM: Final = KUBEPODS / "memory.reclaim"
 SWAPPINESS: Final = Path("/proc/sys/vm/swappiness")
 LRU_GEN: Final = Path("/sys/kernel/mm/lru_gen/enabled")
 SAVED: Final = Path("/run/best-effort-swappiness")
+
+
+class Frees(StrEnum):
+    """Whose page cache gives way when the machine is short of free memory."""
+
+    NOBODY = "nobody"
+    MACHINE = "machine"
+    """A plain loop that asks at the root of the cgroups: what pynixd must not do."""
+    PODS = "pods"
 
 
 class Beside(StrEnum):
@@ -125,6 +140,18 @@ class Crowded:
     swapped_out_mib: int
     settings: tuple[str, str]
     case: str = "crowded"
+
+
+@dataclass(frozen=True, slots=True)
+class Reserved:
+    """A service of the node, while pynixd's own page cache fills a node that protects the memory of its pods."""
+
+    frees: Frees
+    read_again_mib: int
+    """What the service read from the disk again, because its page cache was taken."""
+    free_mib: int
+    """At the end."""
+    case: str = "reserved"
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,13 +299,25 @@ def read_again(path: str) -> None:
             time.sleep(0.2)
 
 
-async def _builder(cpu: bool, memory: bool, floor: bool, hold_swap: bool, store: str) -> None:
+async def _ask_the_machine() -> None:
+    while True:
+        short = FLOOR_MIB * MIB - memory_floor.meminfo_bytes(Path("/proc/meminfo").read_text(), "MemFree")
+        if short > 0:
+            with contextlib.suppress(BlockingIOError):  # it frees less than that
+                memory_floor.RECLAIM.write_text(f"{short} swappiness=0")
+        await anyio.sleep(memory_floor.SAMPLE_SECONDS)
+
+
+async def _builder(cpu: bool, frees: Frees, floor: bool, hold_swap: bool, store: str) -> None:
     async with anyio.create_task_group() as tg:
         if cpu:
             tg.start_soon(cpu_yield.keep, cpu_yield.LEAST_CORES)
         if floor:
-            reclaim = memory_floor.RECLAIM if memory else None
-            tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, None, reclaim)
+            if frees is Frees.MACHINE:
+                tg.start_soon(_ask_the_machine)
+            else:
+                reclaim = PODS_RECLAIM if frees is Frees.PODS else None
+                tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, None, reclaim)
         if hold_swap:
             tg.start_soon(swap_hold.keep, SWAPPINESS, LRU_GEN, SAVED)
         if store:
@@ -289,10 +328,10 @@ async def _builder(cpu: bool, memory: bool, floor: bool, hold_swap: bool, store:
                 tg.cancel_scope.cancel()
 
 
-def builder(cpu: str, memory: str, floor: str, hold_swap: str, store: str) -> None:
+def builder(cpu: str, frees: str, floor: str, hold_swap: str, store: str) -> None:
     if cgroup.builds() is None:
         raise SystemExit("no cgroup for the builds")
-    anyio.run(_builder, cpu == "1", memory == "1", floor == "1", hold_swap == "1", store)
+    anyio.run(_builder, cpu == "1", Frees(frees), floor == "1", hold_swap == "1", store)
 
 
 ROLES: Final[dict[str, Callable[..., None]]] = {
@@ -329,11 +368,16 @@ def child(where: Path, role: Callable[..., None], *arguments: str) -> subprocess
 
 @contextlib.contextmanager
 def a_builder(
-    *, cpu: bool = False, memory: bool = False, floor: bool = False, hold_swap: bool = False, store: str = ""
+    *,
+    cpu: bool = False,
+    frees: Frees = Frees.NOBODY,
+    floor: bool = False,
+    hold_swap: bool = False,
+    store: str = "",
 ) -> Iterator[None]:
     READY.unlink(missing_ok=True)
     own = kernel_settings()
-    process = child(LEAF, builder, *(str(int(one)) for one in (cpu, memory, floor, hold_swap)), store)
+    process = child(LEAF, builder, str(int(cpu)), frees, str(int(floor)), str(int(hold_swap)), store)
     try:
         while not READY.exists():
             if process.poll() is not None:
@@ -426,9 +470,8 @@ def _eaten(role: Callable[..., None], arguments: Iterable[str], seconds: float) 
 
 
 def memory(*, limit: bool, eats: Eats, data: Path, floor: bool = True, seconds: float = 20.0) -> Memory:
-    """The floor holds in every case. *limit* is whether page cache goes ahead of the builds.
-
-    For a build that writes files it always does, and *limit* is whether the kernel swaps only as its last resort.
+    """The floor holds in every case. *limit* is whether page cache goes ahead of the builds, and the kernel swaps only
+    as its last resort. For a build that writes files the first always holds.
     """
     subprocess.run(["swapoff", "-a"], check=True)
     subprocess.run(["swapon", "/dev/disk/by-id/virtio-swap"], check=True)
@@ -453,12 +496,48 @@ def memory(*, limit: bool, eats: Eats, data: Path, floor: bool = True, seconds: 
         while int(READ.read_text() or 0) < 3:
             time.sleep(0.5)
         writes = eats is Eats.CACHE
-        with a_builder(memory=limit or writes, floor=floor, hold_swap=limit and writes):
+        frees = Frees.PODS if limit or writes else Frees.NOBODY
+        with a_builder(frees=frees, floor=floor, hold_swap=limit):
             time.sleep(SETTLE)
             swapped, lowest, settings = _eaten(role, arguments, seconds)
     output.unlink(missing_ok=True)
     tmpfs.unlink(missing_ok=True)
     return Memory(limit, eats, swapped, lowest, settings)
+
+
+def reserved(*, frees: Frees, data: Path) -> Reserved:
+    program, store = data / "program", data / "store"
+    program.write_bytes(os.urandom(PROGRAM_MIB * MIB))
+    os.sync()
+    # What this script and the test wrote is page cache of the node's services too, and nobody would miss it.
+    Path("/proc/sys/vm/drop_caches").write_text("3")
+    READ.write_text("")
+    protected = [KUBEPODS / "memory.min", KUBEPODS / "burstable/memory.low"]
+    for file in protected:
+        file.write_text(str(RESERVED_MIB * MIB))
+    try:
+        with running(child(SERVICE, read_again, str(program))):
+            while int(READ.read_text() or 0) < 3:
+                time.sleep(0.5)
+            before = refaults(SERVICE)
+            # No build runs: the page cache is that of the store that pynixd fills.
+            with (
+                a_builder(frees=frees, floor=True, hold_swap=True),
+                running(child(LEAF, fill, str(store), "3500", "400")),
+            ):
+                time.sleep(30)
+                free = memory_floor.meminfo_bytes(Path("/proc/meminfo").read_text(), "MemFree") // MIB
+                again = refaults(SERVICE) - before
+    finally:
+        for file in protected:
+            file.write_text("0")
+        program.unlink(missing_ok=True)
+        store.unlink(missing_ok=True)
+    return Reserved(frees, again * mmap.PAGESIZE // MIB, free)
+
+
+def refaults(path: Path) -> int:
+    return cgroup.fields((path / "memory.stat").read_text())["workingset_refault_file"]
 
 
 def wait_held(*processes: subprocess.Popen[bytes]) -> None:
@@ -472,7 +551,7 @@ def crowded(*, limit: bool, rate: str) -> Crowded:
     subprocess.run(["swapoff", "-a"], check=True)
     subprocess.run(["swapon", "/dev/disk/by-id/virtio-swap"], check=True)
     before = swapped_out_mib()
-    with a_builder(memory=limit, floor=True, hold_swap=limit):
+    with a_builder(frees=Frees.PODS if limit else Frees.NOBODY, floor=True, hold_swap=limit):
         build, idle = child(BUILD, hold, "1000", "1000"), child(SERVICE, hold, str(IDLE_MIB), "2000")
         with running(build, idle):
             wait_held(build, idle)
@@ -493,7 +572,7 @@ def limited(*, limit: bool) -> Crowded:
     before = swapped_out_mib()
     (SERVICE / "memory.max").write_text(str(700 * MIB))
     try:
-        with a_builder(memory=limit, floor=True, hold_swap=limit):
+        with a_builder(frees=Frees.PODS if limit else Frees.NOBODY, floor=True, hold_swap=limit):
             build = child(BUILD, hold, "200", "1000")
             with running(build):
                 wait_held(build)
@@ -594,11 +673,13 @@ def main() -> None:
     on = "on" in options
     match kind:
         case "cpu":
-            report: Cpu | Memory | Crowded | Disk = cpu(limit=on, beside=Beside(options[1]))
+            report: Cpu | Memory | Crowded | Reserved | Disk = cpu(limit=on, beside=Beside(options[1]))
         case "memory":
             report = memory(limit=on, eats=Eats(options[1]), data=Path(options[2]))
         case "crowded":
             report = crowded(limit=on, rate=options[1])
+        case "reserved":
+            report = reserved(frees=Frees(options[0]), data=Path(options[1]))
         case "limited":
             report = limited(limit=on)
         case "disk":

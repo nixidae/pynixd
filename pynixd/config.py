@@ -411,11 +411,14 @@ class PressureSettings(BaseModel):
     delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
 
     reclaim_file: Path | None = Path("/sys/fs/cgroup/memory.reclaim")
-    """The ``memory.reclaim`` of the cgroup of all the machine's work, for :attr:`memory_floor_mb`; ``None``: not used.
+    """The ``memory.reclaim`` of a cgroup with other work, beside its ``memory.stat``, for :attr:`memory_floor_mb`;
+    ``None``: no other work gives way.
 
-    Other work's page cache counts as free for builds. While builds run, pynixd drops page cache ahead of them until the
-    floor is free, so that the kernel need not swap out other work to make room. It needs Linux 6.9, and a file that pynixd
-    may write: a container sees its own cgroup there, and nixkube mounts the node's. nixidae/nixidae#1544."""
+    Other work's page cache counts as free for builds. pynixd drops page cache ahead of them until the floor is free, so
+    that the kernel need not swap out other work to make room: that of its builds first, then its own, then that of this
+    cgroup. While other work reads back at once what it lost, pynixd waits, and :attr:`swap_hold` alone keeps it out of
+    swap. It needs Linux 6.9, and a file that pynixd may write: a container sees its own cgroup there, and nixkube mounts
+    that of all pods. nixidae/nixidae#1544, nixidae/nixidae#2276."""
 
     swap_hold: SwapHoldSettings | None = None
     """Have the kernel swap only as its last resort while builds run; ``None``: its settings stay. Else a build that writes
