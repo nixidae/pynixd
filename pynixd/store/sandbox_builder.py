@@ -550,6 +550,8 @@ class SandboxBuilder:
                 settings = await self.local_build_settings(request, None)
                 if isinstance(settings, NotBuiltHere):
                     return name, False, settings.reason
+                # The machine's hook is for what a client builds; one that fails would fail every probe.
+                settings = dataclasses.replace(settings, post_build_hook="")
                 roots = self.target.engine.temp_roots()
                 try:
                     for path in request.derivation.output_paths().values():
