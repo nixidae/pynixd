@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import random
 import re
 import threading
 import time
@@ -176,6 +177,63 @@ async def test_two_sessions_write_two_files(tmp_path: Path, writer: RootWriter) 
     finally:
         await one.close()
         await two.close()
+
+
+@pytest.mark.anyio
+async def test_a_file_that_another_process_has_not_locked_yet_stays(
+    tmp_path: Path, writer: RootWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two pynixd in two pid namespaces can have one pid, so one may meet a name between the other's open and lock."""
+    numbers = iter([7, 7, 8])
+    monkeypatch.setattr(random, "getrandbits", lambda _bits: next(numbers))
+    theirs = temp_roots._roots_file(tmp_path / "temproots")
+    theirs.parent.mkdir()
+    theirs.touch()
+    before = theirs.stat().st_ino
+    roots = writer.session()
+    assert roots.path == theirs
+    await roots.add(PATH_A)
+    try:
+        assert theirs.stat().st_ino == before
+        assert roots.path.name == f"{os.getpid()}-pynixd-8"
+        assert read_roots(roots.path) == [PATH_A]
+    finally:
+        await roots.close()
+
+
+@pytest.mark.anyio
+async def test_a_file_that_a_collector_marked_before_the_lock_is_replaced(
+    tmp_path: Path, writer: RootWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collector takes the lock between the open and the lock, and another pynixd then makes a file of that name."""
+    numbers = iter([7, 8])
+    monkeypatch.setattr(random, "getrandbits", lambda _bits: next(numbers))
+    roots = writer.session()
+    first = roots.path
+    real_flock = fcntl.flock
+    collected: list[Path] = []
+
+    def flock_after_a_collector(fd: int, operation: int) -> None:
+        if operation == fcntl.LOCK_EX and not collected:
+            collected.append(first)
+            collector = os.open(first, os.O_RDWR)
+            real_flock(collector, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            first.unlink()
+            os.write(collector, b"d")
+            os.close(collector)
+            first.touch()
+        real_flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock_after_a_collector)
+    await roots.add(PATH_A)
+    try:
+        assert collected == [first]
+        assert first.read_bytes() == b""
+        assert roots.path.name == f"{os.getpid()}-pynixd-8"
+        assert read_roots(roots.path) == [PATH_A]
+        assert not can_write_lock(roots.path)
+    finally:
+        await roots.close()
 
 
 @pytest.mark.anyio

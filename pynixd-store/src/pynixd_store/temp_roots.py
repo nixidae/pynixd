@@ -13,7 +13,9 @@ the name for a log line only (``gc.cc:214``). Nix 2.34 reads a pid from it with
 ``std::stoi`` (``gc.cc:171``), which takes the leading digits and throws on a
 name with none: the whole collection then fails with ``error: stoi``. So
 pynixd writes one file for each client session, and each name starts with
-pynixd's pid: ``<pid>-pynixd-<n>``.
+pynixd's pid: ``<pid>-pynixd-<n>``. The pid tells nobody who holds the file: two
+pynixd on one store, each in a pid namespace of its own, can have the same
+one. So *n* is random, and the file is made only when no file has its name.
 
 pynixd forwarded ``AddTempRoot`` to the upstream daemon, and that is the
 defect of issue #20. The root then belonged to the upstream connection,
@@ -46,9 +48,9 @@ import asyncio
 import dataclasses
 import enum
 import fcntl
-import itertools
 import os
 import queue
+import random
 import socket
 import threading
 import time
@@ -100,7 +102,10 @@ ROOTS_CLOSE_SECONDS: Final = 10.0
 """The bound on releasing a build's roots, under a shield. The close is queued before the first wait, so a release
 that takes longer still happens."""
 
-_names = itertools.count()
+
+def _roots_file(directory: Path) -> Path:
+    """A name for a new roots file. Its last part is digits alone, which :func:`pynixd_roots_file` asks for."""
+    return directory / f"{os.getpid()}{PYNIXD_TEMP_ROOTS_INFIX}{random.getrandbits(63)}"
 
 
 def pynixd_roots_file(name: str) -> bool:
@@ -352,21 +357,6 @@ class RootWriter:
             job.error = exc
 
 
-def _held_by_another(path: Path) -> bool:
-    """Whether a live process holds the write lock of the roots file at *path*. On the writer's thread."""
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    finally:
-        os.close(fd)
-    return False
-
-
 def _wake(run: _Run, jobs: list[_Job]) -> bool:
     """Wake every caller of one pass with one call into the loop; False when the loop is gone."""
     try:
@@ -417,7 +407,7 @@ class TempRoots:
         # because Nix 2.34's collector reads it with `std::stoi` (`gc.cc:171`) and
         # fails on a name that starts with no digit. Reverse it only if a session can
         # release its roots another way: the daemon protocol removes no root.
-        self.path = self.dir / f"{os.getpid()}{PYNIXD_TEMP_ROOTS_INFIX}{next(_names)}"
+        self.path = _roots_file(self.dir)
         self._writer = writer
         self._fd: int | None = None
         self._gc_lock_fd: int | None = None
@@ -644,13 +634,12 @@ class TempRoots:
         """Make the roots file, and take the write lock that owns it."""
         self.dir.mkdir(parents=True, exist_ok=True)
         while True:
-            # A file of this name is stale unless a process holds its lock: a successor that adopted a moved
-            # session's file keeps the name of a pid that is gone, and the pid may come back.
-            if _held_by_another(self.path):
-                self.path = self.dir / f"{os.getpid()}{PYNIXD_TEMP_ROOTS_INFIX}{next(_names)}"
+            try:
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            except FileExistsError:
+                # Not ours to delete, also when no process holds its lock: its owner may be about to take it.
+                self.path = _roots_file(self.dir)
                 continue
-            self.path.unlink(missing_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
             if os.fstat(fd).st_size == 0:
                 self._fd = fd
