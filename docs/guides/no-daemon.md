@@ -69,8 +69,10 @@ services.pynixd.settings.pressure = {
   Do not set `build_cgroup` with it: pynixd would then place builds by the limit of that
   cgroup, and it logs `memory_floor_not_read_by_placement`.
 - `yield_cpu` gives builds only the processor time that nothing else wants.
-- `yield_disk_ms` does the same for the disk. Set it only when the store has a file system
-  of its own.
+- `yield_disk_ms` does the same for the disk. Set it only when builds alone write the
+  file system of the store. On a store that others write too, give the builds a file system of
+  their own with Nix's `build-dir`. The limit is then there, and what a build writes to its
+  outputs has none.
 - `yield_cpu_least_cores`, `yield_disk_least_mb` and `yield_disk_least_ios` are what builds
   keep on a busy machine, and `yield_disk_slowdown` is how much longer a slow neighbour may wait.
 - `swap_hold = { }` keeps the kernel from swapping out other programs while builds run. It

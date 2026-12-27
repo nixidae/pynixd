@@ -4,11 +4,11 @@
 that wrote took the ``fdatasync`` of another process from 0.4 ms to 40 ms. ``io.max`` works on every disk, and
 :func:`keep` moves it.
 
-Only for a store on a file system of its own. On a shared one the limit does harm: the journal's commit, which the other
-process waits for, waits for the data of the build that the limit holds back. That took the 99th percentile from 56 ms
-to 184 ms.
+Only for a file system that builds alone write: that of the store, or that of ``build-dir``. On a shared one the limit
+does harm: the journal's commit, which the other process waits for, waits for the data of the build that the limit holds
+back. That took the 99th percentile from 56 ms to 184 ms.
 
-The store's device may be a partition, or a volume in an LVM group on LUKS on a disk. The kernel keeps a ``stat`` for each
+The device may be a partition, or a volume in an LVM group on LUKS on a disk. The kernel keeps a ``stat`` for each
 device, so the other partitions and volumes on the same disk tell how long the others wait, wherever on the way that
 is: LUKS has a queue of its own, in which they waited 0.3 s while the disk below looked fast. A partition's ``stat``
 has no flushes, though. The kernel counts them for the whole disk (``blk_account_io_flush``), and on a disk with a write
@@ -207,9 +207,9 @@ def neighbours(device: Path) -> set[Path]:
     return {top for disk in bottoms(device) for top in tops(disk)} - {device}
 
 
-def device_of(store: Path) -> Path | None:
-    """The directory in ``/sys/devices`` of the device that holds *store*; ``None`` for one with no device, as btrfs."""
-    number = store.stat().st_dev
+def device_of(directory: Path) -> Path | None:
+    """The directory in ``/sys/devices`` of the device that holds *directory*; ``None`` for one with no device, as btrfs."""
+    number = directory.stat().st_dev
     device = SYS_BLOCK / f"{os.major(number)}:{os.minor(number)}"
     return device.resolve() if device.exists() else None
 
@@ -343,15 +343,15 @@ class DiskYield:
         self._write(None)
 
 
-async def keep(store: Path, give: Give) -> None:
-    """Move the I/O limit of every build of this process until cancelled, on the device that holds *store*."""
+async def keep(directory: Path, give: Give) -> None:
+    """Move the I/O limit of every build of this process until cancelled, on the device that holds *directory*."""
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None or not await anyio.Path(builds / "io.max").exists():
         _log.warning("disk_yield_off", reason="no delegated cgroup with an io controller")
         return
-    device = await anyio.to_thread.run_sync(device_of, store)
+    device = await anyio.to_thread.run_sync(device_of, directory)
     if device is None:
-        _log.warning("disk_yield_off", reason="the store's file system names no block device", store=str(store))
+        _log.warning("disk_yield_off", reason="the file system names no block device", directory=str(directory))
         return
     limit = await anyio.to_thread.run_sync(DiskYield, builds, device, give)
     _log.info(

@@ -448,8 +448,11 @@ class PressureSettings(BaseModel):
     While something else uses the disk and it answers more slowly than this, pynixd lowers ``io.max`` of the cgroup that
     holds its builds. Alone on the disk they are not limited. It works without an I/O scheduler. pynixd also learns how
     long each neighbour waits while builds do next to nothing. For one that is slower than this by itself, a wait above
-    its usual ones counts in place of this (:attr:`yield_disk_slowdown`). Set it only for a store on a file system of its own: other work on the same
-    file system waits for the data of the builds, and a limit makes that longer. nixidae/nixidae#1544."""
+    its usual ones counts in place of this (:attr:`yield_disk_slowdown`).
+
+    The limit is on the file system of Nix's ``build-dir`` when that is set, else on the store's. Set it only when builds
+    alone write that file system: other work there waits for the data of the builds, and a limit makes that longer. With
+    a ``build-dir`` elsewhere, what a build writes to its outputs has no limit. nixidae/nixidae#1544."""
 
     yield_disk_slowdown: float = Field(default=0.1, ge=0)
     """How much longer than usual a neighbour may wait beside builds, for one that is slower than :attr:`yield_disk_ms`

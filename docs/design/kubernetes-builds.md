@@ -190,7 +190,7 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
   containerd and the kubelet read their programs from the disk again and again (nixidae/nixidae#2276). A request that
   frees too little, or whose pages come back at once, is followed by a longer and longer pause.
 - **Disk.** pynixd moves `io.max` of all builds by how long other volumes on the same disk wait (`pressure.yield_disk_ms`).
-  It needs a file system of its own for the store.
+  It needs a file system of its own for the store, or for the build directories (`build-dir`).
 
 `internal.tests.best-effort` measures the three in a guest of four cores and 4 GiB, against work outside the pod's cgroup:
 

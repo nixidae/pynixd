@@ -8,11 +8,14 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
 
+from pynixd.config import LocalSocketStoreSpec
+from pynixd.serde import StoreId
+from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.builder import cpu_yield
 from pynixd_store.builder.cpu_yield import LEAST_CORES, Cpu, quota
 from pynixd_store.builder.disk_yield import (
@@ -159,6 +162,22 @@ def test_one_tick_of_idle_time_gives_builds_nothing(builds: Path, monkeypatch: p
         limit.step()
         if sample >= 10:
             assert (builds / "cpu.max").read_text() == least
+
+
+@pytest.mark.parametrize("apart", [False, True])
+async def test_the_disk_limit_is_where_builds_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, apart: bool
+) -> None:
+    """On a store that others write, the limit is on the volume of ``build-dir``."""
+    configured = tmp_path / "volume/builds" if apart else None
+    host = NoDaemonStore(LocalSocketStoreSpec(store_id=StoreId("local"), monitor=False, managed=True))
+
+    async def config() -> dict[str, Any]:
+        return {"build-dir": {"value": None if configured is None else str(configured)}}
+
+    monkeypatch.setattr(host, "read_nix_config", config)
+    assert await host.builds_write_to() == (configured or host.layout.real_store_dir)
+    assert configured is None or configured.is_dir()
 
 
 async def test_a_limit_goes_with_its_store(builds: Path) -> None:

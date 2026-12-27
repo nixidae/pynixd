@@ -14,6 +14,7 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import structlog
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
@@ -106,8 +107,19 @@ class NoDaemonStore(LocalHost):
                 least_bytes=self.pressure_settings.yield_disk_least_mb * 1024 * 1024,
                 least_ios=self.pressure_settings.yield_disk_least_ios,
             )
-            self._background.spawn(disk_yield.keep, self.layout.real_store_dir, give)
+            self._background.spawn(disk_yield.keep, await self.builds_write_to(), give)
         await super().start(sync_paths=sync_paths)
+
+    async def builds_write_to(self) -> Path:
+        """Where the disk limit is: the build directories' volume with ``build-dir`` set, else the store's.
+
+        On the store's file system the limit makes others wait for the data of the builds. A store that others write too
+        gives the build directories a volume of their own.
+        """
+        if not (configured := (await self.read_nix_config()).get("build-dir", {}).get("value")):
+            return self.layout.real_store_dir
+        await anyio.Path(configured).mkdir(parents=True, exist_ok=True)
+        return Path(configured)
 
     @property
     def probes_own_builder(self) -> bool:
