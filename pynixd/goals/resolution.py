@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
-from nix_daemon_protocol.derivation_env import environment, structured_attrs
+from nix_daemon_protocol.derivation_env import PIECE, Turns, environment, structured_attrs
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
@@ -198,8 +198,36 @@ def _rewrite_strings(s: str, rewrites: dict[str, str]) -> str:
     for old, new in rewrites.items():
         if old == new:
             continue
-        s = s.replace(old, new)
+        s = _replace(s, old, new)
     return s
+
+
+def _replace(s: str, old: str, new: str) -> str:
+    """``s.replace(old, new)``, which searches a large *s* one :data:`PIECE` at a time."""
+    if len(s) <= PIECE:
+        return s.replace(old, new)
+    turns = Turns()
+    starts: list[int] = []
+    searched = 0
+    while searched < len(s):
+        found = s.find(old, searched, searched + PIECE + len(old) - 1)
+        if found < 0:
+            searched += PIECE
+        else:
+            starts.append(found)
+            searched = found + len(old)
+        turns.pause()
+    if not starts:
+        return s
+    parts: list[str] = []
+    kept = 0
+    for found in [*starts, len(s)]:
+        for start in range(kept, found, PIECE):
+            parts.append(s[start : min(start + PIECE, found)])
+            turns.pause()
+        parts.append(new)
+        kept = found + len(old)
+    return "".join(parts[:-1])
 
 
 # Keys contain the root derivation and the complete output chain.

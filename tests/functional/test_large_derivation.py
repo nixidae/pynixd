@@ -50,19 +50,16 @@ in derivation {{
 """
 
 LIMITS = Counter(
-    # Each read of a `.drv`: the client's at its registration, its plan and its goal; the resolved one at its
-    # registration.
-    parse_drv=4,
-    # One per parse, and one for the text that resolving it makes.
-    decode=5,
+    # The client's, at its registration. `PARSED` answers its plan, its goal and the resolved one's registration.
+    parse_drv=1,
+    # msgspec finds the values and builds none: once for the parse, once for the text that resolving it makes, and twice
+    # for the builder, to refuse what it cannot reproduce and to write its two files.
+    decode=4,
     # The masked hash, once per parsed derivation that needs it, and the text of the resolved derivation.
     # As bytes only: `unparse` makes the whole text a `str`, which can take four bytes a character.
-    unparse_bytes=5,
-    # The builder reads every value: once to refuse what it cannot reproduce, once to write its two files.
-    loads=2,
-    dumps=1,
+    unparse_bytes=4,
 )
-"""The large reads and prints of one build."""
+"""The large reads and prints of one build. `json` reads and writes a large value in pieces, which do not count here."""
 
 FEATURES = ("--extra-experimental-features", "ca-derivations")
 

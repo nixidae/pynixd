@@ -12,7 +12,17 @@ import struct
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from nix_daemon_protocol.derivation_env import STRUCTURED_ATTRS, DerivationEnv, off_loop, text_size
+import msgspec
+
+from nix_daemon_protocol.derivation_env import (
+    PIECE,
+    STRUCTURED_ATTRS,
+    DerivationEnv,
+    Turns,
+    off_loop,
+    text_size,
+    whole_characters,
+)
 from nix_daemon_protocol.store_path import StorePath, canon_path
 
 from ..hintfmt import magenta
@@ -234,11 +244,60 @@ def _check_text(value: Any) -> None:
             _check_text(item)
 
 
+def _loads(raw: str | bytes) -> Any:
+    value = json.loads(raw, parse_float=_float, parse_int=_integer, parse_constant=_refuse_number)
+    _check_text(value)
+    return value
+
+
+def _loads_large(raw: str) -> Any:
+    """:func:`_loads`, which reads each large string of the object in pieces.
+
+    ``pkgs.writeText`` of a rendered manifest is one string of 28 MB, and :func:`json.loads` holds the GIL 0.14 s for it
+    (nixidae/nixidae#2319). msgspec finds the values and builds none.
+    """
+    try:
+        values = msgspec.json.decode(raw.encode(), type=dict[str, msgspec.Raw])
+    except msgspec.DecodeError:
+        return _loads(raw)
+    attrs: dict[str, Any] = {}
+    turns = Turns()
+    for key, value in values.items():
+        turns.pause()
+        encoded = bytes(value)
+        large = encoded.startswith(b'"') and len(encoded) > _PIECE
+        attrs[key] = _large_string(encoded) if large else _loads(encoded)
+    return attrs
+
+
+_JSON_CHARACTERS = re.compile(
+    rb"""(?:[^"\\]++|\\["\\/bfnrt]|\\u(?![dD][89abAB])[0-9a-fA-F]{4}|\\u[0-9a-fA-F]{4}\\u[0-9a-fA-F]{4})*+"""
+)
+"""Whole characters of a JSON string: an escaped high surrogate goes with the escape after it."""
+
+
+def _large_string(encoded: bytes) -> str:
+    """The value of a JSON string that msgspec took."""
+    pieces: list[str] = []
+    start, last = 1, len(encoded) - 1
+    turns = Turns()
+    while start < last:
+        found = _JSON_CHARACTERS.match(encoded, start, min(start + max(_PIECE, 16), last))
+        end = found.end() if found is not None else start
+        if end == start:
+            raise _Unreproduced("a lone surrogate")
+        if end < last:
+            end = whole_characters(encoded, end)
+        pieces.append(_loads(b'"%s"' % encoded[start:end]))
+        start = end
+        turns.pause()
+    return "".join(pieces)
+
+
 def parse_structured_attrs(raw: str) -> dict[str, Any]:
     """``StructuredAttrs::parse``, refusing what pynixd would not dump as nlohmann does."""
     try:
-        attrs = json.loads(raw, parse_float=_float, parse_int=_integer, parse_constant=_refuse_number)
-        _check_text(attrs)
+        attrs = _loads(raw) if len(raw) <= _PIECE else _loads_large(raw)
     except UnicodeEncodeError as e:
         raise _Unreproduced("a lone surrogate") from e
     if not isinstance(attrs, dict):
@@ -488,18 +547,16 @@ def dump_float(value: float) -> str:
     return f"{mantissa}e{'-' if n - 1 < 0 else '+'}{abs(n - 1):02d}"
 
 
-_PIECE = 1 << 20
-"""The most characters one C call here handles.
-
-:func:`build_env` of a large derivation runs on a worker thread, which hands the GIL over between calls only. A turn of
-the event loop asks for the GIL after each system call, so it can wait for several calls in a row. Measured with a 28 MB
-manifest and whole-text calls of up to 0.12 s: a turn of 16 system calls took up to 0.31 s (nixidae/nixidae#2319).
-"""
+_PIECE = PIECE
+"""The most characters one C call here handles: :func:`build_env` of a large derivation runs on a worker thread."""
 
 
 def _cut(text: str) -> Iterator[str]:
-    """*text*, one :data:`_PIECE` at a time."""
-    return (text[start : start + _PIECE] for start in range(0, len(text), _PIECE))
+    """*text*, one :data:`_PIECE` at a time, with a pause for the event loop."""
+    turns = Turns()
+    for start in range(0, len(text), _PIECE):
+        turns.pause()
+        yield text[start : start + _PIECE]
 
 
 def _json_pieces(value: Any) -> Iterator[str]:  # Any: a JSON value

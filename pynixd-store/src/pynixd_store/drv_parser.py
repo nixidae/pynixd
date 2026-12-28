@@ -44,7 +44,14 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict
 import anyio
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
-from nix_daemon_protocol.derivation_env import INLINE_CHARS, DerivationEnv, check_structured_attrs
+from nix_daemon_protocol.derivation_env import (
+    INLINE_CHARS,
+    PIECE,
+    DerivationEnv,
+    Turns,
+    check_structured_attrs,
+    whole_characters,
+)
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind, check_output
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.store_dir_config import parse_store_path_canonical as parse_store_path_canonical
@@ -185,7 +192,12 @@ def _escaped(s: str) -> list[str]:
     """:func:`_aterm_escape` of *s*, one :data:`_PIECE` at a time. ATerm escapes each character alone."""
     if len(s) <= _PIECE:
         return [_aterm_escape(s)]
-    return [_aterm_escape(s[start : start + _PIECE]) for start in range(0, len(s), _PIECE)]
+    parts: list[str] = []
+    turns = Turns()
+    for start in range(0, len(s), _PIECE):
+        parts.append(_aterm_escape(s[start : start + _PIECE]))
+        turns.pause()
+    return parts
 
 
 @dataclass
@@ -515,7 +527,13 @@ class Derivation:
         :class:`str` take 110 MB, and each copy of it holds the GIL: printing that as a whole text kept the event loop
         waiting 0.30 s (nixidae/nixidae#2319).
         """
-        return b"".join([drv_bytes(part) for part in self._unparse_parts(mask_outputs, actual_inputs)])
+        encoded: list[bytes] = []
+        turns = Turns()
+        for part in self._unparse_parts(mask_outputs, actual_inputs):
+            encoded.append(drv_bytes(part))
+            if len(part) >= _PIECE:
+                turns.pause()
+        return b"".join(encoded)
 
     def _unparse_parts(self, maskOutputs: bool, actualInputs: dict[str, _DrvInputNode] | None) -> list[str]:  # noqa: N803
         """What :meth:`unparse` joins. No part of an environment value is much longer than :data:`_PIECE`."""
@@ -734,23 +752,8 @@ _ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"\\": b"\\", b'"': b'"'}
 """``escapes`` (``aterm.cc:80``)."""
 
 
-_PIECE = 1 << 20
-"""The most bytes one C call of the parser handles: about 6 ms of held GIL. The join of a large value is one more.
-
-:func:`parse_store_drv` parses a large ``.drv`` on a worker thread, and a thread
-hands the GIL to the event loop only between calls. One regex over a 19.5 MB
-value held it 0.13 s (nixidae/nixidae#1139).
-"""
-
-
-def _whole_characters(data: bytes, cut: int) -> int:
-    """*cut*, or the start of the UTF-8 character it splits: each side then decodes to what the whole does."""
-    for start in range(cut, max(cut - 4, -1), -1):
-        if data[start] >= 0xC0:
-            return start
-        if data[start] < 0x80:  # can be the end of an escape, so the cut stays behind it
-            break
-    return cut
+_PIECE = PIECE
+"""The most text one C call of the parser or the printer handles. The join of a large value is one more."""
 
 
 def _unescape(body: bytes) -> bytes:
@@ -876,6 +879,7 @@ class _Parser:
         data = self._data
         start = self._pos
         pieces: list[str] = []
+        turns = None
         while True:
             # A window that ends inside an escape stops in front of its
             # backslash, and the next window starts there.
@@ -885,13 +889,15 @@ class _Parser:
             if not ended:
                 if end in {start, len(data)}:
                     raise _string_error(data, end)
-                end = _whole_characters(data, end)
+                end = whole_characters(data, end)
             text = drv_text(_unescape(data[start:end]))
             if ended:
                 self._pos = end + 1
                 return "".join([*pieces, text]) if pieces else text
             pieces.append(text)
             start = end
+            turns = turns or Turns()
+            turns.pause()
 
     def parse_unquoted_string(self) -> str:
         """``parseUnquotedString`` (``aterm.cc:166``): output names, store paths and the platform, verbatim.

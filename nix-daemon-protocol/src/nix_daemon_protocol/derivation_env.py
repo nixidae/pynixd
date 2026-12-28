@@ -7,6 +7,7 @@ A derivation can hold tens of megabytes in one variable: ``pkgs.writeText`` of a
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -27,6 +28,42 @@ INLINE_CHARS: Final = 64 * 1024
 Measured on dynhetz: a thread hop costs 0.05 to 0.14 ms, and the parse of a ``.drv`` 0.05 ms at 1 KB, 0.4 ms at 15 KB,
 1.9 ms at 58 KB and 6.8 ms at 234 KB.
 """
+
+PIECE: Final = 128 * 1024
+"""The most characters or bytes of a large text one C call handles on a worker thread: under 1 ms of held GIL."""
+TURN_SECONDS: Final = 0.001
+PAUSE_SECONDS: Final = 0.0002
+
+
+class Turns:
+    """Work of a worker thread on a large text, which lets the event loop have the GIL.
+
+    The loop asks for the GIL again after each system call, so a turn of it can wait for many calls of a worker in a
+    row. With pieces of 1 MiB, 6 ms each, and no sleep, one parse of a 37 MB ``.drv`` kept a request waiting 0.23 s
+    (nixidae/nixidae#2319).
+    """
+
+    __slots__ = ("_until",)
+
+    def __init__(self) -> None:
+        self._until = time.monotonic() + TURN_SECONDS
+
+    def pause(self) -> None:
+        """Between two pieces: sleep after :data:`TURN_SECONDS` of work."""
+        if time.monotonic() >= self._until:
+            time.sleep(PAUSE_SECONDS)
+            self._until = time.monotonic() + TURN_SECONDS
+
+
+def whole_characters(data: bytes, cut: int) -> int:
+    """*cut*, or the start of the UTF-8 character it splits: each side then decodes to what the whole does."""
+    for start in range(cut, max(cut - 4, -1), -1):
+        if data[start] >= 0xC0:
+            return start
+        if data[start] < 0x80:  # can be the end of an escape, so the cut stays behind it
+            break
+    return cut
+
 
 KEPT_ATTRS: Final = frozenset(
     {
