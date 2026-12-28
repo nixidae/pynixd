@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import anyio
 import asyncssh
 import pytest
 
@@ -189,3 +190,18 @@ def test_the_scheduler_hands_placement_the_kind_of_start_failure(unreachable: bo
 )
 def test_which_start_failures_are_a_want_of_connection(error: BaseException, connect: bool) -> None:
     assert failed_to_connect(error) is connect
+
+
+async def test_a_wake_time_ends_with_the_builds_that_asked_for_it() -> None:
+    """The client left before the wait ended. The time stayed, and once it was past, a pass ran every 10 ms for ever."""
+    local = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    scheduler = Scheduler(PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local}))
+    scheduler.placer.next_wake = time.monotonic()
+    passes: list[float] = []
+    scheduler.pass_listeners.append(lambda: passes.append(time.monotonic()))
+    scheduler.running = True
+
+    with anyio.move_on_after(0.3):
+        await scheduler._loop()  # noqa: SLF001 -- the loop is the unit
+
+    assert len(passes) == 1

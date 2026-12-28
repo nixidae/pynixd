@@ -876,6 +876,7 @@ class Scheduler:
             self.placer.short_of_memory = set()
             self.placer.held_by_pressure = set()
             self.placer.waits_after_kill = set()
+            self.placer.next_wake = None
             self._update_store_metrics()
             self._passed()
             return
