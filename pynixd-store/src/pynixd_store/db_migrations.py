@@ -61,6 +61,15 @@ starts without a statistics table.
 """
 
 
+@dataclass(frozen=True, slots=True)
+class Column:
+    """A column a step adds to a table that an earlier step created."""
+
+    table: str
+    name: str
+    type: str
+
+
 @dataclass(frozen=True)
 class Migration:
     """One step from schema version ``version - 1`` to *version*.
@@ -69,13 +78,17 @@ class Migration:
     They are not documentation: :func:`expected_tables` folds them to get the set of
     tables that a given version must have, and :func:`apply_migrations` compares
     that set against the file. See :func:`_repair_reason`.
+
+    Each statement can run twice. ``ALTER TABLE ADD COLUMN`` cannot, so a new column goes into *columns*, and a run
+    adds only the ones the file lacks.
     """
 
     version: int
     name: str
-    statements: tuple[str, ...]
+    statements: tuple[str, ...] = ()
     creates: tuple[str, ...] = ()
     drops: tuple[str, ...] = ()
+    columns: tuple[Column, ...] = ()
 
 
 DERIVATION_STATS_TABLE = f"{TABLE_PREFIX}DerivationStats"
@@ -379,17 +392,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=10,
         name="build-observation-resources",
         # What the builder measured, nixidae/nixidae#1187. A row from before has none.
-        statements=tuple(
-            f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN {column}"
-            for column in (
-                "resourceSource TEXT",
-                "peakMemoryBytes INTEGER",
-                "ioReadBytes INTEGER",
-                "ioWriteBytes INTEGER",
-                "cpuStallUs INTEGER",
-                "memoryStallUs INTEGER",
-                "ioStallUs INTEGER",
-            )
+        columns=(
+            Column(BUILD_OBSERVATION_TABLE, "resourceSource", "TEXT"),
+            Column(BUILD_OBSERVATION_TABLE, "peakMemoryBytes", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "ioReadBytes", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "ioWriteBytes", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "cpuStallUs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "memoryStallUs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "ioStallUs", "INTEGER"),
         ),
     ),
     Migration(
@@ -413,14 +423,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=12,
         name="build-observation-host-cost",
         # A VM build's VMM, as the host measured it, nixidae/nixidae#1187. A row from before has none.
-        statements=tuple(
-            f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN {column}"
-            for column in (
-                "hostResourceSource TEXT",
-                "hostCpuUserUs INTEGER",
-                "hostCpuSystemUs INTEGER",
-                "hostPeakMemoryBytes INTEGER",
-            )
+        columns=(
+            Column(BUILD_OBSERVATION_TABLE, "hostResourceSource", "TEXT"),
+            Column(BUILD_OBSERVATION_TABLE, "hostCpuUserUs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "hostCpuSystemUs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "hostPeakMemoryBytes", "INTEGER"),
         ),
     ),
     Migration(
@@ -461,13 +468,13 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=15,
         name="build-observation-cores",
         # The cores a build ran with, nixidae/nixidae#1558. A row from before has none.
-        statements=(f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN cores INTEGER",),
+        columns=(Column(BUILD_OBSERVATION_TABLE, "cores", "INTEGER"),),
     ),
     Migration(
         version=16,
         name="build-observation-oom-kills",
         # The processes the OOM killer ended in an attempt, nixidae/nixidae#1558. A row from before has none.
-        statements=(f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN oomKills INTEGER",),
+        columns=(Column(BUILD_OBSERVATION_TABLE, "oomKills", "INTEGER"),),
     ),
     Migration(
         version=17,
@@ -567,6 +574,11 @@ async def _table_names(conn: aiosqlite.Connection) -> frozenset[str]:
     return frozenset(str(row[0]) for row in rows)
 
 
+async def _column_names(conn: aiosqlite.Connection, table: str) -> frozenset[str]:
+    async with conn.execute("SELECT name FROM pragma_table_info(?)", (table,)) as cursor:
+        return frozenset(str(row[0]) for row in await cursor.fetchall())
+
+
 async def _current_version(conn: aiosqlite.Connection, tables: frozenset[str]) -> int:
     """The recorded version, or 0 when this database has no pynixd tables yet."""
     if SCHEMA_TABLE not in tables:
@@ -585,8 +597,7 @@ def _repair_reason(version: int, tables: frozenset[str]) -> str | None:
     to have it. The newer pynixd then runs no migration, because the number
     says it is current, and queries a table that is not there.
 
-    Every statement of every migration is written to run twice, so the answer
-    is to migrate again from zero.
+    Every migration can run twice, so the answer is to migrate again from zero.
     """
     missing = expected_tables(version) - tables
     if not missing:
@@ -695,6 +706,9 @@ async def _run_steps(conn: aiosqlite.Connection, from_version: int) -> tuple[str
             continue
         for statement in migration.statements:
             await conn.execute(statement)
+        for column in migration.columns:
+            if column.name not in await _column_names(conn, column.table):
+                await conn.execute(f"ALTER TABLE {column.table} ADD COLUMN {column.name} {column.type}")
         applied.append(migration.name)
     return tuple(applied)
 

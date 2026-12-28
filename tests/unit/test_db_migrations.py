@@ -57,6 +57,19 @@ async def _tables(db_path: Path) -> set[str]:
         return {str(row[0]) for row in await cursor.fetchall()}
 
 
+async def _columns(db_path: Path) -> dict[str, list[str]]:
+    async with (
+        aiosqlite.connect(db_path) as conn,
+        conn.execute(
+            "SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table'"
+        ) as cursor,
+    ):
+        found: dict[str, list[str]] = {}
+        for table, column in await cursor.fetchall():
+            found.setdefault(str(table), []).append(str(column))
+        return found
+
+
 async def _recorded_version(db_path: Path) -> int:
     async with aiosqlite.connect(db_path) as conn, conn.execute(f"SELECT version FROM {SCHEMA_TABLE}") as cursor:
         row = await cursor.fetchone()
@@ -138,6 +151,31 @@ class TestMigratingAStoreDatabase:
         assert state.usable
         assert state.applied != (), "the repair must run the migrations again"
         assert BUILD_OBSERVATION_TABLE in await _tables(db_path)
+
+    @pytest.mark.parametrize("table", sorted(expected_tables(TARGET_VERSION) - {SCHEMA_TABLE}))
+    async def test_the_repair_of_a_table_keeps_the_rows_of_the_others(self, tmp_path: Path, table: str) -> None:
+        """The repair runs every step again, on tables that have the columns of the later steps already."""
+        db_path = _nix_database(tmp_path)
+        await apply_migrations(db_path, read_only=False)
+        before = await _columns(db_path)
+        async with aiosqlite.connect(db_path) as conn:
+            await conn.execute(
+                f"INSERT INTO {BUILD_OBSERVATION_TABLE} (name, system, shape, storeId, status, oomKills, finishedAt)"
+                " VALUES ('hello', 'x86_64-linux', 's', 'local', 0, 3, 1)"
+            )
+            await conn.execute(f"DROP TABLE {table}")
+            await conn.commit()
+
+        state = await apply_migrations(db_path, read_only=False)
+
+        assert state.usable, state.reason
+        assert await _columns(db_path) == before
+        async with (
+            aiosqlite.connect(db_path) as conn,
+            conn.execute(f"SELECT oomKills FROM {BUILD_OBSERVATION_TABLE}") as cursor,
+        ):
+            rows = [row[0] for row in await cursor.fetchall()]
+        assert rows == ([] if table == BUILD_OBSERVATION_TABLE else [3])
 
     async def test_the_unprefixed_table_of_the_first_version_is_removed(self, tmp_path: Path) -> None:
         db_path = _nix_database(tmp_path)
