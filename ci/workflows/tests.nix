@@ -14,18 +14,6 @@
 }:
 let
   pinned = import ./pinned.nix { inherit lib ghalib; };
-
-  # A gate, as one step. Each one names what broke without a reader opening a
-  # log, and each pytest suite is its own process.
-  #
-  # **`tests/unit` and `nix-daemon-protocol/tests` interfere.** Four of the
-  # protocol tests pass alone and fail beside the pynixd suites. One process
-  # for both is how 57 failures hid behind a green run of 684, and one of
-  # them was a shipped regression. Issue #33.
-  pytestSuite = name: paths: {
-    inherit name;
-    run = "nix develop --impure --file shell.nix --command pytest ${lib.concatStringsSep " " paths}";
-  };
 in
 {
   name = "tests";
@@ -111,8 +99,9 @@ in
       run by hand leaves out (`tests/slow.toml`, nixidae/nixidae#1247). `check`
       also fails on a slow test that file lacks.
 
-      The one job here that runs `tests/root`, the build VM's tests and
-      `pynixd-fuse` with a real mount: they need root, /dev/kvm or /dev/fuse.
+      Never with pytest on the runner itself. The suites want NixOS around
+      them, and 66 tests fail there (nixidae/nixidae#1899). The
+      `installer` workflow runs pynixd on the runner's own Ubuntu.
     */
     guests = pinned.divertedJob {
       runs-on = "ubuntu-latest";
@@ -142,76 +131,13 @@ in
       ];
     };
 
-    test = pinned.divertedJob {
+    checks = pinned.divertedJob {
       runs-on = "ubuntu-latest";
-      # **A hang here used to cost six hours, and the log came back empty.**
-      # pytest printed `149 errors in 11.91s` and then did not exit, and the
-      # runner killed the job at its own six-hour limit. Twenty-two runs
-      # queued behind that. The whole job takes under fifteen minutes when it
-      # works, so this is far above a good run and far below the limit that
-      # hurt. Issue #47.
       timeout-minutes = 45;
       steps = [
-        # **The settings the suite builds under, recorded on every run.**
-        # `sandbox`, `sandbox-shell`, `build-users-group` and `system` decide
-        # what a builder sees, and a runner sets them differently from a
-        # developer machine. `|| true`, because a diagnostic must never be
-        # the thing that fails a run.
-        {
-          name = "Record the Nix settings of this runner";
-          run = "nix config show || true";
-        }
-        {
-          name = "Generate SSH key for ssh-ng:// tests";
-          run = ''
-            mkdir -p ~/.ssh
-            ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q
-          '';
-        }
         {
           name = "Format, lint, types, docs, the package and pynixd-fuse";
           run = "nix build --file . checks.format checks.lint checks.types checks.docs checks.packagedHelper checks.nixosModule checks.fuse --no-link --print-build-logs";
-        }
-        # One process each: five basenames exist in both (`test_build_vm.py`,
-        # ...), and pytest's default import mode refuses the second at
-        # collection. The guest runs them apart too.
-        (pytestSuite "Functional tests" [ "tests/functional" ])
-        (pytestSuite "Unit tests" [ "tests/unit" ])
-        (pytestSuite "Protocol tests" [ "nix-daemon-protocol/tests" ])
-        # The differential suite: pynixd's goal engine against Nix's own,
-        # which huggorm calls in process. `tests/differential/conftest.py`
-        # skips the lot rather than failing where the oracle is absent -- so a
-        # green run here is not proof on its own that it ran. 16 tests, 47 s.
-        (pytestSuite "Differential tests" [ "tests/differential" ])
-        # The parity suite: the same workload against `nix daemon` and against
-        # pynixd, byte for byte. nixidae's `CLAUDE.md` calls this the measure of
-        # pynixd's contract, and its own docstring lists six defects it found
-        # -- and no wired path ran it. Issue #33 is the same hole one suite
-        # over. 8 tests, 22 s.
-        (pytestSuite "Parity tests" [ "tests/parity" ])
-        # Nix's client code (huggorm) against `nix daemon` and pynixd, with a
-        # fixed sample of generated operations. nixidae/nixidae#1249. 8
-        # examples, 4 s in a guest.
-        (pytestSuite "Client tests" [ "tests/client" ])
-        # **The pytest output alone does not say why a suite went red here.**
-        # Each test writes `filtered.log`, `unfiltered.log` and
-        # `exceptions.jsonl` under this directory, and those hold the probe
-        # results, the daemon's own messages and the store each test used.
-        # The step output holds the assertion and nothing else.
-        #
-        # This repository has already published one wrong cause for a CI
-        # failure by reading the summary and not the per-test logs -- issue
-        # #37. The logs were beside it and were not uploaded.
-        {
-          name = "Keep the per-test logs of a red run";
-          "if" = "failure()";
-          uses = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"; # v7.0.2
-          "with" = {
-            name = "pynixd-logs";
-            path = "/tmp/pynixd-logs";
-            retention-days = 7;
-            if-no-files-found = "warn";
-          };
         }
       ];
     };
