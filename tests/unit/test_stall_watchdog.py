@@ -433,6 +433,21 @@ def test_a_failed_report_does_not_end_the_watchdog() -> None:
         thread.join(timeout=5)
 
 
+def test_a_collection_that_began_before_the_watchdog_counts_for_nothing() -> None:
+    """The hook then hears of the end alone; measured from zero, the collection took as long as the machine is up."""
+    dog = StallWatchdog(threshold=60.0, stream=io.StringIO())
+    ended = {"generation": 2, "collected": 0, "uncollectable": 0}
+    before = _full_collections("sum")
+    dog._on_gc("stop", ended)
+    assert not dog._collections
+
+    dog._on_gc("start", ended)
+    dog._on_gc("stop", ended)
+    dog._on_gc("stop", ended)
+    assert len(dog._collections) == 1
+    assert _full_collections("sum") - before < 60
+
+
 def test_collections_that_nobody_reports_do_not_fill_the_memory() -> None:
     dog = StallWatchdog(threshold=60.0, stream=io.StringIO())
     for _ in range(1005):

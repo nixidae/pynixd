@@ -205,16 +205,18 @@ class StallWatchdog:
         if phase == "start":
             self._gc_started = time.perf_counter_ns()
             return
-        ended = time.perf_counter_ns()
-        took = ended - self._gc_started
+        ended, started = time.perf_counter_ns(), self._gc_started
+        if not started:
+            # It began before this hook was there.
+            return
+        self._gc_started = 0
+        took = ended - started
         generation = info["generation"]
         metrics.MEMORY_COLLECTIONS.record(generation, took / 1e9)
         if generation == FULL_COLLECTION or took >= TRACED_COLLECTION_NS:
             if len(self._collections) == self._collections.maxlen:
                 self._collections_lost += 1
-            self._collections.append(
-                _Collection(self._gc_started, ended, generation, info["collected"], info["uncollectable"])
-            )
+            self._collections.append(_Collection(started, ended, generation, info["collected"], info["uncollectable"]))
 
     def _report_collections(self) -> None:
         """Send a span for each collection noted, and write a line for one that took as long as a stall."""
