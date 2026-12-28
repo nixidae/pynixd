@@ -36,7 +36,7 @@ from .drv_parser import from_basic_derivation
 from .memo import Memo
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
 
@@ -106,10 +106,10 @@ async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: 
     :func:`output_hashes` still answers for such a derivation, because a daemon of Nix 2.x keys its realisations by
     that hash. A missing input answers no here; :func:`output_hashes` reports it.
     """
-    if any(node.children for node in parsed.dynamic_input_drvs.values()):
+    if has_dynamic_output_input(parsed):
         return True
     memo = DEFERRED if cache is None else cache
-    for path in map(str, (*parsed.input_drvs, *parsed.dynamic_input_drvs)):
+    for path, _names in wanted_inputs(parsed):
         if await memo.get_or_compute(path, lambda path=path: _is_deferred(path, read, memo)):
             return True
     return False
@@ -119,10 +119,17 @@ async def _is_deferred(path: str, read: DerivationReader, memo: Memo[bool]) -> b
     drv = await read(path)
     if drv is None:
         return None
-    return not drv.is_fixed_output and (
-        any(kind is not OutputKind.INPUT_ADDRESSED for kind in drv.output_kinds())
-        or await has_deferred_input(drv, read, memo)
-    )
+    return not drv.is_fixed_output and (has_unknown_output(drv) or await has_deferred_input(drv, read, memo))
+
+
+def has_dynamic_output_input(drv: Derivation) -> bool:
+    """True when *drv* uses an output of a derivation that a build makes."""
+    return any(node.children for node in drv.dynamic_input_drvs.values())
+
+
+def has_unknown_output(drv: Derivation) -> bool:
+    """True when *drv*, no fixed output, has an output whose path is not known until it is built."""
+    return any(kind is not OutputKind.INPUT_ADDRESSED for kind in drv.output_kinds())
 
 
 async def output_hashes(
@@ -158,10 +165,13 @@ async def _hash(parsed: Derivation, inputs: dict[str, list[str]] | None, *, mask
     )
 
 
-async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> OutputHashes | None:
+async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
     """The hashes of one input derivation, with the output paths in place, computed once for concurrent askers."""
-    kept = await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
-    return None if kept is None else dict(zip(kept[::2], kept[1::2], strict=True))
+    return await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
+
+
+def kept(hashes: OutputHashes) -> KeptHashes:
+    return tuple(text for pair in hashes.items() for text in pair)
 
 
 async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
@@ -178,8 +188,7 @@ async def _kept_hashes(parsed: Derivation, read: DerivationReader, cache: Memo[K
     inputs = {} if parsed.is_fixed_output else await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
-    hashes = await _hash(parsed, inputs, mask_outputs=False)
-    return tuple(text for pair in hashes.items() for text in pair)
+    return kept(await _hash(parsed, inputs, mask_outputs=False))
 
 
 async def hashes_as_input(
@@ -240,15 +249,32 @@ async def input_hashes(
     ``pathDerivationModulo`` runs for every entry of the map, and the derivation
     that it names has to be there.
     """
-    # A set, sorted: Nix's `StringSet` (`derivations.cc:951`). Two fixed-output
-    # inputs with one hash are one entry with one "out".
-    inputs: dict[str, set[str]] = {}
-    wanted: list[tuple[str, list[str]]] = [(str(path), names) for path, names in parsed.input_drvs.items()]
-    wanted += [(str(path), node.outputs) for path, node in parsed.dynamic_input_drvs.items()]
-    for input_drv, output_names in wanted:
+    wanted = wanted_inputs(parsed)
+    found: dict[str, KeptHashes] = {}
+    for input_drv, _names in wanted:
         hashes = await _closure_hashes(input_drv, read, cache)
         if hashes is None:
             return None
+        found[input_drv] = hashes
+    return names_by_digest(wanted, found)
+
+
+def wanted_inputs(parsed: Derivation) -> list[tuple[str, list[str]]]:
+    """Each input derivation of *parsed*, with the outputs it reads from it."""
+    wanted = [(str(path), names) for path, names in parsed.input_drvs.items()]
+    return wanted + [(str(path), node.outputs) for path, node in parsed.dynamic_input_drvs.items()]
+
+
+def names_by_digest(
+    wanted: list[tuple[str, list[str]]], found: Mapping[str, KeptHashes]
+) -> dict[str, list[str]] | None:
+    """:func:`input_hashes` from the hashes *found* of each input; ``None`` when one lacks an output it is asked for."""
+    # A set, sorted: Nix's `StringSet` (`derivations.cc:951`). Two fixed-output
+    # inputs with one hash are one entry with one "out".
+    inputs: dict[str, set[str]] = {}
+    for input_drv, output_names in wanted:
+        flat = found[input_drv]
+        hashes = dict(zip(flat[::2], flat[1::2], strict=True))
         for output_name in output_names:
             digest = hashes.get(output_name)
             if digest is None:

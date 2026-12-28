@@ -15,7 +15,7 @@ import re
 import pytest
 
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
-from pynixd_store.drv_parser import Derivation, drv_bytes, drv_text, parse_drv, parse_drv_bytes
+from pynixd_store.drv_parser import Derivation, drv_bytes, drv_text, parse_drv
 from pynixd_store.store_path import DrvOutput, StorePath
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -242,6 +242,6 @@ async def test_every_byte_round_trips_as_nix_writes_it() -> None:
     raw = drv_bytes(text)
     assert hashlib.sha256(raw).hexdigest() == NIX_GOLDEN_SHA256
 
-    parsed = await parse_drv_bytes(raw, name="foo")
+    parsed = parse_drv(drv_text(raw), name="foo")
     assert drv_bytes(parsed.builder) == ALL_BYTES
     assert drv_bytes(parsed.unparse()) == raw

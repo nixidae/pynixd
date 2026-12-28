@@ -1,6 +1,6 @@
 """A memo bounded by bytes and by idle time, that joins concurrent misses. nixidae/nixidae#1761.
 
-Loop-only: every method runs on the event loop and holds no ``await`` between
+Loop-only, :meth:`Memo.peek` alone excepted: every method runs on the event loop and holds no ``await`` between
 reading and writing its tables, so it takes no lock. A worker thread may
 compute a value, but only its caller on the loop inserts it.
 
@@ -37,6 +37,8 @@ class MemoStats:
     young_evictions: int = 0
     expirations: int = 0
     """Entries removed because nothing used them for the idle lifetime."""
+    filled: int = 0
+    """Entries that :meth:`Memo.fill` added, which no lookup missed first."""
     entries: int = 0
     bytes: int = 0
 
@@ -107,6 +109,17 @@ class Memo[T]:
         self._entries.move_to_end(key)
         self.stats.hits += 1
         return entry.value
+
+    def peek(self, key: str) -> T | None:
+        """The kept value, with no count and no use of it noted. Any thread may ask: it reads the table once."""
+        entry = self._entries.get(key)
+        return None if entry is None or self._clock() - entry.used >= self.idle_seconds else entry.value
+
+    def fill(self, key: str, value: T) -> None:
+        """:meth:`put` of a value computed on a worker thread, unless a newer one arrived meanwhile."""
+        if self.peek(key) is None:
+            self.put(key, value)
+            self.stats.filled += 1
 
     def put(self, key: str, value: T) -> None:
         size = self._sizeof(value)

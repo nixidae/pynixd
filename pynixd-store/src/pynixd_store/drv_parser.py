@@ -61,6 +61,7 @@ from .store_path import DrvOutput, StorePath
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection
+    from pathlib import Path
 
     from nix_daemon_protocol.aliases import OutputMap, StorePathSet
 
@@ -734,7 +735,7 @@ _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
 _PIECE = 1 << 20
 """The most text one C call of the parser handles: about 6 ms of held GIL.
 
-:func:`parse_drv_bytes` parses a large ``.drv`` on a worker thread, and a thread
+:func:`parse_store_drv` parses a large ``.drv`` on a worker thread, and a thread
 hands the GIL to the event loop only between calls. One regex over a 19.5 MB
 value held it 0.13 s (nixidae/nixidae#1139).
 """
@@ -1155,7 +1156,7 @@ def parse_drv(content: str, name: str | None = None) -> Derivation:
     """``derivation::parse``: a ``.drv`` file's text as a :class:`Derivation`, or :exc:`ValueError` with Nix's message.
 
     *name* is the derivation's name, which a fixed output's path is checked against. A file read from a store
-    goes through :func:`parse_drv_bytes`, which always has it.
+    goes through :func:`parse_store_drv`, which always has it.
     """
     return _Parser(content, name).parse_derivation()
 
@@ -1163,16 +1164,6 @@ def parse_drv(content: str, name: str | None = None) -> Derivation:
 def drv_name(drv_path: StorePath | str) -> str:
     """``Derivation::nameFromPath`` (``derivations.cc``): the name of a ``.drv`` path, without hash and extension."""
     return StorePath(str(drv_path)).name[HASH_LEN + 1 :].removesuffix(".drv")
-
-
-async def parse_drv_bytes(raw: bytes, name: str) -> Derivation:
-    """:func:`parse_drv` of a ``.drv`` file's bytes, off the event loop when it is large.
-
-    A 23 MB ``.drv`` parses in 0.29 s. On a worker thread the loop waited at
-    most 0.15 s for the GIL meanwhile, the length of the longest C call, and
-    :data:`_PIECE` bounds that call (nixidae/nixidae#1139).
-    """
-    return await off_loop(len(raw), lambda: parse_drv(drv_text(raw), name))
 
 
 class DerivationFormatError(PynixdError):
@@ -1209,10 +1200,7 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
     # says. A chroot store makes the two differ, and only the first one names a
     # file. Issue nixidae/nixidae#212.
     name = str(drv_store_path)
-    prefix = f"{layout.store_dir}/"
-    if not name.startswith(prefix):
-        raise ValueError(f"{name!r} is not a path of the store at {layout.store_dir}")
-    path = anyio.Path(layout.real_store_dir / name[len(prefix) :])
+    path = anyio.Path(_file_of(name, layout))
     if not await path.exists():
         return None
     try:
@@ -1222,16 +1210,39 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
     return await parse_store_drv(name, raw, str(layout.store_dir))
 
 
+def load_drv_file(name: str, layout: StoreLayout) -> Derivation | None:
+    """:func:`read_drv_file` for a worker thread, which reads many files with no await between them."""
+    try:
+        raw = _file_of(name, layout).read_bytes()
+    except FileNotFoundError:
+        return None
+    return _parse_store_drv(name, raw, str(layout.store_dir))
+
+
+def _file_of(name: str, layout: StoreLayout) -> Path:
+    prefix = f"{layout.store_dir}/"
+    if not name.startswith(prefix):
+        raise ValueError(f"{name!r} is not a path of the store at {layout.store_dir}")
+    return layout.real_store_dir / name[len(prefix) :]
+
+
 async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
     """The derivation in *raw*, the bytes of the store path *name*: ``readDerivationCommon`` (``store-api.cc:1191``).
 
     An empty file has its own message, the name must be a derivation's (``nameFromPath``), and each error names the
     derivation.
 
+    A large one is parsed off the event loop. A 23 MB ``.drv`` parses in 0.29 s, and the loop waited at most 0.15 s for
+    the GIL meanwhile, the length of the longest C call: :data:`_PIECE` bounds that call (nixidae/nixidae#1139).
+
     NIX-DEFECT (#23): Nix master catches ``FormatError`` alone (``store-api.cc:1227``), and its ATerm parser refuses a
     store path with ``BadStorePath`` (``aterm.cc:314``), so ``path '' is not in the Nix store`` names no derivation.
     pynixd names it there too, as Nix 2.35 did. Lillecarl/nix#454.
     """
+    return await off_loop(len(raw), lambda: _parse_store_drv(name, raw, store_dir))
+
+
+def _parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
     prefix = f"{store_dir}/"
     if not name.startswith(prefix):
         raise ValueError(f"{name!r} is not a path of the store at {store_dir}")
@@ -1241,6 +1252,6 @@ async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
             raise ValueError("file is empty (possible filesystem corruption)")
         if not base.endswith(".drv"):
             raise ValueError(f"store path '{magenta(base)}' is not a valid derivation path")
-        return await parse_drv_bytes(raw, drv_name(base))
+        return parse_drv(drv_text(raw), drv_name(base))
     except ValueError as error:
         raise DerivationFormatError(f"error parsing derivation '{magenta(name)}': {error}") from error

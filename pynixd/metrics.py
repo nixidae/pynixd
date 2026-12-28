@@ -740,6 +740,7 @@ type _MemoSeries = tuple[str, str, Callable[[MemoStats], int]]
 _MEMO_COUNTERS: Final[tuple[_MemoSeries, ...]] = (
     ("hits", "Lookups the memo answered", lambda s: s.hits),
     ("misses", "Lookups the memo did not answer", lambda s: s.misses),
+    ("filled", "Entries from a walk of the inputs on a worker thread, one file read each", lambda s: s.filled),
     ("joined", "Misses that waited for another caller's computation", lambda s: s.joined),
     ("evictions", "Entries removed for room", lambda s: s.evictions),
     (

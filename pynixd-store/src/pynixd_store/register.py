@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.signature import Signature
 
+from . import drv_walk
 from .content_address import (
     ContentAddress,
     content_addressed_path,
@@ -94,13 +95,18 @@ type DrvReader = Callable[[str], Awaitable[Derivation | None]]
 """The derivation at a store path, or ``None`` when the store has no such path."""
 
 
-def on_disk(layout: StoreLayout) -> DrvReader:
-    """Each ``.drv`` from its file in *layout*."""
+class OnDisk:
+    """Each ``.drv`` from its file in *layout*: a :data:`DrvReader` whose files :mod:`drv_walk` can read by itself."""
 
-    async def read(path: str) -> Derivation | None:
-        return await read_drv_file(path, layout)
+    def __init__(self, layout: StoreLayout) -> None:
+        self.layout = layout
 
-    return read
+    async def __call__(self, path: str) -> Derivation | None:
+        return await read_drv_file(path, self.layout)
+
+
+def on_disk(layout: StoreLayout) -> OnDisk:
+    return OnDisk(layout)
 
 
 def with_added(added: Mapping[str, bytes], store_dir: str, read: DrvReader) -> DrvReader:
@@ -220,6 +226,8 @@ async def _check_invariants(
     for output in parsed.outputs:
         kind = DerivationOutput(path=output.path, method=output.hash_algo, hash_digest=output.hash_value).kind
         if kind in {OutputKind.INPUT_ADDRESSED, OutputKind.DEFERRED} and deferred is None:
+            if isinstance(read, OnDisk):
+                await drv_walk.fill(parsed, read.layout)
             # No masked hash (`derivations.cc:441`): an input's outputs are known only once it is built.
             deferred = await has_deferred_input(parsed, read)
         if kind is OutputKind.INPUT_ADDRESSED:

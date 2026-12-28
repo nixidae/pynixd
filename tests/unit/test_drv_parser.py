@@ -337,7 +337,7 @@ class TestManufacturedExamples:
         monkeypatch.setattr(drv_parser, "parse_drv", recording)
         value = "x" * INLINE_CHARS
         raw = f'Derive([("out","{FOO}","","")],[],[],"x86_64-linux","/bin/sh",[],[("v","{value}")])'
-        parsed = await drv_parser.parse_drv_bytes(raw.encode(), "foo")
+        parsed = await drv_parser.parse_store_drv(f"{FOO}.drv", raw.encode(), "/nix/store")
         assert parsed.env["v"] == value
         assert threads
         assert threading.get_ident() not in threads
