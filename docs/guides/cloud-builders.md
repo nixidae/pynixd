@@ -130,7 +130,7 @@ has the tag `pynixd-cloud-builder=true`, so you can look for what is left.
 ## Run tests that need a virtual machine or a fast disk
 
 Two fields of an EC2 template help a build that runs a virtual machine or measures a
-disk:
+disk. They are new, and have not run on a real EC2 machine yet:
 
 - `nested_virtualization = true` gives the machine `/dev/kvm`. Put `kvm` in the
   `features` of the pool. AWS allows it on some Intel types and charges nothing more
