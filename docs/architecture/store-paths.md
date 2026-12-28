@@ -155,8 +155,7 @@ good path refers to it, it stays valid, and the log names it in
 
 If the store directory has none of the valid paths, pynixd removes nothing and logs
 `unclean_stop_store_directory_empty`. The usual cause is a file system that is not
-mounted. Mount it, and restart pynixd. The next start does not check again, so run
-`sudo nix-store --verify`: it removes the paths whose files are gone.
+mounted. Mount it, and restart pynixd: it then does the check.
 
 ## Where in the code
 
