@@ -77,8 +77,8 @@ async def as_link(stream: SocketStream) -> UnixLink:
     uvloop (nixidae/nixidae#1145).
     """
     sock = stream.extra(SocketAttribute.raw_socket).dup()
-    await stream.aclose()
     try:
+        await stream.aclose()
         # darwin forgets the peer of an accepted socket once the peer closes:
         # `getpeername` fails with EINVAL, and anyio's check with it. Linux keeps it.
         try:

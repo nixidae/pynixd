@@ -5,8 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..connection import Connection
-from ..unix_socket import open_unix_connection
-from ..wire import UnixNixReader, UnixNixWriter
 from .daemon import DaemonStore
 from .probe import advertised_matrix
 
@@ -40,15 +38,5 @@ class SuccessorStore(DaemonStore):
         self._feature_matrix = advertised_matrix(conn.features)
 
     async def create_conn(self) -> Connection:
-        conn_id = f"{self.store_id}-{self.conn_counter}"
-        link = await open_unix_connection(self.socket_path)
-        conn = Connection(
-            UnixNixReader(link, identifier=conn_id),
-            UnixNixWriter(link, identifier=conn_id),
-            conn_id,
-            store_id=self.store_id,
-            # A build the successor already runs for a client of its own is joined, not refused as a loop.
-            delegates=False,
-        )
-        await conn.connect()
-        return conn
+        # A build the successor already runs for a client of its own is joined, not refused as a loop.
+        return await self.unix_conn(self.socket_path, delegates=False)

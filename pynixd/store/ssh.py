@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import getpass
+import math
 import os
 import shlex
 import time
@@ -37,6 +38,7 @@ from ..constants import (
     SSH_KEEPALIVE_COUNT_MAX,
     SSH_KEEPALIVE_INTERVAL,
 )
+from ..exceptions import StoreUnreachable
 from ..monitor import DummyResourceMonitor, GenericResourcePoller, ResourceMonitor
 from ..psi import DiskSpace
 from ..ssh_known_hosts import FirstUseClient, KnownHosts, read_known_hosts, record_file, settle
@@ -75,8 +77,8 @@ class OpenSSHConfig:
     """Whether a file sets ``HostKeyAlgorithms``, which :mod:`asyncssh` applies."""
     strict: bool = False
     """``StrictHostKeyChecking yes``: a host no known-hosts entry names is refused, not trusted on first use."""
-    connect_timeout: bool = False
-    """Whether a file sets ``ConnectTimeout``, which :mod:`asyncssh` applies."""
+    connect_timeout: float | None = None
+    """The seconds of ``ConnectTimeout`` when a file sets it, which :mod:`asyncssh` applies."""
 
 
 class _ClientConfig(SSHClientConfig):
@@ -131,7 +133,7 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
         host_key_algorithms=config.get("HostKeyAlgorithms") is not None,
         # Any other value keeps first use, which never takes a changed key: stricter than `no`.
         strict=str(config.get("StrictHostKeyChecking")).lower() in ("yes", "true"),
-        connect_timeout=config.get("ConnectTimeout") is not None,
+        connect_timeout=float(timeout) if isinstance(timeout := config.get("ConnectTimeout"), int | float) else None,
     )
 
 
@@ -366,7 +368,7 @@ class SSHStore(DaemonStore):
         async def sftp_read(path: str) -> str | None:
             nonlocal sftp
             if sftp is None:
-                sftp = await conn.start_sftp_client()
+                sftp = await self.opened_whole(conn.start_sftp_client, asyncssh.SFTPClient.exit)
             # /proc files report size 0, so read to EOF rather than by size.
             try:
                 async with sftp.open(path, "r") as f:
@@ -401,7 +403,7 @@ class SSHStore(DaemonStore):
         remote = f"{AGENT_DIR}/{agent.parent.parent.name}"
         partial = f"{remote}.{os.getpid()}.part"
         try:
-            async with conn.start_sftp_client() as sftp:
+            async with await self.opened_whole(conn.start_sftp_client, asyncssh.SFTPClient.exit) as sftp:
                 if not await sftp.exists(remote):
                     await sftp.makedirs(AGENT_DIR, exist_ok=True)
                     await sftp.put(str(agent), partial)
@@ -417,7 +419,8 @@ class SSHStore(DaemonStore):
                     f" && chmod 755 {shlex.quote(partial)} && mv {shlex.quote(partial)} {shlex.quote(remote)}"
                 )
                 await conn.run(script, input=await anyio.Path(agent).read_bytes(), encoding=None, check=True)
-        process = await conn.create_process(shlex.join([f"./{remote}", *args]), encoding=None)
+        command = shlex.join([f"./{remote}", *args])
+        process = await self.opened_whole(functools.partial(conn.create_process, command, encoding=None), close_process)
         try:
             yield process.stdout
         finally:
@@ -444,6 +447,18 @@ class SSHStore(DaemonStore):
         if time.monotonic() - self.monitor.health.timestamp > self.monitor.interval * 3:
             return None
         return self.monitor.health.psi.pressure_score()
+
+    async def dial_limit(self) -> float:
+        """The login's own limit, as :meth:`_dial` sets it: the spec's, else ``ssh_config``'s, else the default."""
+        if self.connect_timeout is not None:
+            return self.connect_timeout
+        # A file that cannot be read is the dial's error to report: raised here, it would end the start of pynixd.
+        with contextlib.suppress(*_UNREADABLE, OSError):
+            async with _options_file(self.ssh_options) as options:
+                openssh = await self._openssh_config(options)
+            if openssh is not None and openssh.connect_timeout is not None:
+                return openssh.connect_timeout
+        return self.default_connect_timeout or 0.0
 
     async def ensure_ssh(self) -> asyncssh.SSHClientConnection:
         """Establish or return the existing SSH connection, with backoff."""
@@ -522,7 +537,9 @@ class SSHStore(DaemonStore):
                 connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib", "none"]
             if self.connect_timeout is not None:
                 connect_kwargs["connect_timeout"] = self.connect_timeout
-            elif self.default_connect_timeout is not None and not (openssh is not None and openssh.connect_timeout):
+            elif self.default_connect_timeout is not None and not (
+                openssh is not None and openssh.connect_timeout is not None
+            ):
                 connect_kwargs["connect_timeout"] = self.default_connect_timeout
             if isinstance(known_hosts, KnownHosts):
                 config = openssh or await self._read_config([_USER_CONFIG])
@@ -561,8 +578,15 @@ class SSHStore(DaemonStore):
         paths = [Path(path).expanduser() for path in [*named, *(openssh.known_hosts if openssh else ())]]
         return await anyio.to_thread.run_sync(read_known_hosts, [*paths, self.known_hosts_file])
 
-    async def open_channel[T](self, open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]]) -> T:
+    async def open_channel[T](
+        self,
+        open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]],
+        clock: tuple[anyio.CancelScope, Callable[[T], object]] | None = None,
+    ) -> T:
         """*open_on* the SSH connection; once more on a fresh one when a reused connection turns out closed.
+
+        *clock* is the scope of :meth:`handshake_deadline`, which starts when the login has ended, and how to close
+        what *open_on* answers: :meth:`opened_whole` closes it when it comes after the caller left.
 
         A cached connection the far end closed (its pynixd restarted, the link dropped) looks alive until a
         channel fails on it. Failing the operation then failed a client's push for a connection pynixd
@@ -570,24 +594,79 @@ class SSHStore(DaemonStore):
         """
         reused = self.conn is not None
         try:
-            return await self._open_once(open_on)
+            return await self._open_once(open_on, clock)
         except (asyncssh.misc.Error, OSError) as e:
-            if not reused:
+            # `StoreUnreachable` here: the store closed while the channel opened, and a new dial would outlive it.
+            if not reused or isinstance(e, StoreUnreachable):
                 raise
             log.info("ssh_reused_connection_closed", store_id=self.store_id, error=str(e))
-        return await self._open_once(open_on)
+        return await self._open_once(open_on, clock)
 
-    async def _open_once[T](self, open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]]) -> T:
-        """*open_on* the SSH connection, which a failure invalidates."""
+    async def _open_once[T](
+        self,
+        open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]],
+        clock: tuple[anyio.CancelScope, Callable[[T], object]] | None,
+    ) -> T:
+        """*open_on* the SSH connection, which a failure invalidates. The end of *clock* does not: it is a cancel."""
         conn: asyncssh.SSHClientConnection | None = None
         try:
+            if clock is None:
+                conn = await self.ensure_ssh()
+                return await open_on(conn)
+            scope, close = clock
+            # A retry dials again: its login is outside the limit too.
+            scope.deadline = math.inf
             conn = await self.ensure_ssh()
-            return await open_on(conn)
+            self.start_handshake_clock(scope)
+            return await self.opened_whole(functools.partial(open_on, conn), close)
         except (asyncssh.misc.Error, OSError):
             # Another caller may have replaced *conn* since: the new connection carries its work.
             if conn is self.conn:
                 self.invalidate_ssh()
             raise
+
+    async def opened_whole[T](self, open_it: Callable[[], Awaitable[T]], close: Callable[[T], object]) -> T:
+        """*open_it*, run to its end in the background even when the caller leaves; *close* takes what comes too late.
+
+        asyncssh keeps a channel whose open was cancelled: the remote's late confirmation opens it, and nobody holds
+        it (``process_open_confirmation``, asyncssh 2.24.0 ``channel.py:519-539``). Each such channel takes one of
+        ``sshd``'s ten sessions, and a refused session then closes the transport with every build on it. An open
+        that never ends ends with the transport.
+        """
+        if not self._background.open:
+            return await open_it()
+        done = anyio.Event()
+        opened: list[T] = []
+        failed: list[Exception] = []
+        left = False
+
+        async def run() -> None:
+            try:
+                try:
+                    value = await open_it()
+                except Exception as error:  # noqa: BLE001 -- the caller raises it
+                    failed.append(error)
+                    return
+                if left:
+                    close(value)
+                else:
+                    opened.append(value)
+            finally:
+                done.set()
+
+        self._background.spawn(run)
+        try:
+            await done.wait()
+        except BaseException:
+            left = True
+            for value in opened:
+                close(value)
+            raise
+        if failed:
+            raise failed[0]
+        if not opened:
+            raise StoreUnreachable(f"pynixd: store {self.store_id} closed while a channel opened")
+        return opened[0]
 
     async def greet(
         self,
@@ -636,6 +715,14 @@ class SSHStore(DaemonStore):
         if self.conn is not None:
             self.conn.close()
             self.conn = None
+
+
+def close_process(proc: asyncssh.SSHClientProcess[bytes]) -> None:
+    proc.close()
+
+
+def close_tunnel(pair: tuple[asyncssh.SSHReader[bytes], asyncssh.SSHWriter[bytes]]) -> None:
+    pair[1].close()
 
 
 class SSHSubprocessStore(SSHStore):
@@ -695,23 +782,26 @@ class SSHSubprocessStore(SSHStore):
             cmd=cmd,
             conn_id=conn_id,
         )
-        proc = await self.open_channel(lambda ssh_conn: ssh_conn.create_process(cmd, encoding=None))
-        self.track_process(proc)
-        proc.channel.set_write_buffer_limits(
-            high=wire._SSH_WINDOW_SIZE,
-            low=wire._SSH_WINDOW_SIZE // 4,
-        )
+        with self.handshake_deadline(starts=False) as clock:
+            proc = await self.open_channel(
+                lambda ssh_conn: ssh_conn.create_process(cmd, encoding=None), (clock, close_process)
+            )
+            self.track_process(proc)
+            proc.channel.set_write_buffer_limits(
+                high=wire._SSH_WINDOW_SIZE,
+                low=wire._SSH_WINDOW_SIZE // 4,
+            )
 
-        conn = Connection(
-            SSHNixReader(proc.stdout, identifier=conn_id),
-            SSHNixWriter(proc.stdin, identifier=conn_id),
-            conn_id,
-            store_id=self.store_id,
-        )
-        stderr = RemoteStderr()
-        if self._background.open:
-            self._background.spawn(stderr.follow, proc.stderr, conn_id)
-        await self.greet(conn, proc, stderr)
+            conn = Connection(
+                SSHNixReader(proc.stdout, identifier=conn_id),
+                SSHNixWriter(proc.stdin, identifier=conn_id),
+                conn_id,
+                store_id=self.store_id,
+            )
+            stderr = RemoteStderr()
+            if self._background.open:
+                self._background.spawn(stderr.follow, proc.stderr, conn_id)
+            await self.greet(conn, proc, stderr)
         return conn
 
     def track_process(self, proc: asyncssh.SSHClientProcess[bytes]) -> None:
@@ -760,14 +850,17 @@ class SSHSocketStore(SSHStore):
             socket_path=str(self.socket_path),
             conn_id=conn_id,
         )
-        r, w = await self.open_channel(lambda ssh_conn: ssh_conn.open_unix_connection(str(self.socket_path)))
-        conn = Connection(
-            SSHNixReader(r, identifier=conn_id),
-            SSHNixWriter(w, identifier=conn_id),
-            conn_id,
-            store_id=self.store_id,
-        )
-        await self.greet(conn, w)
+        with self.handshake_deadline(starts=False) as clock:
+            r, w = await self.open_channel(
+                lambda ssh_conn: ssh_conn.open_unix_connection(str(self.socket_path)), (clock, close_tunnel)
+            )
+            conn = Connection(
+                SSHNixReader(r, identifier=conn_id),
+                SSHNixWriter(w, identifier=conn_id),
+                conn_id,
+                store_id=self.store_id,
+            )
+            await self.greet(conn, w)
         return conn
 
     async def close(self) -> None:

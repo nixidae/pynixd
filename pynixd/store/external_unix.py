@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..connection import Connection
-from ..unix_socket import open_unix_connection
-from ..wire import UnixNixReader, UnixNixWriter
 from .daemon import DaemonStore
 
 if TYPE_CHECKING:
     from ..config import ExternalUnixStoreSpec
+    from ..connection import Connection
 
 
 class ExternalUnixStore(DaemonStore):
@@ -30,14 +28,4 @@ class ExternalUnixStore(DaemonStore):
 
     async def create_conn(self) -> Connection:
         """Create a connection by connecting to the external Unix socket."""
-        conn_id = f"{self.store_id}-{self.conn_counter}"
-        link = await open_unix_connection(self.socket_path)
-        conn = Connection(
-            UnixNixReader(link, identifier=conn_id),
-            UnixNixWriter(link, identifier=conn_id),
-            conn_id,
-            store_path=self.store_path,
-            store_id=self.store_id,
-        )
-        await conn.connect()
-        return conn
+        return await self.unix_conn(self.socket_path, store_path=self.store_path)

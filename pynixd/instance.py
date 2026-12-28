@@ -54,6 +54,7 @@ from .config import (
     SuccessorStoreSpec,
     UndecidedStoreError,
 )
+from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .context import PynixdContext, StoreStart
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import output_paths
@@ -74,6 +75,7 @@ from .state import upstream_in_flight
 from .store import LocalStore, Store, is_build_pod_store, is_s3_binary_cache
 from .store.abilities import SignatureStore
 from .store.bucket_store import BucketStore
+from .store.daemon import DaemonStore
 from .store.engine_store import EngineStore
 from .store.http_binary_cache import configure_transfer
 from .store.served import ServedLocalStore
@@ -159,8 +161,8 @@ not open by then is not asked, so the limit stays above the slowest healthy star
 held every cache question for good: nixidae/nixidae#2377."""
 STORE_START_LIMIT: Final = 120.0
 """How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
-handshake. Above the SSH connect limit (:data:`~pynixd.constants.SSH_NG_BUILDER_CONNECT_TIMEOUT`), which covers only
-the login. A builder that logged in and never answered its command held its start for good (nixidae/nixidae#2377);
+handshake. It holds one login (:data:`~pynixd.constants.SSH_NG_BUILDER_CONNECT_TIMEOUT`) and one handshake
+(:data:`~pynixd.constants.HANDSHAKE_TIMEOUT`); a store with a longer login gets more (:func:`_start_limit`). A builder that logged in and never answered its command held its start for good (nixidae/nixidae#2377);
 over the limit, the start counts as failed and :meth:`Server._restart` tries again. Not an :class:`EngineStore`: its
 start migrates its database, which may take minutes, and a cut migration would be cut again at each restart."""
 
@@ -181,6 +183,14 @@ class _StartTookTooLong(TimeoutError):
 def _dials(store: Store) -> bool:
     """Whether *store*'s start reaches another machine, so :data:`STORE_START_LIMIT` bounds it."""
     return not isinstance(store, EngineStore)
+
+
+async def _start_limit(store: Store) -> float:
+    """:data:`STORE_START_LIMIT`, longer by what *store*'s login and handshake may take beyond the defaults it holds."""
+    if not isinstance(store, DaemonStore):
+        return STORE_START_LIMIT
+    beyond = await store.dial_limit() + store.handshake_limit - SSH_NG_BUILDER_CONNECT_TIMEOUT - HANDSHAKE_TIMEOUT
+    return STORE_START_LIMIT + max(0.0, beyond)
 
 
 def _start_of(store: Store) -> StoreStart:
@@ -1118,7 +1128,7 @@ class Server:
         # Not in a draining process: the drain has cancelled the singletons already, so a loop spawned now would run
         # until the process ends. The successor opens its own stores.
         if (
-            not await self.add_store(store, False, None, STORE_START_LIMIT)
+            not await self.add_store(store, False, None, await _start_limit(store))
             and self._failed(store)
             and not self.draining
         ):
@@ -1146,7 +1156,7 @@ class Server:
             self._start_again.pop(store.store_id, None)
             delay = min(delay * 2, STORE_START_BACKOFF[1])
             store = store.spec.to_store(str(store.store_id))
-            if await self.add_store(store, False, None, STORE_START_LIMIT):
+            if await self.add_store(store, False, None, await _start_limit(store)):
                 log.info("store_start_recovered", store_id=store.store_id)
 
     async def _sweep_memos(self) -> None:

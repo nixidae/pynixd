@@ -386,7 +386,8 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
 | `OutputHolds.hold` (`output_holds.py:78-89`) | none, under one lock for all stores | outside the pools | part E |
 | `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |
-| health stream connect (`monitor.py:259`), the agent's launch (`ssh.py:404-420`) | none | outside the pools | inside the limit |
+| health stream connect (`monitor.py:259`) | none | outside the pools | inside the limit |
+| the agent's launch (`_run_agent`, `ssh.py`) | none | outside the pools | `LAUNCH_LIMIT`, 120 s (`agent.py`): 60 s for the probe that names the system, 60 s for the upload and the command. Then the builder is polled over SFTP, whose first sample has 60 s (`monitor.py`); without one the builder is unmonitored and ranks last |
 | health stream samples | 3 intervals of silence (6 s) | - | part G |
 | `upstream_silent` (`instance.py:1408`) | logs at 600 s, nothing else | - | unchanged: a log line |
 
@@ -405,12 +406,18 @@ The limit is a cancel, not `anyio.fail_after`: its `TimeoutError` is an
 it, for an `OSError` on a channel (`_open_once`). So only the channel
 closes. The clock starts in `_open_once`, after `ensure_ssh` returns.
 
-A connection that misses the limit is closed with its SSH channel: a
-cancel inside `create_process` leaks the channel otherwise (n-1544). The
-failure is `StoreUnreachable`: a build waits for the store as for a
-refused one, up to `unreachable_wait`, and the start's restart loop tries
-again. This lets the community Mac builder back on: it logs in, and then
-each command hangs.
+A connection that misses the limit is closed with its SSH channel, also when
+the channel opens later (part L). A remote that confirms the channel and
+then never answers the `exec` request keeps that one channel until the
+transport ends: asyncssh gives pynixd nothing to close before the answer.
+The failure is `StoreUnreachable`: a build waits for the store up to
+`unreachable_wait`, and the start's restart loop tries again. This lets the
+community Mac builder back on: it logs in, and then each command hangs.
+
+A missed handshake of a build connection does not count against the store:
+only `DaemonStore.call` counts failures. So a silent builder cools down after
+three failed transfer requests, not after three builds. Part D counts it in
+one place for both.
 
 ### Part D: a silent read counts against the store
 
@@ -428,7 +435,8 @@ small: part D is a fault fix, not the cure of that case.
 
 A failed SSH dial counts twice today: `ensure_ssh` calls `record_failure`
 (`ssh.py:485`), and `DaemonStore.call` does again for the same
-`StoreUnreachable` (`daemon.py:464`). Part D counts it once.
+`StoreUnreachable` (`daemon.py:464`). A missed handshake of a build
+connection does not count at all. Part D counts each once.
 
 ### Part E: holding outputs on a builder
 
@@ -557,11 +565,12 @@ A channel that the remote refuses (`MaxSessions`) does not close the
 transport and the builds on it (`_open_once`, `ssh.py:580-626`). The
 caller gets `StoreUnreachable` for that session only.
 
-A channel whose open part C cancels before the remote confirms it stays
-open on the remote: asyncssh opens it at the late confirmation, and nobody
-holds it (`process_open_confirmation`, asyncssh 2.24.0 `channel.py:518`).
-It counts against `MaxSessions` until the transport ends. Part L must
-close such a channel, or count it, before a refused channel can be kept.
+A channel whose open part C cuts before the remote confirms it is opened by
+the late confirmation (`process_open_confirmation`, asyncssh 2.24.0
+`channel.py:518`). It would count against `MaxSessions` until the transport
+ends. So the open runs to its end in the background, and what comes too late
+is closed (`opened_whole`, `ssh.py`). Two short commands over `conn.run` are
+outside this: the upload of the agent where SFTP is refused.
 
 ### Order
 

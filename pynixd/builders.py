@@ -27,6 +27,7 @@ from . import metrics
 from .activity import next_activity_id
 from .build_grant import admitted
 from .build_result import result_succeeded
+from .constants import HANDSHAKE_TIMEOUT
 from .deferred import DeferredPath
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
@@ -79,8 +80,6 @@ PULL_BACKOFF_SECONDS = 2.0
 patched :func:`anyio.sleep`: nixidae/nixidae#1019."""
 SILENT_BUILD_PROBE = 600.0
 """How long a build on a builder is silent before pynixd asks its daemon for a fresh handshake."""
-HANDSHAKE_TIMEOUT = 60.0
-"""How long that handshake may take before pynixd moves the build to another store."""
 _FIXED_WEIGHT = 0.3
 """How far one pod moves a pod builder's fixed cost: the mean follows a cluster whose load changes."""
 

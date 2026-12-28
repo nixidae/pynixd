@@ -134,6 +134,56 @@ async def test_a_command_that_is_not_the_agent_falls_back() -> None:
     assert fell_back == [True]
 
 
+async def test_a_launch_that_never_ends_falls_back() -> None:
+    """A builder that logs in and answers no command: the monitor polls it another way. nixidae/nixidae#2379."""
+    fell_back = anyio.Event()
+
+    @contextlib.asynccontextmanager
+    async def launch(args: list[str]) -> AsyncIterator[Stream]:
+        del args
+        await anyio.sleep_forever()
+        yield Stream(b"", hang=True)
+
+    monitor = AgentMonitor(PressureSettings(interval=0.05), lambda _: None, launch, fallback=fell_back.set)
+    monitor.launch_limit = 0.1
+    await _run(monitor, 5.0)
+    assert fell_back.is_set()
+
+
+async def test_the_launch_limit_does_not_end_an_agent_that_answered() -> None:
+    samples: list[SystemHealth] = []
+    launches = 0
+    enough = anyio.Event()
+
+    class Ticking(Stream):
+        async def readline(self) -> bytes:
+            if not self.data:
+                await anyio.sleep(0.05)
+                self.data = _frame(memory_full=3.5)
+            return await super().readline()
+
+    @contextlib.asynccontextmanager
+    async def launch(args: list[str]) -> AsyncIterator[Stream]:
+        nonlocal launches
+        del args
+        launches += 1
+        yield Ticking(b"pynixd-agent 1 8\n", hang=True)
+
+    def sampled(health: SystemHealth) -> None:
+        samples.append(health)
+        if len(samples) == 10:
+            enough.set()
+
+    monitor = AgentMonitor(PressureSettings(interval=1.0), sampled, launch, fallback=lambda: None)
+    monitor.launch_limit = 0.2
+    async with anyio.create_task_group() as running:
+        running.start_soon(_run, monitor, 30.0)
+        with anyio.fail_after(20):
+            await enough.wait()
+        running.cancel_scope.cancel()
+    assert launches == 1
+
+
 NO_DARWIN_HEALTH = pytest.mark.xfail(
     sys.platform == "darwin", reason="a darwin host samples no meminfo (nixidae/nixidae#1391)", strict=True
 )

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,9 @@ TRIGGER_WINDOW_US = 2_000_000
 """The shortest window an unprivileged user may arm a PSI trigger with."""
 AGENTS_ENV = "PYNIXD_AGENTS"
 """JSON of system to agent binary. The package sets it to its own builds."""
+LAUNCH_LIMIT = 120.0
+"""Seconds for the start of the agent up to its first line: 60 s for the probe that names the builder's system, and 60 s
+for the upload (430 kB) and the command. A builder that logs in and answers no command held the monitor for ever."""
 
 
 class AgentStream(Protocol):
@@ -141,6 +145,8 @@ class AgentMonitor(ResourceMonitor):
     filesystem of.
     """
 
+    launch_limit: float = LAUNCH_LIMIT
+
     def __init__(
         self,
         settings: PressureSettings,
@@ -159,22 +165,26 @@ class AgentMonitor(ResourceMonitor):
         backoff = self.interval
         while self.running:
             try:
-                async with self.launch(agent_args(self.settings, self.disk_path)) as stream:
-                    with anyio.fail_after(self.interval * 3 + 10):
-                        hello = (await stream.readline()).decode()
-                    if not hello.startswith(AGENT_HELLO):
-                        raise AgentUnavailableError(f"answered {hello[:80]!r}")
-                    cores = float(hello.split()[2])
-                    answered = True
-                    backoff = self.interval
-                    log.info("resource_agent_started", cores=cores)
-                    stat: CgroupCpuStat | None = None
-                    while self.running:
-                        with anyio.fail_after(self.interval * 3):
-                            frame = await read_agent_frame(stream)
-                        health, stat = health_from_files(frame.files, stat, cores)
-                        health.disk = frame.disk
-                        await self._publish_sample(health)
+                # Around the whole life of the agent, and without a deadline once it has answered: a scope inside
+                # `launch` could not end after it.
+                with anyio.fail_after(self.launch_limit) as start:
+                    async with self.launch(agent_args(self.settings, self.disk_path)) as stream:
+                        with anyio.fail_after(self.interval * 3 + 10):
+                            hello = (await stream.readline()).decode()
+                        if not hello.startswith(AGENT_HELLO):
+                            raise AgentUnavailableError(f"answered {hello[:80]!r}")
+                        start.deadline = math.inf
+                        cores = float(hello.split()[2])
+                        answered = True
+                        backoff = self.interval
+                        log.info("resource_agent_started", cores=cores)
+                        stat: CgroupCpuStat | None = None
+                        while self.running:
+                            with anyio.fail_after(self.interval * 3):
+                                frame = await read_agent_frame(stream)
+                            health, stat = health_from_files(frame.files, stat, cores)
+                            health.disk = frame.disk
+                            await self._publish_sample(health)
             except anyio.get_cancelled_exc_class():
                 raise
             except Exception as e:

@@ -9,6 +9,7 @@ that follows the same pattern as ``SSHSubprocessStore``.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 import anyio
@@ -23,7 +24,7 @@ from ..system_features import SystemFeature
 from ..wire import SSHNixReader, SSHNixWriter
 from .probe import NO_CHROOT_ENV, PROBE_SYSTEM_SCRIPT
 from .scheduled import ProbeState
-from .ssh import RemoteStderr, SSHStore
+from .ssh import RemoteStderr, SSHStore, close_process
 
 if TYPE_CHECKING:
     import asyncssh
@@ -139,21 +140,24 @@ class ReverseStore(SSHStore):
             conn_id=conn_id,
             store_id=self.store_id,
         )
-        proc = await self._ssh_conn.create_process(cmd, encoding=None)
-        proc.channel.set_write_buffer_limits(
-            high=wire._SSH_WINDOW_SIZE,
-            low=wire._SSH_WINDOW_SIZE // 4,
-        )
-        conn = Connection(
-            SSHNixReader(proc.stdout, identifier=conn_id),
-            SSHNixWriter(proc.stdin, identifier=conn_id),
-            conn_id,
-            store_id=self.store_id,
-        )
-        stderr = RemoteStderr()
-        if self._background.open:
-            self._background.spawn(stderr.follow, proc.stderr, conn_id)
-        await self.greet(conn, proc, stderr)
+        with self.handshake_deadline():
+            proc = await self.opened_whole(
+                functools.partial(self._ssh_conn.create_process, cmd, encoding=None), close_process
+            )
+            proc.channel.set_write_buffer_limits(
+                high=wire._SSH_WINDOW_SIZE,
+                low=wire._SSH_WINDOW_SIZE // 4,
+            )
+            conn = Connection(
+                SSHNixReader(proc.stdout, identifier=conn_id),
+                SSHNixWriter(proc.stdin, identifier=conn_id),
+                conn_id,
+                store_id=self.store_id,
+            )
+            stderr = RemoteStderr()
+            if self._background.open:
+                self._background.spawn(stderr.follow, proc.stderr, conn_id)
+            await self.greet(conn, proc, stderr)
         return conn
 
     async def prove_serves(self, system: str, timeout: float) -> str | None:

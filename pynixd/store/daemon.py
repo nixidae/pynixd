@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import time
@@ -27,6 +28,8 @@ from pynixd_store.hintfmt import magenta
 
 from .. import metrics, wire
 from .._lazy import ssh_errors
+from ..connection import Connection
+from ..constants import HANDSHAKE_TIMEOUT
 from ..daemon_extensions import DELTA_ZSTD_FEATURE
 from ..exceptions import BackendError, PynixdError, StoreUnreachable
 from ..nar import NarRegular, parse_nar
@@ -44,6 +47,7 @@ from ..serde import (
 )
 from ..session import current, detached
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
+from ..unix_socket import open_unix_connection
 from .abilities import GcStore, LogStore, OptimiseStore, SignatureStore, VerifyStore
 from .daemon_writes import DaemonWrites
 from .pool import ConnectionPool
@@ -61,8 +65,9 @@ from .scheduled import ProbeState, ScheduledStore
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Set as AbstractSet
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Set as AbstractSet
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.signature import Signature
@@ -70,7 +75,6 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from ..config import StoreSpecBase
-    from ..connection import Connection
     from ..serde import SetOptionsRequest
     from .abilities import Root
 
@@ -212,6 +216,8 @@ class DaemonStore(
     runs_daemon = True
     adopts_proof = False
     """Whether a handshake that names :data:`PROVEN_MATRIX` replaces this store's matrix on each connection."""
+    handshake_limit: float = HANDSHAKE_TIMEOUT
+    """Seconds for a new connection from the end of the login to the end of Nix's handshake (:meth:`handshake_deadline`)."""
 
     def adopted(self, proof: dict[str, set[str]]) -> dict[str, set[str]]:
         """The matrix this store takes from the matrix its answerer proved."""
@@ -258,6 +264,57 @@ class DaemonStore(
         that starts after its end may fail the store for it. nixidae/nixidae#1901."""
         self._reconnect_trigger.set()
         self._reconnect_now.set()
+
+    @contextlib.contextmanager
+    def handshake_deadline(self, *, starts: bool = True) -> Iterator[anyio.CancelScope]:
+        """The limit of one new connection: :exc:`StoreUnreachable` when the body outlasts :attr:`handshake_limit`.
+
+        With *starts* false the clock waits for the caller: an SSH store starts it when its login has ended
+        (:meth:`start_handshake_clock`), so the wait for the dial and its backoff stay outside. A cancel, not
+        :func:`anyio.fail_after`: its :exc:`TimeoutError` is an :exc:`OSError`, and an SSH store closes the whole
+        transport, with every build on it, for an :exc:`OSError` on a channel.
+        """
+        scope = anyio.CancelScope()
+        if starts:
+            self.start_handshake_clock(scope)
+        with scope:
+            yield scope
+        if scope.cancelled_caught:
+            raise StoreUnreachable(
+                f"pynixd: store {self.store_id} did not finish the Nix handshake within {self.handshake_limit:g} s"
+            )
+
+    async def dial_limit(self) -> float:
+        """Seconds the dial and login of a new connection may take before :attr:`handshake_limit` starts; 0 here."""
+        return 0.0
+
+    def start_handshake_clock(self, scope: anyio.CancelScope) -> None:
+        """Give *scope*, from :meth:`handshake_deadline`, its deadline from now."""
+        scope.deadline = anyio.current_time() + self.handshake_limit
+
+    async def unix_conn(
+        self, socket_path: Path, *, store_path: Path | None = None, delegates: bool = True
+    ) -> Connection:
+        """A connection to a daemon's Unix socket, handshake done, within :attr:`handshake_limit`; closed on failure."""
+        conn_id = f"{self.store_id}-{self.conn_counter}"
+        log.debug("connecting_daemon_socket", socket_path=str(socket_path), conn_id=conn_id)
+        with self.handshake_deadline():
+            link = await open_unix_connection(socket_path)
+            conn = Connection(
+                wire.UnixNixReader(link, identifier=conn_id),
+                wire.UnixNixWriter(link, identifier=conn_id),
+                conn_id,
+                store_path=store_path,
+                store_id=self.store_id,
+                delegates=delegates,
+            )
+            try:
+                await conn.connect()
+            except BaseException:
+                with anyio.CancelScope(shield=True), anyio.move_on_after(10):
+                    await conn.close()
+                raise
+        return conn
 
     @property
     def daemon_client(self) -> DaemonStore:

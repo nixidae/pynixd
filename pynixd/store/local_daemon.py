@@ -14,8 +14,7 @@ from pynixd_store.store_path import StorePath
 
 from ..config import LocalSocketStoreSpec
 from ..connection import Connection
-from ..unix_socket import _SUN_PATH_MAX, open_unix_connection
-from ..wire import UnixNixReader, UnixNixWriter
+from ..unix_socket import _SUN_PATH_MAX
 from .daemon import DaemonStore
 from .local_host import LocalHost
 
@@ -94,22 +93,7 @@ class LocalStore(LocalHost, DaemonStore):
     async def create_conn(self) -> Connection:
         """Connect to the Nix daemon via its Unix socket."""
         await self.ensure_daemon()
-        conn_id = f"{self.store_id}-{self.conn_counter}"
-        log.debug(
-            "connecting_daemon_socket",
-            socket_path=str(self.socket_path),
-            conn_id=conn_id,
-        )
-        link = await open_unix_connection(self.socket_path)
-        conn = Connection(
-            UnixNixReader(link, identifier=conn_id),
-            UnixNixWriter(link, identifier=conn_id),
-            conn_id,
-            store_path=self.store_path,
-            store_id=self.store_id,
-        )
-        await conn.connect()
-        return conn
+        return await self.unix_conn(self.socket_path, store_path=self.store_path)
 
     async def _read_derivation_without_file(self, drv_store_path: StorePath | str) -> Derivation | None:
         return await DaemonStore.read_derivation(self, drv_store_path)

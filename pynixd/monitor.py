@@ -24,6 +24,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from .constants import HANDSHAKE_TIMEOUT
 from .daemon_extensions.pynixd_host_health import (
     HEALTH_JSON,
     PynixdHostHealthRequest,
@@ -151,9 +152,12 @@ class GenericResourcePoller(ResourceMonitor):
     """Polls PSI, memory, CPU and load through *read_fn*.
 
     *read_fn* answers a file's text, or ``None`` when the host has no such file
-    or refuses it. *fallback* runs when the first sample raises: a host that
-    refuses the channel (SFTP off) is not asked again every interval.
+    or refuses it. *fallback* runs when the first sample raises or does not come
+    within :attr:`first_sample_limit`: a host that refuses the channel (SFTP off)
+    is not asked again every interval.
     """
+
+    first_sample_limit: float = HANDSHAKE_TIMEOUT
 
     def __init__(
         self,
@@ -185,7 +189,9 @@ class GenericResourcePoller(ResourceMonitor):
         answered = False
         while self.running:
             try:
-                await self._publish_sample(await self.sample())
+                with anyio.fail_after(None if answered else self.first_sample_limit):
+                    health = await self.sample()
+                await self._publish_sample(health)
                 answered = True
             except anyio.get_cancelled_exc_class():
                 raise

@@ -113,8 +113,11 @@ async def test_a_late_failure_leaves_the_connection_that_replaced_its_own() -> N
                 raise asyncssh.ConnectionLost("the first connection")
             return await conn.create_process("x", encoding=None)
 
+        async def open_late() -> None:
+            await store.open_channel(fail_late)
+
         async with anyio.create_task_group() as tg:
-            tg.start_soon(store.open_channel, fail_late)
+            tg.start_soon(open_late)
             await waiting.wait()
             build = await store.open_channel(fail_now)
             second = store.conn

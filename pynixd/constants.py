@@ -114,6 +114,16 @@ connection and says nothing holds a build for as long as it likes. Such a host h
 on dynhetz, and with it every cache question (nixidae/nixidae#2377). Measure a builder that needs longer and cannot
 have ``ConnectTimeout``, to reverse it.
 """
+HANDSHAKE_TIMEOUT: Final = 60.0
+"""Seconds for a new connection to a store, from the end of the SSH login (or from the start of a socket's connect)
+to the end of Nix's handshake: the channel, the remote command and the handshake. The dial and the login keep
+their own limit, and the wait for a dial is outside, so a caller that waited in line still has all of it.
+
+NIX-DEVIATION (#27): Nix 2.35.6 sets no limit on these steps (``SSHMaster::startCommand``, ``ssh.cc:151``;
+``RemoteStore::initConnection``, ``remote-store.cc:83``). A builder that logged in and then ran no command held each
+connection for ever (the community Mac builder, nixidae/nixidae#2379). Measure a store whose handshake needs longer
+on a sound link, to reverse it.
+"""
 
 SSH_KNOWN_HOSTS_FILE: Final = Path("/var/lib/pynixd/known_hosts")
 """Where pynixd records the key each SSH peer presents first. nixidae/nixidae#1811."""
