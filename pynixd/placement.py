@@ -46,6 +46,7 @@ from .allocator import (
     pick_store,
     reserved_memory,
     steered_features,
+    takes_no_build_now,
 )
 from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
@@ -1164,7 +1165,7 @@ class Placer[S: PlacedStore]:
         compatible = [
             s
             for s in self._stores_of(build)
-            if not s.no_schedule
+            if not takes_no_build_now(s)
             and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
         ]
         if compatible and all(build.is_blacklisted(s.store_id) for s in compatible):
@@ -1184,7 +1185,7 @@ class Placer[S: PlacedStore]:
         compatible = [
             s
             for s in self._stores_of(build)
-            if not s.no_schedule
+            if not takes_no_build_now(s)
             and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
         ]
         if not compatible:

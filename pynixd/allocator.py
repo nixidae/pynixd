@@ -684,6 +684,24 @@ async def can_build_locally(
     return can_build_here(platform, features, local, await external_systems())
 
 
+class TakesBuilds(Protocol):
+    """What :func:`takes_no_build_now` reads of a store."""
+
+    @property
+    def no_schedule(self) -> bool: ...
+    @property
+    def node_wait(self) -> str | None: ...
+
+
+def takes_no_build_now(store: TakesBuilds) -> bool:
+    """Whether placement gives *store* no build now: it takes none at all, or its node takes no pods.
+
+    A build that each other store failed does not wait for such a store: a cordon can last for days.
+    nixidae/nixidae#2343.
+    """
+    return store.no_schedule or store.node_wait is not None
+
+
 def lacks_memory(build: Placeable, now: float) -> bool:
     """Whether memory keeps *build* off the regular stores: it outgrew one, or waited too long for room on any."""
     return build.leaves_machine or (build.last_resort_from is not None and now >= build.last_resort_from)

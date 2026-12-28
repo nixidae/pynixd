@@ -31,7 +31,7 @@ from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from . import metrics
 from ._lazy import ssh_errors
-from .allocator import outside_the_session
+from .allocator import outside_the_session, takes_no_build_now
 from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
 from .exceptions import (
@@ -224,6 +224,8 @@ class Builder(Placed, Protocol):
     def session_only(self) -> bool: ...
     @property
     def no_schedule(self) -> bool: ...
+    @property
+    def node_wait(self) -> str | None: ...
     @property
     def pool(self) -> str | None: ...
     @property
@@ -1350,8 +1352,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
         The local store is a store like the others here: a remote's fault
         may fall back to it, and its own fault may move to a remote. It stays
-        out when the client forbids local builds (``--max-jobs 0``). A store with ``no_schedule`` takes no build,
-        so to wait for its try has no end.
+        out when the client forbids local builds (``--max-jobs 0``). A store that takes no build now
+        (:func:`~pynixd.allocator.takes_no_build_now`) does not count: to wait for its try may have no end.
 
         A builder that a pool launches or a dynamic platform registers counts,
         for a build that has failed on fewer than :data:`COMING_BUILDER_WAITS`
@@ -1372,7 +1374,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             for other in self._stores().values()
             if other.store_id != store.store_id
             and (other.store_id == self.local_id or outside_the_session(other, build) is None)
-            and not other.no_schedule
+            and not takes_no_build_now(other)
             and other.store_id not in build.store_failures
             and not (other.store_id == self.local_id and local_forbidden)
             and other.supports_derivation(platform, features)
