@@ -30,6 +30,18 @@ let
     };
   };
 
+  # pynixd's own cache is a substituter of the machine, as on a machine whose containers read it.
+  managed = {
+    imports = [ (pynixd "replace" null) ];
+    services.pynixd.settings = {
+      http_port = 8099;
+      http_host = "127.0.0.1";
+    };
+    nix.settings.substituters = lib.mkOverride 40 [ "http://127.0.0.1:8099" ];
+    # The guest has no network, and each query to a cache on the internet would wait for it.
+    services.pynixd.fallbackSubstituters = [ ];
+  };
+
   # Each step: the configuration to switch to (null is the booted one), and
   # the mode the machine is in after it. In order; each starts from the last.
   steps = [
@@ -82,6 +94,13 @@ let
       to = "replace";
       mode = "replace";
     }
+    # Nix's own daemon, started by hand while pynixd hangs.
+    {
+      name = "emergency";
+      script = ../../switch/emergency.py;
+      to = false;
+      mode = "replace";
+    }
     {
       name = "replace-to-fallback";
       to = "fallback";
@@ -125,9 +144,13 @@ vivariumLib.mkTest {
     lib.imap0 (
       index: step:
       lib.nameValuePair step.name {
-        script = ../../switch/step.py;
+        script = step.script or ../../switch/step.py;
         after = if index == 0 then [ "boot" ] else [ (lib.elemAt steps (index - 1)).name ];
-        description = "${step.mode} after ${if step.to == false then "boot" else "a switch"}";
+        description =
+          if step ? script then
+            "a build through the fallback nix-daemon"
+          else
+            "${step.mode} after ${if step.to == false then "boot" else "a switch"}";
       }
     ) steps
   );
@@ -149,8 +172,12 @@ vivariumLib.mkTest {
       beside = pynixd "beside" false;
       relay = pynixd "replace" false;
       replace = {
-        imports = [ (pynixd "replace" null) ];
+        imports = [ managed ];
         services.pynixd.fallback = true;
+      };
+      replace-other-nix = {
+        imports = [ managed ];
+        nix.package = lib.mkOverride 40 (lib.head (lib.attrValues nixVersions));
       };
     }
     // lib.mapAttrs' (

@@ -24,6 +24,9 @@ BESIDE = "/run/pynixd/pynixd.sock"
 FALLBACK = "fallback"
 """A step's `to` for the specialisation of `replace` with nix-daemon alone (`services.pynixd.fallback`)."""
 FALLBACK_NAME = "nix-daemon"
+RELAY_UNITS = ("nix-daemon-upstream.socket", "nix-daemon-upstream.service")
+FALLBACK_UNITS = ("nix-daemon-fallback.socket", "nix-daemon-fallback.service")
+"""Beside a pynixd that manages the store, for an operator to start (`emergency.py`)."""
 PYNIXD_HOLDS_DEFAULT = frozenset({"replace", "relay"})
 """``replace``: pynixd manages the store, with no nix-daemon. ``relay``: the same mode with ``managed = false``."""
 DEFERRED_RESTART = "restarting pynixd.service instead"
@@ -52,6 +55,13 @@ async def _restarted(vm: Machine, before: str) -> str | None:
     info = await vm.units.info("pynixd.service")
     moved = info["MainPID"] not in ("0", before) and info["ActiveState"] == "active"
     return info["MainPID"] if moved else None
+
+
+async def _unit_is(vm: Machine, unit: str, load: str) -> str:
+    """What is wrong when *unit* runs, or its ``LoadState`` is not *load*; empty for nothing."""
+    loaded = (await vm.succeed(f"systemctl show --property LoadState --value {unit}")).stdout.strip()
+    state = await vm.units.state(unit)
+    return "" if (loaded, state) == (load, "inactive") else f"{unit} is {loaded} and {state}, not {load} and inactive"
 
 
 async def build(vm: Machine, settings: Mapping[str, str], job: str, store: str | None = None) -> str:
@@ -119,13 +129,13 @@ async def test(vms: Machines) -> None:
         if upstream:
             problems.append(f"something still listens on {UPSTREAM}: {upstream!r}")
         # Gone, and not idle: a client that a socket still waits for would start a second writer.
-        for unit in ("nix-daemon-upstream.socket", "nix-daemon-upstream.service"):
-            loaded = (await vm.succeed(f"systemctl show --property LoadState --value {unit}")).stdout.strip()
-            state = await vm.units.state(unit)
-            if loaded != "not-found" or state != "inactive":
-                problems.append(f"{unit} is {loaded} and {state} with no relay")
+        problems += [await _unit_is(vm, unit, "not-found") for unit in RELAY_UNITS]
         if mode == "replace" and (daemons := await vm.proc.count("nix-daemon")):
             problems.append(f"{daemons} nix-daemon processes run beside a pynixd that manages the store")
+
+    # Installed for an operator, and started by nobody.
+    problems += [await _unit_is(vm, unit, "loaded" if mode == "replace" else "not-found") for unit in FALLBACK_UNITS]
+    problems = [problem for problem in problems if problem]
 
     if nix := step.get("nix"):
         # The daemon that answered the build above, not the one configured.

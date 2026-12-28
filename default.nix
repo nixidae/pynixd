@@ -898,12 +898,13 @@ let
     # Which cgroup the NixOS module names for the builds, evaluated: no system builds.
     nixosModule =
       let
-        eval =
-          pynixd:
+        eval = pynixd: evalWith { services.pynixd = pynixd; };
+        evalWith =
+          module:
           (pkgs.nixos {
             imports = [
               ./nix/nixos
-              { services.pynixd = pynixd; }
+              module
             ];
             services.pynixd = {
               enable = true;
@@ -960,6 +961,39 @@ let
             (lib.elem "${name}.socket" systemd.services.pynixd.requires)
             (lib.elem "${name}.socket" systemd.services.pynixd.after)
           ];
+        # The daemon that an operator starts when pynixd fails.
+        fallbackDaemon =
+          module:
+          let
+            inherit (eval ({ mode = "replace"; } // module)) systemd;
+            name = "nix-daemon-fallback";
+            socket = systemd.sockets.${name};
+            service = systemd.services.${name};
+            pulls = unit: unit.wantedBy ++ unit.requiredBy ++ unit.upheldBy;
+          in
+          {
+            exists = systemd.sockets ? ${name} && systemd.services ? ${name};
+            pulledIn =
+              pulls socket != [ ]
+              || pulls service != [ ]
+              || lib.any (lib.hasInfix name) (
+                systemd.services.pynixd.requires ++ systemd.services.pynixd.wants ++ systemd.services.pynixd.after
+              );
+          };
+        fallbackSubstituters =
+          substituters: pynixd:
+          (evalWith {
+            nix.settings.substituters = lib.mkForce substituters;
+            services.pynixd = {
+              mode = "replace";
+            }
+            // pynixd;
+          }).systemd.services.nix-daemon-fallback.environment.NIX_CONFIG;
+        ownCache = "http://127.0.0.1:8080";
+        readsHttp.settings.stores.cachix = {
+          type = "http-binary-cache";
+          url = "https://example.cachix.org";
+        };
         # `pynixd check-settings` runs in the build of each: `managed` alone is enough.
         settingsFiles =
           map
@@ -1012,6 +1046,26 @@ let
         !lib.any lib.id (upstream {
           managed = true;
         });
+      assert (fallbackDaemon { }).exists;
+      assert !(fallbackDaemon { }).pulledIn;
+      # Never pynixd's own cache, and never none in its place: then the emergency builds a compiler.
+      assert fallbackSubstituters [ ownCache ] { } == "substituters = https://cache.nixos.org";
+      assert fallbackSubstituters [ ownCache ] readsHttp == "substituters = https://example.cachix.org";
+      assert
+        fallbackSubstituters [ "http://localhost/a%2Fb" "https://c.example/a%2Fb" ] { }
+        == "substituters = https://c.example/a%%2Fb";
+      assert fallbackSubstituters [ ] { } == "substituters = ";
+      assert
+        fallbackSubstituters [ ownCache ] { fallbackSubstituters = [ "https://mine.example" ]; }
+        == "substituters = https://mine.example";
+      assert !(fallbackDaemon { settings.stores.local.managed = false; }).exists;
+      assert
+        !(fallbackDaemon {
+          settings.stores.local = {
+            managed = true;
+            postgres = { };
+          };
+        }).exists;
       pkgs.runCommand "pynixd-check-nixos-module" { inherit settingsFiles; } "touch $out";
     # `lib.buildbarn.render`'s markers through real Jsonnet: `env` becomes the
     # value of the environment variable, a `*File` option the file's text.

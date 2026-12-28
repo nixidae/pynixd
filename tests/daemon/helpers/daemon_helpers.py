@@ -110,8 +110,8 @@ def store_path(output: str) -> str:
     return paths[-1]
 
 
-async def instantiate(vm: Machine, settings: Mapping[str, str], job: str) -> str:
-    """The `.drv` of one piece of work, written into `vm`'s store by its daemon.
+async def instantiate(vm: Machine, settings: Mapping[str, str], job: str, *, remote: str = "auto") -> str:
+    """The `.drv` of one piece of work, written into `vm`'s store by its daemon, or by the one *remote* names.
 
     `builtins.storePath` gives the builder its context, so busybox is an
     input the sandbox mounts, not a string it cannot reach.
@@ -124,7 +124,7 @@ async def instantiate(vm: Machine, settings: Mapping[str, str], job: str) -> str
         f' args = [ "-c" "echo {job} > $out" ];'
         " }"
     )
-    return store_path(await as_tester(vm, f"nix-instantiate --expr {shlex.quote(expression)}"))
+    return store_path(await as_tester(vm, f"NIX_REMOTE={remote} nix-instantiate --expr {shlex.quote(expression)}"))
 
 
 async def path_info(vm: Machine, path: str, *, store: str | None = None) -> PathInfo:

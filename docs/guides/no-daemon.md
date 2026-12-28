@@ -142,6 +142,27 @@ extra-substituters = nixkube-store-request:///run/nixkube-store/sock?trusted=1
   the store and a namespace that may ask. nixkube's
   [NRI guide](https://nixidae.org/nixkube/guides/nri.html) shows a whole pod.
 
+## When pynixd fails
+
+Nix's own daemon is installed beside pynixd, and nothing starts it. When pynixd is dead
+or hangs and you must build, for example to repair the system, start its socket:
+
+```console
+$ sudo systemctl start nix-daemon-fallback.socket
+$ NIX_REMOTE=unix:///nix/var/nix/daemon-socket/upstream nix build --no-link nixpkgs#hello
+```
+
+It serves the same store, and pynixd can run at the same time. It reads the
+substituters of `nix.conf` and the HTTP caches in pynixd's `stores`, but none on
+`localhost`, because that can be pynixd's own cache. `services.pynixd.fallbackSubstituters`
+sets another list. A switch does not stop this daemon. Stop it when you are done:
+
+```console
+$ sudo systemctl stop nix-daemon-fallback.socket
+```
+
+A store on PostgreSQL has no such daemon, because Nix cannot open it.
+
 ## Go back
 
 The system without pynixd is there already, so this needs no build and no daemon:

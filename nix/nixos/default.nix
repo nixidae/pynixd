@@ -24,13 +24,51 @@ let
   nixPackage = config.nix.package.out;
   daemon = config.systemd.services.nix-daemon;
 
-  # Nix's own unit under the name the upstream socket activates; see
+  # Nix's own daemon beside a pynixd that manages the store, for when pynixd fails: nothing starts it.
+  # Not for a store on a PostgreSQL server, which no Nix can open.
+  standby = replace && owned && !onServer;
+
+  # Nix's own unit under the name the socket of the same name activates; see
   # `replace` below. The settings NixOS adds come over as overrides.
-  upstreamUnit = pkgs.runCommand "nix-daemon-upstream-unit" { } ''
-    mkdir -p $out/lib/systemd/system
-    cp ${nixPackage}/lib/systemd/system/nix-daemon.service \
-      $out/lib/systemd/system/nix-daemon-upstream.service
-  '';
+  renamedUnit =
+    name:
+    pkgs.runCommand "${name}-unit" { } ''
+      mkdir -p $out/lib/systemd/system
+      cp ${nixPackage}/lib/systemd/system/nix-daemon.service \
+        $out/lib/systemd/system/${name}.service
+    '';
+  # Nix's socket unit, on the path beside pynixd's.
+  renamedSocket = {
+    unitConfig = {
+      RequiresMountsFor = "/nix/store";
+      ConditionPathIsReadWrite = "/nix/var/nix/daemon-socket";
+    };
+    listenStreams = [ common.upstreamSocket ];
+    # Nix 2.35 takes only a descriptor named `nix-daemon.socket` in
+    # LISTEN_FDNAMES (`serveUnixSocket`, `activationName`); under this
+    # unit's own name it listened on nothing and every client hung.
+    socketConfig.FileDescriptorName = "nix-daemon.socket";
+  };
+  # PATH is made from `path` again where this is used.
+  daemonEnvironment = removeAttrs daemon.environment [ "PATH" ];
+
+  # A cache on this machine can be pynixd's own HTTP server, and a substituter that fails or hangs fails the build.
+  # `fallback = true` in the unit does not help: the client's value replaces it (Nix's `ClientSettings::apply`).
+  onLoopback = url: builtins.match "https?://(localhost|127\\.[0-9.]+|\\[::1])([:/?].*)?" url != null;
+  hostSubstituters = lib.concatMap (name: lib.toList (config.nix.settings.${name} or [ ])) [
+    "substituters"
+    "extra-substituters"
+  ];
+  # The caches that pynixd reads for its clients, which then need name none but pynixd.
+  pynixdSubstituters = lib.catAttrs "url" (
+    lib.filter (store: store.type or null == "http-binary-cache") (lib.attrValues cfg.settings.stores)
+  );
+  standbySubstituters =
+    let
+      reachable = lib.unique (lib.filter (url: !onLoopback url) (hostSubstituters ++ pynixdSubstituters));
+    in
+    # Every cache was pynixd: without one, an emergency starts with a compiler from source.
+    if reachable == [ ] && hostSubstituters != [ ] then [ "https://cache.nixos.org" ] else reachable;
 in
 {
   options.services.pynixd = common.options // {
@@ -51,6 +89,25 @@ in
         reads (`pynixd_store/db_migrations.py`).
 
         Off by default: a specialisation evaluates the system a second time.
+      '';
+    };
+
+    fallbackSubstituters = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = standbySubstituters;
+      defaultText = lib.literalMD ''
+        `nix.settings.substituters` and the HTTP caches in `settings.stores`,
+        without those on localhost; `https://cache.nixos.org` when all were
+        on localhost
+      '';
+      description = ''
+        The substituters of `nix-daemon-fallback.service`, Nix's own daemon
+        beside a store that pynixd manages. Nothing starts it: an operator
+        does, when pynixd fails, with
+
+            systemctl start nix-daemon-fallback.socket
+
+        It must not read pynixd's own HTTP cache, which fails with pynixd.
       '';
     };
   };
@@ -103,20 +160,16 @@ in
     */
     systemd.sockets.nix-daemon.enable = lib.mkIf replace false;
     systemd.services.nix-daemon.enable = lib.mkIf replace false;
-    systemd.packages = lib.mkIf upstream [ upstreamUnit ];
-    systemd.sockets.nix-daemon-upstream = lib.mkIf upstream {
-      wantedBy = [ "sockets.target" ];
-      before = [ "multi-user.target" ];
-      unitConfig = {
-        RequiresMountsFor = "/nix/store";
-        ConditionPathIsReadWrite = "/nix/var/nix/daemon-socket";
-      };
-      listenStreams = [ common.upstreamSocket ];
-      # Nix 2.35 takes only a descriptor named `nix-daemon.socket` in
-      # LISTEN_FDNAMES (`serveUnixSocket`, `activationName`); under this
-      # unit's own name it listened on nothing and every client hung.
-      socketConfig.FileDescriptorName = "nix-daemon.socket";
-    };
+    systemd.packages =
+      lib.optional upstream (renamedUnit "nix-daemon-upstream")
+      ++ lib.optional standby (renamedUnit "nix-daemon-fallback");
+    systemd.sockets.nix-daemon-upstream = lib.mkIf upstream (
+      renamedSocket
+      // {
+        wantedBy = [ "sockets.target" ];
+        before = [ "multi-user.target" ];
+      }
+    );
     systemd.services.nix-daemon-upstream = lib.mkIf upstream {
       inherit (daemon)
         path
@@ -124,8 +177,35 @@ in
         restartTriggers
         stopIfChanged
         ;
-      # PATH is made from `path` again here.
-      environment = removeAttrs daemon.environment [ "PATH" ];
+      environment = daemonEnvironment;
+    };
+    /*
+      An operator starts the socket when pynixd fails or hangs, and stops it
+      after. Nothing else may start it, and pynixd must never require it: a
+      switch that removes a required unit stops pynixd with its builds.
+
+      Not under the relay's names: a switch from the relay leaves a socket
+      unit that it finds under the same name running (see above).
+    */
+    systemd.sockets.nix-daemon-fallback = lib.mkIf standby (
+      lib.recursiveUpdate renamedSocket {
+        description = "Nix's own daemon, for when pynixd fails (started by hand)";
+        # A dead file makes a script that tests for the socket fail with "Connection refused".
+        socketConfig.RemoveOnStop = true;
+      }
+    );
+    systemd.services.nix-daemon-fallback = lib.mkIf standby {
+      inherit (daemon) path serviceConfig;
+      environment = daemonEnvironment // {
+        # systemd reads `%` as a specifier.
+        NIX_CONFIG = "substituters = ${
+          lib.replaceStrings [ "%" ] [ "%%" ] (toString cfg.fallbackSubstituters)
+        }";
+      };
+      # A stopped socket leaves its service up. With `KillMode=process`, a build that runs still ends by itself.
+      partOf = [ "nix-daemon-fallback.socket" ];
+      # A switch leaves the daemon that an operator uses alone.
+      restartIfChanged = false;
     };
     /*
       The default socket is bound in `sockets.target`, before any ordinary
@@ -143,9 +223,10 @@ in
     };
 
     # Without build users, the roots daemon starts with the daemon.
-    systemd.sockets.nix-roots-daemon.wantedBy = lib.mkIf (upstream && config.nix.daemonUser != "root") [
-      "nix-daemon-upstream.service"
-    ];
+    systemd.sockets.nix-roots-daemon.wantedBy = lib.mkIf (config.nix.daemonUser != "root") (
+      lib.optional upstream "nix-daemon-upstream.service"
+      ++ lib.optional standby "nix-daemon-fallback.service"
+    );
 
     environment.etc."pynixd/pynixd.json".source = configFile;
 

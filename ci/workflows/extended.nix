@@ -81,6 +81,19 @@ let
       ];
     };
 
+    # The NixOS module on a running machine: each mode, and the nix-daemon an operator starts when pynixd hangs
+    # (nixidae/nixidae#2365).
+    switch = guest.sandboxed {
+      artifact = "pynixd-switch";
+      timeoutMinutes = 60;
+      tests = [
+        {
+          attr = "switch";
+          name = "Switch a machine to pynixd and back";
+        }
+      ];
+    };
+
     # What a busy machine and a burst of builds do to placement: QEMU guests, for a processor count of their own.
     # nixidae/nixidae#2023.
     busy-machine = guest.sandboxed {
