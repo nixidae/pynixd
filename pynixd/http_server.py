@@ -668,21 +668,18 @@ class PynixdHttpServer:
 BinaryCacheServer = PynixdHttpServer
 
 
-async def serve_standby_probes(host: str, port: int, held: Callable[[], bool]) -> web.AppRunner:
+async def serve_standby_probes(host: str, port: int, state: Callable[[], str]) -> web.AppRunner:
     """The probes of an instance before its store opens: ``/healthz`` 200, ``/readyz`` 503, nothing else.
 
-    *held* says whether the instance holds the lease and opens its store, or still waits for it. The caller cleans
-    the runner up before the server's own HTTP listener binds the port.
+    *state* is a line that says what the instance waits for. The caller cleans the runner up before the server's own
+    HTTP listener binds the port.
     """
 
-    def state() -> str:
-        return "held, opening the store" if held() else "standby, waiting"
-
     async def healthz(_request: web.Request) -> web.Response:
-        return web.Response(text=f"ok\nlease: {state()}\n")
+        return web.Response(text=f"ok\n{state()}\n")
 
     async def readyz(_request: web.Request) -> web.Response:
-        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=f"unready\nlease: {state()}\n")
+        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=f"unready\n{state()}\n")
 
     app = web.Application()
     app.router.add_get("/healthz", healthz)

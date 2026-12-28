@@ -99,6 +99,18 @@ From 27 December 2026, pynixd does not start on a bucket that
 not answer. The first start of the new version ties the database to the bucket in its
 settings. So make sure before the update that the settings name the right one.
 
+## Two pynixd on one store
+
+Two pynixd can share one store, such as one on the host and one in a container. The first one
+that you update can change pynixd's tables. After most changes the older one can use them. After
+a change that raises their version it goes on, but it does not start again until you update it.
+
+Choose the one that must always start, and set `migrate = false` on the store of the other. That
+one then never raises the version. When the tables are too old for it, its start waits, and it
+logs `waiting_for_schema` once. Its `/readyz` answers 503 and says what it waits for, and its
+`/healthz` answers 200, so Kubernetes does not restart it. It goes on when the first pynixd has
+changed the tables.
+
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has

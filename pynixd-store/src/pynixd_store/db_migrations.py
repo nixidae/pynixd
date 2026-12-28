@@ -608,6 +608,8 @@ class SchemaState:
     newer: bool = False
     """A newer pynixd wrote the tables. A store pynixd manages does not start on them: its collector reads these
     tables, and without them it frees nothing (nixidae/nixidae#2195)."""
+    older: bool = False
+    """The tables wait for a step that this process leaves to another pynixd (``migrate=False``)."""
 
 
 def _unusable(version: int, reason: str) -> SchemaState:
@@ -672,7 +674,9 @@ def _repair_reason(version: int, shape: Shape) -> str | None:
     return f"the database records schema version {version}, but {', '.join(sorted(missing))} is missing"
 
 
-async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = False) -> SchemaState:
+async def apply_migrations(
+    db_path: Path, *, read_only: bool, immutable: bool = False, migrate: bool = True
+) -> SchemaState:
     """Run each step up to :data:`TARGET_VERSION` that the pynixd tables of *db_path* lack.
 
     The database then records :data:`REQUIRED_VERSION`, or keeps a higher version that this pynixd knows.
@@ -686,6 +690,8 @@ async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = 
     the recorded version inside it. Two pynixd daemons that start together on
     one store therefore cannot both migrate: the second one takes the write
     lock after the first commits, and reads the version the first one wrote.
+
+    With *migrate* false it runs additive steps alone, and answers :attr:`SchemaState.older` where another is missing.
     """
     if TARGET_VERSION == 0:
         return SchemaState(version=0, usable=True)
@@ -705,7 +711,9 @@ async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = 
             await conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
             if read_only:
                 return await _inspect_read_only(conn)
-            return await _migrate(conn)
+            if not migrate and (state := await _left_to_another(conn)) is not None:
+                return state
+            return await _migrate(conn, additive_only=not migrate)
     except (aiosqlite.Error, OSError) as exc:
         log.warning("pynixd_schema_unavailable", db_path=str(db_path), error=str(exc))
         return _unusable(0, f"the pynixd tables could not be opened: {exc}")
@@ -729,7 +737,36 @@ async def _inspect_read_only(conn: aiosqlite.Connection) -> SchemaState:
     return SchemaState(version=version, usable=True)
 
 
-async def _migrate(conn: aiosqlite.Connection) -> SchemaState:
+async def _left_to_another(conn: aiosqlite.Connection) -> SchemaState | None:
+    """The state of tables that another pynixd must bring up, or ``None`` where only additive steps can be missing."""
+    # One read transaction, so the version and the tables are of one moment. A wait asks this again and again, and so
+    # takes no write lock.
+    await conn.execute("BEGIN")
+    try:
+        shape = await _shape(conn)
+        version = await _current_version(conn, shape)
+    finally:
+        await conn.execute("ROLLBACK")
+    if version > TARGET_VERSION:
+        return _unusable(version, _newer_reason(version))
+    return _older(version, shape)
+
+
+def _older(version: int, shape: Shape) -> SchemaState | None:
+    reason = _repair_reason(version, shape)
+    if version < REQUIRED_VERSION:
+        reason = f"the store database holds pynixd schema version {version}, and this pynixd needs {REQUIRED_VERSION}"
+    return None if reason is None else SchemaState(version=version, usable=False, reason=reason, older=True)
+
+
+def _newer_reason(version: int) -> str:
+    return (
+        f"the store database holds pynixd schema version {version}, and this "
+        f"pynixd knows version {TARGET_VERSION}. A newer pynixd wrote it."
+    )
+
+
+async def _migrate(conn: aiosqlite.Connection, *, additive_only: bool) -> SchemaState:
     await conn.execute("BEGIN IMMEDIATE")
     try:
         shape = await _shape(conn)
@@ -738,11 +775,10 @@ async def _migrate(conn: aiosqlite.Connection) -> SchemaState:
 
         if version > TARGET_VERSION:
             await conn.execute("ROLLBACK")
-            return _unusable(
-                version,
-                f"the store database holds pynixd schema version {version}, and this "
-                f"pynixd knows version {TARGET_VERSION}. A newer pynixd wrote it.",
-            )
+            return _unusable(version, _newer_reason(version))
+        if additive_only and (older := _older(version, shape)) is not None:
+            await conn.execute("ROLLBACK")
+            return older
 
         repair = _repair_reason(version, shape)
         if repair is not None:

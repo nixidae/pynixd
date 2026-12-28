@@ -41,7 +41,7 @@ import structlog
 from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
 from .database import Backend, DatabaseError, Params, Row, Session
-from .db_migrations import SchemaState
+from .db_migrations import SchemaState, apply_migrations
 from .held_by_tables import HeldByTables
 from .links_tables import LinkTables
 from .nix_tables import NixTables
@@ -350,6 +350,7 @@ class LocalStoreDB:
         reference_flush_interval: float = _DEFAULT_REFERENCE_FLUSH_INTERVAL,
         *,
         read_only: bool = False,
+        migrate: bool = True,
     ) -> LocalStoreDB:
         """Open the Nix store database. Returns an instance (possibly with no DB).
 
@@ -358,6 +359,9 @@ class LocalStoreDB:
 
         *read_only* opens a database pynixd must not change even where it
         can, such as the lower store of an overlay: no migration writes to it.
+
+        With *migrate* false, a schema that is too old stays as it is, and :attr:`schema` says
+        :attr:`~SchemaState.older`.
         """
         db_path = await anyio.to_thread.run_sync(resolve_db_path, layout)
         if db_path is None:
@@ -391,7 +395,7 @@ class LocalStoreDB:
                 await instance.close_db_pool()
             return cls.inactive(layout, reference_flush_interval=reference_flush_interval)
 
-        instance.schema = await instance.backend.migrate()
+        instance.schema = await instance.backend.migrate() if migrate or read_only else await unmigrated_schema(db_path)
         if not instance.schema.usable:
             log.warning(
                 "pynixd_tables_unavailable",
@@ -815,6 +819,11 @@ class LocalStoreDB:
         if self._backend is not None:
             await self._backend.close()
             self._backend = None
+
+
+async def unmigrated_schema(db_path: Path) -> SchemaState:
+    """The state of pynixd's tables in *db_path*, where another pynixd makes each schema step."""
+    return await apply_migrations(db_path, read_only=False, migrate=False)
 
 
 def resolve_db_path(layout: StoreLayout) -> Path | None:

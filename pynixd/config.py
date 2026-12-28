@@ -1198,6 +1198,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
     container's in its place, and a build sees the container's processes. With this setting no such build runs, and the
     store does not start there. nixidae/nixidae#2310.
     """
+    migrate: bool = True
+    """Bring pynixd's tables in the store database to this version's schema.
+
+    ``False`` leaves each step that an older pynixd cannot ignore to another pynixd on the same store, and the start
+    waits until that one made it. For two pynixd that are updated one after the other: one that moved the schema first
+    would keep the other, still older, from its next start. With no other pynixd there, the start waits with no end.
+    Only a store pynixd manages takes ``False``, with its database in SQLite. nixidae/nixidae#2310.
+    """
     enforce_sandbox: bool = False
     """Build in the sandbox or not at all, for every client, a trusted one included.
 
@@ -1290,6 +1298,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "darwin_build_vm": self.darwin_build_vm is not None,
             "sibling_sandbox": self.sibling_sandbox is not None,
             "runner_sandbox": self.runner_sandbox is not None,
+            "migrate": not self.migrate,
             "enforce_sandbox": self.enforce_sandbox,
             "require_own_proc": self.require_own_proc,
             "gc_elsewhere": self.gc_elsewhere,
@@ -1314,6 +1323,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
             }
             if error := enforcement_error({name: {"value": value} for name, value in named.items()}):
                 raise ValueError(error)
+        if not self.migrate and (self.postgres is not None or read_only):
+            raise ValueError("migrate = false needs a writable store with SQLite")
         if read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
         if self.postgres is not None:

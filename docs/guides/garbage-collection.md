@@ -174,6 +174,8 @@ of the host point, such as `/run/current-system`, and the running system would c
 garbage. Set `gc_elsewhere` on the store, and let the host collect. pynixd then deletes nothing
 there: `nix store gc` is an error for each client, and `min-free` starts no collection.
 
+When that other process is a pynixd too, [say which of the two moves the schema](upgrades.md#two-pynixd-on-one-store).
+
 ## Bound a store in a bucket
 
 When [the whole store is in a bucket](s3.md), there is no disk to measure, and a

@@ -127,6 +127,8 @@ class EngineStore(Store):
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
+        #: ``False``: another pynixd makes each schema step of the store database (:attr:`LocalSocketStoreSpec.migrate`).
+        self.migrates = spec.migrate
         #: The lease the instance took before it opened this store (:meth:`pynixd.instance.Server.start`).
         self.lease: Lease | None = None
         #: The store database on a server, or ``None`` for ``db.sqlite``.
@@ -1119,7 +1121,7 @@ class EngineStore(Store):
                 if isinstance(self.engine.content, BucketContent):
                     self.engine.content.lease = self.lease
             else:
-                self.engine.db = await LocalStoreDB.open(self.layout)
+                self.engine.db = await LocalStoreDB.open(self.layout, migrate=self.migrates)
             metrics.STORE_DATABASES.register(self.store_id, self.engine.db)
             schema = self.engine.db.schema
             if schema.newer and not self.storage.read_only:
@@ -1129,6 +1131,13 @@ class EngineStore(Store):
                     f"store {self.store_id}: {schema.reason} This pynixd does not start on it, because its collector"
                     " would free nothing: run the newer pynixd, or roll the schema back as that release's upgrade"
                     " notes say (nixidae/nixidae#2195)"
+                )
+            if schema.older:
+                # `Server` waited for the step before this open. A program that opens the store itself did not.
+                await self.engine.db.close()
+                self.engine.db = LocalStoreDB.inactive(self.layout)
+                raise PynixdError(
+                    f"store {self.store_id}: {schema.reason}. 'migrate' is off, so another pynixd must make it"
                 )
             await self._claim_bucket()
             lower = self.engine.lower

@@ -313,7 +313,7 @@ async def test_a_stop_ends_a_standby_s_wait(postgres_conninfo: str, when: str) -
 
                 async def stop() -> None:
                     await anyio.wait_all_tasks_blocked()
-                    assert server._lease_wait is not None, "the stop came before the wait"  # noqa: SLF001
+                    assert server._start_wait is not None, "the stop came before the wait"  # noqa: SLF001
                     server.stop_waiting()
 
                 tg.start_soon(stop)

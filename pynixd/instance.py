@@ -38,7 +38,7 @@ from pynixd_store.errors import BucketFault
 from pynixd_store.gc import LivenessWatch
 from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
-from pynixd_store.local_store_db import DatabaseError
+from pynixd_store.local_store_db import DatabaseError, unmigrated_schema
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, builder_platforms, metrics, store as store_package, wire
@@ -111,8 +111,11 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 
+_SCHEMA_POLL_SECONDS: Final = 2.0
+
+
 class StandbyStopped(Exception):  # noqa: N818 -- a stop on request, not an error
-    """A stop ended the wait for the lease: the start raises this, and the daemon exits 0."""
+    """A stop ended the wait for the lease or for a schema step: the start raises this, and the daemon exits 0."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -373,7 +376,7 @@ class Server:
         self._instance_db: InstanceDB | None = None
         self.lease: Lease | None = None
         """The lease this instance holds on its store database, when several instances share it (HA)."""
-        self._lease_wait: anyio.CancelScope | None = None
+        self._start_wait: anyio.CancelScope | None = None
         self._route: HolderRoute | None = None
         """The holder's EndpointSlices, when the lease names Kubernetes Services (``lease.kubernetes``)."""
         self._waiting_stopped = False
@@ -1429,16 +1432,10 @@ class Server:
             if route_spec is None
             else _optional.holder_route.HolderRoute(route_spec, lease, _optional.holder_route.Pod.of(self.settings))
         )
-        s = self.settings
-        if s.http_port is not None:
-            # :meth:`close` cleans them up when the start fails.
-            self._standby_probes = await _optional.http_server.serve_standby_probes(
-                s.http_host, s.http_port, held=lambda: self.lease is not None
-            )
-        self._lease_wait = anyio.CancelScope()
-        if self._waiting_stopped:
-            self._lease_wait.cancel()
-        with self._lease_wait:
+        await self._serve_standby_probes(
+            lambda: f"lease: {'standby, waiting' if self.lease is None else 'held, opening the store'}"
+        )
+        with self._waits():
             await lease.take()
         if lease.taken is None:
             raise StandbyStopped
@@ -1448,16 +1445,58 @@ class Server:
         self._spawn(lease.keep)
         self._route = route
 
+    def _waits(self) -> anyio.CancelScope:
+        """The scope of a wait of the start that :meth:`stop_waiting` ends."""
+        self._start_wait = anyio.CancelScope()
+        if self._waiting_stopped:
+            self._start_wait.cancel()
+        return self._start_wait
+
+    async def _wait_for_schema(self, local_store: EngineStore) -> None:
+        """Wait until another pynixd made the store database's schema current, where this one must not.
+
+        Before the store opens, so nothing of it is held meanwhile. The probes answer as for a standby, so Kubernetes
+        keeps the pod for as long as this takes, and ``/readyz`` says what it waits for.
+        """
+        if local_store.migrates:
+            return
+        db_path = local_store.layout.db_path
+
+        async def waits_for() -> str | None:
+            if not await anyio.Path(db_path).exists():
+                return f"there is no {db_path}"
+            schema = await unmigrated_schema(db_path)
+            return schema.reason if schema.older else None
+
+        with self._waits() as wait:
+            reason = await waits_for()
+            if reason is not None:
+                log.warning("waiting_for_schema", needs=REQUIRED_VERSION, reason=reason)
+                await self._serve_standby_probes(lambda: f"schema: waits for another pynixd: {reason}")
+            while reason is not None:
+                # A poll: SQLite tells no other process about a commit.
+                await anyio.sleep(_SCHEMA_POLL_SECONDS)
+                reason = await waits_for()
+        if wait.cancelled_caught:
+            raise StandbyStopped
+
+    async def _serve_standby_probes(self, state: Callable[[], str]) -> None:
+        s = self.settings
+        if s.http_port is not None:
+            # :meth:`close` cleans them up when the start fails.
+            self._standby_probes = await _optional.http_server.serve_standby_probes(s.http_host, s.http_port, state)
+
     async def _stop_standby_probes(self) -> None:
         if self._standby_probes is not None:
             probes, self._standby_probes = self._standby_probes, None
             await probes.cleanup()
 
     def stop_waiting(self) -> None:
-        """End the wait for the lease, now or when it starts; nothing else. A start that holds the lease goes on."""
+        """End the wait for the lease or for a schema step, now or when it starts. Nothing else: a start that waits
+        for neither goes on."""
         self._waiting_stopped = True
-        if self._lease_wait is not None:
-            self._lease_wait.cancel()
+        if self._start_wait is not None:
+            self._start_wait.cancel()
 
     async def __aenter__(self) -> Server:
         running = self._run()
@@ -1558,6 +1597,7 @@ class Server:
                 # psycopg takes 0.14 s to load, which the event loop would wait for.
                 await anyio.to_thread.run_sync(store_package.load, "open_postgres_db")
             await self._take_lease(local_store)
+            await self._wait_for_schema(local_store)
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()
