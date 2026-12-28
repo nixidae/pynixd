@@ -94,6 +94,7 @@ Designs that no code follows yet.
 design/database-access
 design/liveness
 design/plugins
+design/waits
 ```
 
 What was tried and measured, kept for contributors. Newer pages replace parts
