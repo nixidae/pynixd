@@ -112,8 +112,8 @@ def _sync(db_path: Path) -> None:
 
 FORGET_INTERRUPT: Final = "SELECT 1"
 """What a connection runs between ``interrupt`` and ``close``. The last close of a database copies the WAL and removes it, but
-not while the connection still counts as interrupted, and only a new statement ends that. The WAL stayed, and a store
-opened as ``immutable``, which reads no WAL, did not have its last paths."""
+not while the connection still counts as interrupted. Only a new statement ends that, and only when no cursor of an older
+one is open. A WAL that stays hides the last paths from a store opened as ``immutable``, which reads none."""
 
 
 class WalCheckpointer:
@@ -166,6 +166,8 @@ class WalCheckpointer:
             with anyio.CancelScope(shield=True):
                 await conn.interrupt()
                 with contextlib.suppress(sqlite3.Error):
+                    # The thread holds the cursor of a cut call until the next call answers. There is nothing to roll back.
+                    await conn.rollback()
                     await conn.execute(FORGET_INTERRUPT)
                 await conn.close()
 

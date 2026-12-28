@@ -163,9 +163,17 @@ class TimedConnection(aiosqlite.Connection):
         if interrupt:
             with suppress(sqlite3.Error):
                 raw.interrupt()
-        closed = self._gone = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        closed = self._gone = loop.create_future()
+        cancelled = None
+        if interrupt:
+            # The thread and the loop hold the cursor of a cut call until the answer of the next one is here. An open cursor
+            # keeps the connection interrupted (:data:`FORGET_INTERRUPT`).
+            answered = loop.create_future()
+            self._tx.put_nowait((answered, _nothing))
+            cancelled = await until_done(answered)
         self._tx.put_nowait((closed, functools.partial(_close, raw, interrupted=interrupt)))
-        cancelled = await until_done(closed)
+        cancelled = await until_done(closed) or cancelled
         if (error := closed.exception()) is not None:
             log.warning("db_close_failed", exc_info=error)
         # What is left is the thread, and `aiosqlite` tells it to end also when this wait is cut.
@@ -177,6 +185,10 @@ class TimedConnection(aiosqlite.Connection):
             except (ValueError, sqlite3.Error) as error:
                 log.warning("db_close_failed", exc_info=error)
         return cancelled
+
+
+def _nothing() -> None:
+    pass
 
 
 def _close(raw: sqlite3.Connection, *, interrupted: bool) -> None:

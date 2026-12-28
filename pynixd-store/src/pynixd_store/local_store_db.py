@@ -209,6 +209,7 @@ class LocalStoreDB:
         self.flush_scope: anyio.CancelScope | None = None
         self._checkpoint_scope: anyio.CancelScope | None = None
         self._flush_ended: anyio.Event | None = None
+        self._checkpoint_ended: anyio.Event | None = None
 
         self.schema = SchemaState(version=0, usable=False, reason="the schema was never checked")
         """The state of the tables pynixd owns. :meth:`~LocalStoreDB.open` replaces it.
@@ -795,7 +796,14 @@ class LocalStoreDB:
             return
         self.flush_scope = background.spawn(self.flush_loop, anyio.Event())
         if isinstance(self._backend, SqliteBackend):
-            self._checkpoint_scope = background.spawn(self._backend.checkpoint_loop)
+            self._checkpoint_scope = background.spawn(self._checkpoints, self._backend, anyio.Event())
+
+    async def _checkpoints(self, backend: SqliteBackend, ended: anyio.Event) -> None:
+        self._checkpoint_ended = ended  # Here, as in :meth:`flush_loop`.
+        try:
+            await backend.checkpoint_loop()
+        finally:
+            ended.set()
 
     async def flush_loop(self, ended: anyio.Event) -> None:
         """Flush every interval. :meth:`close` flushes what is left."""
@@ -826,6 +834,11 @@ class LocalStoreDB:
             await self._flush_ended.wait()
             self._flush_ended = None
         await self.flush_references()
+        # Two connections that close at the same moment each find the other one still open. Then neither is the last, and
+        # the WAL stays (:data:`FORGET_INTERRUPT <pynixd_store.wal_checkpoint.FORGET_INTERRUPT>`).
+        if self._checkpoint_ended is not None:
+            await self._checkpoint_ended.wait()
+            self._checkpoint_ended = None
         await self.close_db_pool()
 
     async def close_db_pool(self) -> None:

@@ -453,3 +453,81 @@ async def test_the_last_close_leaves_no_wal(wal: Log, last: str) -> None:
     assert left == {"db.sqlite"}
     with closing(sqlite3.connect(f"file:{wal.path}?immutable=1", uri=True)) as reader:
         assert reader.execute("SELECT count(*) FROM t").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("last", ["checkpointer", "pool"])
+async def test_the_last_close_leaves_no_wal_after_a_read_cut_as_it_answers(
+    wal: Log, last: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread has the first row, and the caller is cancelled before it hears so: nobody closes that cursor."""
+    reads, answers = threading.Event(), threading.Event()
+
+    def first_row() -> int:
+        reads.set()
+        return int(answers.wait(20))
+
+    async def read(conn: aiosqlite.Connection) -> None:
+        await conn.create_function("first_row", 0, first_row)
+        async with conn.execute("SELECT first_row() UNION ALL SELECT id FROM t"):
+            raise AssertionError("the read was not cut")
+
+    async def look(_keeper: WalCheckpointer, conn: aiosqlite.Connection) -> WalState:
+        await read(conn)
+        return WalState.NOT_FULL
+
+    async def pooled(db: LocalStoreDB) -> None:
+        async with db.backend.acquire_conn() as conn:  # type: ignore[attr-defined]  # zuban: the backend of this engine
+            await read(conn)
+
+    monkeypatch.setattr(WalCheckpointer, "look", look)
+    db = _store(wal)
+    wal.write()
+    async with anyio.create_task_group() as tasks:
+        if last == "checkpointer":
+            tasks.start_soon(db.backend.checkpoint_loop)  # type: ignore[attr-defined]  # zuban: the backend of this engine
+        else:
+            tasks.start_soon(pooled, db)
+        with anyio.fail_after(20):
+            while not reads.is_set():
+                await anyio.sleep(0.01)  # A thread sets it.
+        wal.writer.close()
+        answers.set()
+        time.sleep(0.2)  # noqa: ASYNC251 -- the loop must not hear the answer before the cancellation
+        tasks.cancel_scope.cancel()
+    await db.close()
+    assert {file.name for file in wal.path.parent.iterdir()} == {"db.sqlite"}
+
+
+async def test_the_pool_closes_after_the_checkpointer(wal: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Closed at one moment, each of the two found the other one open, and the WAL stayed: 2 of 1,500 closes."""
+    ends: list[str] = []
+    look_while_open, close = WalCheckpointer._look_while_open, sqlite_db.SqliteBackend.close
+    looking = anyio.Event()
+
+    async def look(_keeper: WalCheckpointer, _conn: aiosqlite.Connection) -> WalState:
+        looking.set()
+        return WalState.NOT_FULL
+
+    async def slow_end(keeper: WalCheckpointer) -> None:
+        try:
+            await look_while_open(keeper)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.2)
+                ends.append("checkpointer")
+
+    async def pool_close(backend: sqlite_db.SqliteBackend) -> None:
+        ends.append("pool")
+        await close(backend)
+
+    monkeypatch.setattr(WalCheckpointer, "look", look)
+    monkeypatch.setattr(WalCheckpointer, "_look_while_open", slow_end)
+    monkeypatch.setattr(sqlite_db.SqliteBackend, "close", pool_close)
+    background = Background("test")
+    async with background.running():
+        db = _store(wal)
+        db.start(background)
+        with anyio.fail_after(20):
+            await looking.wait()
+        await db.close()
+    assert ends == ["checkpointer", "pool"]
