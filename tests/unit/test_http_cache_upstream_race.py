@@ -20,6 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import HTTPBinaryCacheSpec, PynixdSettings
+from pynixd.exceptions import CacheFault
 from pynixd.http_server import PynixdHttpServer, _uncompressed_narinfo
 from pynixd.store.binary_cache import parse_narinfo
 from pynixd.store.http_binary_cache import HTTPBinaryCacheStore
@@ -322,6 +323,99 @@ async def test_upstream_nar_misses_when_nobody_answered() -> None:
         assert await queue.upstream_nar_source(_HASH) is None
         async with _nar_client(server) as client:
             assert (await client.get(f"/nar/{_HASH}.nar")).status == 404
+
+
+async def test_a_nar_offered_before_is_found_when_its_answer_expires_meanwhile() -> None:
+    """The cold tier's answer for a path expired while the NAR request asked the other caches again: a 404 for a NAR
+    this cache had offered, and Nix does not ask again after one. dynhetz, 2026-12-28. nixidae/nixidae#2359."""
+    cold = _store("cold", "https://cold.example/", priority=50.0)
+    other = _store("other", "https://other.example/")
+    queue = _queue(cold, other)
+
+    async def hit(hash_part: str) -> tuple[str, Any] | None:
+        return _fetched(_NARINFO)
+
+    async def miss(hash_part: str) -> tuple[str, Any] | None:
+        return None
+
+    cold.fetch_narinfo = hit  # type: ignore[method-assign]
+    other.fetch_narinfo = miss  # type: ignore[method-assign]
+    async with queue.running():
+        winner = await queue.race_http_narinfo(_HASH)
+        assert winner is not None
+
+        async def miss_after_the_expiry(hash_part: str) -> tuple[str, Any] | None:
+            queue.positive.pop(winner.info.path, None)
+            return None
+
+        other.fetch_narinfo = miss_after_the_expiry  # type: ignore[method-assign]
+        source = await queue.upstream_nar_source(_HASH)
+    assert source is not None
+    assert source[0] is cold
+
+
+async def _nar_status(queue: SubstitutionQueue) -> int:
+    server = PynixdHttpServer(SimpleNamespace(), substitution_queue=queue)  # type: ignore[arg-type]  # no local store
+    async with _nar_client(server) as client:
+        return (await client.get(f"/nar/{_HASH}.nar")).status
+
+
+async def test_a_nar_is_a_503_while_a_cache_does_not_answer_and_asked_again_at_once() -> None:
+    """Nix retries a 503 within a second, so no answer of this cache may outlive one."""
+    calls = 0
+    broken = _store("broken", "https://broken.example/")
+    other = _store("other", "https://other.example/")
+
+    async def refused(hash_part: str) -> tuple[str, Any] | None:
+        nonlocal calls
+        calls += 1
+        raise CacheFault("HTTP 403", status=403)
+
+    async def miss(hash_part: str) -> tuple[str, Any] | None:
+        return None
+
+    broken.fetch_narinfo = refused  # type: ignore[method-assign]
+    other.fetch_narinfo = miss  # type: ignore[method-assign]
+    queue = _queue(broken, other)
+    async with queue.running():
+        assert await _nar_status(queue) == 503
+        before = calls
+        assert await _nar_status(queue) == 503
+        assert calls > before
+        broken.fetch_narinfo = miss  # type: ignore[method-assign]
+        assert await _nar_status(queue) == 404
+
+
+async def test_a_nar_is_a_503_while_a_cache_is_not_open() -> None:
+    closed = _store("closed", "https://closed.example/")
+    closed._opened = False
+    other = _store("other", "https://other.example/")
+
+    async def miss(hash_part: str) -> tuple[str, Any] | None:
+        return None
+
+    other.fetch_narinfo = miss  # type: ignore[method-assign]
+    queue = _queue(closed, other)
+    async with queue.running():
+        assert await _nar_status(queue) == 503
+
+
+async def test_a_cache_that_counts_as_unhealthy_still_gives_a_nar() -> None:
+    slow = _store("slow", "https://slow.example/")
+
+    async def hit(hash_part: str) -> tuple[str, Any] | None:
+        return _fetched(_NARINFO)
+
+    slow.fetch_narinfo = hit  # type: ignore[method-assign]
+    queue = _queue(slow)
+    path = StorePath(path=f"/nix/store/{_HASH}-widget")
+    queue._http_hash_paths[_HASH] = path
+    for _ in range(64):
+        queue.health_for(slow.store_id).record(query_succeeded=False)
+    assert not queue.should_wait_for(slow.store_id)
+    async with queue.running():
+        source = await queue.upstream_nar_source(_HASH)
+    assert source is not None
 
 
 async def test_upstream_race_disabled_keeps_misses_404() -> None:

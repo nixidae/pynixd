@@ -204,14 +204,14 @@ class BinaryCacheStore(NativeStore):
         """The text of the cache's file *name*, ``None`` when it has none; :exc:`CacheFault` when the read fails."""
 
     async def _get_narinfo_raw(self, hash_part: str) -> str | None:
-        """The text of ``<hash_part>.narinfo``, or ``None`` on a miss or a fault."""
+        """The text of ``<hash_part>.narinfo``, ``None`` on a miss; :exc:`CacheFault` when the read fails."""
         try:
             text = await self._get_file(f"{hash_part}.narinfo")
         except CacheFault:
             metrics.BINARY_CACHE_NARINFO.labels(store_id=self.store_id, result="error").inc()
             log.debug("binary_cache_narinfo_failed", store_id=self.store_id, hash_part=hash_part, exc_info=True)
             self._record_result(False)
-            return None
+            raise
         if text is None:
             # A miss, and not a fault. Counted apart from an error because a
             # cache that answers 404 for everything and one that cannot be
@@ -333,7 +333,11 @@ class BinaryCacheStore(NativeStore):
         return await self.get_narinfo_by_hash_part(path.hash_part(), expected_path=path)
 
     async def get_narinfo_by_hash_part(self, hash_part: str, expected_path: StorePath | None = None) -> NarInfo | None:
-        fetched = await self.fetch_narinfo(hash_part)
+        """The parsed ``.narinfo``; a fault counts as a miss, as a substitution takes it."""
+        try:
+            fetched = await self.fetch_narinfo(hash_part)
+        except CacheFault:
+            return None
         if fetched is None:
             return None
         _, info = fetched
@@ -344,8 +348,7 @@ class BinaryCacheStore(NativeStore):
     async def read_narinfo(self, hash_part: str) -> str | None:
         """The text of ``<hash_part>.narinfo``; ``None`` when the cache has none, :exc:`CacheFault` when the read fails.
 
-        :meth:`fetch_narinfo` takes a fault for a miss, as a substitution does; a reader that must tell them apart
-        reads here."""
+        :meth:`get_narinfo` takes a fault for a miss, as a substitution does."""
         return await self._get_file(f"{hash_part}.narinfo")
 
     async def get_listing(self, hash_part: str) -> str | None:
@@ -359,6 +362,7 @@ class BinaryCacheStore(NativeStore):
         The upstream race serves the winner's text with only the URL line
         rewritten, so it needs the bytes the parse would throw away, and
         the path the bytes name. One request serves both. Issue #85.
+        ``None`` is a miss, and :exc:`CacheFault` no answer.
         """
         raw = await self._get_narinfo_raw(hash_part)
         if raw is None:

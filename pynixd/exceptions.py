@@ -85,6 +85,10 @@ class CacheFault(BucketFault):
         return self.status is None or self.status >= 500 or self.status in (408, 429)
 
 
+class UpstreamsUnanswered(PynixdError):
+    """No upstream cache gave a path, and some did not answer: whether one holds it is not known."""
+
+
 class PathGone(PynixdError):
     """A path the caller planned with that is no longer valid: another delete took it first."""
 

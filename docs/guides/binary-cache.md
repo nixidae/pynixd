@@ -70,6 +70,9 @@ pynixd also answers for the binary caches it knows itself. It asks all of them a
 the same time, and streams the path from the best one. `http_upstream_race =
 false` serves the local store alone.
 
+If one of those caches does not answer, a client that asks for a NAR can get a 503. Nix
+then asks again. The log line `http_cache_nar_unanswered` names the cache.
+
 ## Passwords and uploads
 
 `http_user` with `http_pass`, or `http_htpasswd`, asks each client for a password.

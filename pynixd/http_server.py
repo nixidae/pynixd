@@ -44,6 +44,7 @@ from pynixd_store.source import Pieces, on_a_thread
 from pynixd_store.store_path import StorePath
 
 from . import metrics
+from .exceptions import UpstreamsUnanswered
 from .store.abilities import NarHashIndex
 from .store.base import for_client
 from .store.engine_store import write_router
@@ -383,6 +384,10 @@ class PynixdHttpServer:
 
         winner = await self.substitution_queue.race_http_narinfo(hash_part)
         if winner is None:
+            # 404 also when an upstream gave no answer, unlike the NAR's 503: a client asks for the narinfo of each
+            # path it is about to build. While one upstream was down, Nix 2.36 failed each such build after 38 s of
+            # 503s, and with `--fallback` it turned this cache off for 60 s. A 404 costs less: the client remembers
+            # it for an hour (`narinfo-cache-negative-ttl`). nixidae/nixidae#2359.
             return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
 
         log.info(
@@ -472,8 +477,14 @@ class PynixdHttpServer:
         """
         if not self.upstream_race or self.substitution_queue is None:
             return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
-        source = await self.substitution_queue.upstream_nar_source(hash_part)
+        try:
+            source = await self.substitution_queue.upstream_nar_source(hash_part)
+        except UpstreamsUnanswered as ex:
+            # Nix asks again after a 503, and never after a 404 (`filetransfer.cc:821`).
+            log.warning("http_cache_nar_unanswered", hash=hash_part, upstreams=str(ex))
+            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=f"no answer from an upstream: {ex}\n")
         if source is None:
+            log.warning("http_cache_nar_missing", hash=hash_part)
             return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
         store, narinfo = source
         log.info("http_cache_nar_upstream", hash=hash_part, store_id=store.store_id, compression=narinfo.compression)

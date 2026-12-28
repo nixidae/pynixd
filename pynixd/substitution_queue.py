@@ -21,7 +21,7 @@ from pynixd_store.url import display_url
 
 from . import metrics
 from .answer import Answer
-from .exceptions import NarGone, OpNotImplementedError, leaves
+from .exceptions import CacheFault, NarGone, OpNotImplementedError, UpstreamsUnanswered, leaves
 from .serde import StorePath
 from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
@@ -163,6 +163,8 @@ class _UpstreamNarinfoRace:
     remaining: int
     event: anyio.Event = field(default_factory=anyio.Event)
     winner: UpstreamNarinfo | None = None
+    unanswered: bool = False
+    """Whether a store gave no answer, so that no winner is no proof of a miss."""
     lock: anyio.Lock = field(default_factory=anyio.Lock)
 
 
@@ -488,9 +490,13 @@ class SubstitutionQueue:
         so the race leaves it out. Issue #85. So does a cache of another store
         directory: the race serves its narinfo text, which names paths there.
         """
+        return [store for store in self._caches_by_hash() if store.opened]
+
+    def _caches_by_hash(self) -> list[Substituter]:
+        """:meth:`http_substituters`, with the caches that are not open."""
         return [
             store
-            for store in self.substituters()
+            for store in self.configured_substituters()
             if is_binary_cache(store.store) and store.store.store_dir == store_dir() and not store.asked_last
         ]
 
@@ -522,14 +528,16 @@ class SubstitutionQueue:
 
         race = self._http_races.get(hash_part)
         if race is None:
-            race = _UpstreamNarinfoRace(remaining=len(stores))
+            race = _UpstreamNarinfoRace(
+                remaining=len(stores), unanswered=any(not store.opened for store in self._caches_by_hash())
+            )
             self._http_races[hash_part] = race
             for store in stores:
                 self._spawn_probe(self._probe_http_narinfo, hash_part, store, race)
 
         await race.event.wait()
         self._http_races.pop(hash_part, None)
-        if race.winner is None:
+        if race.winner is None and not race.unanswered:
             self._http_hash_negative[hash_part] = None
         return race.winner
 
@@ -541,15 +549,21 @@ class SubstitutionQueue:
         whoever answered fastest. Any upstream's file decompresses to the
         one NAR the served narinfo hashes, so the choice may differ from the
         store that answered the narinfo. Issue #85, nixidae/nixidae#1137.
+
+        A client asks for a NAR that a narinfo offered, and Nix takes a 404 as final. So ``None`` says that every
+        upstream was asked for this request and has no such path, and :exc:`UpstreamsUnanswered` is raised when one
+        gave no answer. nixidae/nixidae#2359.
         """
         path = self._http_hash_paths.get(hash_part)
         if path is None:
             winner = await self.race_http_narinfo(hash_part)
             if winner is None:
-                return None
+                return None if hash_part in self._http_hash_negative else await self._ask_every_cache(hash_part)
             path = winner.info.path
 
         stores = self.http_substituters()
+        # Read before the queries: an answer may expire while they run.
+        holders = set(self.positive.get(path, {}))
         stale = [
             store
             for store in stores
@@ -557,19 +571,53 @@ class SubstitutionQueue:
         ]
         if stale:
             await self._query_stores_for_selection(path, stale, None)
+            holders.update(self.positive.get(path, {}))
 
-        positive = self.positive.get(path, {})
-        ranked = sorted(
-            (store for store in stores if positive.get(store.store_id) is not None),
-            key=lambda store: store.priority,
-        )
+        ranked = sorted((store for store in stores if store.store_id in holders), key=lambda store: store.priority)
         for substituter in ranked:
             store = substituter.store
             if not is_binary_cache(store):
                 continue
-            narinfo = await store.get_narinfo(path)
-            if narinfo is not None:
-                return store, narinfo
+            try:
+                fetched = await store.fetch_narinfo(hash_part)
+            except CacheFault:
+                continue
+            if fetched is not None and fetched[1].path == path:
+                return store, fetched[1]
+        return await self._ask_every_cache(hash_part)
+
+    async def _ask_every_cache(self, hash_part: str) -> tuple[BinaryCacheStore, NarInfo] | None:
+        """The highest-priority cache that holds *hash_part*, each asked now: no cached answer and no health counts.
+
+        Raises :exc:`UpstreamsUnanswered` when none has it and one did not answer, a cache that is not open included.
+        """
+        found: list[tuple[Substituter, BinaryCacheStore, NarInfo]] = []
+        unanswered: dict[StoreId, str] = {}
+
+        async def ask(substituter: Substituter, store: BinaryCacheStore) -> None:
+            try:
+                with anyio.fail_after(self.ctx.settings.substitution_query_timeout):
+                    fetched = await store.fetch_narinfo(hash_part)
+            except (CacheFault, TimeoutError) as ex:
+                unanswered[store.store_id] = str(ex) or type(ex).__name__
+                return
+            if fetched is not None:
+                found.append((substituter, store, fetched[1]))
+
+        async with anyio.create_task_group() as tg:
+            for substituter in self._caches_by_hash():
+                store = substituter.store
+                if not is_binary_cache(store):
+                    continue
+                if store.opened:
+                    tg.start_soon(ask, substituter, store)
+                else:
+                    unanswered[store.store_id] = "not open"
+        if found:
+            _, store, narinfo = min(found, key=lambda each: each[0].priority)
+            return store, narinfo
+        if unanswered:
+            raise UpstreamsUnanswered("; ".join(f"{store_id}: {why}" for store_id, why in sorted(unanswered.items())))
         return None
 
     async def _cached_http_narinfo(self, hash_part: str, stores: list[Substituter]) -> UpstreamNarinfo | None:
@@ -608,10 +656,18 @@ class SubstitutionQueue:
             metrics.SUBSTITUTER_QUERIES.labels(store_id=store.store_id, result="timeout").inc()
             log.warning("substitution_query_timeout", store_id=store.store_id, path=hash_part)
             self.health_for(store.store_id).record(query_succeeded=False)
+            race.unanswered = True
+        except CacheFault as ex:
+            # The health log leaves it out: no build waits for a store that counts as unhealthy, and a cache that
+            # fails now and then still holds paths.
+            metrics.SUBSTITUTER_QUERIES.labels(store_id=store.store_id, result="error").inc()
+            log.warning("substitution_query_failed", store_id=store.store_id, path=hash_part, error=str(ex))
+            race.unanswered = True
         except Exception:
             metrics.SUBSTITUTER_QUERIES.labels(store_id=store.store_id, result="error").inc()
             log.warning("substitution_query_failed", store_id=store.store_id, path=hash_part, exc_info=True)
             self.health_for(store.store_id).record(query_succeeded=False)
+            race.unanswered = True
         else:
             metrics.SUBSTITUTER_QUERY_DURATION.labels(store_id=store.store_id).observe(time.monotonic() - started)
             if fetched is None:
