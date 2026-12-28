@@ -165,6 +165,9 @@ def uid_left_running(spec: ChildSpec) -> int | None:
 def _kill_sandbox(spec: ChildSpec, uid: int) -> None:
     """``killSandbox``: the build user's processes, and on darwin its System V IPC objects
     (``darwin-derivation-builder.cc:304``)."""
+    if uid == 0 and not spec["chroot"]:
+        # In a chroot build's own user namespace, uid 0 is the build user of a `uid-range` build.
+        raise SetupError("uid 0 is no build user: its processes are the machine's")
     try:
         # pynixd waits for them when it gives the user its directory (`local._end_processes`).
         kill_user(uid, wait=False)

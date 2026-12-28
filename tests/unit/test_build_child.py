@@ -16,10 +16,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from pynixd_store.builder.child import uid_left_running
+from pynixd_store.builder import child, local, users
+from pynixd_store.builder.child import SetupError, uid_left_running
 from pynixd_store.builder.kill_user import drop_capabilities
 from pynixd_store.builder.spec import ChildSpec
 
@@ -379,3 +381,43 @@ def test_a_shared_network_build_cannot_reach_an_abstract_socket_outside(tmp_path
         code, out, status = _run(tmp_path, spec)
     assert outside.stdout.split() == ["ok"]
     assert (code, status, out.split()) == (0, "", [errno.errorcode[errno.EPERM]])
+
+
+class _Zygote:
+    """Takes the request to kill a user's processes, and kills nothing."""
+
+    def __init__(self) -> None:
+        self.asked: list[int] = []
+
+    async def kill_user(self, uid: int) -> bool:
+        self.asked.append(uid)
+        return True
+
+
+async def test_root_s_processes_are_never_ended_for_a_build() -> None:
+    """Nix asserts it (`killUser`, `processes.cc:179`): as root, `kill(-1)` ends every process of the machine."""
+    zygote: Any = _Zygote()
+    await local._end_processes(users.BuildUser(30001, 30000, -1), zygote)
+    with pytest.raises(users.BuildUserError, match="uid 0"):
+        await local._end_processes(users.BuildUser(0, 30000, -1), zygote)
+    assert zygote.asked == [30001]
+
+
+@pytest.mark.parametrize(
+    ("chroot", "uid", "kills"),
+    [(False, 30001, True), (False, 0, False), (True, 0, True)],
+    ids=["build-user", "root", "root-of-the-sandbox"],
+)
+def test_the_helper_ends_no_process_of_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, chroot: bool, uid: int, kills: bool
+) -> None:
+    """A `uid-range` build is uid 0 in its own user namespace, which is the build user outside of it."""
+    asked: list[int] = []
+    monkeypatch.setattr(child, "kill_user", lambda uid, *, wait: asked.append(uid))
+    spec = _spec(tmp_path / "root", "true", chroot=chroot, darwin=None)
+    if kills:
+        child._kill_sandbox(spec, uid)
+    else:
+        with pytest.raises(SetupError, match="uid 0"):
+            child._kill_sandbox(spec, uid)
+    assert asked == ([uid] if kills else [])

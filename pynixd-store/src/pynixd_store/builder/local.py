@@ -639,6 +639,9 @@ def _write_builder_files(tmp: Path, files: Mapping[str, bytes], user: build_user
 
 async def _end_processes(user: build_users.BuildUser, helpers: Helpers | None) -> None:
     """``killUser`` (``processes.cc:160``): end every process of *user*."""
+    if user.uid == 0:
+        # Nix asserts it (`processes.cc:179`). No allocator hands out root; as root, `kill(-1)` ends the machine.
+        raise build_users.BuildUserError("uid 0 is no build user: its processes are the machine's")
     if helpers is not None and not DARWIN and await helpers.kill_user(user.uid):
         return
     argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("kill_user.py")), str(user.uid)]
