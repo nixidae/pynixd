@@ -753,7 +753,7 @@ _ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"\\": b"\\", b'"': b'"'}
 
 
 _PIECE = PIECE
-"""The most text one C call of the parser or the printer handles. The join of a large value is one more."""
+"""The most text one C call of the parser or the printer handles. The printer's join of a large value is one more."""
 
 
 def _unescape(body: bytes) -> bytes:
@@ -878,7 +878,7 @@ class _Parser:
         self._expect(b'"')
         data = self._data
         start = self._pos
-        pieces: list[str] = []
+        text = ""
         turns = None
         while True:
             # A window that ends inside an escape stops in front of its
@@ -890,11 +890,10 @@ class _Parser:
                 if end in {start, len(data)}:
                     raise _string_error(data, end)
                 end = whole_characters(data, end)
-            text = drv_text(_unescape(data[start:end]))
+            text += drv_text(_unescape(data[start:end]))  # in place: see `Turns`
             if ended:
                 self._pos = end + 1
-                return "".join([*pieces, text]) if pieces else text
-            pieces.append(text)
+                return text
             start = end
             turns = turns or Turns()
             turns.pause()

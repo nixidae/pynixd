@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import random
+import tracemalloc
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pynixd.goals import resolution
 from pynixd_store.builder import env as env_module
+from pynixd_store.drv_parser import _Parser  # noqa: PLC2701 -- the string reader is the unit
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 PLACEHOLDER = "/1rz4g4znpzjwh1xymhjpm42vipw92pr73vdgl6xs1hycac8kf2n9"
 PARTS = ["a", " ", "é", "€", "\U0001f600", "\\\\", '\\"', "\\n", "\\/", "\\u0041", "\\ud83d\\ude00", "\\u00e9"]
@@ -64,3 +70,28 @@ def test_a_large_text_is_rewritten_as_the_whole(piece: int, monkeypatch: pytest.
         text = "".join(rng.choices(parts, k=rng.randrange(12)))
         for old, new in ((PLACEHOLDER, "/nix/store/x-out"), ("xx", "x"), ("x", "xx")):
             assert resolution._rewrite_strings(text, {old: new}) == text.replace(old, new)
+
+
+_LARGE = "x" * (8 * 1024 * 1024)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda: _Parser(f'"{_LARGE}"'.encode()).parse_string(),
+        lambda: env_module._large_string(f'"{_LARGE}"'.encode()),
+        lambda: resolution._rewrite_strings(_LARGE + PLACEHOLDER, {PLACEHOLDER: "y"}),
+    ],
+    ids=["parse", "json", "rewrite"],
+)
+def test_a_large_text_grows_in_place(read: Callable[[], str]) -> None:
+    """A join holds the text twice, and copies it in one call that keeps the event loop waiting."""
+    tracemalloc.start()
+    try:
+        text = read()
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(text) >= len(_LARGE)
+    # The argument, encoded or put together, and the result: a join has a third.
+    assert peak < 2.6 * len(_LARGE)

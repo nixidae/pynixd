@@ -39,6 +39,8 @@ from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pynixd_store.drv_parser import Derivation
 
 log = structlog.get_logger(__name__)
@@ -219,15 +221,20 @@ def _replace(s: str, old: str, new: str) -> str:
         turns.pause()
     if not starts:
         return s
-    parts: list[str] = []
+    text = ""
+    for piece in _replaced_pieces(s, starts, len(old), new):
+        text += piece  # in place: see `Turns`
+        turns.pause()
+    return text
+
+
+def _replaced_pieces(s: str, starts: list[int], length: int, new: str) -> Iterator[str]:
     kept = 0
-    for found in [*starts, len(s)]:
-        for start in range(kept, found, PIECE):
-            parts.append(s[start : min(start + PIECE, found)])
-            turns.pause()
-        parts.append(new)
-        kept = found + len(old)
-    return "".join(parts[:-1])
+    for start in starts:
+        yield from (s[at : min(at + PIECE, start)] for at in range(kept, start, PIECE))
+        yield new
+        kept = start + length
+    yield from (s[at : at + PIECE] for at in range(kept, len(s), PIECE))
 
 
 # Keys contain the root derivation and the complete output chain.

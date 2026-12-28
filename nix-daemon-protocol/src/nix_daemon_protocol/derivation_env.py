@@ -42,6 +42,12 @@ class Turns:
     so a turn of it can wait many times in a row. While 4,704 ``.drv`` files were parsed, a turn with 16 system calls
     took 5.2 ms at p99 without the pause and 1.3 ms with it (nixidae/nixidae#2364). With pieces of 1 MiB, 6 ms each, and
     no sleep, one parse of a 37 MB ``.drv`` kept a request waiting 0.23 s (nixidae/nixidae#2319).
+
+    **Put a large text together with** ``text += piece`` **on a local variable, not** ``"".join(pieces)``. A join is one
+    call: 50 ms for 37 MB that takes 4 bytes a character, and twice that when the thread also waits for a processor.
+    CPython extends a :class:`str` in place when nothing else refers to it, so each piece is a call of its own. It does so
+    only on a line that ran a few times already, so let one line in the loop add every piece. The first character
+    past ASCII, past Latin-1 and past U+FFFF each copies the text so far once, in one call.
     """
 
     __slots__ = ("_until",)

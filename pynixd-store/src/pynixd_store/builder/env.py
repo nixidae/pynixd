@@ -278,7 +278,7 @@ _JSON_CHARACTERS = re.compile(
 
 def _large_string(encoded: bytes) -> str:
     """The value of a JSON string that msgspec took."""
-    pieces: list[str] = []
+    text = ""
     start, last = 1, len(encoded) - 1
     turns = Turns()
     while start < last:
@@ -288,10 +288,10 @@ def _large_string(encoded: bytes) -> str:
             raise _Unreproduced("a lone surrogate")
         if end < last:
             end = whole_characters(encoded, end)
-        pieces.append(_loads(b'"%s"' % encoded[start:end]))
+        text += _loads(b'"%s"' % encoded[start:end])  # in place: see `Turns`
         start = end
         turns.pause()
-    return "".join(pieces)
+    return text
 
 
 def parse_structured_attrs(raw: str) -> dict[str, Any]:
