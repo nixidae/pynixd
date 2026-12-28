@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import socket
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.to_thread
@@ -45,6 +45,10 @@ _GRANT_INFO = "pynixd_grant"
 """The connection's extra-info key that carries a build pod's :class:`BuildGrant`, or ``None``."""
 _COMMAND_INFO = "pynixd_command"
 """The connection's extra-info key that carries the forced command of its key, or ``None``."""
+
+MAX_KEYS_REFUSED: Final = 20
+"""How many keys one connection may offer in vain: OpenSSH's ``MaxAuthTries``, whose default of 6 refuses a client with
+a full agent. asyncssh has no limit, and each try reads the key files. nixidae/security#98."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +125,7 @@ class _NixSSHServer(asyncssh.SSHServer):
         self._conn: asyncssh.SSHServerConnection | None = None
         self._startups = startups
         self._slot = StartupSlot(startups)
+        self._refused = 0
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
@@ -155,6 +160,10 @@ class _NixSSHServer(asyncssh.SSHServer):
             role=None if login is None else login.role.name,
         )
         if login is None:
+            self._refused += 1
+            if self._refused >= MAX_KEYS_REFUSED:
+                log.warning("ssh_too_many_keys", username=username, peer=peer, refused=self._refused)
+                conn.disconnect(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE, "Too many authentication failures")
             return False
         conn.set_extra_info(
             **{_ROLE_INFO: login.role, _COMMAND_INFO: login.command, _GRANT_INFO: self._keyring.grant_of(key)}

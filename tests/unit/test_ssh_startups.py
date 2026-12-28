@@ -75,3 +75,34 @@ async def test_a_connection_past_the_limit_is_closed(tmp_path: Path) -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize(("wrong", "admitted"), [(19, True), (20, False)])
+async def test_a_connection_tries_a_bounded_number_of_keys(tmp_path: Path, *, wrong: int, admitted: bool) -> None:
+    """OpenSSH's `MaxAuthTries`. Each try reads the key files. nixidae/security#98."""
+    keys = make_ssh_test_keys(tmp_path)
+    ctx = PynixdContext(
+        settings=PynixdSettings(),
+        _stores={StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()})},
+    )
+    others = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(wrong)]
+    server = await start_ssh_server(ctx, port=0, user_keys=[keys.user_keys])
+    try:
+        connecting = asyncssh.connect(
+            "127.0.0.1",
+            server.get_port(),
+            username="u",
+            client_keys=[*others, asyncssh.read_private_key(keys.user)],
+            known_hosts=None,
+            agent_path=None,
+            login_timeout=10,
+        )
+        if admitted:
+            async with await connecting:
+                pass
+        else:
+            with pytest.raises(asyncssh.DisconnectError, match="Too many authentication failures"):
+                await connecting
+    finally:
+        server.close()
+        await server.wait_closed()
