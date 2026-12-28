@@ -96,6 +96,7 @@ design/builder-version
 design/liveness
 design/plugins
 design/waits
+design/builder-jobs-to-node-builders
 ```
 
 What was tried and measured, kept for contributors. Newer pages replace parts

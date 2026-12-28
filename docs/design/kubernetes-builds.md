@@ -2,6 +2,10 @@
 
 Status: measured on 2026-12-24, for nixidae/nixidae#1544. The recommended way is nixkube's option `nixkube.nodeBuilders`.
 
+**With about four builds at once on each node, nixkube's builder Jobs are not needed.** That is from a replay of one day on a cluster
+with three x86 nodes ([the numbers](builder-jobs-to-node-builders.md)). Build pods stay, for a build that outgrows its node. On most
+clusters the node builders need no privilege. Those that build into the store of the host do.
+
 ## The question
 
 A build pod costs seconds before its build starts, but Kubernetes schedules it.
@@ -337,8 +341,10 @@ The highest value is one build, `nix-store` with 32 cores. The Jobs themselves p
 
 **Open: a build over the limit can end Job after Job.** Central sees a lost connection and not a memory kill, so it learns no
 peak. It counts failures for each store, and each new Job is a new store. A build that a build pod can take ends there. One that
-only a Job takes goes round without an end, and ends its neighbour each time. The largest build measured is 38.7 GiB. Until
-central counts these losses for the build, an operator cancels such a build.
+only a Job takes goes round until its client gives up, and ends its neighbour each time. The next Job starts after 30 s, and the
+delay does not grow, as each Job that becomes Ready clears it. Without a limit the same happens later, when the node is full. In 30 days
+no build on sg1 took over 37.8 GiB, of 24,803. On rented machines with 96 to 384 cores, 32 builds took more than 40 GiB, up to 430.
+Until central counts these losses for the build, an operator cancels such a build.
 
 **What it does not hold, and what does.** On sg1 one ARM node also serves a language model, and had 18 GiB free at its
 lowest: a limit of 40 GiB is no bound there. So Jobs stay off that node. The pod template gets a required node affinity,
@@ -379,6 +385,40 @@ A build is code that nobody read. The sandbox is the first wall. This table is a
 - D needs no privilege because nixkube's NRI plugin mounts the container's own cgroup writable
   (`nixkube.nixidae.org/delegate-cgroup`). A container without that annotation gets a read-only one.
 - The builder's service account can list pods and resize them in its namespace. It cannot read a Secret or make a pod.
+
+### With the store of the host
+
+With `nixkube.nodeBuilders.hostStore.enable` the builder is privileged, and [the sandbox is the only wall around a
+build](https://nixidae.org/nixkube/architecture/trust.html). A build that gets out is root on the node:
+
+- On a control-plane node, that is the whole cluster: etcd's data, with each Secret in it, and the keys that sign certificates and
+  service account tokens.
+- On each node: the store of the host, so also the programs that the host runs next, the disks, the other pods, and the key with which
+  the builder reaches central.
+
+| wall | what it does |
+| --- | --- |
+| user namespace, with ids of its own for each build | root in the sandbox is nobody on the node, and no other build that uses the host's pool has the same ids |
+| mount namespace with a new root | the build sees its inputs, its work directory and a few devices |
+| process, IPC and host name namespaces, a `/proc` of its own (`require_own_proc`) | the build does not see the builder, which holds the key |
+| network namespace | no network. A fixed-output build has the network of the builder's pod |
+| `no_new_privs` | no program gives the build more rights |
+
+The filter on system calls is no wall. It refuses a few calls that Nix refuses, and lets all others through. A privileged container has no
+filter of the container runtime either. So a fault in the kernel that a process in a user namespace can use is a way out. The kernel is not the whole
+risk: pynixd prepares the sandbox and takes the outputs as root, in directories that a build could write, so a fault there is a way out too.
+
+**No build runs outside the sandbox.** Central and each builder start with `enforce_sandbox` on. Central refuses a derivation with `__noChroot`
+before it chooses a builder, and a client's `sandbox = false` has no effect. nixkube refuses to render a manifest that turns it off beside such a builder.
+
+**Less than privileged would gain little.** The builder writes the host's store as root, and the host runs what is in that store. That is so with any
+set of capabilities. What does help:
+
+- A builder with a store of its own, nixkube's default: no privilege, and each path twice on the node's disk.
+- A virtual machine for each build that nobody trusts (`build_vm`).
+- Builds of strangers on other machines than the control plane. **Nothing in nixkube keeps this rule**: it does not know whose code a build is. An operator who
+  builds such code keeps the node builders off the control plane, or sends those builds to another cluster.
+- No `kvm` on control-plane nodes. The device opens more of the kernel to a build that asks for it. `hostStore.kvm` is one switch for all nodes now.
 
 ## What the builder gets of the node
 
@@ -469,7 +509,7 @@ Why it wins:
   cluster half of all builds take less than 4 s, so for them a pod costs as much as the build.
 - **Memory.** Builds use what the node has free, no operator guesses a number, and other pods do not notice. A build that eats memory ends alone.
 - **The inputs stay.** The second build with a large input starts at once on that node.
-- **No privilege**, and an update that waits for running builds.
+- **No privilege** with a store of its own, nixkube's default, and an update that waits for running builds.
 
 Why the others lose:
 
@@ -486,18 +526,34 @@ Why the others lose:
 
 ## The way there
 
-Each step works alone, and each can be the last one.
+Each step works alone, and each can be the last one. The next begins when the one before was read live. The last column is how sg1 does it.
 
-1. **Set `pressure.memory_floor_mb` where builds run today**: a node's pynixd, or the builder Jobs. One build then ends in
-   place of the node. It needs a delegated cgroup.
-2. **Turn on `nixkube.nodeBuilders` for some nodes, with `nixkube.buildPods.lastResort = false`.** Build pods stay on. Central prefers
-   the store where a build costs less, so small builds move by themselves. Builds that find the builders busy still go to pods.
-3. **Turn it on for all nodes, and leave `lastResort` at its default.** The builder Jobs go away (`builder-max` is 0). Build pods now
-   get only what outgrew a node, or found no memory on any.
-4. **Offer big features on build pods alone**, with `nixkube.buildPods.mandatoryFeatures`, for example `big-parallel`.
-5. **Give untrusted builds a VM** (`build_vm`) on the nodes that have `/dev/kvm`.
+| | step | on sg1 |
+| --- | --- | --- |
+| 1 | The fix of nixidae/nixidae#2376 in central and in each builder, and bounds for the Jobs ([above](#how-many-builds-a-builder-job-runs)) | two builds in a Job, 4 GiB requested, 40 GiB limit. Then measure one day again |
+| 2 | `nixkube.nodeBuilders` on some nodes, with `lastResort` and `limitMemory` of `nixkube.buildPods` `false` and the Jobs on | now, on one node |
+| 3 | `limitMemory` on, with `memoryBytes` at the largest request that a node can take. Then one list for the features of a pod, and central's rules for lost builders and for waits | read first how much memory each node has unrequested. Then `systemFeatures`: `ca-derivations`, `big-parallel`, `benchmark`, `nixos-test` |
+| 4 | Node builders on all nodes, first with one build at a time (the node's label `max-builds`), then up to the node's cores | first ARM, because only a Job takes its fixed outputs. Then the other x86 nodes, one at a time. Each needs a cgroup for builds and the priority of the disk first, and ids for builds that the host's Nix does not use (nixidae/nixidae#2387) |
+| 5 | `lastResort` at its default (`true`) | - |
+| 6 | No Jobs: `builder-min` and `builder-max` 0, their default with node builders | after one day of step 5 with no more waiting than before |
+| 7 | `BuilderManager` goes from nixkube, when no cluster sets `builder-max` | - |
 
-To go back, turn the option off. Central then starts build pods, as before.
+Before step 6, compare in `pynixd state` what the Jobs offer with what the node builders offer, for each system: every feature and every
+other system, such as `i686-linux`. A build that nobody offers for fails at once after the step.
+
+`limitMemory` comes before the new features: a pod without a limit that takes a large build starves its node ([measured](#sharing-a-node-measured)).
+With it, the limit is also the request. A pod that no node has room for waits 1,800 s, and the build then gets a pod of the template's size and fails there.
+
+The PodTemplate `nixkube-builder` stays after step 7: the DaemonSet is made from it, with its memory limit, its CPU request and the Jobs' build settings. What
+was meant for a Job, such as sg1's 40 GiB and two builds, must not reach the node builder.
+
+Two more steps are for clusters that want them:
+
+- **Offer big features on build pods alone**, with `nixkube.buildPods.mandatoryFeatures`, for example `big-parallel`.
+- **Give untrusted builds a VM** (`build_vm`) on the nodes that have `/dev/kvm`.
+
+To go back from a step, set its options back. Central then starts Jobs or build pods, as before. Central's rules of step 3 have no option, and step 7 removes code:
+there the way back is the older release.
 
 ## Unknowns
 
