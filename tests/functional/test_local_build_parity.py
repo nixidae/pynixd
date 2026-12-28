@@ -571,10 +571,10 @@ async def test_deferred_optimise_links_the_outputs_after_the_build_answers(
     """nixidae/nixidae#2203: the build queues its outputs in its registration, and the pass links them later."""
     # The worker never wakes, so the test sees the queue as the build left it.
     monkeypatch.setattr(DeferredOptimiser, "wake", lambda _self: None)
-    async with _serve(tmp_path, Side.pynixd, settings={"auto_optimise_store": True}, deferred_optimise=True) as (
-        url,
-        root,
-    ):
+    # SQLite in each lane: the pass below opens the store's `db.sqlite` itself.
+    async with _serve(
+        tmp_path, Side.pynixd, settings={"auto_optimise_store": True}, deferred_optimise=True, postgres=None
+    ) as (url, root):
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", TWINS]
         )

@@ -30,7 +30,13 @@ pytestmark = pytest.mark.anyio
 async def _serve(tmp_path: Path, name: str) -> AsyncIterator[str]:
     root, socket = tmp_path / "store", tmp_path / f"{name}.sock"
     spec = make_test_spec(
-        store_id="local", store_path=root, no_probe=True, managed=True, nix_config=for_test_store(substituters=())
+        store_id="local",
+        store_path=root,
+        no_probe=True,
+        managed=True,
+        nix_config=for_test_store(substituters=()),
+        # Under a lease the second one is a standby: it waits for the first to end.
+        postgres=None,
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None):

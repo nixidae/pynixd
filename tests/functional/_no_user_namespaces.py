@@ -23,11 +23,15 @@ LINES = "build-users-group =\nrequire-drop-supplementary-groups = false"
 
 async def run(root: Path) -> list[dict[str, object]]:
     results: list[dict[str, object]] = []
-    async with _serve(root, Side.pynixd, "true", enforce_sandbox=True, extra_env={"NIX_CONFIG": LINES}) as (
-        nix,
-        env,
-        _state,
-    ):
+    async with _serve(
+        root,
+        Side.pynixd,
+        "true",
+        enforce_sandbox=True,
+        extra_env={"NIX_CONFIG": LINES},
+        # The server of the PostgreSQL lane is a fixture of the pytest process, not of this one.
+        postgres=None,
+    ) as (nix, env, _state):
         for name in ("before", "after"):
             if name == "after":
                 await anyio.Path("/proc/sys/user/max_user_namespaces").write_text("0")

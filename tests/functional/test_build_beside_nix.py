@@ -47,6 +47,8 @@ async def _serve(tmp_path: Path) -> AsyncIterator[str]:
         no_probe=True,
         managed=True,
         nix_config=for_test_store(substituters=(), experimental_features=FEATURES),
+        # Nix opens the store beside pynixd, and without a `db.sqlite` it waits for the exclusive lock to make one.
+        postgres=None,
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None):
