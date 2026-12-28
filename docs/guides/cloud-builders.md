@@ -126,6 +126,20 @@ Three limits work without pynixd, so a lost pynixd does not cost money for long:
 A power-off ends the instance, and AWS deletes its disk. Every resource of a launch
 has the tag `pynixd-cloud-builder=true`, so you can look for what is left.
 
+## Run tests that need a virtual machine or a fast disk
+
+Two fields of an EC2 template help a build that runs a virtual machine or measures a
+disk:
+
+- `nested_virtualization = true` gives the machine `/dev/kvm`. Put `kvm` in the
+  `features` of the pool. AWS allows it on some Intel types and charges nothing more
+  ([list of types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html)).
+  A NixOS test needs `nixos-test` too, and a vivarium test with container guests
+  `uid-range`. Each machine can do `uid-range` with no other setting.
+- `instance_store = true` puts `/nix`, with the build directories, on the machine's
+  own NVMe disk. The type must have one, such as `c8id.2xlarge`. AWS erases the disk
+  when the machine ends.
+
 ## Keep the store between machines
 
 Each EC2 machine starts with an empty `/nix`, so it gets every input again. A store

@@ -2007,6 +2007,19 @@ class Ec2TemplateSettings(BaseModel):
     """A volume that holds the builder's ``/nix`` from one launch to the next. ``None``: each builder starts with
     an empty store on its root disk. One builder at a time: the pool that uses the template has ``max_instances``
     1, and no other pool uses it. A template's installer must know ``--spot-notice`` and the ``--gc-*`` flags."""
+    instance_store: bool = False
+    """The builder's ``/nix`` is on the instance's own NVMe disk, build directories included. Each of
+    :attr:`instance_types` must have one (``c8id``, not ``c8i``): a builder without one powers off at
+    :attr:`bootstrap_deadline`."""
+    nested_virtualization: bool = False
+    """The builder has ``/dev/kvm``, for a build that requires ``kvm``. Name that feature in the pool. Each of
+    :attr:`instance_types` must allow it, or EC2 refuses the launch: AWS's user guide lists the Intel types that do."""
+
+    @model_validator(mode="after")
+    def _one_disk_for_the_store(self) -> Ec2TemplateSettings:
+        if self.instance_store and self.store_volume is not None:
+            raise ValueError("instance_store and store_volume both hold /nix: set one of them")
+        return self
 
     @property
     def image_id(self) -> str:

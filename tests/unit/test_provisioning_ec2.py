@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
+from botocore.session import Session
+from botocore.validate import ParamValidator
 
 from pynixd.config import (
     Ec2Settings,
@@ -26,6 +28,7 @@ from pynixd.config import (
 )
 from pynixd.provisioning.ec2 import (
     ATTACH_POLL_SECONDS,
+    INSTANCE_STORE,
     STORE_VOLUME_ID_TAG,
     STORE_VOLUME_TAG,
     Ec2Provider,
@@ -33,6 +36,7 @@ from pynixd.provisioning.ec2 import (
     client_token,
     machine,
     notice_of,
+    run_params,
     store_device,
 )
 from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError
@@ -488,6 +492,31 @@ def test_the_bootstrap_mounts_the_store_volume_before_the_installer_unpacks() ->
     assert "STORE_DEVICE = '/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0abc'" in script
     assert script.index("mount_store(STORE_DEVICE)") < script.index('["tar", "-x", "-C", "/"]')
     assert "STORE_DEVICE = None" in bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
+
+
+def test_the_instance_s_own_disk_holds_the_store() -> None:
+    script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c8id.2xlarge"], instance_store=True))
+    ast.parse(script)
+    assert f"STORE_DEVICE = {INSTANCE_STORE!r}" in script
+    with pytest.raises(ValueError, match="both hold /nix"):
+        Ec2TemplateSettings(
+            instance_types=["c8id.2xlarge"], instance_store=True, store_volume=Ec2StoreVolumeSettings(size_gib=300)
+        )
+
+
+def test_nested_virtualization_is_asked_for_and_opened_to_the_build_users() -> None:
+    plain = Ec2TemplateSettings(instance_types=["c8id.2xlarge"])
+    nested = plain.model_copy(update={"nested_virtualization": True})
+    asked = run_params(nested, "c8id.2xlarge", {}, "", "token")
+    assert asked["CpuOptions"] == {"NestedVirtualization": "enabled"}
+    # botocore refuses a parameter its model lacks, so an old botocore shows here and not at the first launch.
+    shape = Session().get_service_model("ec2").operation_model("RunInstances").input_shape
+    assert not ParamValidator().validate(asked, shape).has_errors()
+    assert "CpuOptions" not in run_params(plain, "c8id.2xlarge", {}, "", "token")
+    script = bootstrap(TICKET, nested)
+    ast.parse(script)
+    assert "KVM = True" in script
+    assert "KVM = False" in bootstrap(TICKET, plain)
 
 
 def test_a_builder_on_a_store_volume_collects_garbage_and_stops_at_the_notice() -> None:

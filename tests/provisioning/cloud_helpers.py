@@ -61,7 +61,8 @@ def nix_string(text: str) -> str:
 def feature_expression(
     settings: Mapping[str, str], name: str, script: str, feature: str | None = None, extra: str = ""
 ) -> str:
-    """The Nix expression of `feature_drv`; an empty *feature* asks for none. *extra* holds more attributes."""
+    """The Nix expression of `feature_drv`. *feature* holds names with a space between them, none when it is empty;
+    *extra* holds more attributes."""
     wanted = settings["feature"] if feature is None else feature
     return (
         f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
@@ -69,7 +70,7 @@ def feature_expression(
         f' system = "{settings["system"]}";'
         ' builder = "${bb}/bin/sh";'
         f' args = [ "-c" {nix_string(script)} ];'
-        f" requiredSystemFeatures = [ {nix_string(wanted) if wanted else ''} ];"
+        f" requiredSystemFeatures = [ {' '.join(nix_string(one) for one in wanted.split())} ];"
         f" {extra} }}"
     )
 

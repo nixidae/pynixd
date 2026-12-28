@@ -108,7 +108,10 @@ vivariumLib.mkTest {
               name = "big";
               template = "builder";
               systems = [ pkgs.stdenv.hostPlatform.system ];
-              features = [ feature ];
+              features = [
+                feature
+                "uid-range"
+              ];
               mandatory_features = [ feature ];
               max_instances = 1;
               idle_seconds = 15.0;

@@ -13,7 +13,7 @@ import json
 import re
 import time
 
-from cloud_helpers import pool_instances, rows, stdenv_drv, until
+from cloud_helpers import feature_drv, pool_instances, rows, stdenv_drv, until
 from daemon_helpers import as_tester
 from vivarium_runner import Machines
 
@@ -48,6 +48,16 @@ async def test(vms: Machines) -> None:
     pynixd = json.loads(await builder.files.read_text("/etc/pynixd/pynixd.json"))
     assert pynixd["stores"]["local"]["enforce_sandbox"] is True, "the controller's rule did not reach the builder"
     print(f"[test] {launched['id']} booted with no Nix, installed pynixd from the tarball and built it")
+
+    # vivarium's container guests ask for `uid-range`: the pool names it, and the builder proves it with a probe build.
+    drv, out = await feature_drv(
+        controller, settings, "ec2-uid-range", "read map < /proc/self/uid_map; echo $map > $out", "ec2-spot uid-range"
+    )
+    await as_tester(controller, f"nix-store --realise {drv}", timeout=120)
+    first, _, count = (await controller.files.read_text(out)).split()
+    assert (first, count) == ("0", "65536"), "the build is not root over 65536 ids"
+    await builder.succeed(f"{INSTALLED_NIX}/nix-store --check-validity {out}")
+    print("[test] a `uid-range` build ran on the same builder, as root over 65536 ids of its own")
 
     assert (await builder.files.stat("/etc/pynixd/join-ticket.json"))["mode"] == 0o600
     token = json.loads(await builder.files.read_text("/etc/pynixd/join-ticket.json"))["token"]

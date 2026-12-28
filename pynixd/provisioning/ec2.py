@@ -122,6 +122,10 @@ def store_device(volume_id: str) -> str:
     return f"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_{volume_id.replace('-', '')}"
 
 
+INSTANCE_STORE = "/dev/disk/by-id/nvme-Amazon_EC2_NVMe_Instance_Storage_*"
+"""The instance's own NVMe disks, as udev names them. They are empty at each launch."""
+
+
 def store_install_flags(volume: Ec2StoreVolumeSettings) -> list[str]:
     """The installer's flags for a builder on a store volume: it collects garbage and stops cleanly at the notice."""
     return [
@@ -140,14 +144,15 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
     machine that never registers costs no more than that.
 
     With *volume_id*, it waits for the controller to attach the store volume, makes a file system on it if it has
-    none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``).
+    none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``). With
+    :attr:`instance_store`, the same with the instance's own disk.
     """
-    device = None if volume_id is None else store_device(volume_id)
+    device = store_device(volume_id) if volume_id is not None else INSTANCE_STORE if template.instance_store else None
     store_flags = (
         [] if volume_id is None or template.store_volume is None else store_install_flags(template.store_volume)
     )
     return f"""#!/usr/bin/env python3
-import json, os, shutil, subprocess, sys, time, urllib.request
+import glob, json, os, shutil, subprocess, sys, time, urllib.request
 
 TICKET = {ticket!r}
 URL = {template.installer!r}
@@ -156,16 +161,18 @@ DEADLINE = {template.bootstrap_deadline!r}
 LIFETIME = {template.max_lifetime!r}
 STORE_DEVICE = {device!r}
 STORE_FLAGS = {store_flags!r}
+KVM = {template.nested_virtualization!r}
 
 
 def poweroff():
     subprocess.run(["systemctl", "poweroff"], check=False)
 
 
-def mount_store(device):
+def mount_store(pattern):
     # The controller attaches the volume once this machine runs; the bootstrap deadline bounds the wait.
-    while not os.path.exists(device):
+    while not (found := sorted(glob.glob(pattern))):
         time.sleep(1)
+    device = found[0]
     # blkid exits 2 when the device holds no file system it knows: a new volume.
     if subprocess.run(["blkid", device], stdout=subprocess.DEVNULL).returncode == 2:
         subprocess.run(["mkfs.xfs", "-L", "nix", device], check=True)
@@ -202,6 +209,13 @@ try:
         with open("/etc/pynixd/derivation-plugins.json", "w") as out:
             json.dump(ticket["derivation_plugins"], out)
         plugins = ["--derivation-plugins", "/etc/pynixd/derivation-plugins.json"]
+    if KVM:
+        # Ubuntu gives the device to the group `kvm`, and a build user is not in it.
+        with open("/etc/udev/rules.d/99-pynixd-kvm.rules", "w") as out:
+            out.write('KERNEL=="kvm", MODE="0666"\\n')
+        subprocess.run(["udevadm", "control", "--reload"], check=True)
+        subprocess.run(["modprobe", "kvm_intel"], check=True)
+        os.chmod("/dev/kvm", 0o666)
     if STORE_DEVICE is not None:
         mount_store(STORE_DEVICE)
     unzstd = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -265,6 +279,8 @@ def run_params(
             for kind in ("instance", "volume", "network-interface", "spot-instances-request")
         ],
     }
+    if template.nested_virtualization:
+        params["CpuOptions"] = {"NestedVirtualization": "enabled"}
     if template.subnet_id is not None:
         params["SubnetId"] = template.subnet_id
     if zone is not None:
