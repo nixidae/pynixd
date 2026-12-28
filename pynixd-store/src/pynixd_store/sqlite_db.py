@@ -27,7 +27,7 @@ from .db_slots import DatabaseSlots
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
 from .uncut import until_done
-from .wal_checkpoint import FALLBACK_PAGES, NOOP_SINCE, WalCheckpointer
+from .wal_checkpoint import FALLBACK_PAGES, FORGET_INTERRUPT, NOOP_SINCE, WalCheckpointer
 from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
@@ -162,7 +162,7 @@ class TimedConnection(aiosqlite.Connection):
             with suppress(sqlite3.Error):
                 raw.interrupt()
         closed = self._gone = asyncio.get_running_loop().create_future()
-        self._tx.put_nowait((closed, raw.close))
+        self._tx.put_nowait((closed, functools.partial(_close, raw, interrupted=interrupt)))
         cancelled = await until_done(closed)
         if (error := closed.exception()) is not None:
             log.warning("db_close_failed", exc_info=error)
@@ -175,6 +175,15 @@ class TimedConnection(aiosqlite.Connection):
             except (ValueError, sqlite3.Error) as error:
                 log.warning("db_close_failed", exc_info=error)
         return cancelled
+
+
+def _close(raw: sqlite3.Connection, *, interrupted: bool) -> None:
+    if interrupted:
+        with suppress(sqlite3.Error):
+            raw.execute(FORGET_INTERRUPT)
+            # An open write keeps its own close from the WAL.
+            raw.rollback()
+    raw.close()
 
 
 def holds_valid_paths(db_path: Path) -> bool:

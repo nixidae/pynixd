@@ -11,6 +11,7 @@ keeps writers out, copies the few pages that are left, and waits a moment for th
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import threading
@@ -109,6 +110,12 @@ def _sync(db_path: Path) -> None:
     os.fsync(file)
 
 
+FORGET_INTERRUPT: Final = "SELECT 1"
+"""What a connection runs between ``interrupt`` and ``close``. The last close of a database copies the WAL and removes it, but
+not while the connection still counts as interrupted, and only a new statement ends that. The WAL stayed, and a store
+opened as ``immutable``, which reads no WAL, did not have its last paths."""
+
+
 class WalCheckpointer:
     """Looks at the WAL of *db_path* every :data:`POLL_S`, and copies it when it holds *full_pages*."""
 
@@ -158,6 +165,8 @@ class WalCheckpointer:
         finally:
             with anyio.CancelScope(shield=True):
                 await conn.interrupt()
+                with contextlib.suppress(sqlite3.Error):
+                    await conn.execute(FORGET_INTERRUPT)
                 await conn.close()
 
     async def look(self, conn: aiosqlite.Connection) -> WalState:

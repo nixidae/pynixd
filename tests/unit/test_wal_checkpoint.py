@@ -425,3 +425,31 @@ async def test_an_older_sqlite_keeps_the_checkpoint_of_the_writers(wal: Log, mon
             await anyio.wait_all_tasks_blocked()
             assert await _interval(db) == NIX_PAGES
             await db.close()
+
+
+@pytest.mark.parametrize("last", ["checkpointer", "cut write"])
+async def test_the_last_close_leaves_no_wal(wal: Log, last: str) -> None:
+    """Whatever ends last was interrupted, and SQLite copies no WAL at the close of an interrupted connection."""
+    background = Background("test")
+    async with background.running():
+        db = _store(wal)
+        if last == "checkpointer":
+            db.start(background)
+            with anyio.fail_after(20):
+                while not (keeper := db.backend._checkpointer) or not keeper.works:  # type: ignore[attr-defined]  # zuban: the backend of this engine
+                    await anyio.sleep(0.01)  # It does not say when its connection is open.
+            wal.write()
+            wal.writer.close()
+            await db.close()
+        else:
+            with pytest.raises(ArithmeticError):
+                async with db.connection() as session:
+                    wal.write()
+                    await session.execute("INSERT INTO t (x) VALUES (zeroblob(10))")
+                    wal.writer.close()
+                    raise ArithmeticError
+            assert not db.backend._all_conns  # type: ignore[attr-defined]  # zuban: the backend of this engine
+    left = {file.name for file in wal.path.parent.iterdir()}
+    assert left == {"db.sqlite"}
+    with closing(sqlite3.connect(f"file:{wal.path}?immutable=1", uri=True)) as reader:
+        assert reader.execute("SELECT count(*) FROM t").fetchone()[0] == 1
