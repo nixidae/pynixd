@@ -219,6 +219,10 @@ class Builder:
         return self.store.feature_matrix
 
     @property
+    def asked_systems(self) -> frozenset[str]:
+        return self.store.asked_systems
+
+    @property
     def in_flight(self) -> int:
         return self.store.in_flight
 

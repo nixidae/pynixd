@@ -526,7 +526,9 @@ class StoreSpecBase(SettingsNotes):
     store_id: StoreId | None = None
     """The store's name in logs, metrics and ``pynixd state``. ``None`` takes its key in :attr:`stores`."""
     systems: set[str] | None = None
-    """The systems the store builds, such as ``x86_64-linux``. ``None`` asks the store at startup with probe builds."""
+    """The systems the store builds, such as ``x86_64-linux``. ``None`` asks the store at startup with probe builds,
+    for ``x86_64-linux``, ``aarch64-linux`` and ``aarch64-darwin``. Name every system of a store that builds another
+    one, such as ``i686-linux``."""
     system_features: set[str] = Field(default_factory=set)
     """The features the store builds for each of :attr:`systems`, such as ``kvm``. Needs :attr:`systems`."""
     feature_matrix: dict[str, set[str]] | None = None

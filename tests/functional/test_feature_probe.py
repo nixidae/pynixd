@@ -14,6 +14,7 @@ import structlog
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.store import SSHSubprocessStore
+from pynixd.system_features import PROBE_SYSTEMS
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
 from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import (
@@ -44,6 +45,7 @@ async def test_feature_probe_in_memory() -> None:
         assert "nixos-test" in fm["x86_64-linux"]
         assert "apple-virt" not in fm.get("x86_64-linux", set())
         assert "uid-range" not in fm.get("x86_64-linux", set())
+        assert store.asked_systems == PROBE_SYSTEMS
 
 
 async def test_a_daemon_unprobed_reads_its_experimental_features_from_nix_conf() -> None:
@@ -57,6 +59,7 @@ async def test_a_daemon_unprobed_reads_its_experimental_features_from_nix_conf()
     spec = make_test_spec(store_id="feature-config", store_path=store_path, nix_config=FEATURE_NIX_CONFIG)
     async with daemon_client(spec) as store:
         assert "ca-derivations" in store.feature_matrix["x86_64-linux"]
+        assert store.asked_systems == frozenset()
 
 
 @pytest.mark.nixbuild

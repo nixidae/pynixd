@@ -433,6 +433,9 @@ class PlacedStore(Candidate, Protocol):
     @property
     def feature_matrix(self) -> dict[str, set[str]]: ...
 
+    @property
+    def asked_systems(self) -> frozenset[str]: ...
+
 
 class Ranks[S: Candidate](Protocol):
     def rank_stores(
@@ -1376,10 +1379,13 @@ class Placer[S: PlacedStore]:
         """
         platform = build.request.derivation.platform
         offered: dict[str, set[str]] = {}
+        not_asked: list[str] = []
         here = [] if self.local is None else [self.local]
         for store in here if here_only else self._stores_of(build):
             for system, features in store.feature_matrix.items():
                 offered.setdefault(system, set()).update(features)
+            if store.asked_systems and platform not in store.asked_systems:
+                not_asked.append(str(store.store_id))
         required = build_features or set()
         available = offered.get(platform) or set().union(*offered.values())
         reasons = ""
@@ -1388,6 +1394,11 @@ class Placer[S: PlacedStore]:
                 f"\nReason: {ANSI_RED}platform mismatch{ANSI_NORMAL}\nRequired system: '{magenta(platform)}'"
                 f"\nCurrent system: '{magenta(', '.join(sorted(offered)) or 'none')}'"
             )
+            if not_asked:
+                reasons += (
+                    f"\nHint: pynixd did not ask {', '.join(sorted(not_asked))} about {platform}. "
+                    "If such a store builds it, name the system in its 'systems' setting"
+                )
         if not reasons or not required <= available:
             reasons += (
                 f"\nReason: {ANSI_RED}missing system features{ANSI_NORMAL}"

@@ -147,6 +147,7 @@ class FakeStore:
         """How many times placement asked this store to reconnect at once."""
         self.build_limit = BuildLimit(str(store_id), 1_000, PressureSettings())
         self.feature_matrix: dict[str, set[str]] = {}
+        self.asked_systems: frozenset[str] = frozenset()
         self.daemon_client = self
         self.local_builder: FakeStore | None = self
         self.answer: Callable[[WireRequest], Awaitable[Any]] | None = None

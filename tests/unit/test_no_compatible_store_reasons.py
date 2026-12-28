@@ -8,11 +8,13 @@ derivation that requires `parity-missing`. nixidae/nixidae#1216.
 from __future__ import annotations
 
 import re
+from typing import Any, cast
 
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue
+from pynixd.builders import Builder
 from pynixd.placement import StartFailure
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus
 from pynixd_store.store_path import StorePath
@@ -28,7 +30,7 @@ def _store(name: str, feature_matrix: dict[str, set[str]]) -> FakeStore:
     return store
 
 
-async def _refusal(platform: str, features: set[str]) -> list[str]:
+async def _refusal(platform: str, features: set[str], *, asked: frozenset[str] = frozenset()) -> list[str]:
     queue = BuildQueue()
     build_id, answer = await queue.enqueue(
         BuildDerivationRequest(
@@ -37,7 +39,10 @@ async def _refusal(platform: str, features: set[str]) -> list[str]:
     )
     a = _store("a", {"x86_64-linux": {"kvm"}})
     b = _store("b", {"aarch64-linux": {"big-parallel"}})
-    placer = fake_placer(queue, FixedRanking.of(), Spawned(), stores={a.store_id: a, b.store_id: b})
+    b.asked_systems = asked
+    # As the scheduler gives them: a store's builder answers for it.
+    stores: dict[StoreId, Any] = {s.store_id: Builder(cast("Any", s), cast("Any", s)) for s in (a, b)}
+    placer = fake_placer(queue, FixedRanking.of(), Spawned(), stores=stores)
 
     await placer._fail_no_compatible_store(queue.by_id[build_id], features)  # noqa: SLF001 -- the refusal is the unit
 
@@ -66,6 +71,26 @@ async def test_a_foreign_build_with_features_a_store_has_names_the_platform_alon
     lines = await _refusal("riscv64-none", {"kvm"})
 
     assert [line for line in lines if line.startswith("Reason:")] == ["Reason: platform mismatch"]
+
+
+HINT = (
+    "Hint: pynixd did not ask b about i686-linux. If such a store builds it, name the system in its 'systems' setting"
+)
+
+
+@pytest.mark.anyio
+async def test_a_system_that_a_probe_left_out_gets_a_hint() -> None:
+    """Store b names no systems, so a probe asked it about the common ones alone. nixidae/nixidae#2293."""
+    asked = frozenset({"x86_64-linux", "aarch64-linux"})
+    lines = await _refusal("i686-linux", set(), asked=asked)
+
+    assert lines[1:] == [
+        "Reason: platform mismatch",
+        "Required system: 'i686-linux'",
+        "Current system: 'aarch64-linux, x86_64-linux'",
+        HINT,
+    ]
+    assert HINT not in await _refusal("i686-linux", set(), asked=asked | {"i686-linux"})
 
 
 @pytest.mark.anyio

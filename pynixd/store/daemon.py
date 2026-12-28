@@ -556,6 +556,8 @@ class DaemonStore(
                 existing_features.update(feats)
 
         candidate_systems = existing_systems or set(PROBE_SYSTEMS)
+        if not existing_systems:
+            self.asked_systems = PROBE_SYSTEMS
         candidate_features = existing_features or set(KNOWN_FEATURES)
         # Before the builds: a probe that waits for build slots is silent
         # until `systems_probed` otherwise (#58).

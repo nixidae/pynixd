@@ -212,6 +212,8 @@ class Store(ABC):
         self.held_key = f"store:{self.store_id}"
         """This store's name in ``PynixdHeldBy``; a binary cache names its URL, which outlives a renamed id."""
         self._feature_matrix: dict[str, set[str]] | None = spec._effective_feature_matrix()
+        self.asked_systems: frozenset[str] = frozenset()
+        """The systems a probe asked this store about, when its spec names none. It may build others."""
         self._signing_keys: dict[str, SecretKey] = {}
         self.path_info_cache = cast(
             "TTLCache[str, ValidPathInfo, float]",
