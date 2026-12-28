@@ -79,7 +79,8 @@ come back.
 A build starts a machine when no store can take it now. When a store can do it but
 already runs its limit of builds, the build waits for `pressure_wait` first, 60 seconds
 by default. A build with
-`preferLocalBuild`, and a check with `--rebuild`, start no machine.
+`preferLocalBuild`, such as each `fetchurl`, starts one only when no other store can do
+it. A check with `--rebuild` starts none.
 
 - `mandatory_features` keeps other builds off an expensive machine. Only a build that
   requires these features goes there. They must be in `features` too.

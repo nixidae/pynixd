@@ -59,7 +59,8 @@ The builder dials again when the connection ends, with a longer wait each time, 
 a minute. The controller remembers the systems and the features of a builder for seven
 days, also when it restarts. Until then, a build that needs them waits for the builder.
 After that, it fails at once. `reverse_acceptor.remember_platforms` changes the time,
-in seconds.
+in seconds. A build also does not wait for a builder whose machine just failed it: when no
+other builder can do it, it fails.
 
 A program that runs pynixd as a library can stop a builder without a lost build.
 `Server.leave` tells each controller that the builder leaves. The controller then sends
