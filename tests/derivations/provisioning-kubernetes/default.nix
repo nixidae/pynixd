@@ -50,6 +50,9 @@ let
     pod
     pool
     ;
+  # The node has 150m left for requests (./pods.nix). Without this a build that ran before asks for what it used, 200m
+  # or more. Its pod then waits `schedule_seconds`, half an hour, for a node, and the phase ends first.
+  cpu_share = 0.1;
   # Central's `helper` store's: pynixd's own sandbox helper builds it on the node. Central's local store
   # hands a build to the Nix daemon behind it, so without this no arm on the node runs pynixd's helper.
   helperFeature = "pynixd-helper";
@@ -229,6 +232,7 @@ vivariumLib.mkTest {
         ssh_port = sshPort;
         stores.buildpods = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "buildpod" ];
           central_host = address;
           central_port = sshPort;
@@ -243,6 +247,7 @@ vivariumLib.mkTest {
         };
         stores.buildpods-userns = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "buildpod-userns" ];
           central_host = address;
           central_port = sshPort;
@@ -252,6 +257,7 @@ vivariumLib.mkTest {
         };
         stores.buildpods-farm = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "buildpod-farm" ];
           central_host = address;
           central_port = sshPort;
@@ -266,6 +272,7 @@ vivariumLib.mkTest {
         };
         stores.buildpods-nested = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "buildpod-nested" ];
           central_host = address;
           central_port = sshPort;
@@ -285,6 +292,7 @@ vivariumLib.mkTest {
         };
         stores.buildpods-evict = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "buildpod-evict" ];
           central_host = address;
           central_port = sshPort;
@@ -313,6 +321,7 @@ vivariumLib.mkTest {
         };
         stores.roguepods = {
           type = "kubernetes-build-pods";
+          inherit cpu_share;
           templates = [ "rogue" ];
           central_host = address;
           central_port = sshPort;

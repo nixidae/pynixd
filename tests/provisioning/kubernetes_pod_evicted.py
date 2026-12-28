@@ -82,7 +82,7 @@ async def test(vms: Machines) -> None:
     seen = Seen()
     async with anyio.create_task_group() as watching:
         watching.start_soon(_watch, api, seen)
-        expression = nested_expression(settings, "podEvictFeature")
+        expression = nested_expression(settings, "podEvictFeature", "podevict")
         out = (await as_tester(cp, f"nix-build --no-out-link --expr {shlex.quote(expression)}", timeout=600)).strip()
         watching.cancel_scope.cancel()
     said = (await cp.files.read_text(out)).strip()

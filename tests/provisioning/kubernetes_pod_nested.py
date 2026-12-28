@@ -28,11 +28,15 @@ CLASSES = ["pynixd-build", "pynixd-build-nested"]
 """The store's `priority_classes`: the outer pod's, then the nested pod's."""
 
 
-def nested_expression(settings: Mapping[str, str], feature_setting: str) -> str:
-    """An outer build whose recursive Nix builds an inner one; both need the feature *feature_setting* names."""
+def nested_expression(settings: Mapping[str, str], feature_setting: str, name: str) -> str:
+    """An outer build whose recursive Nix builds an inner one; both need the feature *feature_setting* names.
+
+    Their names start with *name*: a pod's size comes from what a build of that name used before.
+    """
     feature = nix_string(settings[feature_setting])
     nested = (
-        'let b = builtins.storePath "${bb}"; in derivation { name = "podnested-inner"; system = builtins.currentSystem;'
+        'let b = builtins.storePath "${bb}"; in derivation { name = "'
+        f'{name}-inner"; system = builtins.currentSystem;'
         f' builder = b + "/bin/sh"; args = [ "-c" "echo inner > $out" ]; requiredSystemFeatures = [ {feature} ]; }}'
     )
     script = (
@@ -41,7 +45,7 @@ def nested_expression(settings: Mapping[str, str], feature_setting: str) -> str:
     )
     return (
         f'let bb = builtins.storePath "{settings["busybox"]}"; nix = builtins.storePath "{settings["nix"]}"; in'
-        ' derivation { name = "podnested-outer";'
+        f' derivation {{ name = "{name}-outer";'
         f' system = "{settings["system"]}"; builder = "${{bb}}/bin/sh"; args = [ "-c" {nix_string(script)} ];'
         f' requiredSystemFeatures = [ {feature} "recursive-nix" ]; }}'
     )
@@ -62,7 +66,7 @@ async def test(vms: Machines) -> None:
     seen: dict[str, str] = {}
     async with anyio.create_task_group() as watching:
         watching.start_soon(_classes, api, seen)
-        expression = nested_expression(settings, "podNestedFeature")
+        expression = nested_expression(settings, "podNestedFeature", "podnested")
         out = (await as_tester(cp, f"nix-build --no-out-link --expr {shlex.quote(expression)}", timeout=420)).strip()
         watching.cancel_scope.cancel()
     said = (await cp.files.read_text(out)).strip()
