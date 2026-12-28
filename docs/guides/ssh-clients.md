@@ -64,3 +64,29 @@ The second command builds on the server, and the result stays there. To use the 
 builder for the client's own store, name the same address in `builders` of the client. The
 nix-daemon of the client connects then, as root, so the key and `known_hosts` are those of
 root.
+
+## When a login fails
+
+The log of the server says why:
+
+```console
+$ journalctl --unit pynixd --grep 'ssh_too_many_keys|ssh_startups_full'
+```
+
+- `ssh_too_many_keys`: the client offered 20 keys, and pynixd takes none of them. The client
+  prints `Too many authentication failures`. This happens when its SSH agent holds many
+  keys. Name the one key to use, in the client's `~/.ssh/config`:
+
+  ```
+  Host nix.example.org
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+  ```
+
+- `ssh_startups_full`: too many connections have not logged in yet, and pynixd closed a new
+  one. `peer` is its address. `ssh_max_startups` is the limit, 100 by default. The addresses
+  share the places, and all clients behind one load balancer count as one address.
+
+With neither event, look at [the keys](#who-may-connect). At `log_level = "INFO"`, the event
+`ssh_key_auth` names each key that a client offers, and its `role` is empty when pynixd does
+not take the key.
