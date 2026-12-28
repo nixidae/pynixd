@@ -92,6 +92,7 @@ Designs that no code follows yet.
 :caption: Proposals, not built
 
 design/database-access
+design/builder-version
 design/liveness
 design/plugins
 design/waits
