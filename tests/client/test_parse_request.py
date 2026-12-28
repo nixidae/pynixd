@@ -1167,8 +1167,9 @@ def _compare_ca_map(case: Case, source_type: type[Give | Numbers] = Give) -> Rea
     ours = _both_codecs(case, QuerySubstitutablePathInfosRequest, _ca_map_fields)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
-    if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
-        reject()
+    if isinstance(ours, Refusal) and ours.master_only:
+        # Nix is not asked, as in `compare`: it reads on past where pynixd stopped, and Nix 2.34 aborts on an empty path.
+        return ours
     if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
         return ours
     _same_verdict(ours, nix(case, nix_ca_map, source_type))
@@ -1190,9 +1191,9 @@ KNOWN_CA_MAPS: dict[str, list[tuple[str, str]]] = {
 @pytest.mark.parametrize("entries", KNOWN_CA_MAPS.values(), ids=KNOWN_CA_MAPS)
 def test_a_path_ca_map_reads_the_same(entries: list[tuple[str, str]], features: frozenset[str], run: str) -> None:
     """`QuerySubstitutablePathInfos` reads `Serialise<StorePathCAMap>` (`daemon.cc`): a count, then each path and its
-    content address, `ContentAddress::parseOpt`. A path sent twice keeps the address sent last."""
-    for path, _ in entries:
-        _skip_unaskable(path)
+    content address, `ContentAddress::parseOpt`. A path sent twice keeps the address sent last.
+
+    No path is skipped: `_compare_ca_map` must itself keep from Nix a path that ends the process."""
     ours = _compare_ca_map(Case(b"".join(map(frame, _ca_map_tokens(entries))), V38, features), Numbers)
     if entries is KNOWN_CA_MAPS["one"]:
         assert isinstance(ours, Read), ours

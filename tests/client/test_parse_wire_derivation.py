@@ -36,7 +36,6 @@ from nix_daemon_protocol.store_dir_config import content_addressed_path
 from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
-    EMPTY_PATH_ABORTS,
     EXTENDED,
     NO_DASH,
     SILENT,
@@ -306,11 +305,8 @@ def compare(case: Case) -> None:
         reject()
     if isinstance(ours, Refusal) and ours.master_only:
         # This lane reads a store path off the wire as Nix before 2.37 did. Nix is not asked: it reads on past
-        # where pynixd stopped.
+        # where pynixd stopped, and Nix 2.34 aborts on an empty path.
         return
-    if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
-        # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
-        reject()
     if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
         # The NIX-DEFECT of `check_base`: Nix 2.34 reads on past where pynixd stopped. Nix is not asked.
         return
