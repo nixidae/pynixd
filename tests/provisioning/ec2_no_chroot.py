@@ -89,6 +89,20 @@ async def _instances(vm: Machine) -> list[dict[str, Any]]:
     return list(listed["instances"])
 
 
+async def _refused_on(vms: Machines, boot: str) -> None:
+    """Return when the journal of the machine with the boot id *boot* says that its pynixd refused a build as a client.
+
+    The machine writes its journal to the host a moment after the build's result arrives, also while it shuts down.
+    """
+    wanted = (boot.replace("-", ""), "unix_client_refused", "is not allowed to connect to the Nix daemon")
+    with anyio.fail_after(60):
+        while True:
+            async for path in anyio.Path(vms.artifacts.parent / "artifacts").glob("i-*/journal.jsonl"):
+                if any(all(part in line for part in wanted) for line in (await path.read_text()).splitlines()):
+                    return
+            await anyio.sleep(0.5)  # a file of another machine: nothing tells of a new line
+
+
 async def test(vms: Machines) -> None:
     controller, settings = vms.controller, vms.settings
     assert vms.cloud is not None
@@ -125,6 +139,8 @@ async def test(vms: Machines) -> None:
     assert [(where, given) for where, _, given in seen] == [("machine,etc", "sandbox")] * 2, seen
     # How an upstream client words `WORKER_MAGIC_ACCESS_DENIED` (`unix_server.py`).
     assert all(said.startswith("1 ") and "protocol mismatch" in said for _, _, said in told), told
+    for _, boot, _ in seen:
+        await _refused_on(vms, boot)
     assert seen[0][1] != seen[1][1], f"two builds ran on one machine: {seen}"
     print(
         f"[test] two attempts ran outside the sandbox, each on a machine of its own that refuses it as a client: {seen}"
