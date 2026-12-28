@@ -301,6 +301,66 @@ each row after 30 minutes.
   the build to a node with the room. That is not measured. A cluster where builds must not wait needs nodes for builds, or pods that ask for what they use.
 - **A kill is work that is lost.** With builds of 640 MiB, the kernel ended 14 of 62 attempts, and each ran again. pynixd does not know what a build needs before it has run once.
 
+## How many builds a builder Job runs
+
+nixkube's builder Jobs are option A without the floor: one pod, many builds, no cgroup of its own for them. They go when
+each node has a node builder (`builder-min` and `builder-max` 0). Until then a Job needs two bounds.
+
+**Why now.** A Job ran mostly one build at a time by accident: central sends `max-jobs = 1` with each build, and the Job
+compared all of its builds with that 1 (nixidae/nixidae#2376). On sg1 this held builds back for 266 build-minutes in
+17.5 hours of 2026-12-28. With the fix, central's 6 connections for each Job are the only bound, as the Job's own is 48.
+
+**What builds need.** 2,370 builds ran in sg1's Jobs that day. A Job reports only its largest process, so the numbers come
+from a build of the same name with the nearest time that ran in a cgroup elsewhere. The others at once are those that
+central had given to the same Job when the build started, the largest first.
+
+| builds at once | p99 of their sum | highest sum | starts over 8 GiB | starts over 16 GiB |
+| --- | --- | --- | --- | --- |
+| 1 | 7.4 GiB | 38.7 GiB | 21 | 8 |
+| 2 | 11.3 GiB | 39.6 GiB | 32 | 12 |
+| 3 to 6 | 13.3 GiB | 39.7 GiB | 36 | 12 |
+
+The highest value is one build, `nix-store` with 32 cores. The Jobs themselves peaked at 12 to 17 GiB in 24 hours.
+
+**The setting on sg1.**
+
+- **2 builds.** `nixkube.pynixd.builder.settings.stores.local` gets `max_connections = 4` and `transfer_connections = 2`: the
+  rest, 2, is the ceiling of the Job's build limit. The lane for small builds stays under the ceiling too. A small build
+  then waits behind two long ones, not behind each one. Central still gives a Job up to 6; the others wait in the Job.
+- **A memory request of 4 GiB.** The scheduler then counts what most builds hold, and not the peaks. More does not fit beside
+  other pods: the fullest x86 node has 8.7 GiB that no pod requests. A higher request also makes the kernel and the kubelet less
+  likely to choose the Job when the node is full, and builds must go first.
+- **A memory limit of 40 GiB.** It is a last bound for the node, whose lowest free memory in 24 hours was 55 GiB on x86. It
+  is no bound for one build: the kernel ends the whole container at the limit (`memory.oom.group`), so both builds and the
+  Job's pynixd go. Central then loses the connection and places the builds again. A lower limit makes that more frequent.
+  Two Jobs on one node can still hold 80 GiB: the rule that keeps them apart is a preference.
+
+**Open: a build over the limit can end Job after Job.** Central sees a lost connection and not a memory kill, so it learns no
+peak. It counts failures for each store, and each new Job is a new store. A build that a build pod can take ends there. One that
+only a Job takes goes round without an end, and ends its neighbour each time. The largest build measured is 38.7 GiB. Until
+central counts these losses for the build, an operator cancels such a build.
+
+**What it does not hold, and what does.** On sg1 one ARM node also serves a language model, and had 18 GiB free at its
+lowest: a limit of 40 GiB is no bound there. So Jobs stay off that node. The pod template gets a required node affinity,
+`kubernetes.io/hostname` `NotIn` that node. The other ARM node had 108 GiB free at its lowest. Jobs run there beside its node
+builder, which central prefers: a Job reports no health and loses 1,000 points for it (`unmonitored_penalty`). On x86, Jobs
+stay off the node that has a node builder, as a Job does not give way to other work. ARM has no third node for that.
+
+- The cost: ARM Jobs have one node. When it is away, plain ARM builds go to build pods. Those that only a Job takes wait until it
+  is back: floating content-addressed ones, and those that ask for `big-parallel`, `nixos-test`, `benchmark` or `recursive-nix`.
+  sg1's build pods offer no feature. 122 of 242 ARM builds that day ran in Jobs, 46 minutes in all.
+- It holds while one ARM node alone serves a model.
+- A Job that replaces an aged one starts beside it, so the node needs room for both requests.
+- The probe Jobs still reach the node. Their own node terms replace those of the template (`_probe_node`).
+- Not chosen: one build and a smaller limit for ARM Jobs. All Jobs share one template and one configuration.
+
+**When it takes effect.** Central replaces a Job when a store path in the pod template changed, so with a new pynixd. A
+change of these settings alone reaches only Jobs that start later, at the latest after `builder-max-age`. Each new Job must
+show `pynixd_store_build_limit` 2.
+
+**The way back** is to remove the four values and the affinity. With the fix of nixidae/nixidae#2376, that gives 6 builds at once and no bound.
+The behaviour of before is `max_connections = 2`: one build at a time.
+
 ## What an escape reaches
 
 A build is code that nobody read. The sandbox is the first wall. This table is about the second one.
