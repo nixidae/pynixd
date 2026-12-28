@@ -192,3 +192,38 @@ async def test_a_read_that_fails_fails_for_each_that_it_was_for_and_no_other() -
     reads.error = None
     reads.let_go.release()
     assert await lookups.get("d") == "D"
+
+
+async def test_a_caller_that_left_during_a_read_gets_no_turn() -> None:
+    """A client with a large build hung up, and every later add and query on dynhetz waited for ever (2026-12-28)."""
+    reading = anyio.Event()
+    hold = anyio.Event()
+
+    async def read(keys: list[str]) -> dict[str, bool]:
+        reading.set()
+        await hold.wait()
+        return dict.fromkeys(keys, True)
+
+    reads = CoalescedReads(read)
+    scopes = {name: anyio.CancelScope() for name in ("first", "reader", "other")}
+
+    async def ask(name: str) -> None:
+        with scopes[name]:
+            await reads.get(name)
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(ask, "first")
+            await reading.wait()
+            tg.start_soon(ask, "reader")
+            tg.start_soon(ask, "other")
+            await anyio.wait_all_tasks_blocked()
+            # The first one's read ends, and "reader" reads for itself and for "other".
+            reading, first_hold, hold = anyio.Event(), hold, anyio.Event()
+            first_hold.set()
+            await reading.wait()
+            scopes["other"].cancel()
+            await anyio.wait_all_tasks_blocked()
+            scopes["reader"].cancel()
+        hold.set()
+        assert await reads.get("later") is True

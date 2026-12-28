@@ -23,6 +23,8 @@ class _Ask[K, V]:
     turn: anyio.Event = field(default_factory=anyio.Event)
     """Set when the ask has its answer, or when it is this one's turn to read for all that wait."""
     answered: bool = False
+    left: bool = False
+    """Its caller was cancelled, maybe while a read for it ran. A turn that went to it would end every later lookup."""
     answer: V | None = None
     error: Exception | None = None
 
@@ -48,6 +50,7 @@ class CoalescedReads[K, V]:
             try:
                 await ask.turn.wait()
             except BaseException:
+                ask.left = True
                 if ask in self._waiting:
                     self._waiting.remove(ask)
                     if ask.turn.is_set():
@@ -69,7 +72,7 @@ class CoalescedReads[K, V]:
                 ask.error = error
         except BaseException:
             # Only this caller was cancelled. The others keep their places, before whoever came since.
-            self._waiting = [ask for ask in asks if ask is not reader] + self._waiting
+            self._waiting = [ask for ask in asks if ask is not reader and not ask.left] + self._waiting
             self._hand_on()
             raise
         else:
