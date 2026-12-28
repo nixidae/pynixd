@@ -169,7 +169,9 @@ async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: 
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
         return None
-    inputs = await input_hashes(parsed, read, cache)
+    # A fixed output's hash is over its own path and content hash (`derivations.cc:902`), so its inputs, a whole
+    # bootstrap for each `fetchurl`, stay unread.
+    inputs = {} if parsed.is_fixed_output else await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
     hashes = await _hash(parsed, inputs, mask_outputs=False)

@@ -185,6 +185,24 @@ TWO_FOD_TOP = (
 
 
 @pytest.mark.anyio
+async def test_a_fixed_output_input_is_hashed_with_no_read_of_its_own_inputs() -> None:
+    """Its hash holds none of them (`derivations.cc:902`), and Nix does not look at them: here one is missing."""
+    reads: list[str] = []
+    fetched = _SAME_FOD.replace('[],[],"x86_64-linux"', f'[("{BASE_PATH}",["out"])],[],"x86_64-linux"', 1)
+
+    async def read(drv_path: str) -> Derivation | None:
+        reads.append(drv_path)
+        texts = {TWO_FOD_A: fetched.format(tag="a"), TWO_FOD_B: fetched.format(tag="b")}
+        return parse_drv(texts[drv_path]) if drv_path in texts else None
+
+    hashes = await output_hashes(parse_drv(TWO_FOD_TOP), read, cache=hashes_memo())
+
+    assert hashes is not None
+    assert _rebuild("out", hashes["out"], "two-fod-top") == "/nix/store/4x12x70rdzaandydn28ms5z2m5a7mrgm-two-fod-top"
+    assert sorted(reads) == sorted([TWO_FOD_A, TWO_FOD_B])
+
+
+@pytest.mark.anyio
 async def test_two_inputs_with_one_fixed_output_name_it_once() -> None:
     """Two fixed-output inputs with one hash are one entry, `["out"]`.
 
