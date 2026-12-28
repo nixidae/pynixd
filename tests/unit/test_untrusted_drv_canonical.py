@@ -83,5 +83,5 @@ def test_what_nix_refuses_is_refused(outputs: dict[str, DerivationOutput], reaso
 def test_an_unknown_escape_is_refused() -> None:
     """`parseString` (`aterm.cc:143`, NixOS/nix#16284): Nix 2.35 read `\\x` as `x`; master refuses it."""
     with pytest.raises(ValueError, match="unknown escape"):
-        _Parser('"a\\bc"').parse_string()
-    assert _Parser('"a\\\\b\\"c\\n"').parse_string() == 'a\\b"c\n'
+        _Parser(b'"a\\bc"').parse_string()
+    assert _Parser(b'"a\\\\b\\"c\\n"').parse_string() == 'a\\b"c\n'

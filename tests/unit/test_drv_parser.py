@@ -325,12 +325,23 @@ class TestManufacturedExamples:
         cut = parse_drv(f'Derive([("out","{FOO}","","")],[],[],"x86_64-linux","/bin/sh",[],[("v","{body}")])')
         assert cut.env["v"] == whole.env["v"]
 
+    @pytest.mark.parametrize("piece", range(1, 24))
+    def test_pieces_decode_to_what_the_whole_does(self, piece: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Each piece is decoded by itself: characters of each UTF-8 width, and bytes that are none."""
+        value = "aé€😀\\".encode() * 3 + b"\x80\xff\xe2\x82\xf0\x9f\x98" + b"\x9f" * 9 + "€".encode() * 4 + b"\n\xc3"
+        body = value.replace(b"\\", b"\\\\").replace(b"\n", b"\\n")
+        monkeypatch.setattr(drv_parser, "_PIECE", piece)
+        raw = b'Derive([("out","%s","","")],[],[],"x86_64-linux","/bin/sh",[],[("v","%s")])' % (FOO.encode(), body)
+        parsed = parse_drv(raw)
+        assert parsed.env["v"] == drv_parser.drv_text(value)
+        assert parsed.unparse_bytes() == raw
+
     async def test_a_large_drv_parses_off_the_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """From `INLINE_CHARS` the parse runs on a worker thread."""
         threads: list[int] = []
         parse = drv_parser.parse_drv
 
-        def recording(content: str, name: str | None = None) -> Derivation:
+        def recording(content: str | bytes, name: str | None = None) -> Derivation:
             threads.append(threading.get_ident())
             return parse(content, name)
 

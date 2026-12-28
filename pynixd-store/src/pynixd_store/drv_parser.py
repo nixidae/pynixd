@@ -722,18 +722,18 @@ class Derivation:
         )
 
 
-_STRING_BODY = re.compile(r'(?:[^"\\\n\r\t]++|\\[nrt\\"])*+')
+_STRING_BODY = re.compile(rb'(?:[^"\\\n\r\t]++|\\[nrt\\"])*+')
 """What ``parseString`` (``aterm.cc:123``) takes: a character that needs no escape, or one of its five escapes.
 
 It stops in front of an unknown escape and of a raw LF, CR or TAB; :func:`_string_error` says which.
 """
-_ESCAPED = re.compile(r"\\(.)", re.DOTALL)
-_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
+_ESCAPED = re.compile(rb"\\(.)", re.DOTALL)
+_ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"\\": b"\\", b'"': b'"'}
 """``escapes`` (``aterm.cc:80``)."""
 
 
 _PIECE = 1 << 20
-"""The most text one C call of the parser handles: about 6 ms of held GIL.
+"""The most bytes one C call of the parser handles: about 6 ms of held GIL. The join of a large value is one more.
 
 :func:`parse_store_drv` parses a large ``.drv`` on a worker thread, and a thread
 hands the GIL to the event loop only between calls. One regex over a 19.5 MB
@@ -741,29 +741,18 @@ value held it 0.13 s (nixidae/nixidae#1139).
 """
 
 
-def _unescape(body: str) -> str:
-    """The value of an ATerm string body, one :data:`_PIECE` at a time.
-
-    A cut never splits an escape: an odd run of backslashes in front of it
-    means the last one escapes the character after the cut.
-    """
-    if "\\" not in body:
-        return body
-    pieces: list[str] = []
-    start = 0
-    while start < len(body):
-        cut = min(start + _PIECE, len(body))
-        run = 0
-        while cut - run > start and body[cut - run - 1] == "\\":
-            run += 1
-        cut += run % 2
-        pieces.append(_unescape_piece(body[start:cut]))
-        start = cut
-    return "".join(pieces)
+def _whole_characters(data: bytes, cut: int) -> int:
+    """*cut*, or the start of the UTF-8 character it splits: each side then decodes to what the whole does."""
+    for start in range(cut, max(cut - 4, -1), -1):
+        if data[start] >= 0xC0:
+            return start
+        if data[start] < 0x80:  # can be the end of an escape, so the cut stays behind it
+            break
+    return cut
 
 
-def _unescape_piece(body: str) -> str:
-    """The value of a run of whole escapes, by :meth:`str.replace` and not per escape.
+def _unescape(body: bytes) -> bytes:
+    """The value of a run of whole escapes, by :meth:`bytes.replace` and not per escape.
 
     A 23 MB ``manifest.json.drv`` holds 3.5 million escapes in one ``__json``.
     Handled one at a time in Python, they held the event loop 1.5 s per read
@@ -771,20 +760,21 @@ def _unescape_piece(body: str) -> str:
     starts one escape; no Nix string holds a NUL, and one that does takes the
     slow road.
     """
-    if "\\" not in body:
+    if b"\\" not in body:
         return body
-    if "\0" in body:
+    if b"\0" in body:
         return _ESCAPED.sub(lambda m: _ESCAPES[m[1]], body)
-    text = body.replace("\\\\", "\0").replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r")
-    return text.replace("\\t", "\t").replace("\0", "\\")
+    text = body.replace(b"\\\\", b"\0").replace(b'\\"', b'"').replace(b"\\n", b"\n").replace(b"\\r", b"\r")
+    return text.replace(b"\\t", b"\t").replace(b"\0", b"\\")
 
 
-def _string_error(text: str, pos: int) -> ValueError:
+def _string_error(data: bytes, pos: int) -> ValueError:
     """Why ``parseString`` (``aterm.cc:123``) refuses the string at *pos*, where :data:`_STRING_BODY` stopped."""
-    if pos >= len(text) or (text[pos] == "\\" and pos + 1 >= len(text)):
+    escape = data[pos : pos + 5]
+    if escape in {b"", b"\\"}:
         return ValueError("unterminated string in derivation")
-    if text[pos] == "\\":
-        return ValueError(f"unknown escape '\\{magenta(text[pos + 1])}'")
+    if escape.startswith(b"\\"):
+        return ValueError(f"unknown escape '\\{magenta(drv_text(escape[1:])[0])}'")
     return ValueError("invalid character in string")
 
 
@@ -820,39 +810,41 @@ class _Parser:
     (``parsed-derivations.hh:31``) does.
     """
 
-    def __init__(self, text: str, drv_name: str | None = None) -> None:
-        self._text = text
+    def __init__(self, data: bytes, drv_name: str | None = None) -> None:
+        # Bytes, and each string decoded by itself: one character outside the BMP makes the text of a 37 MB file
+        # 148 MB, and its one decode held the GIL 0.10 s (nixidae/nixidae#2319).
+        self._data = data
         self._pos = 0
         self._drv_name = drv_name
 
-    def _peek(self) -> str:
-        """``StringViewStream::peek``; the empty string at the end of input."""
-        return self._text[self._pos : self._pos + 1]
+    def _peek(self) -> bytes:
+        """``StringViewStream::peek``; empty at the end of input."""
+        return self._data[self._pos : self._pos + 1]
 
-    def _expect(self, char: str) -> None:
-        if self._peek() != char:
-            raise ValueError(f"expected '{magenta(char)}' character")
+    def _expect(self, token: bytes) -> None:
+        if self._peek() != token:
+            raise ValueError(f"expected '{magenta(token.decode())}' character")
         self._pos += 1
 
-    def _expect_string(self, text: str) -> None:
-        if not self._text.startswith(text, self._pos):
-            raise ValueError(f"expected string '{magenta(text)}'")
-        self._pos += len(text)
+    def _expect_string(self, token: bytes) -> None:
+        if not self._data.startswith(token, self._pos):
+            raise ValueError(f"expected string '{magenta(token.decode())}'")
+        self._pos += len(token)
 
     def _list[T](self, item: Callable[[], T]) -> list[T]:
         """``parseList`` (``aterm.cc:205``)."""
-        self._expect("[")
+        self._expect(b"[")
         result: list[T] = []
-        if self._peek() == "]":
+        if self._peek() == b"]":
             self._pos += 1
             return result
         while True:
             result.append(item())
             char = self._peek()
             self._pos += 1
-            if char == "]":
+            if char == b"]":
                 return result
-            if char != ",":
+            if char != b",":
                 raise ValueError("invalid list")
 
     def _map[K, V](
@@ -862,13 +854,13 @@ class _Parser:
         pairs: list[tuple[K, V]] = []
 
         def pair() -> None:
-            self._expect("(")
+            self._expect(b"(")
             key = parse_key()
-            self._expect(",")
+            self._expect(b",")
             value = parse_value(key)
             _check_monotonic(str(pairs[-1][0]) if pairs else None, str(key), lambda: describe(key))
             pairs.append((key, value))
-            self._expect(")")
+            self._expect(b")")
 
         self._list(pair)
         return pairs
@@ -878,21 +870,26 @@ class _Parser:
 
         Only ``\\n``, ``\\r``, ``\\t``, ``\\\\`` and ``\\"`` are escapes, and a character that has one must use it.
         """
-        self._expect('"')
-        text = self._text
-        start = end = self._pos
+        self._expect(b'"')
+        data = self._data
+        start = self._pos
+        pieces: list[str] = []
         while True:
             # A window that ends inside an escape stops in front of its
             # backslash, and the next window starts there.
-            body = _STRING_BODY.match(text, end, end + max(_PIECE, 2))
-            scanned = body.end() if body is not None else end
-            if scanned < len(text) and text[scanned] == '"':
-                break
-            if scanned == end:
-                raise _string_error(text, scanned)
-            end = scanned
-        self._pos = scanned + 1
-        return _unescape(text[start:scanned])
+            body = _STRING_BODY.match(data, start, start + max(_PIECE, 8))
+            end = body.end() if body is not None else start
+            ended = data.startswith(b'"', end)
+            if not ended:
+                if end in {start, len(data)}:
+                    raise _string_error(data, end)
+                end = _whole_characters(data, end)
+            text = drv_text(_unescape(data[start:end]))
+            if ended:
+                self._pos = end + 1
+                return "".join([*pieces, text]) if pieces else text
+            pieces.append(text)
+            start = end
 
     def parse_unquoted_string(self) -> str:
         """``parseUnquotedString`` (``aterm.cc:166``): output names, store paths and the platform, verbatim.
@@ -902,15 +899,15 @@ class _Parser:
         parser then cannot read back. pynixd copies it: a stricter parser refuses a ``.drv`` that nix-daemon builds.
         nixidae/nixidae#1671.
         """
-        self._expect('"')
-        end = self._text.find('"', self._pos)
+        self._expect(b'"')
+        end = self._data.find(b'"', self._pos)
         if end < 0:
             raise ValueError("unterminated string in derivation")
-        content = self._text[self._pos : end]
+        content = self._data[self._pos : end]
         self._pos = end + 1
-        if "\\" in content:
+        if b"\\" in content:
             raise ValueError("unexpected escape sequence in unquoted string")
-        return content
+        return drv_text(content)
 
     def parse_store_path(self) -> StorePath:
         """``parseStorePath`` (``aterm.cc:197``)."""
@@ -949,9 +946,9 @@ class _Parser:
     def _parse_output(self, output_name: str) -> DrvOutput:
         """The value of one output (``aterm.cc:488``): path, method and hash, checked by ``parseOutput``."""
         path = self.parse_unquoted_string()
-        self._expect(",")
+        self._expect(b",")
         hash_algo = self.parse_string()
-        self._expect(",")
+        self._expect(b",")
         hash_value = self.parse_string()
         output = DrvOutput(hash_algo=hash_algo, hash_value=hash_value, output_name=output_name, path=path)
         check_output(self._drv_name, output_name, path, hash_algo, hash_value)
@@ -976,17 +973,17 @@ class _Parser:
         while ``unparseDerivedPathMapNode`` writes it with ``printUnquotedString`` and every other output name is
         verbatim. pynixd copies it. nixidae/nixidae#1671.
         """
-        if not dynamic or self._peek() == "[":
+        if not dynamic or self._peek() == b"[":
             return ChildMapNode(outputs=self.parse_string_set())
-        if self._peek() != "(":
+        if self._peek() != b"(":
             raise ValueError("invalid inputDrvs entry in derivation")
-        self._expect("(")
+        self._expect(b"(")
         outputs = self.parse_string_set()
-        self._expect(",")
+        self._expect(b",")
         children = self._map(
             self.parse_string, lambda _name: self._parse_node(dynamic=True), lambda name: f"output name '{name}'"
         )
-        self._expect(")")
+        self._expect(b")")
         return ChildMapNode(outputs=outputs, children=dict(children))
 
     def parse_input_drvs(self, *, dynamic: bool) -> tuple[dict[StorePath, list[str]], dict[StorePath, ChildMapNode]]:
@@ -995,7 +992,7 @@ class _Parser:
         nested: dict[StorePath, ChildMapNode] = {}
 
         def value(path: StorePath) -> tuple[bool, ChildMapNode]:
-            is_nested = dynamic and self._peek() == "("
+            is_nested = dynamic and self._peek() == b"("
             node = self._parse_node(dynamic=dynamic)
             # Nix never writes one, and the flat inputs set cannot hold it (`aterm.cc:511`).
             if not node.outputs and not node.children:
@@ -1025,36 +1022,36 @@ class _Parser:
 
     def parse_derivation(self) -> Derivation:
         """``derivation::parse`` (``aterm.cc:442``)."""
-        self._expect("D")
+        self._expect(b"D")
         match self._peek():
-            case "e":
-                self._expect_string("erive(")
+            case b"e":
+                self._expect_string(b"erive(")
                 dynamic = False
-            case "r":
-                self._expect_string("rvWithVersion(")
+            case b"r":
+                self._expect_string(b"rvWithVersion(")
                 version = self.parse_string()
                 if version != "xp-dyn-drv":
                     raise ValueError(f"unknown derivation ATerm format version '{magenta(version)}'")
-                self._expect(",")
+                self._expect(b",")
                 dynamic = True
             case _:
                 raise ValueError("derivation does not start with 'Derive' or 'DrvWithVersion'")
         outputs = self.parse_outputs()
-        self._expect(",")
+        self._expect(b",")
         input_drvs, dynamic_input_drvs = self.parse_input_drvs(dynamic=dynamic)
-        self._expect(",")
+        self._expect(b",")
         input_srcs = self.parse_store_path_set()
-        self._expect(",")
+        self._expect(b",")
         platform = self.parse_unquoted_string()
-        self._expect(",")
+        self._expect(b",")
         builder = self.parse_string()
-        self._expect(",")
+        self._expect(b",")
         args = self.parse_string_list()
-        self._expect(",")
+        self._expect(b",")
         env = self.parse_env()
-        self._expect(")")
-        if self._pos < len(self._text):
-            raise ValueError(f"expected end of file, found '{magenta(self._text[self._pos :])}'")
+        self._expect(b")")
+        if self._pos < len(self._data):
+            raise ValueError(f"expected end of file, found '{magenta(drv_text(self._data[self._pos :]))}'")
         return Derivation(
             outputs=outputs,
             input_drvs=input_drvs,
@@ -1152,13 +1149,15 @@ def from_basic_derivation(basic: BasicDerivation) -> Derivation:
     )
 
 
-def parse_drv(content: str, name: str | None = None) -> Derivation:
-    """``derivation::parse``: a ``.drv`` file's text as a :class:`Derivation`, or :exc:`ValueError` with Nix's message.
+def parse_drv(content: str | bytes, name: str | None = None) -> Derivation:
+    """``derivation::parse``: a ``.drv`` file as a :class:`Derivation`, or :exc:`ValueError` with Nix's message.
+
+    *content* is the file's bytes, or :func:`drv_text` of them.
 
     *name* is the derivation's name, which a fixed output's path is checked against. A file read from a store
     goes through :func:`parse_store_drv`, which always has it.
     """
-    return _Parser(content, name).parse_derivation()
+    return _Parser(drv_bytes(content) if isinstance(content, str) else content, name).parse_derivation()
 
 
 def drv_name(drv_path: StorePath | str) -> str:
@@ -1252,6 +1251,6 @@ def _parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
             raise ValueError("file is empty (possible filesystem corruption)")
         if not base.endswith(".drv"):
             raise ValueError(f"store path '{magenta(base)}' is not a valid derivation path")
-        return parse_drv(drv_text(raw), drv_name(base))
+        return parse_drv(raw, drv_name(base))
     except ValueError as error:
         raise DerivationFormatError(f"error parsing derivation '{magenta(name)}': {error}") from error
