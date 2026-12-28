@@ -36,11 +36,12 @@ PAUSE_SECONDS: Final = 0.0002
 
 
 class Turns:
-    """Work of a worker thread on a large text, which lets the event loop have the GIL.
+    """Long work of a worker thread in small pieces, which lets the event loop have the GIL.
 
-    The loop asks for the GIL again after each system call, so a turn of it can wait for many calls of a worker in a
-    row. With pieces of 1 MiB, 6 ms each, and no sleep, one parse of a 37 MB ``.drv`` kept a request waiting 0.23 s
-    (nixidae/nixidae#2319).
+    Python takes the GIL from a running thread only after 5 ms, and the loop asks for it again after each system call,
+    so a turn of it can wait many times in a row. While 4,704 ``.drv`` files were parsed, a turn with 16 system calls
+    took 5.2 ms at p99 without the pause and 1.3 ms with it (nixidae/nixidae#2364). With pieces of 1 MiB, 6 ms each, and
+    no sleep, one parse of a 37 MB ``.drv`` kept a request waiting 0.23 s (nixidae/nixidae#2319).
     """
 
     __slots__ = ("_until",)

@@ -17,6 +17,8 @@ from weakref import WeakValueDictionary
 
 import anyio
 
+from nix_daemon_protocol.derivation_env import Turns
+
 from . import drv_hash
 from .drv_parser import load_drv_file
 from .errors import PynixdError
@@ -30,14 +32,6 @@ if TYPE_CHECKING:
 
 SLICE_SECONDS: Final = 0.1
 """How long one walk keeps the others waiting. At the end of a slice its answers are in the memos for them."""
-TURN_SECONDS: Final = 0.001
-PAUSE_SECONDS: Final = 0.0002
-"""After each turn of work the thread sleeps, so that the event loop gets the GIL.
-
-Python takes the GIL from a running thread only after 5 ms, and the loop asks for it again after each system call. Over
-4,704 files, a turn of the loop with 16 system calls took 5.2 ms at p99 without the pause and 1.3 ms with it, and the
-walk 1.9 s and 2.5 s.
-"""
 
 
 class _Answer(NamedTuple):
@@ -85,8 +79,8 @@ class _Walk:
 
     def advance(self, seconds: float) -> dict[str, _Answer]:
         """Walk for about *seconds*; the answers found. Runs on a worker thread, with :data:`_WALKING` held."""
-        now = time.monotonic()
-        until, turn = now + seconds, now + TURN_SECONDS
+        until = time.monotonic() + seconds
+        turns = Turns()
         found: dict[str, _Answer] = {}
         while self._open:
             node = self._open[-1]
@@ -101,12 +95,9 @@ class _Walk:
                     answer = self._settle(node.drv)
                     if answer is not None:
                         self._answers[node.path] = found[node.path] = answer
-            now = time.monotonic()
-            if now >= until:
+            if time.monotonic() >= until:
                 break
-            if now >= turn:
-                time.sleep(PAUSE_SECONDS)
-                turn = time.monotonic() + TURN_SECONDS
+            turns.pause()
         return found
 
     def _answer(self, path: str) -> _Answer | None:
