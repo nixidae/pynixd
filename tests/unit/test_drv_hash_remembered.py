@@ -20,7 +20,15 @@ from nix_daemon_protocol.wire_time import Time
 from pynixd_store import drv_hash, register
 from pynixd_store.add import add_dump
 from pynixd_store.content_address import Method
-from pynixd_store.drv_hash import DEFERRED, HASHES, hashes_as_input, hashes_memo, make_output_path, output_hashes
+from pynixd_store.drv_hash import (
+    DEFERRED,
+    HASHES,
+    deferred_memo,
+    hashes_as_input,
+    hashes_memo,
+    make_output_path,
+    output_hashes,
+)
 from pynixd_store.drv_parser import Derivation, parse_drv, read_drv_file
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import DrvOutput
@@ -43,9 +51,7 @@ FOD_TEXT = _SAME_FOD.format(tag="a")
 def _own_memos(monkeypatch: pytest.MonkeyPatch) -> None:
     """The process's memos hold what other tests registered."""
     monkeypatch.setattr(drv_hash, "HASHES", hashes_memo())
-    monkeypatch.setattr(
-        drv_hash, "DEFERRED", type(DEFERRED)(max_bytes=1 << 20, idle_seconds=3600, sizeof=lambda _: 400)
-    )
+    monkeypatch.setattr(drv_hash, "DEFERRED", deferred_memo())
 
 
 def _unknown_output(hash_algo: str, hash_value: str = "") -> Derivation:
@@ -181,7 +187,7 @@ async def test_another_text_at_the_same_path_replaces_what_was_kept(tmp_path: Pa
 
 async def test_the_process_memo_bounds_what_registrations_keep() -> None:
     """The memo that a walk fills: 256 MiB, the least recently used out first."""
-    assert HASHES.max_bytes == drv_hash.DEFAULT_MEMO_BYTES
+    assert HASHES.max_bytes == DEFERRED.max_bytes == drv_hash.DEFAULT_MEMO_BYTES
     drv_hash.HASHES.configure(max_bytes=2_000, idle_seconds=3600)
     for number in range(100):
         drv_hash.remember(f"/nix/store/{number:032}-x.drv", ("out", "0" * 64))

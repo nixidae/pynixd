@@ -71,6 +71,12 @@ def hashes_memo(
     return Memo(max_bytes=max_bytes, idle_seconds=idle_seconds, sizeof=_hashes_size)
 
 
+def deferred_memo(max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEFAULT_MEMO_IDLE_SECONDS) -> Memo[bool]:
+    """A memo of :func:`has_deferred_input`'s answers. An entry counts as much as the smallest one of
+    :func:`hashes_memo`, so the same *max_bytes* holds as many."""
+    return Memo(max_bytes=max_bytes, idle_seconds=idle_seconds, sizeof=lambda _: _ENTRY_BYTES)
+
+
 # **The walk reads every derivation of the closure, so it keeps the answers.**
 # `DaemonStore.read_derivation` asks the daemon for the path information and
 # then for a whole NAR, so one walk over a large closure is thousands of
@@ -82,15 +88,13 @@ def hashes_memo(
 # hash reads that text alone, so an entry can never go stale: a path that GC
 # deleted and a client added again holds the same text.
 HASHES: Memo[KeptHashes] = hashes_memo()
-DEFERRED: Memo[bool] = Memo(
-    max_bytes=DEFAULT_MEMO_BYTES // 8, idle_seconds=DEFAULT_MEMO_IDLE_SECONDS, sizeof=lambda _: _ENTRY_BYTES
-)
+DEFERRED: Memo[bool] = deferred_memo()
 
 
 def configure_memos(*, max_bytes: int, idle_seconds: float) -> None:
-    """Bound the process's memos: *max_bytes* for the hashes, an eighth of it for the deferred answers."""
+    """Bound the process's memos: *max_bytes* for each. A walk needs an entry in both (nixidae/nixidae#2399)."""
     HASHES.configure(max_bytes=max_bytes, idle_seconds=idle_seconds)
-    DEFERRED.configure(max_bytes=max_bytes // 8, idle_seconds=idle_seconds)
+    DEFERRED.configure(max_bytes=max_bytes, idle_seconds=idle_seconds)
 
 
 def sweep_memos() -> int:

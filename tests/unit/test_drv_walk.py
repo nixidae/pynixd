@@ -11,9 +11,8 @@ import pytest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd_store import drv_hash, drv_walk
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
-from pynixd_store.drv_hash import hashes_memo
+from pynixd_store.drv_hash import deferred_memo, hashes_memo
 from pynixd_store.drv_parser import ChildMapNode, Derivation, DerivationFormatError, load_drv_file, read_drv_file
-from pynixd_store.memo import Memo
 from pynixd_store.register import RegistrationError, derivation_outputs, on_disk
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput
@@ -38,7 +37,7 @@ KNOWN = DrvOutput(
 
 def _memos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(drv_hash, "HASHES", hashes_memo())
-    monkeypatch.setattr(drv_hash, "DEFERRED", Memo[bool](max_bytes=1 << 20, idle_seconds=3600, sizeof=lambda _: 400))
+    monkeypatch.setattr(drv_hash, "DEFERRED", deferred_memo())
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +193,28 @@ async def test_adds_at_once_read_each_input_once_and_off_the_loop(
     assert len(reads) == len(set(reads)) == 31
     assert threading.get_ident() not in threads
     assert drv_hash.HASHES.stats.filled == 31
+
+
+async def test_a_bound_that_holds_the_hashes_of_a_closure_holds_its_deferred_answers_too(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk needs both answers for an input, or it reads the file again. nixidae/nixidae#2399."""
+    count = 50
+    reads: list[str] = []
+
+    def counting(path: str, layout: StoreLayout) -> Derivation | None:
+        reads.append(path)
+        return load_drv_file(path, layout)
+
+    monkeypatch.setattr(drv_walk, "load_drv_file", counting)
+    drv_hash.configure_memos(max_bytes=count * 500, idle_seconds=3600)
+    top = _drv("top", *(store.add(f"input-{number}") for number in range(count)))
+
+    await drv_walk.fill(top, store.layout)
+    assert len(reads) == count
+    assert drv_hash.HASHES.stats.evictions == 0, "the bound is large enough for the hashes"
+    await drv_walk.fill(top, store.layout)
+    assert len(reads) == count
 
 
 async def test_a_registration_during_the_walk_wins(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

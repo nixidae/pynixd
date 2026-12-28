@@ -3212,6 +3212,9 @@ class PynixdSettings(BaseSettings):
 
     It must hold a request's whole input closure, or each walk evicts what the next one reads: a sg1 deploy's
     closure is 36,632 derivations, about 18 MB. nixidae/nixidae#1761.
+
+    A second memo beside it, of which derivations have an output that is unknown until it is built, has room for as many
+    entries. When it is full, with the default, it takes 115 MiB, and up to 190 MiB if the two share no paths.
     """
     drv_hash_memo_idle_seconds: float = Field(default=24 * 3600.0, gt=0)
     """Seconds an output hash stays in the memo without a hit; each hit starts the time again."""
