@@ -30,9 +30,12 @@ HOOK = "/run/no-chroot/hook"
 HOOKED = "/run/no-chroot/hooked"
 SEEN = (
     'read boot < /proc/sys/kernel/random/boot_id; case "$NIX_BUILD_TOP" in /build) w=sandbox;; *) w=machine;; esac;'
-    ' [ -d /etc/pynixd ] && w="$w,etc"; read input < $dep; echo $w $boot $input > $out'
+    ' [ -d /etc/pynixd ] && w="$w,etc";'
+    " said=$(HOME=$PWD NIX_REMOTE=daemon /nix/var/nix/profiles/default/bin/nix-store --check-validity $dep 2>&1)"
+    ' || said="$? $said"; read input < $dep; echo $w $boot $input > $out; echo "$said" >> $out'
 )
-"""Where the build ran: in Nix's sandbox or with the machine's files, which machine, and what its input says."""
+"""Where the build ran: in Nix's sandbox or with the machine's files, which machine, what its input says, and what the
+machine's pynixd says to the build as a client."""
 
 
 async def _open_the_pool(vm: Machine) -> str:
@@ -117,10 +120,15 @@ async def test(vms: Machines) -> None:
         for drv in (first, second):
             builds.start_soon(build, drv)
     assert (await controller.files.read_text(dep)).strip() == "sandbox", "the dependency left the sandbox"
-    seen = [(await controller.files.read_text(out)).split() for out in (one, two)]
+    told = [(await controller.files.read_text(out)).partition("\n") for out in (one, two)]
+    seen = [first_line.split() for first_line, _, _ in told]
     assert [(where, given) for where, _, given in seen] == [("machine,etc", "sandbox")] * 2, seen
+    # How an upstream client words `WORKER_MAGIC_ACCESS_DENIED` (`unix_server.py`).
+    assert all(said.startswith("1 ") and "protocol mismatch" in said for _, _, said in told), told
     assert seen[0][1] != seen[1][1], f"two builds ran on one machine: {seen}"
-    print(f"[test] two attempts ran outside the sandbox, each on a machine of its own: {seen}")
+    print(
+        f"[test] two attempts ran outside the sandbox, each on a machine of its own that refuses it as a client: {seen}"
+    )
 
     await controller.succeed(f"NIX_REMOTE=daemon nix-store --realise {reader_drv}", timeout=120)
     signed = {path: await _signed(controller, path) for path in (dep, one, two, reader)}
