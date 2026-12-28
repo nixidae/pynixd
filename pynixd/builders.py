@@ -149,6 +149,10 @@ class Builder:
         return self.store.node_wait
 
     @property
+    def reserved_for(self) -> str | None:
+        return self.store.reserved_for
+
+    @property
     def node_name(self) -> str | None:
         return self.store.node_name
 

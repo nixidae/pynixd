@@ -425,6 +425,8 @@ class PlacedStore(Candidate, Protocol):
     def build_limit(self) -> HasRoom: ...
     @property
     def own_pods(self) -> bool: ...
+    @property
+    def reserved_for(self) -> str | None: ...
 
     builds_here: bool
 
@@ -601,7 +603,7 @@ class Placer[S: PlacedStore]:
         trace: PlacementTrace,
         estimator: Estimates,
         rng: random.Random,
-        dynamic: Callable[[Set[StoreId]], Sequence[Mapping[str, Set[str]]]],
+        dynamic: Callable[[Set[StoreId], Set[str]], Sequence[Mapping[str, Set[str]]]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
         pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: (),
@@ -628,8 +630,9 @@ class Placer[S: PlacedStore]:
         self.rng = rng
         """Draws for :attr:`explore_share`; a test passes a seeded one."""
         self.dynamic = dynamic
-        """The matrix of each builder that may still register (:meth:`ComingBuilders.coming
-        <pynixd.coming_builders.ComingBuilders.coming>`), read on each call."""
+        """The matrix of each builder that may still register for a build, given the builders that failed it and the
+        features it requires (:meth:`ComingBuilders.coming <pynixd.coming_builders.ComingBuilders.coming>`), read on
+        each call."""
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (:attr:`demand.launchable`)."""
         self.pool_refusals = pool_refusals
@@ -1237,7 +1240,8 @@ class Placer[S: PlacedStore]:
     def _dynamic_supports(self, build: QueuedBuild, features: set[str]) -> bool:
         """Whether one builder that may still register for *build* supports its system with each of *features*."""
         system = build.request.derivation.platform
-        return any(matrix_supports(matrix, system, features) for matrix in self.dynamic(build.machine_faults))
+        coming = self.dynamic(build.machine_faults, features)
+        return any(matrix_supports(matrix, system, features) for matrix in coming)
 
     def builder_may_come(self, build: QueuedBuild, build_features: set[str]) -> bool:
         """Whether a builder may still come for *build*: a pool may launch one, or a builder that is not connected now
@@ -1410,6 +1414,10 @@ class Placer[S: PlacedStore]:
                 if failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):
                     reasons += f"\nStore '{store_id}' can build it, but failed to start: {failure.error}"
             reasons += "".join(f"\n{refusal}" for refusal in self.pool_refusals(build))
+            for store in self._stores_of(build):
+                if store.reserved_for is not None and store.reserved_for not in required:
+                    reasons += f"\nStore '{store.store_id}' is on a reserved node: it builds only what requires"
+                    reasons += f" the feature '{store.reserved_for}'"
         error_msg = f"Cannot build '{magenta(build.request.drv_path)}'.{reasons}"
         await self.queue.fail(build.build_id, error_msg, BuildResultStatus.INPUT_REJECTED)
         for line in error_msg.split("\n"):

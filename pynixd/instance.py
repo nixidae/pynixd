@@ -657,6 +657,7 @@ class Server:
         if self.ctx.scheduler is not None:
             # In any state of the scheduler: a change during a pass that read the nodes before it needs one more.
             provider.node_cache.on_change = self.ctx.scheduler.trigger
+            self.ctx.scheduler.coming.reserved = provider.node_cache.reserved
             if kubernetes.node_builds_annotation is not None:
                 self._note_node_builds(provider, kubernetes.node_builds_annotation, self.ctx.scheduler)
         self._spawn(provider.watch_cluster)
@@ -1604,7 +1605,7 @@ class Server:
             # Before the start: its probe advertises a recursive feature only with the server.
             sandbox.recursive = RecursiveNix(self.ctx)
             for registration in s.reverse_initiators:
-                sandbox.register_labels(registration.system_features)
+                sandbox.register_labels(registration.offered_features)
         if isinstance(local_store, EngineStore):
             local_store.predecessor_runs = inherited is not None
             if local_store.postgres is not None:

@@ -97,6 +97,7 @@ It asks three questions, in this order.
    lacks a feature, is nearly out of disk, does not answer, or failed this build
    too often. Build pods are out while no node of the cluster takes one, and
    a builder in Kubernetes is out while its own node is cordoned or not Ready.
+   On a reserved node, both are out for a build that does not ask for that node.
 2. **Which one is best?** An idle processor is good. Pressure on processor and
    disk, builds that run there, and time to send the inputs are bad. For a small
    build with large inputs, the time to send them often decides.

@@ -126,6 +126,7 @@ class FakeStore:
         self.pool = pool
         self.own_pods = own_pods
         self.node_wait: str | None = None
+        self.reserved_for: str | None = None
         self.mandatory_features = mandatory_features
         self.systems = systems
         self.cpu_util: CpuUtil | None = None
@@ -336,7 +337,7 @@ def fake_placer(
         trace=PlacementTrace(None, PlacementTraceSettings()),
         estimator=estimator or NoEstimates(),
         rng=rng or FixedRng(0.5),
-        dynamic=lambda _failed: coming,
+        dynamic=lambda _failed, _required: coming,
         spawn=spawned,
         handoff=lambda: handoff,
     )

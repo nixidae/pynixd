@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
@@ -1619,6 +1620,11 @@ class BuilderNode(BaseModel):
     tolerations: list[Toleration] = Field(default_factory=list)
     """:attr:`ReverseInitiatorSettings.node_tolerations`."""
 
+    @property
+    def feature(self) -> str:
+        """The feature that only the builders of this node offer: a build that requires it runs on this node."""
+        return f"node-{self.name}"
+
 
 class ReverseStoreSpec(StoreSpecBase):
     """Configuration for a reverse store (builder connects to controller).
@@ -1867,7 +1873,10 @@ class ReverseInitiatorSettings(BaseModel):
     The builder then names its node (``KUBE_NODE_NAME``) to the controller, which gives it no new build while the node is
     cordoned, is not Ready, or has a taint that this list does not tolerate. Not the tolerations in the pod: the
     DaemonSet controller adds one for each cordoned node there. ``None`` names no node.
-    docs/design/node-drain.md."""
+    docs/design/node-drain.md.
+
+    The builder also offers the feature ``node-<name of the node>``, so a build can ask for this node:
+    docs/design/reserved-nodes.md."""
     idle_lease: Path | None = None
     """Where the :class:`Lease` a controller sends at registration goes, for the idle guard. ``None``: nowhere."""
     keepalive_interval: float = Field(default=SSH_KEEPALIVE_INTERVAL, gt=0)
@@ -1895,6 +1904,20 @@ class ReverseInitiatorSettings(BaseModel):
     delegated it fails there at once (:exc:`DelegationLoopError`), and that
     instance tries another store.
     """
+
+    @property
+    def node(self) -> BuilderNode | None:
+        """The node this builder names, or ``None``: no :attr:`node_tolerations`, or no ``KUBE_NODE_NAME``."""
+        name = os.environ.get("KUBE_NODE_NAME")
+        if self.node_tolerations is None or not name:
+            return None
+        return BuilderNode(name=name, tolerations=self.node_tolerations)
+
+    @property
+    def offered_features(self) -> list[str]:
+        """:attr:`system_features`, and the feature of the node."""
+        node = self.node
+        return self.system_features if node is None else [*self.system_features, node.feature]
 
     @property
     def silence(self) -> float:
@@ -2300,6 +2323,12 @@ class KubernetesSettings(BaseModel):
 
     pynixd writes it on the Node, and removes it when the node takes builds again. It needs the right to ``patch``
     nodes. ``None`` writes nothing. docs/design/node-drain.md."""
+    reserved_label: str | None = None
+    """The label that reserves a node: with the value ``true``, the builders that name this node get only builds that
+    require the feature ``node-<name of the node>``, and pynixd counts on the node for no build pod. The templates
+    must keep their pods off it, with a node affinity.
+
+    ``None`` reserves no node. docs/design/reserved-nodes.md."""
 
 
 class ProvisioningSettings(BaseModel):

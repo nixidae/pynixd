@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 
 from . import wire
-from .config import BuilderNode, ReverseInitiatorSettings, ScheduleMode
+from .config import ReverseInitiatorSettings, ScheduleMode
 from .hangup import ssh_hangup
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
@@ -187,7 +187,7 @@ class ReverseInitiator:
         local = self._ctx.stores.get(LOCAL_STORE_ID)
         sandbox = local.sandbox_builder if local is not None else None
         plugin_features = sandbox.plugin_features if sandbox is not None else frozenset[str]()
-        system_features = sorted({*settings.system_features, *plugin_features})
+        system_features = sorted({*settings.offered_features, *plugin_features})
 
         self._registration_info: dict[str, object] = {
             "store_id": store_id,
@@ -201,9 +201,8 @@ class ReverseInitiator:
             "only_no_chroot": sandbox is not None and sandbox.only_no_chroot,
         }
         if settings.node_tolerations is not None:
-            if node := os.environ.get("KUBE_NODE_NAME"):
-                named = BuilderNode(name=node, tolerations=settings.node_tolerations)
-                self._registration_info["node"] = named.model_dump()
+            if node := settings.node:
+                self._registration_info["node"] = node.model_dump()
             else:
                 log.warning("reverse_initiator_names_no_node", reason="KUBE_NODE_NAME is not set")
         self.ended = anyio.Event()

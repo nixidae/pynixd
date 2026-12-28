@@ -193,6 +193,12 @@ class ScheduledStore(Store):
         return None
 
     @property
+    def reserved_for(self) -> str | None:
+        """The feature that a build must require to run here, while the builder's node is reserved; else ``None``.
+        docs/design/reserved-nodes.md."""
+        return None
+
+    @property
     def node_name(self) -> str | None:
         """The Kubernetes node this store's builder runs on, when it says so."""
         return None
@@ -249,6 +255,8 @@ class ScheduledStore(Store):
 
     def supports_derivation(self, system: str, features: set[str] | None = None) -> bool:
         if not self.mandatory_features <= (features or set()):
+            return False
+        if (reserved := self.reserved_for) is not None and reserved not in (features or set()):
             return False
         fm = self._feature_matrix
         if fm is not None:

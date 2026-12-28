@@ -69,6 +69,12 @@ class ReverseStore(SSHStore):
         return None if self._node is None or self._nodes is None else self._nodes.refusal(self._node)
 
     @property
+    def reserved_for(self) -> str | None:
+        if self._node is None or self._nodes is None or not self._nodes.reserved(self._node.name):
+            return None
+        return self._node.feature
+
+    @property
     def node_name(self) -> str | None:
         return None if self._node is None else self._node.name
 

@@ -71,6 +71,8 @@ build, also once it leaves. A stopped unit took a node builder away 70 ms after 
 and the build waited for it. A new pod of its node registers under a new id, so the build still tries that one. A
 builder that lost its link mid-build did nothing wrong: the build waits for it to come back (`node-drain.md`).
 
+A builder on a [reserved node](reserved-nodes.md) may come only for a build that asks for that node.
+
 **Wait bound.** A build that waits only for a builder that may come waits until one comes, or the client leaves; the
 queue's per-build timeouts apply. A build that each connected builder failed, with none away, fails at once with their
 errors.

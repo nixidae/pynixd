@@ -76,6 +76,7 @@ design/database-move
 design/bucket-path-locks
 design/kubernetes-ha-routing
 design/node-drain
+design/reserved-nodes
 design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs

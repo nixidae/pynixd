@@ -347,6 +347,8 @@ class NodeCache:
     """:attr:`KubernetesSettings.node_builds_annotation`."""
     annotated: dict[str, str] = field(default_factory=dict)
     """That annotation, on each node that has it."""
+    reserved_label: str | None = None
+    """:attr:`KubernetesSettings.reserved_label`."""
 
     def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
         del asked
@@ -369,15 +371,19 @@ class NodeCache:
     def _set(self, nodes: dict[str, ClusterNode]) -> None:
         if nodes == self.nodes:
             return
+        before = {name for name, node in self.nodes.items() if self._keeps(node)}
         self.nodes = nodes
         self.version += 1
+        now = {name for name, node in nodes.items() if self._keeps(node)}
+        for name in sorted(before ^ now):
+            log.info("node_reserved" if name in now else "node_not_reserved", node=name)
         self.changed.set()
         self.changed = anyio.Event()
         self.on_change()
 
     def ready(self) -> list[ReadyNode]:
-        """Each node that takes new pods."""
-        return [node.now for node in self.nodes.values() if node.now is not None]
+        """Each node that takes new build pods."""
+        return [node.now for node in self.nodes.values() if node.now is not None and not self._keeps(node)]
 
     def refusal(self, builder: BuilderNode) -> str | None:
         """Why *builder* gets no new build: its node takes no pods now, or repels the builder's own. ``None`` too for a
@@ -387,9 +393,17 @@ class NodeCache:
             return None
         return _BUILDER_NODE_REFUSES
 
+    def reserved(self, name: str) -> bool:
+        """Whether the node *name* keeps its builders for the builds that ask for it."""
+        node = self.nodes.get(name)
+        return node is not None and self._keeps(node)
+
+    def _keeps(self, node: ClusterNode) -> bool:
+        return self.reserved_label is not None and node.later.labels.get(self.reserved_label) == "true"
+
     def expected(self) -> list[ReadyNode]:
-        """Every node, as it is when it takes pods."""
-        return [node.later for node in self.nodes.values()]
+        """Every node that is not reserved, as it is when it takes pods."""
+        return [node.later for node in self.nodes.values() if not self._keeps(node)]
 
 
 class KubernetesProvider:
@@ -398,7 +412,7 @@ class KubernetesProvider:
     def __init__(self, settings: KubernetesSettings) -> None:
         self._settings = settings
         self._api: kr8s.asyncio.Api | None = None
-        self.node_cache = NodeCache(annotation=settings.node_builds_annotation)
+        self.node_cache = NodeCache(annotation=settings.node_builds_annotation, reserved_label=settings.reserved_label)
         self.build_pods = BuildPodWatches()
 
     async def _client(self) -> kr8s.asyncio.Api:

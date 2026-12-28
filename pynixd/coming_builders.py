@@ -11,10 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .config import BuilderNode
 from .system_features import BUILTIN_SYSTEM
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Set
+    from collections.abc import Callable, Mapping, Set
 
     from nix_daemon_protocol.ids import StoreId
 
@@ -49,6 +50,9 @@ class ComingBuilders:
         self._remembered: dict[StoreId, _Remembered] = {}
         """Each dialling builder's own matrix and node, the one that registered last at the end: features of two
         builders never add up to one that has both."""
+        self.reserved: Callable[[str], bool] = lambda _node: False
+        """Whether a node is reserved now (:meth:`NodeCache.reserved
+        <pynixd.provisioning.kubernetes.NodeCache.reserved>`); the instance sets it."""
 
     def declare(self, matrix: Mapping[str, Set[str]]) -> None:
         for system, features in matrix.items():
@@ -75,9 +79,11 @@ class ComingBuilders:
                 union.setdefault(system, set()).update(features)
         return union
 
-    def coming(self, connected: Set[StoreId], failed: Set[StoreId] = frozenset()) -> list[Mapping[str, Set[str]]]:
-        """The matrices of builders that may still come for a build: the declared one, and each remembered builder that
-        is away, each matrix once.
+    def coming(
+        self, connected: Set[StoreId], failed: Set[StoreId] = frozenset(), required: Set[str] = frozenset()
+    ) -> list[Mapping[str, Set[str]]]:
+        """The matrices of builders that may still come for a build that requires *required*: the declared one, and
+        each remembered builder that is away, each matrix once.
 
         A builder with a node is one of the builders of that node with the same systems. A pod of a DaemonSet registers
         under a new ``store_id`` in each process, and the new pod runs beside the old one while the old one finishes
@@ -87,6 +93,8 @@ class ComingBuilders:
         *failed* are the builders that answered the build with a fault of their machine. Such a builder that leaves
         may not come back, and the build already failed on it: a stopped unit took its node builder away 70 ms after
         the fault (nixidae/nixidae#2343). A new pod of its node registers under a new id, so it is a builder to try.
+
+        A builder on a reserved node comes only for a build that asks for the node (docs/design/reserved-nodes.md).
         """
         unique: dict[frozenset[tuple[str, frozenset[str]]], Mapping[str, Set[str]]] = {}
         groups: dict[tuple[str, frozenset[str]], list[StoreId]] = {}
@@ -96,7 +104,9 @@ class ComingBuilders:
                     unique.setdefault(_key(builder.matrix), builder.matrix)
             else:
                 groups.setdefault((builder.node, frozenset(builder.matrix)), []).append(store_id)
-        for members in groups.values():
+        for (node, _), members in groups.items():
+            if self.reserved(node) and BuilderNode(name=node).feature not in required:
+                continue
             if connected.isdisjoint(members) and members[-1] not in failed:
                 matrix = self._remembered[members[-1]].matrix
                 unique.setdefault(_key(matrix), matrix)

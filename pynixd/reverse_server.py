@@ -49,6 +49,9 @@ _REGISTRATION_COMMAND = "pynixd-register"
 _REGISTRATION_BYTES: Final = 256 * 1024
 """The longest registration answer. Its systems, features and token take a few hundred bytes."""
 LEASE_TIMEOUT = 10.0
+NODE_LIST_SECONDS: Final = 10.0
+"""How long a builder that names its node waits for the first list of the cluster's nodes. Without that list it joins,
+as with an API server that is away."""
 
 UNDECLARED_MAX_JOBS = 8
 """The build slots of a builder that declares no ``max_jobs``. The pool size
@@ -436,6 +439,10 @@ async def start_reverse_acceptor(
                 reg, store_id, admitted.mandatory_features, admitted.pool, admitted.fetch_fixed_inputs_from
             )
             systems = spec.systems or set()
+            if spec.node is not None and server.node_cache is not None:
+                # Before the first list, a cordoned or a reserved node looks like any other.
+                with anyio.move_on_after(NODE_LIST_SECONDS):
+                    await server.node_cache.synced.wait()
             store = ReverseStore(spec, conn, server.node_cache)
 
             log.info(
