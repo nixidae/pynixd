@@ -181,8 +181,8 @@ network and the devices of the machine. So:
 
 pynixd does not start with such a pool when its own store has
 [`enforce_sandbox`](../architecture/sandbox.md#only-in-the-sandbox), or when the pool
-has `derivation_plugins` or the feature `uid-range`. The same holds for a store in a
-bucket, which signs every path. A [cold tier](garbage-collection.md) keeps such an output
+has `derivation_plugins`, the feature `uid-range`, or a template with a `store_volume`. The
+same holds for a store in a bucket, which signs every path. A [cold tier](garbage-collection.md) keeps such an output
 without a signature, so no client gets it back from there: the test runs again when
 something needs it after the garbage collection. The machine must have an installer
 of the same pynixd version: it refuses each build that has no `__noChroot` itself.

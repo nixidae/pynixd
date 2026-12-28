@@ -107,6 +107,14 @@ async def test_a_controller_with_enforce_sandbox_does_not_start_with_the_pool(tm
             _World(db, scheduler, _Provider(), enforce_sandbox=True, **more)
 
 
+def test_a_store_volume_excludes_the_pool() -> None:
+    """It would outlive the one build that the machine is for."""
+    template = {"instance_types": ["i7i.2xlarge"], "store_volume": {"size_gib": 300}}
+    settings = {"provider": "ec2", "ec2": {"region": "eu-north-1", "templates": {"t": template}}}
+    with pytest.raises(ValidationError, match="allow_no_chroot and a template with a store volume"):
+        ProvisioningSettings.model_validate(settings | {"pools": [_pool().model_dump()]})
+
+
 def test_a_store_in_a_bucket_excludes_the_pool() -> None:
     """A bucket signs what it writes, whoever built it."""
     bucket = {"type": "local-binary-cache", "path": "/c", "secret_key": "/k"}

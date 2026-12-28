@@ -2371,6 +2371,11 @@ class ProvisioningSettings(BaseModel):
                 )
             if pools and pools[0].max_instances > 1:
                 raise ValueError(f"pool {pools[0].name!r} uses a template with a store volume: max_instances above 1")
+            if pools and pools[0].allow_no_chroot:
+                raise ValueError(
+                    f"pool {pools[0].name!r} has allow_no_chroot and a template with a store volume: the next machine"
+                    " would get the store that a build outside the sandbox could reach"
+                )
         return self
 
 

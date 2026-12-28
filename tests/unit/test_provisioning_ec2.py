@@ -519,6 +519,14 @@ def test_nested_virtualization_is_asked_for_and_opened_to_the_build_users() -> N
     assert "KVM = False" in bootstrap(TICKET, plain)
 
 
+def test_no_machine_gets_an_instance_role() -> None:
+    """Any build can ask the metadata service for the role's keys, one outside the sandbox most of all."""
+    every = Ec2TemplateSettings(
+        instance_types=["c8id.2xlarge"], subnet_id="subnet-1", security_group_ids=["sg-1"], nested_virtualization=True
+    )
+    assert "IamInstanceProfile" not in run_params(every, "c8id.2xlarge", {"a": "b"}, "x", "token", "eu-north-1a")
+
+
 def test_a_builder_on_a_store_volume_collects_garbage_and_stops_at_the_notice() -> None:
     template = Ec2TemplateSettings(
         instance_types=["c7g.xlarge"], store_volume=Ec2StoreVolumeSettings(size_gib=300, gc_max_age=3600)
