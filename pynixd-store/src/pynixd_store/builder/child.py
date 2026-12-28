@@ -49,7 +49,7 @@ from ..hintfmt import magenta, show_error
 from ..limits import bump_file_limit
 from . import buildenv, cgroup as build_cgroup, darwin, fetchurl, unpack_channel
 from .kill_user import KillError, kill_user
-from .spec import REAPI_PORT, ChildSpec, DarwinSpec
+from .spec import REAPI_PORT, ChildSpec, DarwinSpec, runs_32bit
 from .usage import UsageSample, from_rusage, write_usage
 
 if sys.platform == "linux":
@@ -99,7 +99,6 @@ BUILD_OOM_SCORE_ADJ = 900
 PER_LINUX32 = 0x0008
 ADDR_NO_RANDOMIZE = 0x0040000
 PERSONALITY_ASK = 0xFFFFFFFF
-SYSTEMS_32BIT_ARM = ("armv7l-linux", "armv6l-linux", "armv5tel-linux")
 GROUP_POLL_SECONDS = 0.05
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -522,7 +521,7 @@ def _lowest_priority() -> None:
 def _set_personality(system: str) -> None:
     """``setPersonality`` (``linux/personality.cc:13``): a 32-bit build sees a 32-bit machine, and no build gets random
     addresses, which would differ from one build to the next."""
-    if (system == "i686-linux" and platform.machine() == "x86_64") or system in SYSTEMS_32BIT_ARM:
+    if runs_32bit(system):
         _check(_libc.personality(ctypes.c_ulong(PER_LINUX32)), "cannot set 32-bit personality")
     current = _libc.personality(ctypes.c_ulong(PERSONALITY_ASK))
     if current != -1:

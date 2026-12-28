@@ -92,10 +92,11 @@ Without the line, the upgrade does this:
   only when you set `gc_allow_execute`.
 - pynixd starts with no build history, and learns the time and memory of each build
   again. The old records stay in `/var/lib/pynixd/instance.sqlite`.
-- Each cold start takes some seconds longer. pynixd first runs small builds that show
-  what the machine can build, and it opens its SSH port after them. This took 4 to 7
-  seconds on a busy machine with 16 cores, and about 20 seconds with one slow core.
-  [Fewer of these builds](https://github.com/nixidae/nixidae/issues/2351) are planned.
+- Each cold start takes a little longer. pynixd first runs three small builds that show
+  what the machine can build, and it opens its SSH port after them. This took 0.3
+  seconds on a machine with 16 cores, and 8 to 10 seconds with one slow core. If the machine
+  is too busy to end them in a minute, pynixd opens the port and tries again later. Until
+  then it refuses the builds that it could not test.
 
 Set `services.pynixd.fallback = true` before the upgrade. It keeps
 [a system with nix-daemon alone](no-daemon.md#go-back) ready, and the way back then needs

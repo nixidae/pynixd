@@ -1,7 +1,8 @@
 """Test builds that prove what a store builds: one per system, then one per feature on each system that built.
 
 A :class:`DaemonStore` sends them to its daemon. A local store with no daemon builds
-them in pynixd's own sandbox (:meth:`SandboxBuilder.probe`). nixidae/nixidae#1541.
+them in pynixd's own sandbox (:meth:`SandboxBuilder.probe`), one for all the systems that
+build in the same way (:mod:`.sandbox_proof`). nixidae/nixidae#1541.
 """
 
 from __future__ import annotations

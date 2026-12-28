@@ -47,7 +47,8 @@ from ..connection import KEPT_FROM_THE_DAEMON
 from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
-from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
+from .probe import ACCEPTED, probe_request, refusal
+from .sandbox_proof import Answer, Proof, SandboxProbes
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -68,7 +69,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _PROBE_SECONDS = 60.0
-"""A bound on one probe build, an ``echo`` with no inputs: past it the sandbox does not build, and start goes on."""
+"""A bound on one probe build, an ``echo`` with no inputs: past it start goes on, and the store probes again later."""
 
 # `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
 # keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
@@ -126,6 +127,7 @@ class SandboxBuilder:
         self.hook = hook
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
+        self._probes = SandboxProbes(str(target.store_id), self._send_probe)
         #: The builds that run here now, for whoever asked.
         self.running = 0
         #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
@@ -557,11 +559,12 @@ class SandboxBuilder:
             )
         )
 
-    async def probe(self) -> dict[str, set[str]]:
+    async def probe(self) -> Proof:
         """What this sandbox builds into its target: nix.conf's systems and features, proven by builds.
 
-        Each system nix.conf names builds a probe, and so does each of :data:`BUILT_FEATURES` it names on each
-        system that built. Its other features go with each system that built.
+        Systems that build in the same way share one probe, and so do they for each of :data:`BUILT_FEATURES`
+        (:class:`SandboxProbes`). The other features go with each system that built. A second call builds only the
+        probes that did not end in time.
 
         Before the server serves: a store that has not proved a system builds
         nothing, and placement fails a build for which no store is left
@@ -578,18 +581,16 @@ class SandboxBuilder:
         store_id = str(self.target.store_id)
         log.info("store_probing", store_id=store_id, systems=sorted(systems), features=sorted(features))
         started = time.monotonic()
-        # All at once: `PROBE_CONCURRENCY` is for an SSH server's sessions, and no SSH runs here.
-        limiter = anyio.CapacityLimiter(max(1, len(systems) * max(1, len(built))))
-        proven = await probe_systems(store_id, self._send_probe, systems, limiter)
-        tested = await probe_features(store_id, self._send_probe, proven, built, limiter)
-        matrix = {system: features | labels for system, features in tested.items()}
+        proof = await self._probes.run(settings, built)
+        proof = Proof({system: features | labels for system, features in proof.matrix.items()}, proof.complete)
         log.info(
             "store_probed",
             store_id=store_id,
-            feature_matrix={k: sorted(v) for k, v in matrix.items()},
+            feature_matrix={k: sorted(v) for k, v in proof.matrix.items()},
+            complete=proof.complete,
             seconds=round(time.monotonic() - started, 2),
         )
-        return matrix
+        return proof
 
     async def _send_probe(
         self,
@@ -598,8 +599,8 @@ class SandboxBuilder:
         required_features: str,
         args: list[str],
         extra_env: dict[str, str] | None = None,
-    ) -> tuple[str, bool, str]:
-        """Build one probe in pynixd's sandbox: its name, whether it built, and why it did not."""
+    ) -> Answer | None:
+        """Build one probe in pynixd's sandbox. ``None`` when it did not end in time: a busy machine is not a "no"."""
         request = probe_request(name, system, required_features, args, extra_env)
         messages: list[LogMessage] = []
 
@@ -627,8 +628,11 @@ class SandboxBuilder:
                 finally:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
                         await roots.close()
+        except TimeoutError:
+            log.warning("probe_timed_out", store_id=str(self.target.store_id), probe=name, seconds=_PROBE_SECONDS)
+            return None
         except Exception as e:
-            # A probe answers whether the sandbox builds; a raise or a hang here is a no, not a failed start.
+            # A probe answers whether the sandbox builds; a raise here is a no, not a failed start.
             log.warning("probe_crashed", store_id=str(self.target.store_id), probe=name, exc_info=True)
             return name, False, f"{type(e).__name__}: {e}"
         if resp.result.status in ACCEPTED:

@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from ..session_options import DaemonHeader
     from ..substitution_queue import SubstitutionQueue
     from ..trust import TrustPolicy
+    from .sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
 
@@ -92,6 +93,11 @@ _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 
 _LEFTOVERS_PER_PASS = 10
 """The leftovers of stopped collections that a pass deletes: each costs a walk of the roots."""
+
+_PROVE_AGAIN_SECONDS = 10.0
+"""The wait before the first new try of a probe that timed out; each later wait is twice as long."""
+
+_PROVE_AGAIN_MAX_SECONDS = 600.0
 
 
 class EngineStore(Store):
@@ -184,6 +190,8 @@ class EngineStore(Store):
         self.predecessor_runs = False
         #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
         self._optimises = False
+        #: ``False`` while a probe of the sandbox has no answer.
+        self._proof_complete = True
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
         self.auto_gc = (
             None
@@ -229,8 +237,11 @@ class EngineStore(Store):
 
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
-        """:meth:`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
-        if self._probes_own_builder():
+        """:meth:`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved.
+
+        ``None`` while a probe has no answer: a peer takes a proof as all that this machine builds.
+        """
+        if self._probes_own_builder() and self._proof_complete:
             return self.host.feature_matrix
         return None
 
@@ -1160,7 +1171,25 @@ class EngineStore(Store):
         self.db.start(self._background)
         sandbox = self.sandbox_builder
         if sandbox is not None and self._probes_own_builder():
-            self.host.feature_matrix = await sandbox.probe()
+            await self._prove(sandbox)
+            if not self._proof_complete:
+                self._background.spawn(self._prove_later, sandbox)
+
+    async def _prove(self, sandbox: SandboxBuilder) -> None:
+        proof = await sandbox.probe()
+        self.host.feature_matrix = proof.matrix
+        self._proof_complete = proof.complete
+
+    async def _prove_later(self, sandbox: SandboxBuilder) -> None:
+        """Probe again what did not answer at :meth:`start`, until it does, and run a scheduling pass for what is new."""
+        delay = _PROVE_AGAIN_SECONDS
+        while not self._proof_complete:
+            await anyio.sleep(delay)
+            delay = min(2 * delay, _PROVE_AGAIN_MAX_SECONDS)
+            before = self.host.feature_matrix
+            await self._prove(sandbox)
+            if self.host.feature_matrix != before and self.host.on_capacity is not None:
+                self.host.on_capacity()
 
     async def _claim_bucket(self) -> None:
         """Refuse a bucket this catalog did not write, before anything writes or deletes in it (nixidae/nixidae#1923).

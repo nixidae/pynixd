@@ -5,7 +5,15 @@ Its own module so the daemon names the type without importing the helper and its
 
 from __future__ import annotations
 
+import platform
 from typing import Final, TypedDict, final
+
+SYSTEMS_32BIT_ARM: Final = ("armv7l-linux", "armv6l-linux", "armv5tel-linux")
+
+
+def runs_32bit(system: str) -> bool:
+    """Whether a build for *system* sees a 32-bit machine (``setPersonality``, ``linux/personality.cc:13``)."""
+    return (system == "i686-linux" and platform.machine() == "x86_64") or system in SYSTEMS_32BIT_ARM
 
 
 class AwsCredentials(TypedDict):
