@@ -79,13 +79,14 @@ class Sandbox:
     name: str
     builder_server: bool
     """A store serves a ``recursive-nix`` or ``builder-rpc-v0`` builder through a socket."""
-    action_server: bool = False
-    """A store serves a ``reapi`` builder the Remote Execution API through a socket (nixidae/nixidae#1599)."""
+    host_sockets: bool = True
+    """A build can reach a socket of the machine: the store's own server for a ``reapi`` builder
+    (nixidae/nixidae#1599), or one that nix.conf's ``sandbox-paths`` names, as ``nix/buildbarn/module.nix`` does."""
     build_users: bool = True
     """A ``uid-range`` build gets 65536 ids of its own."""
 
 
-RUNNER: Final = Sandbox("the runner container", builder_server=False, build_users=False)
+RUNNER: Final = Sandbox("the runner container", builder_server=False, host_sockets=False, build_users=False)
 """A runner pod: the controller runs the builder as its own uid, with no socket for a recursive build."""
 
 
@@ -93,8 +94,8 @@ def shape_refusal(feature: str, sandbox: Sandbox) -> str | None:
     """Why *sandbox*'s shape refuses a build that needs *feature*, or ``None``."""
     if feature in RECURSIVE_FEATURES and not sandbox.builder_server:
         return f"{sandbox.name} has no socket for a recursive build"
-    if feature == REAPI and not sandbox.action_server:
-        return f"{sandbox.name} serves no Remote Execution API"
+    if feature == REAPI and not sandbox.host_sockets:
+        return f"{sandbox.name} has no socket for the Remote Execution API"
     if feature == "uid-range" and not sandbox.build_users:
         return f"{sandbox.name} runs the build as one uid, not as a build user"
     return None

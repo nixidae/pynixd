@@ -314,11 +314,7 @@ class SandboxBuilder:
     @property
     def sandbox(self) -> capabilities.Sandbox:
         """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the builder."""
-        return capabilities.Sandbox(
-            "pynixd's sandbox",
-            builder_server=self.recursive is not None,
-            action_server=self.action_server is not None,
-        )
+        return capabilities.Sandbox("pynixd's sandbox", builder_server=self.recursive is not None)
 
     def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
         """Why the sandbox's shape refuses *request*, or ``None``."""
