@@ -94,6 +94,9 @@ async def test_a_build_of_pynixds_builder_shows_until_it_ends(tmp_path: Path) ->
             await run_subproc(realise)
 
         started = os.open(sync / "started", os.O_RDONLY | os.O_NONBLOCK)
+        # Open until the build ends: a FIFO that nobody holds open loses what was written to it, and the builder may
+        # open its end after the write.
+        go = os.open(sync / "go", os.O_RDWR)
         try:
             async with anyio.create_task_group() as tg:
                 tg.start_soon(realise_it)
@@ -103,10 +106,9 @@ async def test_a_build_of_pynixds_builder_shows_until_it_ends(tmp_path: Path) ->
                     builds = await _builds(conn)
                 finally:
                     # Release the builder whatever the query answered, or the build holds the session open.
-                    go = os.open(sync / "go", os.O_RDWR)
                     os.write(go, b"\n")
-                    os.close(go)
         finally:
+            os.close(go)
             os.close(started)
         assert len(builds) == 1, builds
         (build,) = builds
