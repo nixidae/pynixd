@@ -694,9 +694,10 @@ class TestTeardown:
             start_new_session=True,
         )
         with anyio.fail_after(10):
-            while not await anyio.Path(marker).exists():
+            # The shell makes the file before `echo` writes to it.
+            while not (await anyio.Path(marker).exists() and (pid := (await anyio.Path(marker).read_text()).strip())):
                 await anyio.sleep(0.02)
-        stray = int((await anyio.Path(marker).read_text()).strip())
+        stray = int(pid)
         os.kill(stray, 0)  # It is running, or this test proves nothing.
 
         await _end(recorder)
