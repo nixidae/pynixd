@@ -146,6 +146,13 @@ SILENT_UPSTREAM_WARN = 600.0
 """Seconds of silence after which an upstream operation is logged once."""
 SILENT_UPSTREAM_CHECK = 60.0
 DRAIN_POLL = 1.0
+HAND_OFF_BACKOFF: Final = (1.0, 30.0)
+"""The first and the longest wait between two tries to reach the successor (docs/design/handover-queue.md)."""
+HAND_OFF_LIMIT: Final = 60.0
+"""How long a draining process's scheduler may take to end one pass before the waiting clients hear of it. Three old
+processes ran no pass for up to 146 minutes, and their clients waited in silence (nixidae/nixidae#2379)."""
+HAND_OFF_CHECK: Final = 10.0
+"""Seconds between two looks at the builds that wait in a draining process."""
 _PATH_ACCESS_PRUNE_S: Final = 3600.0
 """Between two prunes of ``PynixdPathAccess`` (:meth:`LocalStoreDB.prune_path_access`)."""
 _AGE_STEPS: Final = 24
@@ -585,7 +592,8 @@ class Server:
                 store,
                 error,
                 unreachable=failed_to_connect(exc),
-                attempted_at=attempted_at,
+                # A drain stops the restart loops: no build waits for an attempt after its deadline.
+                attempted_at=math.inf if self.draining else attempted_at,
                 again=self._start_again.setdefault(store.store_id, anyio.Event()).set,
             )
             if self.ctx.scheduler is not None:
@@ -981,7 +989,12 @@ class Server:
         if not self._passes:
             self._stop_singletons()
         self._note_running_builds()
+        # The successor takes what the stores still starting would have taken.
+        if self.ctx.scheduler is not None and self.ctx.scheduler.stores_opened is not None:
+            self.ctx.scheduler.stores_opened.set()
         self._spawn(self._hand_off_to_successor)
+        self._spawn(self._tell_stuck_builds)
+        self._end_start_waits()
         self._spawn(self._drain_watch)
 
     def _note_running_builds(self) -> None:
@@ -1004,26 +1017,70 @@ class Server:
     async def _hand_off_to_successor(self) -> None:
         """Give the successor each build it can take, for as long as this process drains (docs/design/handover-queue.md).
 
-        The successor serves the daemon socket now that this process closed its listener. A successor that does not
-        answer takes nothing, and every build stays here, as without a hand-off.
+        The successor serves the daemon socket now that this process closed its listener. One that does not answer is
+        tried again; until then the stores here take the builds, as without a hand-off.
         """
         scheduler, path = self.ctx.scheduler, self.settings.unix_path
         if scheduler is None or path is None:
             return
-        store = SuccessorStore(SuccessorStoreSpec(store_id=StoreId("handover-successor"), socket_path=path))
+        delay, longest = HAND_OFF_BACKOFF
+        while True:
+            store = SuccessorStore(SuccessorStoreSpec(store_id=StoreId("handover-successor"), socket_path=path))
+            try:
+                async with store:
+                    target = await scheduler.hand_off_to(store, self.ctx.local_store)
+                    log.info(
+                        "drain_hands_off",
+                        store_id=target.store_id,
+                        feature_matrix={k: sorted(v) for k, v in target.feature_matrix.items()},
+                    )
+                    while True:
+                        await anyio.sleep(HAND_OFF_CHECK)
+                        if scheduler.handoff_misses_a_build():
+                            await self._ask_the_successor_again(store)
+            except Exception:
+                log.warning("drain_hand_off_failed", retry_in=delay, exc_info=True)
+            finally:
+                scheduler.stop_hand_off()
+            await anyio.sleep(delay)
+            delay = min(delay * 2, longest)
+
+    async def _ask_the_successor_again(self, store: SuccessorStore) -> None:
+        """Take the systems the successor names now: a store of it that started late adds one."""
+        before = store.feature_matrix
         try:
-            async with store:
-                target = await scheduler.hand_off_to(store, self.ctx.local_store)
-                log.info(
-                    "drain_hands_off",
-                    store_id=target.store_id,
-                    feature_matrix={k: sorted(v) for k, v in target.feature_matrix.items()},
-                )
-                await anyio.sleep_forever()
-        except Exception:
-            log.warning("drain_hand_off_failed", exc_info=True)
-        finally:
-            scheduler.stop_hand_off()
+            await store.ask_systems()
+        except Exception as error:
+            # The hand-off stays: builds run on it, and the next look asks again.
+            log.warning("drain_successor_silent", error=error_text(error))
+            return
+        if store.feature_matrix != before and self.ctx.scheduler is not None:
+            log.info("drain_successor_names_more", systems=sorted(store.feature_matrix))
+            self.ctx.scheduler.trigger()
+
+    async def _tell_stuck_builds(self) -> None:
+        """Tell the clients whose builds wait for a scheduler that ends no pass within :data:`HAND_OFF_LIMIT`."""
+        scheduler = self.ctx.scheduler
+        if scheduler is None:
+            return
+        while True:
+            waiting = sum(b.is_pending for b in scheduler.queue.queue)
+            if waiting and not await scheduler.ends_a_pass(HAND_OFF_LIMIT):
+                log.error("drain_scheduler_stuck", waiting=waiting, seconds=HAND_OFF_LIMIT)
+                try:
+                    await scheduler.tell_waiting(
+                        "a new pynixd replaced this one, and this one has not passed the build on yet. "
+                        "To build with the new one now, stop the command and run it again"
+                    )
+                except Exception:
+                    # A line for a client may write a full disk; an error here would end this process and its builds.
+                    log.exception("drain_tell_failed")
+            await anyio.sleep(HAND_OFF_CHECK)
+
+    def _end_start_waits(self) -> None:
+        """A drain stops the restart loops, so no build waits for an attempt after its deadline."""
+        for store_id, failure in self.ctx.failed_starts.items():
+            self.ctx.failed_starts[store_id] = dataclasses.replace(failure, attempted_at=math.inf)
 
     def _holds_work(self) -> bool:
         if len(self.ctx.sessions) or self._passes:

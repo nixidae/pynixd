@@ -98,6 +98,35 @@ needs the old process's own builders. A waiting build that the successor takes h
 **Recursion.** The successor never sends a build back: the old process has no listener, so no store of the
 successor reaches it. op 36's delegation-loop check stays as it is.
 
+## A hand-off that does not work
+
+nixidae/nixidae#2379. On 2026-12-28 three old processes on dynhetz drained for 45, 78 and 146 minutes with builds that
+never started. Their clients waited in silence. The cause was not the successor: the hand-off had its target within a
+second. The old process's scheduler ran no pass, because its loop waited for a Mac builder to start.
+
+Measured, the 27 drains of 2026-12-24 to 2026-12-28 on dynhetz: without those three, a drain took 15 s to 44 min, and
+it ended when its last build ended, or up to 12 min later, while a client still used its session. So nothing is gained
+from ending sessions, and a plain Nix client whose session ends fails its whole command. pynixd ends none.
+
+Four rules, each for one way in which a build waits in an old process:
+
+1. **A draining process does not wait for its own stores to start.** `drain` sets `stores_opened`: the target takes
+   what those stores would have taken. Without a drain the event comes after 30 s at most (`STORES_OPEN_LIMIT`).
+2. **Opening the hand-off is tried again while the drain lasts.** Before this, one failed first connection to the
+   successor ended the hand-off for good, and every waiting build stayed with the old code. The wait between two tries
+   doubles from 1 s to 30 s. Until one works, placement ranks the old process's own stores, as without a hand-over. A
+   successor that dies later needs no rule: systemd ends the old process with it (`KillMode=control-group`).
+3. **The old process asks for the successor's systems again.** It learns them from each new connection. A store of the
+   successor that starts late, as a Mac does, adds a system that no connection has named yet. So while a build waits
+   that the target does not take, the old process opens one connection every 10 s (`HAND_OFF_CHECK`). A build that
+   failed on the successor does not count: it is not offered there again. And a drain stops the restart loops, so a
+   build does not wait for a store here whose start failed beyond the store's `unreachable_wait` (600 s for a builder).
+4. **A client hears that the old process is stuck.** While builds wait, the old process asks its scheduler for a pass.
+   When none ends in 60 s (`HAND_OFF_LIMIT`), it logs `drain_scheduler_stuck`, and each waiting client reads that a new
+   pynixd runs and that the command can be stopped and run again. The builds stay: a pass over many builds waits up to
+   5 s for each silent store, and one took 75 s on 2026-12-28 (nixidae/nixidae#2337), so a limit that failed the builds
+   would fail good ones.
+
 ## What A does not change
 
 - **The drain ends when the last waited-for build ends**, as today: the session that waits for it is in the old

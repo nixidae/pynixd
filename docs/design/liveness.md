@@ -522,16 +522,12 @@ part belongs in `store-architecture.md`, "The start of the stores".
 A build that waits for ever inside the remote keeps beating (part A). The
 remote ends such waits itself.
 
-- **The drain.** The coordinator's decision of 2026-12-28. A draining
-  process hands its queued builds to the successor within
-  `HAND_OFF_LIMIT`, 60 s, which waits for no `stores_opened` and for
-  nothing else that may never come. After it, the process ends the
-  session of each build that has not started. The client sees an error on
-  that session and sends the build again; a new dial reaches the newest
-  process. A running build keeps the 86,400 s drain limit: it has a build
-  process, or a store with part A's beat. A process with nothing running
-  and nothing queued ends at once. A draining process that takes a new
-  build over a kept SSH transport hands it on the same way.
+- **The drain.** A build that has not started goes to the successor, and what
+  can keep it from there has a limit or is told to the client.
+  [](handover-queue.md), "A hand-off that does not work", has the design and
+  the measurement. A running build keeps the 86,400 s drain limit: it has a
+  build process, or a store with part A's beat. A draining process that takes
+  a new build over a kept SSH transport hands it on the same way.
 - **No place for too long.** A build from a client that names the beat
   feature, with `no_candidate_since` (part H) older than
   `remote_queue_limit`, 600 s, ends with `InputRejected` "no builder here
@@ -548,7 +544,9 @@ remote ends such waits itself.
 
 | wait | ends when the other side answers | is cancelled, dies or raises | never answers | restarts |
 | --- | --- | --- | --- | --- |
-| the hand-off of queued builds | the successor takes them | the hand-off fails: the builds' sessions end | 60 s: the builds' sessions end | the successor's restart: as "never answers" |
+| the hand-off of queued builds | the successor takes them | opening it is tried again, after 1 s to 30 s, while the drain lasts; this process's own stores take builds until then | each step of a new connection has part C's limit; then as "dies" | the next try reaches the new process |
+| a store of a draining process whose start failed | - | no restart | the store's `unreachable_wait`: the build fails with the store's error | - |
+| the placement of a waiting build in a draining process | the pass ends | the next question, 10 s later, runs another | after 60 s the log and the client say so; the build stays | - |
 | a running build in a draining process | the build ends | the session ends with it | 86,400 s, the drain limit | - |
 | a build with no place on the remote | a place | - | 600 s: `InputRejected` | - |
 
@@ -591,8 +589,9 @@ Each part ships alone, reviewed, with its fault test seen failing first.
 
 ### Decided (the coordinator, 2026-12-28)
 
-1. The drain limit stays 86,400 s for running builds. Queued builds and an
-   idle process end as part J says.
+1. The drain limit stays 86,400 s for running builds. For queued builds the
+   measurement of the 27 drains on dynhetz changed the decision: no session
+   is ended ([](handover-queue.md), "A hand-off that does not work").
 2. `remote_queue_limit` is 600 s; a build moves only to a store with room.
 3. Any session may receive the beat: `QueryActiveBuilds` has no role check
    either (`proxy.py:823`).

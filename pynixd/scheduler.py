@@ -569,6 +569,34 @@ class Scheduler:
         self.handoff = None
         self.trigger()
 
+    async def ends_a_pass(self, limit: float) -> bool:
+        """Whether a pass asked for now ends within *limit* seconds: a scheduler that works ends one, also when it
+        places nothing."""
+        passed = anyio.Event()
+        self.pass_listeners.append(passed.set)
+        try:
+            self.trigger()
+            with anyio.move_on_after(limit):
+                await passed.wait()
+        finally:
+            self.pass_listeners.remove(passed.set)
+        return passed.is_set()
+
+    async def tell_waiting(self, reason: str) -> None:
+        """Tell the clients of each build that no store has taken why it waits."""
+        for build in [b for b in self.queue.queue if b.is_pending]:
+            await build.tell_wait(reason)
+
+    def handoff_misses_a_build(self) -> bool:
+        """Whether a build waits that the hand-off target does not take and has not failed: it may name the system yet."""
+        target = self.handoff
+        return target is not None and any(
+            b.is_pending
+            and target.store_id not in b.store_failures
+            and not hands_off(target, b, effective_required_features(b.request.derivation))
+            for b in self.queue.queue
+        )
+
     async def take_back_unstarted(self, target: Builder, reason: str) -> None:
         """Queue again each build that *target* takes and that holds a slot on another store but has not started: it
         waits for a connection, a pod or its inputs, so the move loses little. Its clients hear *reason*."""
