@@ -31,7 +31,7 @@ from .nar_fs import nar_sha256
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 log = structlog.get_logger(__name__)
 
@@ -65,6 +65,41 @@ def render_size(value: int) -> str:
         magnitude //= 1024
     result = value / (1024 ** max(1, unit))
     return f"{result:.1f} {_SIZE_SUFFIXES[unit]}iB"
+
+
+class SharedFiles:
+    """The ``.links`` files that a pass over paths registered earlier may link to, each on the disk first.
+
+    A recent path can have made the entry, with contents that are not on the disk yet. Such a path is checked after a
+    stop of the machine. The older one that now shares its file is not: nothing says that it changed.
+
+    A sync takes 9 ms for a file that was written or linked in the last seconds, and 4 us else, so each is synced once.
+    """
+
+    def __init__(self, synced: Iterable[int] = ()) -> None:
+        self._synced = set(synced)
+
+    def made(self, inode: int) -> None:
+        """The pass made an entry of a file that it found in a path."""
+        self._synced.add(inode)
+
+    def sync(self, link_path: Path) -> int | None:
+        """The inode of *link_path*, once its contents are on the disk; ``None`` for an entry that is gone."""
+        st = _maybe_lstat(link_path)
+        if st is None or stat.S_ISLNK(st.st_mode) or st.st_ino in self._synced:
+            # A symlink has no contents beside its inode, and no descriptor to sync.
+            return None if st is None else st.st_ino
+        try:
+            fd = os.open(link_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return None
+        try:
+            inode = os.fstat(fd).st_ino
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        self._synced.add(inode)
+        return inode
 
 
 def load_inode_hash(links_dir: Path) -> set[int]:
@@ -124,10 +159,12 @@ def optimise_path(
     links_dir: Path,
     stats: OptimiseStats,
     repair: bool = False,
+    shared: SharedFiles | None = None,
 ) -> None:
     """``LocalStore::optimisePath_``: deduplicate *path* and, when it is a directory, every file under it.
 
-    With *repair* a link whose content hash differs is corrupt too (``optimise-store.cc:169``).
+    With *repair* a link whose content hash differs is corrupt too (``optimise-store.cc:169``). *shared* is for a path
+    that is registered already.
     """
     st = os.lstat(path)
 
@@ -140,6 +177,7 @@ def optimise_path(
                 links_dir=links_dir,
                 stats=stats,
                 repair=repair,
+                shared=shared,
             )
         return
 
@@ -155,6 +193,7 @@ def optimise_path(
         links_dir=links_dir,
         stats=stats,
         repair=repair,
+        shared=shared,
     )
 
 
@@ -191,10 +230,12 @@ def optimise_tree(  # noqa: PLR0913 -- `optimise_path`'s state, and the caller's
     stats: OptimiseStats,
     threads: int,
     checkpoint: Callable[[], None] | None = None,
+    shared: SharedFiles | None = None,
 ) -> None:
     """:func:`optimise_path` for a fresh output, with a fresh inode set, its files hashed in batches by :func:`link_names`.
 
     *checkpoint* runs before each batch, and may raise to stop the pass there: between two files, never inside one.
+    *shared* as in :func:`optimise_path`.
 
     The linking stays serial, in the order :func:`optimise_path` takes, so the result is the serial pass's. On the
     1.08M-file Chromium tree (aarch64, XFS) the serial pass took 84 s, 41 s of it hashing (nixidae/nixidae#2153).
@@ -209,7 +250,16 @@ def optimise_tree(  # noqa: PLR0913 -- `optimise_path`'s state, and the caller's
         for (file, st), name in zip(batch, names, strict=True):
             # Checked here, not in the walk: the walk runs a batch ahead of the links this loop makes.
             if not _seen(st, inode_hash):
-                _share(file, st, name, inode_hash, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats)
+                _share(
+                    file,
+                    st,
+                    name,
+                    inode_hash,
+                    real_store_dir=real_store_dir,
+                    links_dir=links_dir,
+                    stats=stats,
+                    shared=shared,
+                )
 
 
 def restore_directories(path: Path) -> int:
@@ -263,6 +313,7 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
     links_dir: Path,
     stats: OptimiseStats,
     repair: bool = False,
+    shared: SharedFiles | None = None,
 ) -> None:
     """*path*, a file whose link name is *name*: the ``.links`` entry, or a hard link to it."""
     link_path = links_dir / name
@@ -279,6 +330,8 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
             os.link(path, link_path, follow_symlinks=False)
             inode_hash.add(st.st_ino)
             stats.created.append((st.st_ino, name))
+            if shared is not None:
+                shared.made(st.st_ino)
         except FileExistsError:
             # Another process created the link first; use it.
             pass
@@ -295,6 +348,9 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
         return
     if st.st_ino == st_link.st_ino:
         return
+    synced = None if shared is None else shared.sync(link_path)
+    if shared is not None and synced is None:
+        return
 
     # Toggle the containing directory writable, except the store root itself.
     parent = path.parent
@@ -306,6 +362,10 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
         try:
             os.link(link_path, temp, follow_symlinks=False)
             inode_hash.add(st.st_ino)
+            if synced is not None and os.lstat(temp).st_ino != synced:
+                # Another process replaced the entry after the sync. A later pass dedups this file.
+                os.unlink(temp)
+                return
         except OSError as error:
             if error.errno == errno.EMLINK:
                 # The link holds the maximum number of links (empty files hit this).

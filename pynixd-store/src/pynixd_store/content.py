@@ -21,6 +21,7 @@ from nix_daemon_protocol.protocol import Verbosity
 
 from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
+from .gc import sync_filesystem
 from .source import on_a_thread
 
 if TYPE_CHECKING:
@@ -396,8 +397,14 @@ class DiskContent(Attached):
         # `LocalStore`'s constructor makes `.links`; a bare chroot store has none yet.
         await anyio.to_thread.run_sync(lambda: links_dir.mkdir(parents=True, exist_ok=True))
         stats = hard_links.OptimiseStats()
+        paths = await engine.query_all_valid_paths()
         inode_hash = await anyio.to_thread.run_sync(hard_links.load_inode_hash, links_dir)
-        for path in await engine.query_all_valid_paths():
+        shared: hard_links.SharedFiles | None = None
+        if engine.db.synchronous != "OFF":
+            # One `syncfs` for each entry and each path there is now, in place of 9 ms for each file that this pass links.
+            await anyio.to_thread.run_sync(sync_filesystem, real_store_dir)
+            shared = hard_links.SharedFiles(inode_hash)
+        for path in paths:
             await hold(path.path)
             if not await engine.is_valid_path_uncached(path.path):
                 continue  # a collector took the path before the hold landed
@@ -409,6 +416,7 @@ class DiskContent(Attached):
                     real_store_dir=real_store_dir,
                     links_dir=links_dir,
                     stats=stats,
+                    shared=shared,
                 )
             )
             await engine.db.links.record(stats.created)

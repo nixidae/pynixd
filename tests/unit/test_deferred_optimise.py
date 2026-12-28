@@ -22,7 +22,7 @@ from pynixd_store.active_builds import ActiveBuild, ActiveBuilds
 from pynixd_store.deferred_optimise import DeferredOptimiser, yield_to_builds
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.utils import MTIME_STORE
-from tests.unit.test_import_off_loop import PATH, _engine, _info
+from tests.unit.test_import_off_loop import CONFIG, PATH, _engine, _info
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -288,3 +288,35 @@ async def test_a_wake_during_a_drain_holds_the_settle(tmp_path: Path, monkeypatc
 
         assert queued
         assert (root / "a").stat().st_nlink == 3
+
+
+@pytest.mark.parametrize("durable", [True, False])
+async def test_the_pass_syncs_a_file_that_another_path_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, durable: bool
+) -> None:
+    """The queued path is registered, so no start checks it for a file that it shares since."""
+    synced: list[int] = []
+    fsync = os.fsync
+
+    def record(fd: int) -> None:
+        synced.append(os.fstat(fd).st_ino)
+        fsync(fd)
+
+    async with _engine(tmp_path / "root") as engine, engine.roots:
+        config = CONFIG | {"fsync-metadata": {"value": durable}}
+
+        async def read() -> dict[str, object]:
+            return config
+
+        engine._read_config = read  # type: ignore[assignment]  # a test's own settings
+        root = _place(engine)
+        await _register(engine, root)
+        links_dir = engine.layout.links_dir
+        links_dir.mkdir(exist_ok=True)
+        entry = links_dir / optimise.link_name(root / "a")
+        entry.write_bytes(TWIN)
+        entry.chmod(0o444)
+        monkeypatch.setattr(os, "fsync", record)
+        await DeferredOptimiser(engine).drain()
+        assert (root / "a").stat().st_ino == entry.stat().st_ino
+        assert (entry.stat().st_ino in synced) is durable

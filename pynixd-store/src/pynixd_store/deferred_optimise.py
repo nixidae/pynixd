@@ -50,7 +50,13 @@ _RECOVERED: Final = 100_000
 
 
 def _link(
-    real: Path, real_store_dir: Path, links_dir: Path, checkpoint: Callable[[], None], *, recovered: bool
+    real: Path,
+    real_store_dir: Path,
+    links_dir: Path,
+    checkpoint: Callable[[], None],
+    *,
+    recovered: bool,
+    shared: optimise.SharedFiles | None,
 ) -> tuple[optimise.OptimiseStats, int]:
     restored = optimise.restore_directories(real) if recovered else 0
     links_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +68,7 @@ def _link(
         stats=stats,
         threads=native.threads(),
         checkpoint=checkpoint,
+        shared=shared,
     )
     return stats, restored
 
@@ -191,6 +198,7 @@ class DeferredOptimiser:
                 waited = progress.wait_seconds
                 layout = engine.layout
                 checkpoint = yield_to_builds(engine.active_builds, progress)
+                shared = optimise.SharedFiles() if engine.db.synchronous != "OFF" else None
                 try:
                     stats, restored = await anyio.to_thread.run_sync(
                         lambda: _link(
@@ -199,6 +207,7 @@ class DeferredOptimiser:
                             layout.links_dir,
                             checkpoint,
                             recovered=path in self._recovered,
+                            shared=shared,
                         )
                     )
                 except OSError:

@@ -207,3 +207,90 @@ async def test_the_engine_refuses_to_optimise_with_writes_off(tmp_path: Path) ->
 
     with pytest.raises(RuntimeError, match="this engine only reads the store"):
         await engine.optimise_store(hold=_hold)
+
+
+def _record_fsyncs(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The inode of each file that `os.fsync` gets."""
+    synced: list[int] = []
+    fsync = os.fsync
+
+    def record(fd: int) -> None:
+        synced.append(os.fstat(fd).st_ino)
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", record)
+    return synced
+
+
+def _share(store_dir: Path, links_dir: Path, path: Path, shared: optimise.SharedFiles | None) -> optimise.OptimiseStats:
+    stats = optimise.OptimiseStats()
+    optimise.optimise_path(path, set(), real_store_dir=store_dir, links_dir=links_dir, stats=stats, shared=shared)
+    return stats
+
+
+def test_a_shared_file_is_synced_once_before_an_older_path_links_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop of the machine checks the recent path that made the entry, and not the older one that shares it now."""
+    store_dir, links_dir = _store(tmp_path)
+    recent = _write(store_dir, "recent", HELLO)
+    _share(store_dir, links_dir, recent, None)
+    older = [_write(store_dir, name, HELLO) for name in ("older", "oldest")]
+    synced = _record_fsyncs(monkeypatch)
+    linked: list[bool] = []
+    link = os.link
+
+    def record_link(source: Path, target: Path, *, follow_symlinks: bool = True) -> None:
+        linked.append(recent.stat().st_ino in synced)
+        link(source, target, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "link", record_link)
+    shared = optimise.SharedFiles()
+    for path in older:
+        assert _share(store_dir, links_dir, path, shared).files_linked == 1
+        assert path.stat().st_ino == recent.stat().st_ino
+    assert linked == [True, True]
+    assert synced == [recent.stat().st_ino]
+
+
+def test_a_pass_syncs_no_entry_that_it_made_or_that_a_syncfs_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_dir, links_dir = _store(tmp_path)
+    _share(store_dir, links_dir, _write(store_dir, "covered", HELLO), None)
+    synced = _record_fsyncs(monkeypatch)
+    shared = optimise.SharedFiles(optimise.load_inode_hash(links_dir))
+    for name, content in (("a", HELLO), ("b", b"new"), ("c", b"new")):
+        _share(store_dir, links_dir, _write(store_dir, name, content), shared)
+    assert (store_dir / "b").stat().st_ino == (store_dir / "c").stat().st_ino
+    assert synced == []
+
+
+def test_an_entry_that_changed_after_its_sync_is_not_shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A collector removes the entry and an add makes it again, between the sync and the link."""
+    store_dir, links_dir = _store(tmp_path)
+    recent = _write(store_dir, "recent", HELLO)
+    _share(store_dir, links_dir, recent, None)
+    older = _write(store_dir, "older", HELLO)
+    before = older.stat().st_ino
+    shared = optimise.SharedFiles()
+    sync = shared.sync
+
+    def replaced(link_path: Path) -> int | None:
+        inode = sync(link_path)
+        link_path.unlink()
+        os.link(_write(store_dir, "newest", HELLO), link_path)
+        return inode
+
+    monkeypatch.setattr(shared, "sync", replaced)
+    assert _share(store_dir, links_dir, older, shared).files_linked == 0
+    assert older.stat().st_ino == before
+    assert not list(store_dir.glob(".tmp-link*"))
+
+
+def test_a_shared_symlink_needs_no_sync(tmp_path: Path) -> None:
+    store_dir, links_dir = _store(tmp_path)
+    for name in ("recent", "older"):
+        (store_dir / name).symlink_to("target")
+    _share(store_dir, links_dir, store_dir / "recent", None)
+    assert _share(store_dir, links_dir, store_dir / "older", optimise.SharedFiles()).files_linked == 1
