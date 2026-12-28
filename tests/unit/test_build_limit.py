@@ -49,6 +49,11 @@ def _limit(ceiling: int = 64, **settings: float) -> BuildLimit:
     return BuildLimit("builder", ceiling, PressureSettings(settle=10.0, **settings))  # type: ignore[arg-type]  # floats only
 
 
+def _steady(limit: BuildLimit, value: int) -> None:
+    """*limit* past slow start at *value*, set here so that the type checker does not narrow it at the caller."""
+    limit.limit, limit.slow_start = value, False
+
+
 def test_no_signal_leaves_the_ceiling() -> None:
     limit = _limit()
     limit.observe(SystemHealth(), running=0, now=0.0)
@@ -167,6 +172,54 @@ def test_after_a_fall_the_limit_grows_one_at_a_time() -> None:
     assert (limit.limit, limit.reason) == (6, LimitReason.steady)
 
 
+def test_a_build_that_waited_is_demand_with_every_slot_free_at_the_sample() -> None:
+    """Builds of 1.5 s end between samples of 2 s: the count at the sample missed every one that waited."""
+    limit = _limit()
+    limit.observe(_health(), running=0, now=0.0)
+    limit.observe(_health(io_full=40.0), running=8, now=1.0)
+    assert limit.limit == 4
+
+    assert not limit.observe(_health(), running=0, now=11.0)
+    limit.note_waiting()
+    assert limit.observe(_health(), running=0, now=21.0)
+    assert limit.limit == 5
+    assert not limit.observe(_health(), running=0, now=31.0), "a wait counts for one sample"
+
+
+def test_after_a_fall_the_limit_doubles_back_to_half_of_what_it_was() -> None:
+    """dynhetz, 2026-12-28: one 24 GiB build cut 48 to 1, and one build a step held it under 10 for 16 minutes."""
+    limit = _limit()
+    limit.observe(_health(), running=0, now=0.0)
+    _steady(limit, 48)
+    limit.observe(_health(memory_full=3.0, available_gib=8.0), running=2, now=1.0)
+    assert limit.limit == 1
+
+    seen = []
+    for t in range(2, 9):
+        limit.note_waiting()
+        limit.observe(_health(), running=0, now=t * 10.0)
+        seen.append(limit.limit)
+    assert seen == [2, 4, 8, 16, 24, 25, 26]
+    assert limit.reason == LimitReason.steady
+
+
+def test_pressure_during_the_recovery_falls_again() -> None:
+    limit = _limit()
+    limit.observe(_health(), running=0, now=0.0)
+    _steady(limit, 48)
+    limit.observe(_health(memory_full=3.0, available_gib=8.0), running=2, now=1.0)
+    for t in (2, 3, 4):
+        limit.note_waiting()
+        limit.observe(_health(), running=0, now=t * 10.0)
+    assert limit.limit == 8
+
+    limit.observe(_health(memory_full=3.0, available_gib=8.0), running=8, now=41.0)
+    assert limit.limit == 4
+    limit.note_waiting()
+    limit.observe(_health(), running=4, now=51.0)
+    assert limit.limit == 5, "after the second fall, half of 8 is the limit already: one at a time"
+
+
 def test_load_holds_a_builder_without_psi() -> None:
     limit = _limit()
     health = SystemHealth(load1=24.0, cores=8.0)
@@ -202,6 +255,21 @@ async def test_a_store_at_its_limit_holds_the_build_and_says_why() -> None:
     builds = state_collector.collect(ctx, ["builds"]).builds
     assert builds is not None
     assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
+
+
+async def test_a_build_held_at_the_limit_is_demand_for_the_next_sample() -> None:
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    limit = store.build_limit
+    limit.observe(_health(), running=0, now=0.0)
+    _steady(limit, 0)
+    await scheduler.queue.enqueue(_request("1"), from_goal_path=True, goal_request_id=RequestId(7), options=_options(4))
+
+    await scheduler.schedule()
+
+    assert limit.observe(_health(), running=0, now=20.0)
+    assert limit.limit == 1
 
 
 async def test_the_state_names_a_small_build_and_its_lane() -> None:
@@ -296,7 +364,7 @@ async def test_the_limit_counts_the_builds_the_scheduler_runs_not_connections() 
     assert store.build_limit.limit == 6, "a fall halves the 12 builds that run"
 
     store.on_pressure_sample(_health())
-    assert store.build_limit.limit == 7, "12 builds fill 6 slots, so a quiet sample adds one"
+    assert store.build_limit.limit == 8, "12 builds fill 6 slots, so a quiet sample doubles it, to half of 16 at most"
 
 
 async def test_a_store_no_scheduler_watches_still_samples() -> None:

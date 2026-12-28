@@ -407,6 +407,7 @@ class HasRoom(Protocol):
     @property
     def ceiling(self) -> int: ...
     def has_room(self, running: int, /, in_lane: int = 0) -> bool: ...
+    def note_waiting(self) -> None: ...
 
 
 class TakesAfterKill(Protocol):
@@ -899,6 +900,9 @@ class Placer[S: PlacedStore]:
                 build.last_resort_from = None
             if not roomy:
                 self.held_by_pressure.add(build.build_id)
+                for c in ranked:
+                    if not leaves_builds_nothing(c.store):
+                        c.store.build_limit.note_waiting()
                 if not all(leaves_builds_nothing(c.store) for c in ranked):
                     notes.end(Outcome.WAITING, "every candidate is at its build limit")
                     return True
@@ -964,6 +968,10 @@ class Placer[S: PlacedStore]:
                     # Without the free figure, which moves each pass: a client hears each new reason once.
                     await build.tell_wait("preferLocalBuild: waits for memory on the local store")
                     return True
+                if local_store is not None and not has_build_room(
+                    local_store, running_builds, assigned_this_pass, self.queue.building
+                ):
+                    local_store.build_limit.note_waiting()
                 notes.end(
                     Outcome.WAITING,
                     "preferLocalBuild: the local slot is expected sooner than a delegation pays"

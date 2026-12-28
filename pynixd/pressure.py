@@ -4,7 +4,14 @@ The pool size of a store is a ceiling, and it can be high. What the host can
 take now is lower, and it changes: a link step takes 20 GiB, a test suite
 none. The limit follows it the way TCP follows a link: slow start doubles it
 until the first sign of pressure, a fall cuts it by :attr:`decrease_factor`, and
-each quiet interval after that adds :attr:`increase_step`.
+each quiet interval after that doubles it again up to half the limit before the
+fall, then adds :attr:`increase_step`.
+
+A rise needs demand: every slot in use at the sample, or a build that waited
+for the limit since the last one. Most builds on dynhetz end within a sample, so
+the count at the sample alone missed the demand. After one 24 GiB build, the
+limit stayed under 10 for 18 minutes while 93 builds waited
+(nixidae/nixidae#2370).
 
 The limit gates the start of a build only. A running build is never stopped,
 and transfers and reads never wait for it: they add no build to the host.
@@ -59,6 +66,9 @@ class BuildLimit:
     sampled_at: float | None = None
     _next_fall: float = 0.0
     _next_rise: float = 0.0
+    _recover_to: int = 0
+    """Up to this limit a rise after a fall doubles: half the limit before the fall."""
+    _waited: bool = False
 
     def __post_init__(self) -> None:
         self.limit = self.ceiling
@@ -69,6 +79,10 @@ class BuildLimit:
         Those count against the ceiling alone: it is what the store declares, and its connections for builds.
         """
         return running - in_lane < self.limit and running < self.ceiling
+
+    def note_waiting(self) -> None:
+        """A build waits for this limit: the next sample counts it as demand, whatever runs then."""
+        self._waited = True
 
     def observe(self, health: SystemHealth | None, running: int, now: float) -> bool:
         """Move the limit for one sample. Answers whether it rose."""
@@ -86,9 +100,12 @@ class BuildLimit:
             self._next_rise = now + self.settings.settle
         self.sampled_at = now
 
+        wanted = running >= self.limit or self._waited
+        self._waited = False
         verdict, falls = self._verdict(health)
         if falls and now >= self._next_fall:
             cut = int(min(self.limit, max(running, 1)) * self.settings.decrease_factor)
+            self._recover_to = self.limit // 2
             self._set(max(1, cut), verdict)
             self.slow_start = False
             self._next_fall = self._next_rise = now + self.settings.settle
@@ -98,9 +115,14 @@ class BuildLimit:
             return False
 
         self.reason = LimitReason.slow_start if self.slow_start else LimitReason.steady
-        if running < self.limit or self.limit >= self.ceiling or now < self._next_rise:
+        if not wanted or self.limit >= self.ceiling or now < self._next_rise:
             return False
-        grown = self.limit * 2 if self.slow_start else self.limit + self.settings.increase_step
+        doubled = self.limit * 2
+        grown = (
+            doubled
+            if self.slow_start
+            else max(self.limit + self.settings.increase_step, min(doubled, self._recover_to))
+        )
         self._set(min(self.ceiling, grown), self.reason)
         self._next_rise = now + self.settings.settle
         return True
