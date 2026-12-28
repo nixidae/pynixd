@@ -97,19 +97,25 @@ async def _run(monitor: AgentMonitor, seconds: float) -> None:
 async def test_samples_reach_the_handler_and_a_silent_agent_restarts() -> None:
     seen: list[SystemHealth] = []
     launches: list[list[str]] = []
+    again = anyio.Event()
 
     @contextlib.asynccontextmanager
     async def launch(args: list[str]) -> AsyncIterator[Stream]:
         launches.append(args)
+        if len(launches) > 1:
+            again.set()
         yield Stream(b"pynixd-agent 1 8\n" + _frame(memory_full=3.5), hang=True)
 
     monitor = AgentMonitor(PressureSettings(interval=0.05), seen.append, launch, fallback=lambda: None)
-    await _run(monitor, 0.5)
+    async with anyio.create_task_group() as running:
+        running.start_soon(_run, monitor, 30.0)
+        with anyio.fail_after(20):  # a silent channel must count as dead
+            await again.wait()
+        running.cancel_scope.cancel()
 
     assert seen and seen[0].psi is not None and seen[0].psi.memory.full_avg10 == 3.5
     assert seen[0].disk == DiskSpace(free_bytes=5, total_bytes=9)
     assert seen[0].cores == 8.0
-    assert len(launches) >= 2, "a silent channel must count as dead"
 
 
 async def test_a_command_that_is_not_the_agent_falls_back() -> None:
