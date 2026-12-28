@@ -17,6 +17,7 @@ COMMANDS: Final = {
     "check-settings": ".cli.check_settings",
     "gc": ".cli.gc",
     "gha-cache": ".cli.gha_cache",
+    "machine-memory": ".cli.machine_memory",
     "reapi-runner": ".cli.reapi_runner",
     "roots": ".cli.roots",
     "state": ".cli.state",

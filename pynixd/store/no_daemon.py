@@ -20,6 +20,7 @@ import structlog
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from pynixd_store.builder import cpu_yield, disk_yield, memory_floor, swap_hold
 from pynixd_store.builder.cgroup import BUILDS, delegation, place_below, placed
+from pynixd_store.builder.machine_memory import Request
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
 from ..exceptions import NoDaemonError
@@ -95,15 +96,19 @@ class NoDaemonStore(LocalHost):
             await anyio.to_thread.run_sync(place_below, parent)
             if self.monitor is not None:
                 self.monitor.build_memory_fn = self.build_memory_sampler()
+        settings = self.pressure_settings
+        other_end = None if settings.machine_memory_socket is None else Request(settings.machine_memory_socket)
         if (floor := self.memory_floor) is not None:
-            settings = self.pressure_settings
-            self._background.spawn(memory_floor.keep, floor, settings.others_cgroup)
+            self._background.spawn(memory_floor.keep, floor, settings.others_cgroup, other_end)
             if (request := self.pressure_settings.pod_request) is not None:
                 from .pod_request import follow  # noqa: PLC0415 -- kr8s, for a builder pod only
 
                 self._background.spawn(follow, request)
         if (hold := self.pressure_settings.swap_hold) is not None:
-            self._background.spawn(swap_hold.keep, hold.swappiness, hold.lru_gen, hold.saved)
+            if other_end is not None:
+                self._background.spawn(other_end.hold_swap)
+            else:
+                self._background.spawn(swap_hold.keep, hold.swappiness, hold.lru_gen, hold.saved)
         if self.pressure_settings.yield_cpu:
             self._background.spawn(cpu_yield.keep, self.pressure_settings.yield_cpu_least_cores)
         if (wait := self.pressure_settings.yield_disk_ms) is not None:

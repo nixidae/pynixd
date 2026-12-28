@@ -319,7 +319,7 @@ async def _builder(cpu: bool, frees: Frees, floor: bool, hold_swap: bool, store:
             if frees is Frees.MACHINE:
                 tg.start_soon(_ask_the_machine)
             else:
-                tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, KUBEPODS if frees is Frees.PODS else None)
+                tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, KUBEPODS if frees is Frees.PODS else None, None)
         if hold_swap:
             tg.start_soon(swap_hold.keep, SWAPPINESS, LRU_GEN, SAVED)
         if store:

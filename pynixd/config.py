@@ -350,7 +350,9 @@ class SwapHoldSettings(BaseModel):
     """Where pynixd finds two settings of the machine's kernel. nixidae/nixidae#2208.
 
     While builds run and for 30 s after, pynixd holds ``vm.swappiness`` at 1 and the multi-generational LRU off, then
-    writes the machine's own values back. A ``vm.swappiness`` of 0 stays, and then pynixd changes neither.
+    writes the machine's own values back. A ``vm.swappiness`` of 0 stays, and then pynixd changes neither. With
+    :attr:`PressureSettings.machine_memory_socket`, the files are arguments of the program at the other end, and none is
+    set here.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -430,7 +432,14 @@ class PressureSettings(BaseModel):
     what is not protected alone. In a container, a directory with the ``memory.max``, ``memory.current``, ``memory.stat``
     and ``memory.reclaim`` of a cgroup that it cannot see. The kubelet limits all pods together to the node's memory less
     what it reserves for the system, and at that limit the kernel takes the builder's whole container. nixkube's NRI plugin
-    mounts the four files of all pods at ``/run/nixkube/kubepods``. nixidae/nixidae#1544, nixidae/nixidae#2276."""
+    mounts the first three of all pods at ``/run/nixkube/kubepods``. nixidae/nixidae#1544, nixidae/nixidae#2276."""
+
+    machine_memory_socket: Path | None = None
+    """The Unix socket of a ``pynixd machine-memory`` that drops the page cache of :attr:`others_cgroup` in pynixd's place;
+    ``None``: pynixd does it. Whoever writes a ``memory.reclaim`` chooses the amount, and may have other work swapped out.
+    So a pynixd in a container gets no such file, and says only that the machine is short. With :attr:`swap_hold` too, it
+    says when builds run, and the other end holds those settings. While nobody listens there, other work keeps its page
+    cache, and the kernel may swap. nixkube's node builder has it in a container of its own."""
 
     swap_hold: SwapHoldSettings | None = None
     """Have the kernel swap only as its last resort while builds run; ``None``: its settings stay. Else a build that writes
@@ -493,6 +502,15 @@ class PressureSettings(BaseModel):
     does not. It must be a unit that systemd delegates (``Delegate=``) with ``cpu``, ``io`` and ``memory``, whose own process
     is in a ``DelegateSubgroup=``. A container has to be privileged. The store does not start without it, and a build that
     gets no cgroup there fails here. nixidae/nixidae#2324."""
+
+    @model_validator(mode="after")
+    def _the_other_end_has_the_files(self) -> PressureSettings:
+        if self.machine_memory_socket is not None and self.swap_hold is not None and self.swap_hold.model_fields_set:
+            raise ValueError(
+                "with pressure.machine_memory_socket, the files of pressure.swap_hold are arguments of"
+                " `pynixd machine-memory`: set swap_hold = {}"
+            )
+        return self
 
     decrease_factor: float = 0.5
     """A fall sets the limit to this share of the builds that run."""

@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -29,7 +30,7 @@ from .memory_floor import AFTER_SECONDS, SAMPLE_SECONDS
 from .steer import busy, steer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 LEAST_DIRTY: Final = 16 * 1024 * 1024
@@ -70,17 +71,26 @@ def saved_values(saved: Path) -> dict[str, int]:
     return good
 
 
+def works(builds: Path, own: Path) -> bool:
+    """Whether a build runs in *builds*, or pynixd, whose cgroup *own* is, copies into or out of its store."""
+    if busy(builds):
+        return True
+    # Of pynixd and its builds together, where they are one below the other.
+    stat = cgroup.fields((own / "memory.stat").read_text())
+    return stat["file_dirty"] >= LEAST_DIRTY
+
+
 class SwapHold:
     """Holds *swappiness* (``vm.swappiness``) and *lru_gen* (``/sys/kernel/mm/lru_gen/enabled``) at :data:`HELD`.
 
-    *own* is the cgroup of pynixd. *saved* has the machine's own values while the hold is on, and is empty without it: the next pynixd restores what a
-    killed one left. Two of them may share it, as at the update of a builder. So each locks it while it reads or moves the
+    It holds them while *works*, and for :data:`AFTER_SECONDS` more. *saved* has the machine's own values meanwhile, and
+    is empty without the hold: the next one restores what a killed one left. Two of them may share it, as at the update of a builder. So each locks it while it reads or moves the
     settings: the kernel sets the bits of ``lru_gen/enabled`` one by one, and a read during another's write of 7 often
     gives 1.
     """
 
-    def __init__(self, builds: Path, own: Path, swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
-        self._builds, self._own_cgroup, self._saved = builds, own, saved
+    def __init__(self, works: Callable[[], bool], swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
+        self._works, self._saved = works, saved
         # A kernel without the multi-generational LRU has no file for it.
         self._files = {name: path for name, path in ((SWAPPINESS, swappiness), (LRU_GEN, lru_gen)) if path.exists()}
         self._until = 0.0
@@ -88,6 +98,11 @@ class SwapHold:
         """What to write back."""
         if saved is not None and saved.exists():
             self._own = saved_values(saved)
+
+    @property
+    def on(self) -> bool:
+        """Whether a later step has something to write back."""
+        return bool(self._own) or time.monotonic() < self._until
 
     def _read(self, name: str) -> int:
         return int(self._files[name].read_text(), 0)  # `lru_gen/enabled` is hexadecimal
@@ -100,12 +115,6 @@ class SwapHold:
                 self._hold()
         else:
             self.lift()
-
-    def _works(self) -> bool:
-        if busy(self._builds):
-            return True
-        stat = cgroup.fields((self._own_cgroup / "memory.stat").read_text())
-        return stat["file_dirty"] >= LEAST_DIRTY
 
     def _hold(self) -> None:
         now = {name: self._read(name) for name in self._files}
@@ -158,7 +167,7 @@ async def keep(swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
             _log.warning("swap_hold_off", reason="pynixd may not write the file", path=str(file))
             return
     own = await anyio.to_thread.run_sync(cgroup.daemon, builds)
-    hold = await anyio.to_thread.run_sync(SwapHold, builds, own, swappiness, lru_gen, saved)
+    hold = await anyio.to_thread.run_sync(SwapHold, partial(works, builds, own), swappiness, lru_gen, saved)
     _log.info("swap_hold_on", swappiness=str(swappiness), lru_gen=str(lru_gen))
     # As often without a build: the next one may write before a slower look sees it.
     await steer(builds, hold.step, hold.lift, SAMPLE_SECONDS, SAMPLE_SECONDS)

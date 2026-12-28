@@ -103,7 +103,7 @@ def test_a_hidden_cgroup_is_read_from_its_mount(builds: Path, tmp_path: Path) ->
 async def test_the_floor_goes_with_its_store(builds: Path) -> None:
     """A stopped pynixd's `KillMode=mixed` children, and a successor in the same unit, get no stale limit."""
     async with anyio.create_task_group() as tg:
-        tg.start_soon(keep, 4 * GIB, None)
+        tg.start_soon(keep, 4 * GIB, None, None)
         with anyio.fail_after(5):
             # A file has no event to wait on.
             while not (builds / "memory.max").exists():
@@ -124,7 +124,7 @@ async def test_the_floor_stays_free_below_the_limit_of_named_other_work(
     (others / "memory.current").write_text(f"{20 * GIB}\n")
     (others / "memory.max").write_text(f"{(26 if pods else 1000) * GIB}\n")
     async with anyio.create_task_group() as tg:
-        tg.start_soon(keep, 4 * GIB, others)
+        tg.start_soon(keep, 4 * GIB, others, None)
         with anyio.fail_after(5):
             while not (builds / "memory.max").exists() or (builds / "memory.max").read_text() != str(limit):
                 await anyio.sleep(0.01)
@@ -134,7 +134,7 @@ async def test_the_floor_stays_free_below_the_limit_of_named_other_work(
 def test_page_cache_makes_room_and_nothing_is_swapped(builds: Path, tmp_path: Path) -> None:
     """The kernel swaps out idle work beside page cache when it makes room by itself."""
     machine = _reclaim(tmp_path)
-    Ahead(builds, 4 * GIB, machine, builds.parent).step()
+    Ahead(builds, 4 * GIB, Cache(machine), builds.parent).step()
     assert machine.read_text() == f"{BITE} swappiness=0"
     assert not (builds / "memory.reclaim").exists(), "the builds have no page cache"
     assert not (builds.parent / "memory.reclaim").exists(), "pynixd has none to spare"
@@ -143,7 +143,7 @@ def test_page_cache_makes_room_and_nothing_is_swapped(builds: Path, tmp_path: Pa
 def test_what_pynixd_read_goes_too(builds: Path, tmp_path: Path) -> None:
     """The store that a builder fills is page cache of its pod, and no build's (nixidae/nixidae#2276)."""
     shared, own = _reclaim(tmp_path), _reclaim(builds.parent, cache=OWN_CACHE + 7)
-    Ahead(builds, 4 * GIB, shared, builds.parent).step()
+    Ahead(builds, 4 * GIB, Cache(shared), builds.parent).step()
     assert own.read_text() == "7 swappiness=0"
     assert shared.read_text() == f"{BITE} swappiness=0", "it was not enough"
     own.unlink()
@@ -238,7 +238,7 @@ def test_other_work_keeps_its_last_page_cache(builds: Path, tmp_path: Path, monk
     """But not while builds run, nor just after: what it reads back then would swap out idle work."""
     machine = _reclaim(tmp_path)
     memory_floor.MEMINFO.write_text(f"MemFree: {1024**2} kB\nMemAvailable: {2 * 1024**2} kB\n")
-    ahead = Ahead(builds, 4 * GIB, machine, builds.parent)
+    ahead = Ahead(builds, 4 * GIB, Cache(machine), builds.parent)
     ahead.step()
     assert not machine.exists()
     (builds / "cgroup.events").write_text("populated 1\nfrozen 0\n")

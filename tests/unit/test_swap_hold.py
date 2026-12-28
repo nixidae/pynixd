@@ -6,6 +6,7 @@ import fcntl
 import threading
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio
@@ -13,7 +14,7 @@ import pytest
 
 from pynixd_store.builder import cgroup
 from pynixd_store.builder.memory_floor import AFTER_SECONDS
-from pynixd_store.builder.swap_hold import LEAST_DIRTY, SwapHold, keep
+from pynixd_store.builder.swap_hold import LEAST_DIRTY, SwapHold, keep, works
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -31,7 +32,8 @@ class Node:
 
     def hold(self) -> SwapHold:
         """Of one pynixd."""
-        return SwapHold(self.builds, self.builds.parent, self.swappiness, self.lru_gen, self.saved)
+        busy = partial(works, self.builds, self.builds.parent)
+        return SwapHold(busy, self.swappiness, self.lru_gen, self.saved)
 
     def builds_run(self, *, running: bool) -> None:
         (self.builds / "cgroup.events").write_text(f"populated {int(running)}\nfrozen 0\n")
@@ -201,7 +203,7 @@ def test_an_idle_pynixd_does_not_fight_one_that_builds(node: Node, tmp_path: Pat
     idle.mkdir(parents=True)
     (idle / "cgroup.events").write_text("populated 0\n")
     (idle.parent / "memory.stat").write_text("file_dirty 0\n")
-    new = SwapHold(idle, idle.parent, node.swappiness, node.lru_gen, node.saved)
+    new = SwapHold(partial(works, idle, idle.parent), node.swappiness, node.lru_gen, node.saved)
     new.step()
     old.step()
     for _ in range(3):
