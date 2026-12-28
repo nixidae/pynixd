@@ -37,6 +37,7 @@ no signal either: roots move by replacement, never by rewrite.
 
 from __future__ import annotations
 
+import os
 import queue
 import stat
 import threading
@@ -45,7 +46,7 @@ from pathlib import Path
 import anyio
 import structlog
 from anyio.to_thread import run_sync
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import DirDeletedEvent, DirMovedEvent, FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.api import ObservedWatch
 
@@ -112,7 +113,9 @@ class _StateDirHandler(FileSystemEventHandler):
     churn the check must sleep through. The event does not say which tree
     moved: FSEvents reports only ``modified`` on the state dir itself, with
     no ``created`` for the child. So every event compares each tree with
-    the one its watch follows.
+    the one its watch follows. Inotify does name a tree that left, and that
+    counts even when the comparison finds the same inode: ext4 gives a new
+    directory the inode of the one just deleted.
     """
 
     def __init__(self, watch: StableRootsWatch, wake: queue.Queue[bool]) -> None:
@@ -121,7 +124,8 @@ class _StateDirHandler(FileSystemEventHandler):
         self.wake = wake
 
     def on_any_event(self, event: FileSystemEvent) -> None:
-        if self.watch.sync():
+        left = Path(os.fsdecode(event.src_path)).name if isinstance(event, DirDeletedEvent | DirMovedEvent) else None
+        if self.watch.sync(left):
             self.wake.put(True)
 
 
@@ -146,19 +150,20 @@ class StableRootsWatch:
             return None
         return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
 
-    def sync(self) -> bool:
+    def sync(self, left: str | None = None) -> bool:
         """Watch each tree that is there now, and drop the watch of each one that left; whether any moved.
 
         A watch whose directory was deleted is dead, and watchdog keys
         watches by path, so a tree that comes back needs the old one gone
-        first. A new inode tells a tree that came back from one that stayed.
+        first. A new inode tells a tree that came back from one that stayed,
+        and *left* names one that an event says is gone, whatever its inode.
         """
         moved = False
         with self._lock:
             for tree in STABLE_TREES:
                 now = self._identity(tree)
                 old = self._trees.get(tree)
-                if (old[1] if old else None) == now:
+                if tree != left and (old[1] if old else None) == now:
                     continue
                 moved = True
                 if old is not None:

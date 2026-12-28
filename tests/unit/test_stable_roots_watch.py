@@ -177,6 +177,27 @@ async def test_a_tree_that_comes_back_is_watched(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_tree_that_comes_back_with_its_old_inode_is_watched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ext4 gives a new directory the inode of the one just deleted, so the inode alone hides the change."""
+    auto, _profiles = _lab(tmp_path)
+
+    def one_inode(self: StableRootsWatch, tree: str) -> tuple[int, int] | None:
+        return (1, 1) if (self.state_dir / tree).is_dir() else None
+
+    monkeypatch.setattr(StableRootsWatch, "_identity", one_inode)
+
+    def replace() -> None:
+        (auto / "direct").unlink()
+        auto.rmdir()
+        auto.parent.rmdir()
+        auto.mkdir(parents=True)
+
+    assert await _wakes_after(tmp_path, replace, lambda: (auto / "new").symlink_to(TARGET))
+
+
+@pytest.mark.anyio
 @pytest.mark.skipif(not Path("/proc/self/fdinfo").is_dir(), reason="inotify fdinfo is Linux only")
 async def test_no_watch_outside_the_trees(tmp_path: Path) -> None:
     """`builds/` and the rest get no watch (nixidae/nixidae#1142).
