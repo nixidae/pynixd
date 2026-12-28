@@ -7,6 +7,7 @@ thread's own connection.
 
 from __future__ import annotations
 
+import functools
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
@@ -18,6 +19,7 @@ import aiosqlite
 import anyio
 import structlog
 
+from .crossings import Crossings, Spent
 from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
 from .db_slots import DatabaseSlots
@@ -26,7 +28,7 @@ from .sql import SQLITE, Statements, nix as nix_sql
 from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .database import Session, SyncSession
@@ -77,6 +79,56 @@ def database_uri(db_path: Path, *, read_only: bool, immutable: bool = False) -> 
     if immutable:
         return f"file:{db_path}?mode=ro&immutable=1"
     return f"file:{db_path}?mode={'ro' if read_only else 'rw'}"
+
+
+class TimedConnection(aiosqlite.Connection):
+    """An :mod:`aiosqlite` connection that adds up the three parts of each call since :meth:`begin`."""
+
+    def __init__(self, connector: Callable[[], Any], iter_chunk_size: int = 64) -> None:
+        super().__init__(connector, iter_chunk_size)
+        self.spent = Spent()
+        self.kind: str | None = None
+        """The name of the write transaction of this use, or ``None`` for reads."""
+        self._ended = 0.0
+        """When the thread ended the last call."""
+        self._locked_at = 0.0
+
+    def begin(self) -> None:
+        self.spent = Spent()
+        self.kind = None
+
+    def locked(self, before_s: float) -> None:
+        """The last call took the write lock; the calls before it had spent *before_s* in SQLite."""
+        self.spent.lock_s += self.spent.sqlite_s - before_s
+        self.spent.sqlite_s = before_s
+        self._locked_at = self._ended
+
+    def freed(self) -> None:
+        """The last call ended the transaction."""
+        self.spent.locked_s += self._ended - self._locked_at
+
+    async def _execute(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 -- as aiosqlite
+        started = ended = 0.0
+
+        def timed() -> Any:  # noqa: ANN401 -- what *fn* answers
+            nonlocal started, ended
+            started = time.perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                ended = time.perf_counter()
+
+        spent, asked = self.spent, time.perf_counter()
+        try:
+            return await super()._execute(timed)
+        finally:
+            # A cancelled caller can be here before the thread is.
+            if ended:
+                self._ended = ended
+                spent.calls += 1
+                spent.to_thread_s += started - asked
+                spent.sqlite_s += ended - started
+                spent.back_s += time.perf_counter() - ended
 
 
 def holds_valid_paths(db_path: Path) -> bool:
@@ -138,10 +190,18 @@ class SqliteSession:
         foreign keys of ``Refs`` (``openDB``), and a pooled one does not by
         default: :obj:`invalidate_path` relies on their cascade.
         """
+        timed = self._conn if isinstance(self._conn, TimedConnection) else None
+        if timed is not None:
+            timed.kind = name
         await self.execute("PRAGMA foreign_keys = 1")
         asked = time.monotonic()
+        before_s = 0.0 if timed is None else timed.spent.sqlite_s
         try:
-            await self.execute("BEGIN IMMEDIATE")
+            with translated():
+                begun = await self._conn.execute("BEGIN IMMEDIATE")
+                if timed is not None:
+                    timed.locked(before_s)
+                await begun.close()
         except DatabaseBusy:
             await anyio.to_thread.run_sync(report_timeout, self._db_path, name, time.monotonic() - asked)
             raise
@@ -151,6 +211,8 @@ class SqliteSession:
                 hold.committing = time.monotonic()
                 with translated():
                     await self._conn.commit()
+                if timed is not None:
+                    timed.freed()
             except BaseException:
                 # A failed rollback must not replace the error that caused it. The connection does
                 # not go back to the pool, so the transaction dies with it.
@@ -398,10 +460,11 @@ class SqliteBackend:
         (``local-store.cc:536``). ``None`` until the engine reads its settings; SQLite's default stands until then."""
         self._pragmas_of: dict[aiosqlite.Connection, tuple[str, ...]] = {}
 
-        self._all_conns: list[aiosqlite.Connection] = []
-        self._idle_conns: list[aiosqlite.Connection] = []
+        self._all_conns: list[TimedConnection] = []
+        self._idle_conns: list[TimedConnection] = []
         self._pool_lock = anyio.Lock()
         self.slots = DatabaseSlots(db_path, max_conns)
+        self._crossings = Crossings(db_path)
         self._shared_locks: FileSharedLocks | None = None
 
     @asynccontextmanager
@@ -413,8 +476,10 @@ class SqliteBackend:
         this file is Nix's own database, and a pooled connection that kept a
         transaction held its lock for four hours on 2026-10-06 (#697).
         """
+        asked = time.monotonic()
         checkout = await self.slots.acquire()
-        conn: aiosqlite.Connection | None = None
+        got = time.monotonic()
+        conn: TimedConnection | None = None
         clean = False
         try:
             async with self._pool_lock:
@@ -423,13 +488,17 @@ class SqliteBackend:
 
             if conn is None:
                 uri = database_uri(self.db_path, read_only=self.read_only, immutable=self.immutable)
-                conn = await aiosqlite.connect(uri, uri=True, timeout=_POOL_BUSY_S)
+                conn = TimedConnection(functools.partial(sqlite3.connect, uri, uri=True, timeout=_POOL_BUSY_S))
+                await conn
                 async with self._pool_lock:
                     self._all_conns.append(conn)
             await self._apply_writer_pragmas(conn)
 
+            conn.begin()
             yield conn
             clean = True
+            kind = conn.kind or checkout.asked_by().query
+            self._crossings.add(kind, got - asked, conn.spent, time.monotonic() - got)
         finally:
             # Shielded: a cancellation landing here must not strand the
             # connection or the slot with it.
@@ -448,7 +517,7 @@ class SqliteBackend:
                 pass
         self._pragmas_of[conn] = pragmas
 
-    async def _checkin(self, conn: aiosqlite.Connection, *, clean: bool) -> None:
+    async def _checkin(self, conn: TimedConnection, *, clean: bool) -> None:
         """Pool *conn* when it is provably idle; otherwise close it.
 
         A checkout that raised or was cancelled may still have a statement

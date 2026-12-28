@@ -1,0 +1,94 @@
+"""One line a minute says where the time of the database's calls goes. nixidae/nixidae#2364."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from contextlib import closing
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import anyio
+import pytest
+from structlog.testing import capture_logs
+
+from pynixd.filters import scheduler_focus
+from pynixd_store import crossings
+from pynixd_store.local_store_db import LocalStoreDB
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _db(tmp_path: Path) -> LocalStoreDB:
+    path = tmp_path / "db.sqlite"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE t (x INTEGER)")
+    return LocalStoreDB(db_path=path, store_path=tmp_path, read_only=False, reference_flush_interval=60.0)
+
+
+async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _db(tmp_path)
+    with capture_logs() as logs:
+        async with db.transaction("register_valid_paths") as session:
+            await session.execute("INSERT INTO t VALUES (1)")
+            time.sleep(0.03)  # noqa: ASYNC251 -- the event loop is busy, which only the last part may show
+        await db.fetchall("SELECT x FROM t")
+        assert logs == []
+
+        monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
+        await db.fetchall("SELECT x FROM t")
+    await db.close_db_pool()
+
+    (line,) = logs
+    assert (line["event"], line["uses"]) == ("db_crossings", 3)
+    kinds = {kind["kind"]: kind for kind in line["kinds"]}
+    write = kinds.pop("register_valid_paths")
+    # The pragma, BEGIN and the insert are two calls each, with the close of the cursor; COMMIT is one.
+    assert (write["uses"], write["calls"]) == (1, 7)
+    parts = sum(write[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
+    assert write["held_ms"][2] - parts >= 29
+    assert write["locked_ms"][2] >= 30
+    ((_, read),) = kinds.items()
+    assert read["uses"] == 2
+
+
+async def test_the_way_back_is_told_from_sqlite(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    async with db.connection() as session, anyio.create_task_group() as group:
+
+        async def keep_the_loop_busy() -> None:
+            time.sleep(0.05)  # noqa: ASYNC251 -- the subject
+
+        group.start_soon(keep_the_loop_busy)
+        await session.fetchall("SELECT x FROM t")
+        spent = session._conn.spent  # type: ignore[attr-defined]  # zuban: the session of this engine
+        assert spent.back_s >= 0.04
+        assert spent.sqlite_s < 0.04
+    await db.close_db_pool()
+
+
+async def test_the_wait_for_the_write_lock_is_told_from_sqlite(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "db.sqlite", isolation_level=None, check_same_thread=False)) as other:
+        other.execute("PRAGMA journal_mode = WAL")
+        other.execute("BEGIN IMMEDIATE")
+        async with anyio.create_task_group() as group:
+
+            async def free_it() -> None:
+                await anyio.sleep(0.1)
+                other.execute("COMMIT")
+
+            group.start_soon(free_it)
+            async with db.transaction() as session:
+                await session.execute("INSERT INTO t VALUES (1)")
+                spent = session._conn.spent  # type: ignore[attr-defined]  # zuban: the session of this engine
+                assert spent.lock_s >= 0.08
+                assert spent.sqlite_s < 0.08
+    assert spent.locked_s > 0
+    await db.close_db_pool()
+
+
+def test_the_line_passes_the_filter_of_the_deployment() -> None:
+    line = {"event": "db_crossings", "level": "info"}
+    assert scheduler_focus.filter(SimpleNamespace(name="pynixd_store.crossings"), "info", line) is line

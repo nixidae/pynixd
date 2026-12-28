@@ -1,0 +1,119 @@
+"""Where the time of a database call goes: its thread, SQLite, or the way back to the event loop.
+
+Every statement on a pooled connection runs in that connection's thread. The caller waits for the thread to start, for
+SQLite, and for its turn in the event loop; a writer waits for the write lock too. From outside these look the same. On dynhetz a registration took 26 ms,
+and none of the load, the write lock and the disk explained it (nixidae/nixidae#2364). So once a minute one line says,
+for each kind of use of a connection, how long each part took.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, NamedTuple
+
+import structlog
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+log = structlog.get_logger(__name__)
+
+__all__ = ["REPORT_EVERY_S", "Crossings", "Spent", "Use"]
+
+REPORT_EVERY_S: Final = 60.0
+_KINDS_IN_REPORT: Final = 12
+_SAMPLES_PER_KIND: Final = 5_000
+"""Uses of one kind that a report keeps the times of. It counts the rest."""
+
+
+@dataclass(slots=True)
+class Spent:
+    """The parts of the calls of one use, added up."""
+
+    calls: int = 0
+    to_thread_s: float = 0.0
+    """From the call until the thread runs it."""
+    sqlite_s: float = 0.0
+    """In the thread. Each wait for the interpreter lock is in here; the wait for the write lock is not."""
+    back_s: float = 0.0
+    """From the end in the thread until the caller goes on."""
+    lock_s: float = 0.0
+    """The wait for the write lock: ``BEGIN IMMEDIATE`` in the thread."""
+    locked_s: float = 0.0
+    """From the write lock until the end of COMMIT in the thread. A checkpoint in that COMMIT counts, though the lock is
+    free by then."""
+
+
+class Use(NamedTuple):
+    """One use of a pooled connection, in seconds."""
+
+    slot: float
+    """The wait for a connection."""
+    to_thread: float
+    sqlite: float
+    back: float
+    lock: float
+    """The wait for the write lock."""
+    locked: float
+    """How long it held the write lock, the ways to and from the thread in that time included."""
+    held: float
+    """From the connection until it went back. What the parts before *locked* do not add up to is the caller's own work."""
+
+
+@dataclass(slots=True)
+class _Kind:
+    uses: int = 0
+    calls: int = 0
+    held_s: float = 0.0
+    locked_s: float = 0.0
+    samples: list[Use] = field(default_factory=list)
+
+
+class Crossings:
+    """The uses of the connections of the database at *db_path*, by kind, for one line each :data:`REPORT_EVERY_S`."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._since = time.monotonic()
+        self._kinds: dict[str, _Kind] = {}
+
+    def add(self, kind: str, slot_s: float, spent: Spent, held_s: float) -> None:
+        of = self._kinds.get(kind)
+        if of is None:
+            of = self._kinds[kind] = _Kind()
+        of.uses += 1
+        of.calls += spent.calls
+        of.held_s += held_s
+        of.locked_s += spent.locked_s
+        if len(of.samples) < _SAMPLES_PER_KIND:
+            of.samples.append(
+                Use(slot_s, spent.to_thread_s, spent.sqlite_s, spent.back_s, spent.lock_s, spent.locked_s, held_s)
+            )
+        now = time.monotonic()
+        if now - self._since >= REPORT_EVERY_S:
+            self._report(now)
+
+    def _report(self, now: float) -> None:
+        kinds, seconds = self._kinds, now - self._since
+        self._kinds, self._since = {}, now
+        most = sorted(kinds.items(), key=lambda item: -item[1].held_s)[:_KINDS_IN_REPORT]
+        log.info(
+            "db_crossings",
+            db_path=str(self._db_path),
+            seconds=round(seconds, 1),
+            uses=sum(of.uses for of in kinds.values()),
+            calls=sum(of.calls for of in kinds.values()),
+            # [median, 95 %, maximum] of one use, in ms.
+            kinds=[
+                {"kind": kind, "uses": of.uses, "calls": of.calls, "locked_s": round(of.locked_s, 2)}
+                | {f"{part}_ms": _spread([getattr(use, part) for use in of.samples]) for part in Use._fields}
+                for kind, of in most
+            ],
+        )
+
+
+def _spread(seconds: list[float]) -> list[float]:
+    ordered = sorted(seconds)
+    last = len(ordered) - 1
+    return [round(ordered[int(last * share)] * 1000, 2) for share in (0.5, 0.95, 1.0)]

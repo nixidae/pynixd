@@ -74,6 +74,8 @@ KEEP_LOGGERS = frozenset(
         # them a checkpoint looked as if it never ran (nixidae/nixidae#1136).
         "pynixd_store.local_store_db",
         "pynixd_store.sqlite_db",
+        # `db_crossings`: one line a minute for each database, where the time of its calls goes (nixidae/nixidae#2364).
+        "pynixd_store.crossings",
         "pynixd_store.gc",
         "pynixd_store.liveness",
         # A launch, an end and its reason: the only record of what a cloud
