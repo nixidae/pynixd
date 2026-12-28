@@ -7,6 +7,7 @@ thread's own connection.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import sqlite3
 import time
@@ -25,6 +26,7 @@ from .db_migrations import SchemaState, apply_migrations
 from .db_slots import DatabaseSlots
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
+from .uncut import until_done
 from .wal_checkpoint import FALLBACK_PAGES, NOOP_SINCE, WalCheckpointer
 from .write_lock import caller, holding, report_timeout
 
@@ -39,13 +41,18 @@ log = structlog.get_logger(__name__)
 
 __all__ = ["SqliteBackend", "SqliteDatabase", "SyncReader", "database_uri", "translated"]
 
-# aiosqlite's own errors for a connection that is closed (`core.py:73`, `:115` of 0.21): the pool
+# aiosqlite's own errors for a connection that is closed (`_conn` and `_execute` in `core.py`): the pool
 # closed under the block, as the store does when it shuts down.
 _AIOSQLITE_CLOSED = frozenset({"no active connection", "Connection closed"})
 
 # This file is the Nix daemon's own database, so contention is normal, not failure: under heavy builders a wait of
 # five seconds is too short.
 _POOL_BUSY_S = 30.0
+"""Also how long a write waits by default: for its turn, a connection and the write lock together."""
+_BEGIN_BUSY_S = 0.25
+"""One try to take the write lock. SQLite does not end the wait before, so a cancelled caller waits for it too."""
+_BEGIN_PAUSE_S = 0.05
+"""Between two tries: SQLite can refuse at once, without its busy timeout."""
 _CHECKPOINT_BUSY_MS = 1000
 # Nix's own interval (`openDB`, `local-store.cc:586`), not SQLite's 1000: the first write after a checkpoint starts the
 # WAL again and syncs its header with the write lock held. On a loaded disk that held it for up to 0.4 s.
@@ -90,6 +97,8 @@ class TimedConnection(aiosqlite.Connection):
         self.spent = Spent()
         self.kind: str | None = None
         """The name of the write transaction of this use, or ``None`` for reads."""
+        self._gone: asyncio.Future[None] | None = None
+        """Set by the thread when the connection is closed, once :meth:`end` asked for it."""
         self._ended = 0.0
         """When the thread ended the last call."""
         self._locked_at = 0.0
@@ -130,6 +139,42 @@ class TimedConnection(aiosqlite.Connection):
                 spent.to_thread_s += started - asked
                 spent.sqlite_s += ended - started
                 spent.back_s += time.perf_counter() - ended
+
+    async def in_thread(self, call: Callable[[sqlite3.Connection], None]) -> None:
+        """*call* on the thread of this connection, in one crossing."""
+        await self._execute(call, self._conn)
+
+    async def end(self, *, interrupt: bool) -> BaseException | None:
+        """Close the connection, and then end its thread. The cancellation that came in the meantime, for the caller to raise.
+
+        The close waits in the thread behind every other call, and no cancellation cuts the wait for it. So whoever ends a
+        connection knows that no write of it lands later, whatever call was cut before.
+
+        *interrupt* stops the statement that runs; without it the calls that wait are done first. A second caller waits for
+        the same close.
+        """
+        if self._gone is not None:
+            return await until_done(self._gone)
+        if not self._running or self._connection is None:
+            return None
+        raw = self._connection
+        if interrupt:
+            with suppress(sqlite3.Error):
+                raw.interrupt()
+        closed = self._gone = asyncio.get_running_loop().create_future()
+        self._tx.put_nowait((closed, raw.close))
+        cancelled = await until_done(closed)
+        if (error := closed.exception()) is not None:
+            log.warning("db_close_failed", exc_info=error)
+        # What is left is the thread, and `aiosqlite` tells it to end also when this wait is cut.
+        with anyio.CancelScope(shield=True):
+            try:
+                await self.close()
+            except anyio.get_cancelled_exc_class() as again:
+                cancelled = again
+            except (ValueError, sqlite3.Error) as error:
+                log.warning("db_close_failed", exc_info=error)
+        return cancelled
 
 
 def holds_valid_paths(db_path: Path) -> bool:
@@ -180,50 +225,76 @@ class SqliteSession:
         return row_id
 
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
-        return self._transaction(name or caller())
+        return self.write(name or caller(), time.monotonic() + _POOL_BUSY_S)
 
     @asynccontextmanager
-    async def _transaction(self, name: str) -> AsyncIterator[None]:
-        """IMMEDIATE takes the write lock at once.
-
-        A deferred transaction that upgrades in WAL mode can fail with
-        SQLITE_BUSY_SNAPSHOT without waiting. Nix's connection enforces the
-        foreign keys of ``Refs`` (``openDB``), and a pooled one does not by
-        default: :obj:`invalidate_path` relies on their cascade.
-        """
-        timed = self._conn if isinstance(self._conn, TimedConnection) else None
-        if timed is not None:
-            timed.kind = name
-        await self.execute("PRAGMA foreign_keys = 1")
-        asked = time.monotonic()
-        before_s = 0.0 if timed is None else timed.spent.sqlite_s
-        try:
-            with translated():
-                begun = await self._conn.execute("BEGIN IMMEDIATE")
-                if timed is not None:
-                    timed.locked(before_s)
-                await begun.close()
-        except DatabaseBusy:
-            await anyio.to_thread.run_sync(report_timeout, self._db_path, name, time.monotonic() - asked)
-            raise
+    async def write(self, name: str, until: float) -> AsyncIterator[None]:
+        """:meth:`transaction`, which gives up the wait for the write lock at *until* (:func:`time.monotonic`)."""
+        conn = self._conn
+        if not isinstance(conn, TimedConnection):
+            raise TypeError("only a connection of the pool writes")
+        conn.kind = name
+        await self._begin(conn, name, until)
         with holding(self._db_path, name) as hold:
             try:
                 yield
                 hold.committing = time.monotonic()
                 with translated():
-                    await self._conn.commit()
-                if timed is not None:
-                    timed.freed()
+                    await conn.commit()
+                conn.freed()
             except BaseException:
                 # A failed rollback must not replace the error that caused it. The connection does
                 # not go back to the pool, so the transaction dies with it.
                 with anyio.CancelScope(shield=True):
                     try:
                         with translated():
-                            await self._conn.rollback()
+                            # A cancelled statement can run on in the thread, with the rollback behind it.
+                            await conn.interrupt()
+                            await conn.rollback()
                     except DatabaseError:
                         log.debug("db_rollback_failed", exc_info=True)
                 raise
+
+    async def _begin(self, conn: TimedConnection, name: str, until: float) -> None:
+        """Take the write lock with IMMEDIATE, in tries of :data:`_BEGIN_BUSY_S`.
+
+        A deferred transaction that upgrades in WAL mode can fail with SQLITE_BUSY_SNAPSHOT without waiting. Nix's connection
+        enforces the foreign keys of ``Refs`` (``openDB``), and a pooled one does not by default: :obj:`invalidate_path`
+        relies on their cascade.
+        """
+        asked = reported = time.monotonic()
+        before_s = conn.spent.sqlite_s
+        while True:
+            left = max(until - time.monotonic(), 0.0)
+            begin = functools.partial(_begin_immediate, busy_ms=int(min(left, _BEGIN_BUSY_S) * 1000))
+            try:
+                with translated():
+                    await conn.in_thread(begin)
+            except DatabaseBusy as refused:
+                now = time.monotonic()
+                over = now + _BEGIN_PAUSE_S >= until
+                if over or now - reported >= _POOL_BUSY_S:
+                    reported = now
+                    holder = await anyio.to_thread.run_sync(report_timeout, self._db_path, name, now - asked)
+                    if over:
+                        text = (
+                            f"{name} waited {now - asked:.1f} s for the write lock of {self._db_path}: {holder} has it"
+                        )
+                        raise DatabaseBusy(text) from refused
+            else:
+                conn.locked(before_s)
+                return
+            await anyio.sleep(_BEGIN_PAUSE_S)
+
+
+def _begin_immediate(conn: sqlite3.Connection, *, busy_ms: int) -> None:
+    conn.execute("PRAGMA foreign_keys = 1")
+    conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    finally:
+        # COMMIT waits for readers when there is no WAL.
+        conn.execute(f"PRAGMA busy_timeout = {int(_POOL_BUSY_S * 1000)}")
 
 
 class SqliteSyncSession:
@@ -473,36 +544,36 @@ class SqliteBackend:
 
         self._all_conns: list[TimedConnection] = []
         self._idle_conns: list[TimedConnection] = []
-        self._pool_lock = anyio.Lock(fast_acquire=True)
         self.slots = DatabaseSlots(db_path, max_conns)
+        self.writers = DatabaseSlots(db_path, 1)
+        """The queue of this process's writers. SQLite admits one, and has no queue: eight that asked it at once kept every
+        connection from the readers, and the one that waited longest could wait on."""
+        self._closed = False
         self._crossings = Crossings(db_path)
         self._shared_locks: FileSharedLocks | None = None
 
     @asynccontextmanager
-    async def acquire_conn(self) -> AsyncIterator[aiosqlite.Connection]:
-        """Acquire a connection from the pool.
+    async def acquire_conn(
+        self, until: float | None = None, asked: float | None = None
+    ) -> AsyncIterator[TimedConnection]:
+        """Acquire a connection from the pool, or raise :exc:`DatabaseBusy` at *until* (:meth:`DatabaseSlots.acquire`).
 
         A connection goes back to the pool only from a clean exit with no
         transaction open. Every other connection is interrupted and closed:
         this file is Nix's own database, and a pooled connection that kept a
         transaction held its lock for four hours on 2026-10-06 (#697).
+
+        *asked* is when the caller began to wait, for the report.
         """
-        asked = time.monotonic()
-        checkout = await self.slots.acquire()
+        asked = time.monotonic() if asked is None else asked
+        checkout = await self.slots.acquire(until)
         got = time.monotonic()
         conn: TimedConnection | None = None
         clean = False
         try:
-            async with self._pool_lock:
-                if self._idle_conns:
-                    conn = self._idle_conns.pop()
-
-            if conn is None:
-                uri = database_uri(self.db_path, read_only=self.read_only, immutable=self.immutable)
-                conn = TimedConnection(functools.partial(sqlite3.connect, uri, uri=True, timeout=_POOL_BUSY_S))
-                await conn
-                async with self._pool_lock:
-                    self._all_conns.append(conn)
+            self._refuse_when_closed()
+            conn = self._idle_conns.pop() if self._idle_conns else await self._connect()
+            self._refuse_when_closed()
             await self._apply_writer_pragmas(conn)
 
             conn.begin()
@@ -511,12 +582,26 @@ class SqliteBackend:
             kind = conn.kind or checkout.asked_by().query
             self._crossings.add(kind, got - asked, conn.spent, time.monotonic() - got)
         finally:
-            # Shielded: a cancellation landing here must not strand the
-            # connection or the slot with it.
-            with anyio.CancelScope(shield=True):
+            cancelled = None
+            try:
                 if conn is not None:
-                    await self._checkin(conn, clean=clean)
+                    cancelled = await self._checkin(conn, clean=clean)
+            finally:
                 self.slots.release(checkout)
+            if cancelled is not None:
+                raise cancelled
+
+    def _refuse_when_closed(self) -> None:
+        """Nobody closes a connection that is made after :meth:`close`, and its thread keeps the process alive."""
+        if self._closed:
+            raise DatabaseError(f"{self.db_path} is closed")
+
+    async def _connect(self) -> TimedConnection:
+        uri = database_uri(self.db_path, read_only=self.read_only, immutable=self.immutable)
+        conn = TimedConnection(functools.partial(sqlite3.connect, uri, uri=True, timeout=_POOL_BUSY_S))
+        await conn
+        self._all_conns.append(conn)
+        return conn
 
     async def _apply_writer_pragmas(self, conn: aiosqlite.Connection) -> None:
         """The pragmas are the connection's own, so each writing connection takes them once."""
@@ -528,8 +613,8 @@ class SqliteBackend:
                 pass
         self._pragmas_of[conn] = pragmas
 
-    async def _checkin(self, conn: TimedConnection, *, clean: bool) -> None:
-        """Pool *conn* when it is provably idle; otherwise close it.
+    async def _checkin(self, conn: TimedConnection, *, clean: bool) -> BaseException | None:
+        """Pool *conn* when it is provably idle; otherwise close it. The cancellation that came in the meantime, to raise.
 
         A checkout that raised or was cancelled may still have a statement
         running on the connection's thread, so it never returns to the
@@ -546,21 +631,14 @@ class SqliteBackend:
         except Exception:
             idle = False
         if idle:
-            async with self._pool_lock:
-                self._idle_conns.append(conn)
-            return
+            self._idle_conns.append(conn)
+            return None
         if clean:
             log.warning("db_checkin_open_transaction")
-        async with self._pool_lock:
-            with suppress(ValueError):
-                self._all_conns.remove(conn)
-            self._pragmas_of.pop(conn, None)
-        with suppress(Exception):
-            await conn.interrupt()
-        try:
-            await conn.close()
-        except Exception:
-            log.warning("db_checkin_close_failed", exc_info=True)
+        with suppress(ValueError):
+            self._all_conns.remove(conn)
+        self._pragmas_of.pop(conn, None)
+        return await conn.end(interrupt=True)
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Session]:
@@ -568,6 +646,30 @@ class SqliteBackend:
         with translated():
             async with self.acquire_conn() as conn:
                 yield SqliteSession(conn, self.sql, self.db_path)
+
+    @asynccontextmanager
+    async def transaction(self, name: str, until: float | None = None) -> AsyncIterator[Session]:
+        asked = time.monotonic()
+        until = asked + _POOL_BUSY_S if until is None else until
+        task = asyncio.current_task()
+        if self.writers.holds(task) or self.slots.holds(task):
+            raise DatabaseError(
+                f"{name} begins a write inside another use of {self.db_path}, and would wait for itself"
+            )
+        try:
+            # Before the connection: writers that wait keep none from the readers.
+            turn = await self.writers.acquire(until)
+        except DatabaseBusy:
+            await anyio.to_thread.run_sync(report_timeout, self.db_path, name, time.monotonic() - asked)
+            raise
+        try:
+            with translated():
+                async with self.acquire_conn(until, asked) as conn:
+                    session = SqliteSession(conn, self.sql, self.db_path)
+                    async with session.write(name, until):
+                        yield session
+        finally:
+            self.writers.release(turn)
 
     def database(self) -> SqliteDatabase:
         return SqliteDatabase(
@@ -640,7 +742,7 @@ class SqliteBackend:
             log.info("db_checkpoint_loop_needs_newer_sqlite", version=sqlite3.sqlite_version)
             return
         self._checkpointer = WalCheckpointer(
-            self.db_path, full_pages=self.checkpoint_pages, synchronous=self.synchronous
+            self.db_path, full_pages=self.checkpoint_pages, synchronous=self.synchronous, writers=self.writers
         )
         await self._checkpointer.run()
 
@@ -698,12 +800,16 @@ class SqliteBackend:
     async def close(self) -> None:
         if self._shared_locks is not None:
             await self._shared_locks.close()
-        async with self._pool_lock:
-            for db in self._all_conns:
-                with suppress(Exception):
-                    await db.close()
-            self._all_conns.clear()
-            self._idle_conns.clear()
+        # Each running call ends first. Who has a connection gets :exc:`DatabaseError` for the next one, and so does who waits.
+        self._closed = True
+        conns = list(self._all_conns)
+        self._all_conns.clear()
+        self._idle_conns.clear()
+        cancelled = None
+        for conn in conns:
+            cancelled = await conn.end(interrupt=False) or cancelled
+        if cancelled is not None:
+            raise cancelled
 
 
 def _writer_pragmas(synchronous: str | None, checkpoint_pages: int) -> tuple[str, ...]:

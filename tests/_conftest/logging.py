@@ -75,8 +75,10 @@ def _format_exception_for_json(logger: Any, method_name: str, event_dict: Any) -
     exc_info = event_dict.pop("exc_info", None)
     if exc_info is True:
         exc_info = sys.exc_info()
-    if exc_info and not isinstance(exc_info, str):
-        event_dict["exception"] = _exception_dict(exc_info[1])
+    if isinstance(exc_info, tuple):
+        exc_info = exc_info[1]
+    if isinstance(exc_info, BaseException):
+        event_dict["exception"] = _exception_dict(exc_info)
     return event_dict
 
 

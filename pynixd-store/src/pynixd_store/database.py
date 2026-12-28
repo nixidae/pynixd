@@ -56,6 +56,7 @@ class Session(Protocol):
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
         """One write transaction on this connection: committed when the block ends, rolled back when it raises.
 
+        For a session that no other writer waits behind. A write of the store takes :meth:`Backend.transaction`.
         *name* is what the log calls it when it holds SQLite's write lock for long; the calling function by default.
         """
         ...
@@ -127,6 +128,15 @@ class Backend(Protocol):
         ...
 
     def connection(self) -> AbstractAsyncContextManager[Session]: ...
+
+    def transaction(self, name: str, until: float | None = None) -> AbstractAsyncContextManager[Session]:
+        """One write transaction on a connection of the pool. *name* as in :meth:`Session.transaction`.
+
+        SQLite admits one writer, so the writers of this process wait in one queue, with no connection in hand. The wait for
+        the queue, a connection and the write lock ends at *until*, on the clock of :func:`time.monotonic`, in a
+        :exc:`DatabaseBusy`; without it after the busy timeout. PostgreSQL queues its writers itself, and ignores *until*.
+        """
+        ...
 
     def database(self) -> Database: ...
 

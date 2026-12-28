@@ -153,10 +153,12 @@ the level `WARNING`, say who keeps the others out:
 | event | means |
 | --- | --- |
 | `db_write_lock_held` | a transaction of pynixd held the lock for more than a second. `holder` names it, and `held_s` is the time |
-| `db_write_lock_timeout` | `writer` waited `waited_s` seconds and did not get the lock. `holder` names the transaction of pynixd that has it, or the process ID and the command of a program outside pynixd |
+| `db_write_lock_timeout` | `writer` has waited `waited_s` seconds for the lock. `holder` names the transaction of pynixd that has it, or the process ID and the command of a program outside pynixd |
 
-To register a path, pynixd tries again for up to an hour, as Nix does. So a line
-`db_write_lock_timeout` does not mean that a build failed.
+The writers of pynixd wait in one queue. To register a path, pynixd waits for up to five
+minutes, and the event comes every 30 seconds in that time. So one line does not mean that
+a build failed. After five minutes the write fails, and its error names the holder too. All
+other writes wait for 30 seconds.
 
 ### When the write-ahead log grows
 

@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 import anyio
 import structlog
 
+from .database import DatabaseBusy
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
     from types import CodeType, FrameType
@@ -57,7 +59,7 @@ class _Layer(Enum):
 
 _PLUMBING_FILES: Final = frozenset({_HERE / "sqlite_db.py", Path(__file__)})
 _DATABASE_FILES: Final = frozenset({_HERE / "local_store_db.py", _HERE / "instance_db.py"})
-_DATABASE_PLUMBING: Final = frozenset({"connection", "_transaction", "fetchone", "fetchall"})
+_DATABASE_PLUMBING: Final = frozenset({"connection", "fetchone", "fetchall"})
 """What passes a query on in :data:`_DATABASE_FILES`; the other functions there are queries."""
 
 
@@ -224,16 +226,27 @@ class DatabaseSlots:
         oldest = next(iter(self._queue), None)
         return 0.0 if oldest is None else time.monotonic() - oldest.since
 
-    async def acquire(self) -> Checkout:
+    def holders(self) -> list[tuple[str, float]]:
+        """Who has a slot, and for how many seconds, the longest first."""
+        now = time.monotonic()
+        held = sorted(self._held, key=lambda checkout: checkout.since)
+        return [(str(checkout.asked_by()), now - checkout.since) for checkout in held]
+
+    def holds(self, task: asyncio.Task[Any] | None) -> bool:
+        """Whether *task* has a slot, so that it would wait for itself when it asked for one more."""
+        return any(checkout.task is task for checkout in self._held)
+
+    async def acquire(self, until: float | None = None) -> Checkout:
         """Wait for a slot. The caller gives it back with :meth:`release`.
 
+        At *until*, on the clock of :func:`time.monotonic`, the wait ends in a :exc:`DatabaseBusy` that names the holders.
         Not a context manager: a second one around each read costs more than all the rest here.
         """
         checkout = Checkout(asyncio.current_task(), time.monotonic())
         if self._semaphore.value:
             await self._semaphore.acquire()
         else:
-            await self._wait(checkout)
+            await self._wait(checkout, until)
         self._held.add(checkout)
         return checkout
 
@@ -243,10 +256,13 @@ class DatabaseSlots:
         if self._episode is not None:
             self._episode.used(checkout, time.monotonic())
 
-    async def _wait(self, checkout: Checkout) -> None:
+    async def _wait(self, checkout: Checkout, until: float | None) -> None:
         self._enqueue(checkout)
         try:
-            await self._semaphore.acquire()
+            if until is None:
+                await self._semaphore.acquire()
+            else:
+                await self._acquire_until(until)
         except BaseException:
             self._dequeue(checkout, time.monotonic())
             raise
@@ -258,6 +274,16 @@ class DatabaseSlots:
             self._semaphore.release()
             raise
         checkout.since = now
+
+    async def _acquire_until(self, until: float) -> None:
+        asked = time.monotonic()
+        try:
+            with anyio.fail_after(max(until - asked, 0.0)):
+                await self._semaphore.acquire()
+        except TimeoutError:
+            holders = ", ".join(f"{who} ({held_s:.1f} s)" for who, held_s in self.holders())
+            waited = time.monotonic() - asked
+            raise DatabaseBusy(f"no slot of {self._db_path} came free in {waited:.1f} s; held by {holders}") from None
 
     def _enqueue(self, checkout: Checkout) -> None:
         self._queue[checkout] = None

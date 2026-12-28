@@ -44,8 +44,8 @@ async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pyte
     assert (line["event"], line["uses"]) == ("db_crossings", 3)
     kinds = {kind["kind"]: kind for kind in line["kinds"]}
     write = kinds.pop("register_valid_paths")
-    # The pragma, BEGIN and the insert are two calls each, with the close of the cursor; COMMIT is one.
-    assert (write["uses"], write["calls"]) == (1, 7)
+    # BEGIN with its pragmas and COMMIT are one call each. The insert is two, with the close of the cursor.
+    assert (write["uses"], write["calls"]) == (1, 4)
     parts = sum(write[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
     assert write["held_ms"][2] - parts >= 29
     assert write["locked_ms"][2] >= 30
@@ -81,10 +81,10 @@ async def test_the_wait_for_the_write_lock_is_told_from_sqlite(tmp_path: Path) -
 
             group.start_soon(free_it)
             async with db.transaction() as session:
-                await session.execute("INSERT INTO t VALUES (1)")
                 spent = session._conn.spent  # type: ignore[attr-defined]  # zuban: the session of this engine
                 assert spent.lock_s >= 0.08
-                assert spent.sqlite_s < 0.08
+                assert spent.sqlite_s == 0, "BEGIN is all that ran"
+                await session.execute("INSERT INTO t VALUES (1)")
     assert spent.locked_s > 0
     await db.close_db_pool()
 

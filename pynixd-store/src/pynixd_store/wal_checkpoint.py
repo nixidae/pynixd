@@ -23,8 +23,12 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from .database import DatabaseBusy
+
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from .db_slots import DatabaseSlots
 
 log = structlog.get_logger(__name__)
 
@@ -48,6 +52,8 @@ _LAST_PAGES: Final = 1_000
 """What the last step may still copy with the write lock held. More is left only beside a reader of an old state."""
 _LOCK_MS: Final = 100
 """How long the last step waits for a writer, and then for a reader."""
+_QUEUE_S: Final = 5.0
+"""How long the last step waits for its turn among the writers of this process."""
 _REPORT_EVERY_S: Final = 600.0
 _REPORTED_SIZE: Final = 3
 """A WAL of this many times its limit gets a warning."""
@@ -106,8 +112,9 @@ def _sync(db_path: Path) -> None:
 class WalCheckpointer:
     """Looks at the WAL of *db_path* every :data:`POLL_S`, and copies it when it holds *full_pages*."""
 
-    def __init__(self, db_path: Path, *, full_pages: int, synchronous: str | None) -> None:
+    def __init__(self, db_path: Path, *, full_pages: int, synchronous: str | None, writers: DatabaseSlots) -> None:
         self.db_path = db_path
+        self._writers = writers
         self.full_pages = full_pages
         self.synchronous = synchronous
         self.works = False
@@ -172,10 +179,21 @@ class WalCheckpointer:
                 await anyio.to_thread.run_sync(_sync, self.db_path, abandon_on_cancel=True)
         # Not NOOP: it also counts what writers added during the last sync, so a slow disk looked like an old reader.
         found = await _checkpoint(conn, "PASSIVE")
-        if found.pages - found.copied > _LAST_PAGES or (found := await _checkpoint(conn, "RESTART")).busy:
-            self._say_that_it_grows(found)
-            return WalState.BLOCKED
-        return WalState.STARTED_AGAIN
+        if found.pages - found.copied <= _LAST_PAGES and not await self._restart_is_busy(conn):
+            return WalState.STARTED_AGAIN
+        self._say_that_it_grows(found)
+        return WalState.BLOCKED
+
+    async def _restart_is_busy(self, conn: aiosqlite.Connection) -> bool:
+        try:
+            # As one of pynixd's writers: they wait for it in their queue, and it does not lose the lock to them.
+            writer = await self._writers.acquire(time.monotonic() + _QUEUE_S)
+        except DatabaseBusy:
+            return True
+        try:
+            return (await _checkpoint(conn, "RESTART")).busy
+        finally:
+            self._writers.release(writer)
 
     def _say_that_it_grows(self, found: _Answer) -> None:
         now = time.monotonic()

@@ -301,6 +301,11 @@ class PostgresBackend:
             with anyio.CancelScope(shield=True), translated():
                 await self._pool.putconn(conn)
 
+    @asynccontextmanager
+    async def transaction(self, name: str, until: float | None = None) -> AsyncIterator[Session]:  # noqa: ARG002  no queue
+        async with self.connection() as session, session.transaction(name):
+            yield session
+
     def database(self) -> PostgresDatabase:
         return PostgresDatabase(self.conninfo, self.sql, self.fence)
 

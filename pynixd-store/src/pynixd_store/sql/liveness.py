@@ -50,7 +50,6 @@ class LivenessSql:
     exclusive_by_root: str
     exclusive_by_group: str
     exclusive_to_selected: str
-    drop_root_hits: str
 
     def edges(self, *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool, build_trace: bool) -> str:
         """The ``{edges}`` of :attr:`live_set` and :attr:`closure` for these settings; *build_trace* when ``BuildTraceV3`` exists.
@@ -158,7 +157,6 @@ SQLITE = LivenessSql(
     exclusive_by_root=_exclusive("root", "SUM(v.narSize)"),
     exclusive_by_group=_exclusive("grp", "SUM(v.narSize)"),
     exclusive_to_selected=_exclusive("selected", "SUM(v.narSize)"),
-    drop_root_hits="DROP TABLE _pynixd_root_hits",
 )
 
 
@@ -241,5 +239,4 @@ POSTGRES = LivenessSql(
     exclusive_by_root=_exclusive("root", "SUM(v.narSize)::bigint"),
     exclusive_by_group=_exclusive("grp", "SUM(v.narSize)::bigint"),
     exclusive_to_selected=_exclusive("selected", "SUM(v.narSize)::bigint"),
-    drop_root_hits="DROP TABLE _pynixd_root_hits",
 )

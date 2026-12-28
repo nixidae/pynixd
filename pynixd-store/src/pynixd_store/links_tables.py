@@ -23,8 +23,9 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-_TRANSACTION_ROWS = 50_000
-"""Rows per transaction, so the write lock is never held for long: a collection frees hundreds of thousands of entries."""
+_TRANSACTION_ROWS = 1_000
+"""Rows per transaction. Each is one place in the queue of the writers, and a collection frees hundreds of thousands of
+entries: the others get in between."""
 
 _LOOP_ROWS = 1_000
 """The rows a call converts on the event loop, a few milliseconds. More go to a thread: a collection on dynhetz stalled
@@ -87,8 +88,10 @@ class LinkTables:
         if not inodes or not self.usable:
             return {}
         try:
+            sql = self._db.sql
+            # Before the connection: nobody who has one waits for anything else.
+            bound = await _converted(len(inodes), lambda: sql.codec.integers(sorted(inodes)))
             async with self._db.connection() as session:
-                bound = await _converted(len(inodes), lambda: session.sql.codec.integers(sorted(inodes)))
                 rows = await session.fetchall(session.sql.links.named, {"inodes": bound})
         except DatabaseError:
             log.warning("links_not_read", count=len(inodes), exc_info=True)

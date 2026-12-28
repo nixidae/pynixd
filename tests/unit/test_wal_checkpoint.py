@@ -18,6 +18,7 @@ from structlog.testing import capture_logs
 
 from pynixd_store import sqlite_db, wal_checkpoint
 from pynixd_store.background import Background
+from pynixd_store.db_slots import DatabaseSlots
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.wal_checkpoint import FALLBACK_PAGES, WalCheckpointer, WalState
 
@@ -76,7 +77,7 @@ async def own(wal: Log) -> AsyncIterator[aiosqlite.Connection]:
 
 
 def _keeper(wal: Log, synchronous: str | None = "NORMAL") -> WalCheckpointer:
-    return WalCheckpointer(wal.path, full_pages=FULL, synchronous=synchronous)
+    return WalCheckpointer(wal.path, full_pages=FULL, synchronous=synchronous, writers=DatabaseSlots(wal.path, 1))
 
 
 def _after(monkeypatch: pytest.MonkeyPatch, mode: str, act: Callable[[], None]) -> list[str]:
@@ -275,6 +276,23 @@ async def test_a_reader_that_stays_blocks_the_last_step_for_a_moment(wal: Log, o
         wal.write()
 
 
+async def test_the_last_step_waits_for_its_turn_among_the_writers(
+    wal: Log, own: aiosqlite.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wal_checkpoint, "_QUEUE_S", 0.05)
+    seen = _after(monkeypatch, "RESTART", lambda: None)
+    wal.write(2 * FULL)
+    writers = DatabaseSlots(wal.path, 1)
+    keeper = WalCheckpointer(wal.path, full_pages=FULL, synchronous="OFF", writers=writers)
+
+    turn = await writers.acquire()
+    assert await keeper.look(own) is WalState.BLOCKED
+    assert "RESTART" not in seen
+    writers.release(turn)
+    assert await keeper.look(own) is WalState.STARTED_AGAIN
+    assert writers.in_use == 0
+
+
 async def test_another_checkpoint_is_left_to_its_owner(
     wal: Log, own: aiosqlite.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,7 +314,7 @@ async def test_a_database_without_a_wal_is_seen_when_it_gets_one(tmp_path: Path)
     path = tmp_path / "db.sqlite"
     with closing(sqlite3.connect(path, isolation_level=None)) as other:
         other.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, x BLOB)")
-        keeper = WalCheckpointer(path, full_pages=FULL, synchronous="OFF")
+        keeper = WalCheckpointer(path, full_pages=FULL, synchronous="OFF", writers=DatabaseSlots(path, 1))
         async with aiosqlite.connect(path, isolation_level=None) as own:
             assert await keeper.look(own) is WalState.ABSENT
             other.execute("PRAGMA journal_mode = WAL")

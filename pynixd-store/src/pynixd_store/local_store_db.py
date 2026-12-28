@@ -316,22 +316,18 @@ class LocalStoreDB:
     async def connection(self) -> AsyncIterator[Session]:
         """A pooled connection for one block; a refusal of the database raises :exc:`DatabaseError`.
 
-        A write in the block goes in :meth:`~Session.transaction`, or :meth:`transaction` here for a block that only writes.
+        For reads. A write goes in :meth:`transaction`, after this block: it waits for the other writers.
         """
         async with self.backend.connection() as session:
             yield session
 
-    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
+    def transaction(self, name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
         """One write transaction on a pooled connection: committed when the block ends, rolled back when it raises.
 
-        *name* as in :meth:`Session.transaction`.
+        *name* as in :meth:`Session.transaction`, and *until* as in :meth:`Backend.transaction`. The caller has no
+        connection: it would wait for itself.
         """
-        return self._transaction(name or caller())
-
-    @asynccontextmanager
-    async def _transaction(self, name: str) -> AsyncIterator[Session]:
-        async with self.connection() as session, session.transaction(name):
-            yield session
+        return self.backend.transaction(name or caller(), until)
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:
         """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""
@@ -525,45 +521,42 @@ class LocalStoreDB:
         chosen = set(selected)
         steps = len(by_seeds) + len(names)
         try:
-            async with self.connection() as db:
-                try:
-                    await db.execute(self.sql.liveness.create_root_hits)
-                    await db.execute(self.sql.liveness.fill_root_hits)
-                    full: dict[int, tuple[int, int]] = {}
-                    for done, (seeds, sharing) in enumerate(by_seeds.items()):
-                        if progress is not None:
-                            await progress(done, steps)
-                        path_set = self.sql.codec.path_set(sorted(seeds))
-                        full |= dict.fromkeys(sharing, await self._root_full(db, seeds))
-                        # A number for one owner; 0 when the roots that share these seeds differ.
-                        owner = sharing[0] + 1 if len(sharing) == 1 else 0
-                        groups = {numbers[roots[index].group] for index in sharing}
-                        group = groups.pop() if len(groups) == 1 else 0
-                        alone = int(all(roots[index] in chosen for index in sharing))
-                        await db.execute(
-                            self.sql.liveness.mark_root_hits, (owner, owner, group, group, alone, alone, path_set)
-                        )
-                    own = await self._exclusive(db, self.sql.liveness.exclusive_by_root)
-                    together = await self._exclusive(db, self.sql.liveness.exclusive_by_group)
-                    only = await self._exclusive(db, self.sql.liveness.exclusive_to_selected)
-                    rows = [
-                        RootAttribution(roots[index], RootStorage(*full[index], *own.get(index + 1, (0, 0))))
-                        for index in sorted(full)
-                    ]
-                    grouped: list[GroupAttribution] = []
-                    for done, name in enumerate(names, start=len(by_seeds)):
-                        if progress is not None:
-                            await progress(done, steps)
-                        members = [root for root in roots if root.seeds and root.group == name]
-                        union = frozenset[str]().union(*(root.seeds for root in members))
-                        storage = RootStorage(*await self._root_full(db, union), *together.get(numbers[name], (0, 0)))
-                        dated = [root.since for root in members if root.since is not None]
-                        grouped.append(GroupAttribution(name, len(members), min(dated, default=None), storage))
-                    freed = only.get(1, (0, 0))
-                    return RootsReport(rows, grouped, RootStorage(exclusive_paths=freed[0], exclusive_bytes=freed[1]))
-                finally:
-                    with suppress(Exception):
-                        await db.execute(self.sql.liveness.drop_root_hits)
+            # Not a connection of the pool: *progress* waits for the client.
+            async with self.snapshot() as db:
+                await db.execute(self.sql.liveness.create_root_hits)
+                await db.execute(self.sql.liveness.fill_root_hits)
+                full: dict[int, tuple[int, int]] = {}
+                for done, (seeds, sharing) in enumerate(by_seeds.items()):
+                    if progress is not None:
+                        await progress(done, steps)
+                    path_set = self.sql.codec.path_set(sorted(seeds))
+                    full |= dict.fromkeys(sharing, await self._root_full(db, seeds))
+                    # A number for one owner; 0 when the roots that share these seeds differ.
+                    owner = sharing[0] + 1 if len(sharing) == 1 else 0
+                    groups = {numbers[roots[index].group] for index in sharing}
+                    group = groups.pop() if len(groups) == 1 else 0
+                    alone = int(all(roots[index] in chosen for index in sharing))
+                    await db.execute(
+                        self.sql.liveness.mark_root_hits, (owner, owner, group, group, alone, alone, path_set)
+                    )
+                own = await self._exclusive(db, self.sql.liveness.exclusive_by_root)
+                together = await self._exclusive(db, self.sql.liveness.exclusive_by_group)
+                only = await self._exclusive(db, self.sql.liveness.exclusive_to_selected)
+                rows = [
+                    RootAttribution(roots[index], RootStorage(*full[index], *own.get(index + 1, (0, 0))))
+                    for index in sorted(full)
+                ]
+                grouped: list[GroupAttribution] = []
+                for done, name in enumerate(names, start=len(by_seeds)):
+                    if progress is not None:
+                        await progress(done, steps)
+                    members = [root for root in roots if root.seeds and root.group == name]
+                    union = frozenset[str]().union(*(root.seeds for root in members))
+                    storage = RootStorage(*await self._root_full(db, union), *together.get(numbers[name], (0, 0)))
+                    dated = [root.since for root in members if root.since is not None]
+                    grouped.append(GroupAttribution(name, len(members), min(dated, default=None), storage))
+                freed = only.get(1, (0, 0))
+                return RootsReport(rows, grouped, RootStorage(exclusive_paths=freed[0], exclusive_bytes=freed[1]))
         except DatabaseError:
             log.warning("query_roots_report_failed", exc_info=True)
             return None
@@ -666,10 +659,10 @@ class LocalStoreDB:
             while True:
                 async with self.connection() as db:
                     rows = await db.fetchall(candidates, (last, _PRUNE_CHUNK))
-                    gone = [str(row[0]) for row in rows]
-                    if gone:
-                        async with db.transaction():
-                            removed += max(await db.execute(prune, (self.sql.codec.path_set(gone),)), 0)
+                gone = [str(row[0]) for row in rows]
+                if gone:
+                    async with self.transaction() as db:
+                        removed += max(await db.execute(prune, (self.sql.codec.path_set(gone),)), 0)
                 if len(gone) < _PRUNE_CHUNK:
                     break
                 last = gone[-1]
@@ -736,15 +729,10 @@ class LocalStoreDB:
         for attempt in range(3):
             try:
                 t0 = time.monotonic()
-                async with self.connection() as db:
-                    touched: set[str] = set()
-                    written = 0
-                    # The walks read; only the chunks below write, one
-                    # transaction each: a failed chunk rolls back to the
-                    # last commit instead of leaking into the pool, and a
-                    # short write holds the lock briefly enough that the
-                    # daemon's own writers get in between chunks.
-                    if self.schema.usable:
+                touched: set[str] = set()
+                rows: list[Row] = []
+                if self.schema.usable:
+                    async with self.connection() as db:
                         if runtime_seeds:
                             touched.update(
                                 await self._expand_closure(db, self.sql.path_access.runtime_closure, runtime_seeds)
@@ -753,24 +741,23 @@ class LocalStoreDB:
                             touched.update(
                                 await self._expand_closure(db, self.sql.path_access.build_closure, build_seeds)
                             )
-                        rows: list[Row] = []
                         for asked in batched(sorted(touched), _OUTDATED_CHUNK, strict=False):
                             rows += await db.fetchall(
                                 self.sql.path_access.outdated,
                                 (self.sql.codec.path_set(asked), self.touch_resolution_s),
                             )
-                        # In the order of the table, so one transaction changes few pages and no other changes them
-                        # again. By path, which is random there, five minutes on dynhetz wrote 5,784 pages, not 3,143.
-                        rows.sort(key=lambda row: (row[1] is None, row[1] or 0, row[0]))
-                        for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
-                            written += len(chunk)
-                            paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
-                            try:
-                                async with db.transaction():
-                                    await db.execute(self.sql.path_access.touch, (paths,))
-                            except DatabaseError:
-                                log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
-                                raise
+                # In the order of the table, so one transaction changes few pages and no other changes them
+                # again. By path, which is random there, five minutes on dynhetz wrote 5,784 pages, not 3,143.
+                rows.sort(key=lambda row: (row[1] is None, row[1] or 0, row[0]))
+                # One short transaction for each chunk: other writers get in between, and a failed one rolls back alone.
+                for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
+                    paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
+                    try:
+                        async with self.transaction() as db:
+                            await db.execute(self.sql.path_access.touch, (paths,))
+                    except DatabaseError:
+                        log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
+                        raise
                 # Only flushed work leaves the queues. Rework on retry is
                 # harmless: touching is an idempotent upsert.
                 self.pending_references -= runtime_seeds
@@ -781,7 +768,7 @@ class LocalStoreDB:
                     runtime_seeds=len(runtime_seeds),
                     build_seeds=len(build_seeds),
                     touched=len(touched),
-                    written=written,
+                    written=len(rows),
                     path_access=self.schema.usable,
                     elapsed_ms=elapsed * 1000,
                 )

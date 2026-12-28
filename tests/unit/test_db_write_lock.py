@@ -95,12 +95,24 @@ async def test_a_short_transaction_is_not_logged(db: LocalStoreDB) -> None:
 
 @pytest.mark.usefixtures("short_waits")
 async def test_a_writer_that_times_out_names_the_operation_that_holds_the_lock(db: LocalStoreDB) -> None:
-    with structlog.testing.capture_logs() as logs:
+    done = anyio.Event()
+
+    async def hold() -> None:
         async with db.transaction("the_holder"):
-            with pytest.raises(DatabaseBusy):
+            await done.wait()
+
+    with structlog.testing.capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(hold)
+            await anyio.wait_all_tasks_blocked()
+            while not write_lock._HOLDS:
+                await anyio.sleep(0.01)  # Polled: BEGIN ends in a thread.
+            # One waits in the queue of this process, the other for SQLite.
+            with pytest.raises(DatabaseBusy, match=r"held by .*hold"):
                 await sweep_of_a_pool(db)
             with pytest.raises(DatabaseBusy):
                 await anyio.to_thread.run_sync(reconcile_of_a_thread, db)
+            done.set()
 
     timeouts = [entry for entry in logs if entry["event"] == "db_write_lock_timeout"]
     assert [(entry["writer"], entry["holder"]) for entry in timeouts] == [

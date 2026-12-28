@@ -32,10 +32,11 @@ if TYPE_CHECKING:
     from .sql import Codec
 
 
-_LOCK_PATIENCE_S: Final = 3600.0
-"""How long a write of Nix's tables waits for SQLite's write lock: Nix's own wait (``sqlite3_busy_timeout`` in ``sqlite.cc``)."""
+_LOCK_PATIENCE_S: Final = 300.0
+"""How long a write of Nix's tables waits for its turn and for SQLite's write lock. Nix waits for an hour
+(``sqlite3_busy_timeout`` in ``sqlite.cc``), and nobody learns in that time who has the lock."""
 _LOCK_RETRY_S: Final = 0.1
-"""Between two waits: SQLite can refuse at once, without its busy timeout."""
+"""Before the write runs again after a refused COMMIT: SQLite can refuse at once, without its busy timeout."""
 
 
 def path_info(row: Row, references: Iterable[str], codec: Codec) -> ValidPathInfo:
@@ -180,18 +181,18 @@ class NixTables:
     # Each write is one transaction of its own, in `register.py`. A caller never holds a connection.
 
     async def _write[T](self, name: str, body: Callable[[Session], Awaitable[T]]) -> T:
-        """Run *body* in one transaction, and wait for the write lock as long as Nix does.
+        """Run *body* in one transaction, with much patience.
 
         The files are in the store by now: a client's whole evaluation, or a finished build, would fail for a lock
-        that another writer frees soon. The connection goes back to the pool between two waits.
+        that another writer frees soon. Without a WAL, SQLite can also refuse the COMMIT for a reader: *body* runs again.
         """
-        deadline = time.monotonic() + _LOCK_PATIENCE_S
+        until = time.monotonic() + _LOCK_PATIENCE_S
         while True:
             try:
-                async with self._db.transaction(name) as session:
+                async with self._db.transaction(name, until) as session:
                     return await body(session)
             except DatabaseBusy:
-                if time.monotonic() >= deadline:
+                if time.monotonic() + _LOCK_RETRY_S >= until:
                     raise
             await anyio.sleep(_LOCK_RETRY_S)
 

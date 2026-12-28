@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28, step 1 is built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1 and 2.1 are built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -45,7 +45,7 @@ outside the database: this design pays for about 6 s of the 113 (an estimate fro
 | slots with names, a report and metrics | `db_slots.py` `DatabaseSlots` | one more of size 1 is the queue of the writers |
 | connection pool, 8 `aiosqlite` connections, each with a thread of its own | `sqlite_db.py` `SqliteBackend.acquire_conn` | stays; a whole write runs on such a thread |
 | a cancelled caller waits until its connection is closed | `sqlite_db.py` `SqliteBackend._checkin` | stays, and cause 6 is fixed in it |
-| one place that nearly all write transactions pass | `local_store_db.py`, `instance_db.py` `_transaction` | takes the writer slot |
+| one place that nearly all write transactions pass | `sqlite_db.py` `SqliteBackend.transaction` | takes the writer slot |
 | wait for the lock of another process, with a patience | `nix_tables.py` `NixTables._write` | stays the loop that runs a refused write again |
 | one call for a whole read | `aiosqlite` `execute_fetchall` | replaces three calls |
 | who holds the write lock, also of another process | `write_lock.py` | names the holder in the error |
@@ -127,8 +127,8 @@ This step is safe alone. It comes first: behind one queue, all writers would wai
 
 Four changes, each a commit, each safe alone after step 1. **When it is urgent, step 1 and the first of these are enough.**
 
-**2.1 The writer slot.** `_transaction` takes a `DatabaseSlots` of size 1, then a pooled connection, then the write lock. So at most
-one connection of the pool waits for the lock, and reads go on beside a foreign lock.
+**2.1 The writer slot.** Built: `SqliteBackend.transaction` takes `SqliteBackend.writers`, a `DatabaseSlots` of size 1, then a pooled
+connection, then the write lock. So at most one connection of the pool waits for the lock, and reads go on beside a foreign lock.
 
 - BEGIN asks for the lock for 250 ms (`busy_timeout`, which goes back to 30 s for the rest), waits 50 ms in the event loop, and asks
   again, until its patience is over. It **keeps the slot**: while another process has the lock, nobody behind could write either.
@@ -140,12 +140,17 @@ one connection of the pool waits for the lock, and reads go on beside a foreign 
   until the patience is over, as it does today for an hour. Writes that are not functions fail then, as today.
 - `flush_references` and `prune_path_access` hold a connection when they begin a transaction. They give it back first. A task that
   holds a slot of the pool or of the writers and asks for the writer slot gets an error at once.
-- The clean-up of a connection and the return of both slots become a wait that nothing cuts short, see below. This ends cause 6.
+- `TimedConnection.end` closes a connection in a wait that nothing cuts short, see below, and then both slots go back. This ends cause 6.
+  BEGIN, COMMIT and ROLLBACK need no such wait of their own: the close is behind them in the queue of the same thread. With only that
+  wait uncut, all cancellations of the tests end right.
+- After `close`, who waits for a slot gets an error when its turn comes, and opens no connection: nobody would close it, and its thread
+  keeps the process alive.
+- The roots report of an administrator sends its progress to the client, so it reads on a connection of its own, and not of the pool.
 - `.links` rows go in transactions of 1,000 rows, not 50,000, so that others get in between.
 - The `RESTART` of step 1 takes the writer slot. So it does not fight with pynixd's own writers, and the queue shows it.
 
 **2.2 Limits and reports.** 120 s for a read's slot. The timer for a slot that is held for long, the label `kind`, and the holders in
-`pynixd state`. `close` gives an error to all who wait for a slot. The last flush has 30 s in all, not 30 s for each of three tries; the
+`pynixd state`. `close` gives an error at once to all who wait for a slot. The last flush has 30 s in all, not 30 s for each of three tries; the
 rows of nixidae/nixidae#2371 are in it.
 
 **2.3 One call for one statement.** `fetchone`, `fetchall`, `execute` and `insert` of `SqliteSession` are one call to the thread each, not
@@ -184,6 +189,7 @@ and the thread sets a future when it is over.
 - The caller waits **on that future**, in a loop, **and** under a shield of `anyio`. The loop is against `Task.cancel()`, which the shield
   does not stop. The shield is against `anyio`, which cancels again at each turn of the event loop: without it, a wait of 1.5 s used
   1.4 s of the processor.
+- `pynixd_store/uncut.py` `until_done` is this wait.
 - There is **no task** in between. At the end of the event loop, `asyncio` cancels every task that is left, and an inner task would end
   before its write.
 - Then the slots go back and `committed` runs, in code that does not wait. After that the caller gets its cancellation.
@@ -241,9 +247,7 @@ question: a COMMIT that a limit cuts can still land later, so the files must sta
 | a batch of the shared read | its leader | the leader's `finally` |
 
 **Order of locks:** temporary root → path lock → writer slot → slot of the pool → write lock of SQLite. Never the other way round. Who
-holds a slot waits for nothing but the database: a check over the syntax tree is a test. On `main` it finds two reads that wait for
-something else: `LinkTables.named` for a thread, and the roots report of an administrator, which sends its progress to the client. Step
-2.1 changes them.
+holds a slot waits for nothing but the database: a check over the syntax tree is a test (`test_writer_queue.py`).
 
 Two writers stay outside the queue: `refresh_roots` and `LinkTables.record_all`, which run in worker threads of the collector with a
 connection of their own. They take the lock as another process does, for short transactions, and give up after 5 s, as today.
@@ -308,7 +312,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 - In a hand-over, both processes write the same database, each with its own queue. To each other they are "another process", which SQLite
   allows. The old one may drain for up to a day, but it holds the lock only for one write. When it is the one that others wait for, the error
   and the log name it by its pid, as any other process. Both may run a checkpoint loop: SQLite allows one checkpoint at a time, and the other tries again.
-- The table of `.drv` hashes (nixidae/nixidae#2371) lands before this. Its writes pass `_transaction` with no connection held, so step 2
+- The table of `.drv` hashes (nixidae/nixidae#2371) lands before this. Its writes pass `transaction` with no connection held, so step 2
   queues them with no change there.
 
 ## Tests

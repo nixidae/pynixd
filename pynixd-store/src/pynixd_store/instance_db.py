@@ -75,12 +75,7 @@ class InstanceDB:
             yield session
 
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
-        return self._transaction(name or caller())
-
-    @asynccontextmanager
-    async def _transaction(self, name: str) -> AsyncIterator[Session]:
-        async with self.connection() as session, session.transaction(name):
-            yield session
+        return self._backend.transaction(name or caller())
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
         async with self.connection() as session:

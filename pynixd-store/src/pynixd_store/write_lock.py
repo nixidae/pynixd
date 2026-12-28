@@ -71,8 +71,8 @@ def holding(db_path: Path, name: str) -> Iterator[_Hold]:
             )
 
 
-def report_timeout(db_path: Path, name: str, waited: float) -> None:
-    """Warn that *name* did not get the write lock of *db_path* in *waited* seconds, and say who has it."""
+def report_timeout(db_path: Path, name: str, waited: float) -> str:
+    """Warn that *name* did not get the write lock of *db_path* in *waited* seconds, and answer who has it."""
     hold = _HOLDS.get(db_path)
     if hold is not None:
         holder, held = hold.name, round(time.monotonic() - hold.since, 2)
@@ -86,6 +86,7 @@ def report_timeout(db_path: Path, name: str, waited: float) -> None:
         held_s=held,
         db_path=str(db_path),
     )
+    return holder
 
 
 def _unrecorded_holder(db_path: Path) -> str:

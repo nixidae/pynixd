@@ -818,10 +818,10 @@ async def test_a_referrer_registered_as_its_reference_goes_keeps_it(
     async with _engine(store) as engine:
         transaction = engine.db.transaction
 
-        def late_referrer(name: str | None = None) -> AbstractAsyncContextManager[Session]:
+        def late_referrer(name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
             if name is not None and name.startswith("invalidate_path") and not store.valid(B):
                 store.add(B, refs=(A,))
-            return transaction(name)
+            return transaction(name, until)
 
         monkeypatch.setattr(engine.db, "transaction", late_referrer)
         options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, C}))
