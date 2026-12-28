@@ -831,6 +831,22 @@ async def test_a_long_build_whose_launch_fails_goes_to_the_pods(
     assert placed == {build.build_id: PODS}
 
 
+@pytest.mark.parametrize("env", [{}, {"preferLocalBuild": "1"}], ids=["ordinary", "prefer-local"])
+async def test_a_client_reads_once_that_the_pool_has_no_machine(world: _World, env: dict[str, str]) -> None:
+    world.provider.capacity = 0
+    build = await world.want("1", seconds=1, env=env)
+
+    await world.provisioner.step()
+    told = build.log_bytes().count(b"waits for a machine of pool 'arm': its provider has none free now")
+    assert told == 1, build.log_bytes()
+    assert b"full" not in build.log_bytes(), "the provider's own words reached a client"
+
+    world.now += 31
+    await world.provisioner.step()
+    assert world.provider.launches == 2, "the pool is asked again after a heartbeat"
+    assert build.log_bytes().count(b"waits for a machine") == 1
+
+
 async def test_a_long_build_whose_machine_never_registers_goes_to_the_pods(
     claiming: tuple[_World, dict[BuildId, StoreId]],
 ) -> None:

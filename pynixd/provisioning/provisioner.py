@@ -45,7 +45,7 @@ from pynixd_store.provisioning_tables import PENDING
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
 from .decide import EndReason, Held, InstanceState, Pool, Want, backlog_machines, claiming_pool, decide
-from .demand import backlogs, counts, launchable, reaches_pools, want_of, wants
+from .demand import backlogs, counts, counts_without_store, launchable, reaches_pools, want_of, wants
 from .proof import PoolProof
 from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
@@ -518,14 +518,34 @@ class Provisioner:
         except NoCapacity as error:
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
             await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())
+            await self._tell_waiting(pool_name, "its provider has none free now")
             return False
         except ProviderError:
             log.warning("provisioning_launch_failed", pool=pool_name, exc_info=True)
             await self._tables.ended(instance_id, EndReason.LAUNCH_FAILED, at_ms=self._ms())
+            await self._tell_waiting(pool_name, "the launch failed, and pynixd's log has the error")
             return False
         await self._tables.set_provider_id(instance_id, machine.provider_id)
         log.info("provisioning_launched", pool=pool_name, instance=instance_id, provider_id=machine.provider_id)
         return True
+
+    async def _tell_waiting(self, pool_name: str, why: str) -> None:
+        """Tell the clients of each build that only *pool_name* can take why no machine comes. The provider's own words
+        stay in the log: they can name the account's subnets and limits, and a client need not be trusted."""
+        pool = next(pool for pool in self.pools if pool.name == pool_name)
+        for build in list(self._scheduler.queue.queue):
+            # A build with a reason of its own keeps it: two reasons in turn would print a line at each pass.
+            if (
+                build.build_id in self._scheduler.no_candidate
+                and build.told_wait is None
+                and build.is_pending
+                and counts_without_store(build)
+                and pool.builds(want_of(build))
+            ):
+                await build.tell_wait(
+                    f"waits for a machine of pool '{pool_name}': {why}; pynixd tries again every "
+                    f"{self._settings.heartbeat:.0f} seconds"
+                )
 
     async def _end(self, row: InstanceRow, reason: EndReason) -> None:
         if row.id in self._ending:

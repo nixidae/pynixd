@@ -182,6 +182,7 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `lacking` | that machine ended | the same |
 | `provisioning_pool_narrowed` | two machines in a row lacked it, and no running machine has it | correct the pool, or the machine image |
 
+A build that only this pool can take prints one line that says that it waits, and why.
 After a launch that failed, pynixd tries again in 30 seconds. After a machine that ended
 too early, it also waits 30 seconds, and that wait doubles each time, up to ten minutes.
 The build waits in the queue, and pynixd starts machines for as long as it waits. You
