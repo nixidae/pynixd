@@ -1,0 +1,67 @@
+// The tables of the store database, and what a row of one names in another.
+// Solid edges: by a row id. Dashed edges: by text, with no rule in the database that keeps the two together.
+digraph store_database {
+  rankdir = LR;
+  nodesep = 0.22;
+  ranksep = 1.1;
+  node [shape = box, style = "rounded,filled"];
+
+  subgraph cluster_paths {
+    label = "About store paths";
+    style = rounded;
+    access  [label = "PathAccess\nlast use", fillcolor = "#dcfce7"];
+    held    [label = "HeldBy\nwho else has it", fillcolor = "#dcfce7"];
+    nar     [label = "BucketNar\nits object in a bucket", fillcolor = "#dcfce7"];
+    queue   [label = "OptimiseQueue\nstill to link", fillcolor = "#dcfce7"];
+    root    [label = "GCRoot\nwhat keeps it", fillcolor = "#dcfce7"];
+    live    [label = "Live\n(not used)", fillcolor = "#e5e7eb"];
+  }
+
+  subgraph cluster_nix {
+    label = "Nix's own tables";
+    style = rounded;
+    valid   [label = "ValidPaths\none row per path", fillcolor = "#fef3c7"];
+    refs    [label = "Refs\nwhat needs what", fillcolor = "#fef3c7"];
+    outputs [label = "DerivationOutputs\noutputs of a .drv", fillcolor = "#fef3c7"];
+    trace   [label = "BuildTraceV3\noutputs of a floating .drv", fillcolor = "#fef3c7"];
+  }
+
+  access -> valid [style = dashed, label = "path"];
+  held   -> valid [style = dashed, label = "path"];
+  nar    -> valid [style = dashed, label = "path"];
+  queue  -> valid [style = dashed, label = "path"];
+  root   -> valid [style = dashed, label = "target"];
+  live   -> valid [style = dashed, label = "path"];
+  valid -> refs    [dir = back, label = "both ids"];
+  valid -> outputs [dir = back, label = "id"];
+  valid -> trace   [dir = back, style = dashed, label = "path"];
+
+  subgraph cluster_builds {
+    label = "About builds and builders";
+    style = rounded;
+    candidate   [label = "PlacementCandidate\na machine weighed", fillcolor = "#dbeafe"];
+    decision    [label = "PlacementDecision\nwhere a build went", fillcolor = "#dbeafe"];
+    sample      [label = "BuildObservationSample\nits use over time", fillcolor = "#dbeafe"];
+    observation [label = "BuildObservation\nwhat a build cost", fillcolor = "#dbeafe"];
+    shape_      [label = "DerivationShape\nwhat the hash means", fillcolor = "#dbeafe"];
+    platform    [label = "BuilderPlatform\nwhat a builder can do", fillcolor = "#dbeafe"];
+    machine     [label = "ProvisionedInstance\na machine pynixd started", fillcolor = "#dbeafe"];
+    candidate -> decision [label = "decisionId"];
+    decision -> observation [label = "observationId"];
+    sample -> observation [label = "observationId"];
+    observation -> shape_ [style = dashed, label = "shape"];
+    machine -> platform [style = dashed, label = "storeId"];
+  }
+
+  subgraph cluster_alone {
+    label = "Alone";
+    style = rounded;
+    link_   [label = "Link\ninode to .links entry", fillcolor = "#ede9fe"];
+    bucket  [label = "BucketId\nwhich bucket is ours", fillcolor = "#ede9fe"];
+    schema_ [label = "Schema\nversion of the tables", fillcolor = "#ede9fe"];
+    lease   [label = "Lease\nwho may write", fillcolor = "#ede9fe"];
+    streak  [label = "LivenessStreak\n(not used)", fillcolor = "#e5e7eb"];
+    link_ -> bucket -> schema_ [style = invis];
+    lease -> streak [style = invis];
+  }
+}

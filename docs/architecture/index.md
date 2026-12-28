@@ -128,6 +128,7 @@ store-paths
 build-paths
 build-derivation
 sandbox
+store-database
 ```
 
 [pynixd architecture](../architecture.md) is the map of the code for a person who
