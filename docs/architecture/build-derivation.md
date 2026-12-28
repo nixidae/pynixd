@@ -103,7 +103,9 @@ It asks three questions, in this order.
 3. **Does it have room now?** Each machine has a limit of builds at once. pynixd
    raises the limit while the machine is quiet, stops when the processor is busy,
    and cuts it when memory or disk is under pressure. When pynixd knows how much
-   memory the build needs, it also prefers a machine with that much free.
+   memory the build needs, it also prefers a machine with that much free. A machine
+   at its limit can still take a few
+   [builds of some seconds](../guides/remote-builders.md#when-a-build-does-not-start).
 
 The limit of builds is a guess about the next build, and a guess can be wrong. So a
 machine can also hold back an amount of memory from all of its builds
