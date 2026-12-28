@@ -70,11 +70,13 @@ services.pynixd.settings.pressure = {
   cgroup, and it logs `memory_floor_not_read_by_placement`.
 - `yield_cpu` gives builds only the processor time that nothing else wants.
 - `builds_parent` is a cgroup of the machine for the builds, in place of pynixd's own. Give it a low
-  `CPUWeight=` and `IOWeight=`, and builds come after everything else while pynixd does not.
+  `CPUWeight=` and `IOWeight=`, and builds come after everything else while pynixd does not. Do not go below
+  `IOWeight=10`: with the kernel's `io.cost` controller, builds at 1 make the other programs wait longer.
 - `yield_disk_ms` gives builds only the disk time that nothing else waits for. Set it only when builds alone write the
   file system of the store. On a store that others write too, give the builds a file system of
   their own with Nix's `build-dir`. The limit is then there, and what a build writes to its
-  outputs has none.
+  outputs has none. Leave it off where `io.cost` weighs the disk: the limit can make a sync of another program wait for
+  seconds.
 - `yield_cpu_least_cores`, `yield_disk_least_mb` and `yield_disk_least_ios` are what builds
   keep on a busy machine, and `yield_disk_slowdown` is how much longer a slow neighbour may wait.
 - `swap_hold = { }` keeps the kernel from swapping out other programs while builds run. It
