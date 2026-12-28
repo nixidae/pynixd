@@ -1300,9 +1300,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # The registration checks the derivation at the path, and would parse this text back.
         await keep_parsed(name, text, from_basic_derivation(basic))
         references = {str(path) for path in basic.input_srcs}
+        hold = self.engine.hold
+
+        async def root(resolved: str) -> None:
+            if hold is not None:
+                await hold([StorePath(path=resolved)])
+
         try:
             with detached():
-                path = await self.engine.ctx.local_store.add_text_to_store(name, text, references)
+                path = await self.engine.ctx.local_store.add_text_to_store(name, text, references, root=root)
         except Exception:
             log.warning("resolved_derivation_not_stored", drv_path=str(original), exc_info=True)
             return original

@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
 
     from ..config import GhaCacheSpec, HTTPBinaryCacheSpec, LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
+    from .abilities import Root
     from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
@@ -582,9 +583,12 @@ class CacheWrites(BinaryCacheStore, WritableStore):
             with anyio.CancelScope(shield=True):
                 await self.discard(staged)
 
-    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(
+        self, name: str, text: bytes, references: AbstractSet[str], *, root: Root | None = None
+    ) -> str:
         """``Store::addTextToStore`` over :meth:`add_to_store`: the text's NAR, as ``BinaryCacheStore::addToStoreFromDump``
-        frames a flat dump (``binary-cache-store.cc:486``)."""
+        frames a flat dump (``binary-cache-store.cc:486``). A cache knows no temporary root."""
+        del root
         info, nar = text_path(name, text, references, self.store_dir)
 
         async def body() -> AsyncIterator[bytes]:

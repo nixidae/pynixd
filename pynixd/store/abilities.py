@@ -19,7 +19,7 @@ from ..exceptions import PynixdError
 from .base import Store
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Set as AbstractSet
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Set as AbstractSet
     from pathlib import Path
 
     from nix_daemon_protocol.derived_path import DerivedPath
@@ -32,6 +32,9 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from ..serde import Realisation
+
+    # Holds one path against a collection, as Nix's `addTempRoot` does.
+    type Root = Callable[[str], Awaitable[None]]
 
 
 class Unsupported(PynixdError):
@@ -85,10 +88,13 @@ class WritableStore(Ability):
         """Nix's ``registerDrvOutput``: *realisation* of an output of *drv_path*."""
 
     @abstractmethod
-    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(
+        self, name: str, text: bytes, references: AbstractSet[str], *, root: Root | None = None
+    ) -> str:
         """Nix's ``addTextToStore``: put a text file in the store, and answer the path it took.
 
-        *text* is bytes, so that a caller with a large one encodes it off the event loop.
+        *text* is bytes, so that a caller with a large one encodes it off the event loop. *root* holds the path
+        against a collection. A store on this machine calls it before it looks for the path.
         """
 
 

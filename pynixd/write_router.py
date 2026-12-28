@@ -187,7 +187,7 @@ def _override(name: str) -> bool | None:
     return {"true": True, "false": False}.get(value) if value is not None else None
 
 
-async def _no_root(path: str) -> None:
+async def no_root(path: str) -> None:
     return None
 
 
@@ -196,7 +196,7 @@ class WriteClient:
     """What a write needs of the client session it serves, besides the session's client."""
 
     #: Holds a path for the session (``local-store.cc:1052``). nixidae/nixidae#1007.
-    root: Callable[[str], Awaitable[None]] = _no_root
+    root: Callable[[str], Awaitable[None]] = no_root
     metered: bool = False
 
 

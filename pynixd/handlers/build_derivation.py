@@ -83,7 +83,9 @@ class BuildDerivationHandler(Handler):
             name = f"{_nix_drv_name(self_req.drv_path)}.drv"
             text = await off_loop(text_size(canonical.env), lambda: unparse_basic_derivation(canonical))
             references = {str(path) for path in self_req.derivation.input_srcs}
-            drv_path = await ctx.proxy.local_store.add_text_to_store(name, text, references)
+            drv_path = await ctx.proxy.local_store.add_text_to_store(
+                name, text, references, root=ctx.proxy.add_temp_root
+            )
             self_req = self_req.model_copy(update={"drv_path": StorePath(path=drv_path)})
 
         # A build hook has one connection per build: it holds the inputs it copied here, and then the outputs.

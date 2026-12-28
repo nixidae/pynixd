@@ -102,9 +102,9 @@ class FakeLocalStore:
     def __init__(self) -> None:
         self.layout = StoreLayout.chroot(None)
 
-    async def add_text_to_store(self, name: str, text: bytes, references: set[str]) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: set[str], *, root: object = None) -> str:
         """Answer the path of the resolved derivation, as the daemon does."""
-        del text, references
+        del text, references, root
         return f"{RESOLVED_PREFIX}-{name}"
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:

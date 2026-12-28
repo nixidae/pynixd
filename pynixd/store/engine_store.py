@@ -24,6 +24,7 @@ from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartR
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
+from pynixd_store.add import rooted_text
 from pynixd_store.background_sync import BackgroundSync, SyncState
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
 from pynixd_store.collect import LinksCleanup, Spare
@@ -44,7 +45,16 @@ from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
 from ..serde import DrvOutput, StorePath
 from ..session import detached
-from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient, session_reader
+from ..write_router import (
+    Dump,
+    EngineWrites,
+    RelayWrites,
+    StoreWrites,
+    Write,
+    WriteClient,
+    no_root,
+    session_reader,
+)
 from .abilities import DeadDeleted
 from .base import Store, answered_client, marking
 from .daemon_writes import DaemonWrites
@@ -84,6 +94,7 @@ if TYPE_CHECKING:
     from ..session_options import DaemonHeader
     from ..substitution_queue import SubstitutionQueue
     from ..trust import TrustPolicy
+    from .abilities import Root
     from .sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
@@ -456,8 +467,19 @@ class EngineStore(Store):
                 write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
             )
 
-    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
-        """``Store::addTextToStore``: an AddToStore of ``text:sha256`` on the engine."""
+    async def add_text_to_store(
+        self, name: str, text: bytes, references: AbstractSet[str], *, root: Root | None = None
+    ) -> str:
+        """``Store::addTextToStore``: an AddToStore of ``text:sha256`` on the engine.
+
+        A text that is there already ends at one shared read. Goals store the same resolved derivation again and again:
+        2,398 adds a minute, up to 257 at once, each with a pooled connection for an info that nobody wants
+        (nixidae/nixidae#2401).
+        """
+        refers = frozenset(references)
+        path, there = await rooted_text(self.engine, name, text, refers, root or no_root)
+        if there:
+            return path
 
         async def body() -> AsyncIterator[bytes]:
             yield text
@@ -468,7 +490,7 @@ class EngineStore(Store):
         with detached():
             async with Pieces(body()) as source:
                 info = await self.router.add_to_store_from_dump(
-                    Write(op="AddToStore", dump=Dump(name, "text:sha256", frozenset(references))),
+                    Write(op="AddToStore", dump=Dump(name, "text:sha256", refers)),
                     source,
                     client=WriteClient(),
                     sign=unsigned,

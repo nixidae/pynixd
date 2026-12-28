@@ -152,7 +152,8 @@ class FakeLocalStore:
                 return parse_drv(drv_text(text))
         return await _read_drv(drv_path)
 
-    async def add_text_to_store(self, name: str, text: bytes, references: Any) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: Any, *, root: object = None) -> str:
+        del root
         self.added.append((name, text, set(references)))
         return f"/nix/store/{'9' * 32}-{name}"
 

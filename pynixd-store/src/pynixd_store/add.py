@@ -30,6 +30,7 @@ import anyio.to_thread
 import structlog
 
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
+from nix_daemon_protocol.derivation_env import off_loop
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.store_path import StorePath
@@ -676,6 +677,23 @@ def _nar_hash(path: Path) -> tuple[bytes, int]:
         sha256.update(piece)
         size += len(piece)
     return sha256.digest(), size
+
+
+async def rooted_text(
+    engine: StoreEngine, name: str, text: bytes, references: frozenset[str], root: Callable[[str], Awaitable[None]]
+) -> tuple[str, bool]:
+    """The path that *text* has under *name*, and whether the store holds it, so that an add would write nothing.
+
+    *root* temp-roots the path before the question, as in :func:`add_dump`.
+    """
+
+    def named() -> str:
+        address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(text).digest())
+        return _dump_path(address, name, references, engine)
+
+    path = await off_loop(len(text), named)
+    await root(path)
+    return path, await engine.is_valid_path(path)
 
 
 async def add_dump(

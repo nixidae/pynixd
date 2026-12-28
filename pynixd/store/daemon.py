@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from ..config import StoreSpecBase
     from ..connection import Connection
     from ..serde import SetOptionsRequest
+    from .abilities import Root
 
 log = structlog.get_logger(__name__)
 
@@ -309,7 +310,9 @@ class DaemonStore(
         if self._background.open:
             self._background.spawn(self._on_a_pool_empty)
 
-    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(
+        self, name: str, text: bytes, references: AbstractSet[str], *, root: Root | None = None
+    ) -> str:
         """Put a text file in the store of the daemon, and answer the path it took.
 
         ``AddToStore`` with ``text:sha256`` is what ``Store::addTextToStore`` of Nix
@@ -329,7 +332,10 @@ class DaemonStore(
         await self.probe()
         async with self.transfer_conn() as conn:
             response = await conn.call_with_payload(request, text)
-        info = response.info
+            info = response.info
+            if root is not None:
+                # The daemon's own root goes with this connection.
+                await root(str(info.path))
         self.add_path_info(info)
         return str(info.path)
 

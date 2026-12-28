@@ -43,6 +43,8 @@ from tests.goal_fakes import FakeGoalEngine
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from pynixd.goals.engine import GoalEngine
 
 BASE_DRV = "/nix/store/00000000000000000000000000000001-base.drv"
@@ -130,9 +132,10 @@ class FakeLocalStore:
             return _defer()
         return None
 
-    async def add_text_to_store(self, name: str, text: bytes, references: Any) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: Any, *, root: Any) -> str:
         if not self.takes_text:
             raise RuntimeError("this store cannot add a text file")
+        await root(STORED)
         self.added.append((name, text, {str(item) for item in references}))
         return STORED
 
@@ -150,6 +153,10 @@ class FakeEngine(FakeGoalEngine):
         super().__init__()
         self.local_store = FakeLocalStore(takes_text=takes_text)
         self.ctx = cast("Any", _Ctx(self.local_store))
+        self.held: list[str] = []
+
+    async def hold(self, paths: Collection[StorePath]) -> None:
+        self.held.extend(map(str, paths))
 
     async def get_ensure_derived_path_goal(
         self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
@@ -183,6 +190,14 @@ async def test_the_build_names_the_resolved_derivation() -> None:
     assert str(request.drv_path) == STORED
     assert str(request.drv_path) != DEFER_DRV
     assert len(engine.local_store.added) == 1
+
+
+@pytest.mark.anyio
+async def test_the_session_holds_the_resolved_derivation() -> None:
+    """The client names no such path, so nothing else keeps it until its build (nixidae/nixidae#2401)."""
+    engine, _ = await _request()
+
+    assert STORED in engine.held
 
 
 @pytest.mark.anyio
