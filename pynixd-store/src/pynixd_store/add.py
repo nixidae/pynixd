@@ -136,7 +136,7 @@ def _words(raw: Any) -> list[str]:
 class _Gate:
     """This process's tasks that want one path lock, queued on the event loop."""
 
-    lock: anyio.Lock = field(default_factory=anyio.Lock)
+    lock: anyio.Lock = field(default_factory=lambda: anyio.Lock(fast_acquire=True))
     users: int = 0
 
 

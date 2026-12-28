@@ -94,7 +94,7 @@ class ConnectionPool:
         around pynixd and failed. Nix's worker serves one client and exits
         with it; a build connection here serves one build and closes."""
         self.max_connections = max_connections
-        self._slots = anyio.Semaphore(max_connections)
+        self._slots = anyio.Semaphore(max_connections, fast_acquire=True)
         self.slot_waiters: list[float] = []
         """When each acquire that waits for a slot now began to wait."""
         self.on_connection_created = on_connection_created

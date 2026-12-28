@@ -42,7 +42,8 @@ SIZE = 2
 
 
 @pytest.fixture
-def slots() -> DatabaseSlots:
+async def slots() -> DatabaseSlots:
+    # In the event loop: anyio drops a semaphore's `fast_acquire` when no loop runs.
     return DatabaseSlots(Path("/db.sqlite"), SIZE)
 
 
@@ -331,3 +332,26 @@ async def test_the_metrics_show_the_slots_of_the_database(db: LocalStoreDB) -> N
             slots.release(checkout)
     assert (value("slots_in_use"), value("slot_waiters"), value("slot_waits_total")) == (0, 0, 1)
     assert (value("slot_wait_seconds_total") or 0) > 0
+
+
+async def test_a_free_connection_costs_no_turn_of_the_event_loop(db: LocalStoreDB) -> None:
+    """A small fetch uses the pool four times, a build of one line sixteen, and each turn is as long as the loop is busy."""
+    backend = sqlite_backend(db)
+    async with backend.acquire_conn():
+        """The pool has one connection, open and with its pragmas set."""
+    turns = 0
+
+    async def count() -> None:
+        nonlocal turns
+        while True:
+            await checkpoint()
+            turns += 1
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(count)
+        await checkpoint()
+        before = turns
+        async with backend.acquire_conn():
+            pass
+        assert turns == before
+        tg.cancel_scope.cancel()

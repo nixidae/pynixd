@@ -473,7 +473,7 @@ class SqliteBackend:
 
         self._all_conns: list[TimedConnection] = []
         self._idle_conns: list[TimedConnection] = []
-        self._pool_lock = anyio.Lock()
+        self._pool_lock = anyio.Lock(fast_acquire=True)
         self.slots = DatabaseSlots(db_path, max_conns)
         self._crossings = Crossings(db_path)
         self._shared_locks: FileSharedLocks | None = None

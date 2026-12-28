@@ -203,7 +203,8 @@ class DatabaseSlots:
         self.waited_s = 0.0
         """What those waited, together."""
         self._db_path = db_path
-        self._semaphore = anyio.Semaphore(size)
+        # Without `fast_acquire`, anyio gives up a turn of the event loop for a slot that is free.
+        self._semaphore = anyio.Semaphore(size, fast_acquire=True)
         self._held: set[Checkout] = set()
         #: Who waits now, the oldest first.
         self._queue: dict[Checkout, None] = {}
