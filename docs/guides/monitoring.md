@@ -31,14 +31,14 @@ gets an answer.
 When pynixd starts, it opens its builders and caches at the same time. Builds and questions to
 the caches wait until each of these stores is open or has failed, but at most 30 seconds. After that,
 pynixd works without the slow ones and uses each one when it is ready. These lines in
-the log name them:
+[the log](#the-log) name them:
 
-| log line | says |
-| --- | --- |
-| `stores_opened` | every store is open or has failed |
-| `stores_opened_without` | 30 seconds passed, and `stores` still start |
-| `store_start_failed` | one store failed to start, with its `error` |
-| `store_start_recovered` | a store that failed before is open now |
+| log line | level | says |
+| --- | --- | --- |
+| `stores_opened` | `INFO` | every store is open or has failed |
+| `stores_opened_without` | `WARNING` | 30 seconds passed, and `stores` still start |
+| `store_start_failed` | `WARNING` | one store failed to start, with its `error` |
+| `store_start_recovered` | `INFO` | a store that failed before is open now |
 
 ## Metrics and traces
 
@@ -157,6 +157,20 @@ the level `WARNING`, say who keeps the others out:
 
 To register a path, pynixd tries again for up to an hour, as Nix does. So a line
 `db_write_lock_timeout` does not mean that a build failed.
+
+### When the write-ahead log grows
+
+SQLite writes each change to `db.sqlite-wal` first. pynixd copies that file into the
+database when it holds about 160 MB, and SQLite then uses it from its start again. Two events, both at the
+level `WARNING` and at most every ten minutes, say that this does not work:
+
+| event | means |
+| --- | --- |
+| `db_wal_grows` | the file is over about 480 MB, because a program reads or writes the database and does not end. `pages` is its size, in pages of 4 KiB |
+| `db_checkpoint_loop_failed` | the copy failed. pynixd tries again. Until it works, the writers copy the file themselves, and a client can wait for that |
+
+For `db_wal_grows`, look for a program outside pynixd that has the database open, such as a
+`sqlite3` shell: `sudo fuser --verbose /nix/var/nix/db/db.sqlite`.
 
 ### When reads of the store database wait
 
