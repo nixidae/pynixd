@@ -91,6 +91,7 @@ Designs that no code follows yet.
 :maxdepth: 1
 :caption: Proposals, not built
 
+design/database-access
 design/liveness
 design/plugins
 ```
