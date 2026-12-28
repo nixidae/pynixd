@@ -179,10 +179,16 @@ async def test_a_stopped_build_leaves_no_process_of_the_build_user(
     """
     monkeypatch.setattr(build_cgroup, "build_cgroup", _no_cgroup)
     options, then = STOPPED[stop]
+    # A file, not a line of the log: Nix drops the whole read that passes the log limit
+    # (`derivation-building-goal.cc:1063`), and on a busy host that read holds all the builder wrote.
+    shared = HERE / "shared"
+    shared.mkdir(parents=True)
+    shared.chmod(0o777)
+    witness = shared / "left-two-behind"
     script = f"""{SLEEP.with_name("setsid")} {SLEEP} 600 < /dev/null > /dev/null 2>&1 &
 {SLEEP} 600 < /dev/null > /dev/null 2>&1 &
 {SLEEP} 0.5
-echo left two behind
+: > {witness}
 {then}"""
     expr = (
         f'derivation {{ name = "stopped-{side.name}"; system = builtins.currentSystem; builder = "/bin/sh"; '
@@ -197,7 +203,7 @@ echo left two behind
         )
         left = {uid: _alive(uid) for uid in _build_uids()}
     assert rc != 0, err
-    assert "left two behind" in err, "the builder left nothing, so this test proves nothing"
+    assert witness.exists(), "the builder left nothing, so this test proves nothing"
     assert {uid: pids for uid, pids in left.items() if pids} == {}
 
 
