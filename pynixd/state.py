@@ -347,8 +347,8 @@ def _limit_of(store: ScheduledStore | None, now: float) -> LimitRow | None:
     psi = health.psi if health else None
     mem = health.room if health else None
     return LimitRow(
-        limit=limit.limit,
-        ceiling=limit.ceiling,
+        limit=store.build_slots,
+        ceiling=limit.ceiling if store.most_builds is None else min(limit.ceiling, store.most_builds),
         reason=str(limit.reason),
         sample_age_s=None if limit.sampled_at is None else round(now - limit.sampled_at, 1),
         cpu_some=psi.cpu.some_avg10 if psi else None,

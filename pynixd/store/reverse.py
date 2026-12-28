@@ -79,6 +79,10 @@ class ReverseStore(SSHStore):
         return None if self._node is None else self._node.name
 
     @property
+    def most_builds(self) -> int | None:
+        return None if self._node is None or self._nodes is None else self._nodes.most_builds(self._node.name)
+
+    @property
     def link_lost(self) -> bool:
         return self._ssh_conn.is_closed()
 

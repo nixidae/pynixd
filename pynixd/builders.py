@@ -157,6 +157,14 @@ class Builder:
         return self.store.node_name
 
     @property
+    def most_builds(self) -> int | None:
+        return self.store.most_builds
+
+    @property
+    def build_slots(self) -> int:
+        return self.store.build_slots
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 

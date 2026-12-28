@@ -1077,7 +1077,7 @@ class StorePressureCollector:
         now = time.monotonic()
         for store_id, store in latest.items():
             build_limit = store.build_limit
-            limit.add_metric([store_id], build_limit.limit)
+            limit.add_metric([store_id], store.build_slots)
             reason.add_metric([store_id, str(build_limit.reason)], 1)
             if build_limit.sampled_at is None or store.monitor is None:
                 continue

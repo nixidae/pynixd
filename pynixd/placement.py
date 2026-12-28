@@ -410,6 +410,10 @@ class PlacedStore(Candidate, Protocol):
     def own_pods(self) -> bool: ...
     @property
     def reserved_for(self) -> str | None: ...
+    @property
+    def node_name(self) -> str | None: ...
+    @property
+    def most_builds(self) -> int | None: ...
 
     builds_here: bool
 
@@ -645,6 +649,8 @@ class Placer[S: PlacedStore]:
         self.short_of_memory: set[BuildId] = set()
         """``preferLocalBuild`` builds the last pass left pending because the local store, the one store they may
         take, has too little memory for their expected peak (:func:`fit_memory`)."""
+        self._on_node: dict[str, list[StoreId]] = {}
+        """The stores of each node with a :attr:`~PlacedStore.most_builds`, read once for each pass."""
         self.next_wake: float | None = None
         """When, as :func:`time.monotonic`, the earliest wait of the last pass for an unhealthy store ends:
         the scheduler runs a pass then (:meth:`_used_up_or_unreachable`)."""
@@ -674,6 +680,10 @@ class Placer[S: PlacedStore]:
         self.next_wake = None
         self._claimed = {}
         self._placed_bytes = {}
+        self._on_node = {}
+        for store_id, store in self.stores().items():
+            if store.node_name is not None and store.most_builds is not None:
+                self._on_node.setdefault(store.node_name, []).append(store_id)
 
         for build in schedulable:
             if await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved):
@@ -815,8 +825,7 @@ class Placer[S: PlacedStore]:
         free = {
             c.store.pool
             for c in ranked
-            if c.store.pool is not None
-            and has_build_room(c.store, running_builds, assigned_this_pass, self.queue.building)
+            if c.store.pool is not None and self._has_room(c.store, running_builds, assigned_this_pass)
         }
         claimed = self.claim(build, expected, self._pool_load(running_builds, assigned_this_pass), free)
         if claimed is not None:
@@ -875,18 +884,17 @@ class Placer[S: PlacedStore]:
             return False
 
         if ranked:
-            roomy = [
-                c
-                for c in ranked
-                if lane or has_build_room(c.store, running_builds, assigned_this_pass, self.queue.building)
-            ]
+            roomy = [c for c in ranked if lane or self._has_room(c.store, running_builds, assigned_this_pass)]
             notes.roomy = {c.store_id for c in roomy}
             if any(not c.store.last_resort for c in roomy):
                 build.last_resort_from = None
             if not roomy:
                 self.held_by_pressure.add(build.build_id)
                 for c in ranked:
-                    if not leaves_builds_nothing(c.store):
+                    # At its node's label, a store wants no higher build limit: a removed label would let a crowd in.
+                    if not leaves_builds_nothing(c.store) and not has_build_room(
+                        c.store, running_builds, assigned_this_pass, self.queue.building
+                    ):
                         c.store.build_limit.note_waiting()
                 if not all(leaves_builds_nothing(c.store) for c in ranked):
                     notes.end(Outcome.WAITING, "every candidate is at its build limit")
@@ -1112,6 +1120,29 @@ class Placer[S: PlacedStore]:
             if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
                 self.held_by_pressure.discard(build.build_id)
 
+    def _has_room(
+        self, store: S, running_builds: Mapping[StoreId, int], assigned_this_pass: Mapping[StoreId, int]
+    ) -> bool:
+        """Whether the build limit of *store* and the label of its node let one more build start."""
+        return has_build_room(
+            store, running_builds, assigned_this_pass, self.queue.building
+        ) and not self._node_is_full(store, running_builds, assigned_this_pass)
+
+    def _node_is_full(
+        self, store: S, running_builds: Mapping[StoreId, int], assigned_this_pass: Mapping[StoreId, int]
+    ) -> bool:
+        """Whether the builders of the node of *store* run as many builds as its label lets them.
+
+        Counted for the node and not for the store: an update leaves the old builder at its builds beside the new one.
+        """
+        if store.most_builds is None or store.node_name is None:
+            return False
+        on_node = sum(
+            running_builds.get(other, 0) + assigned_this_pass.get(other, 0)
+            for other in self._on_node.get(store.node_name, [store.store_id])
+        )
+        return on_node >= store.most_builds
+
     def _lane_takes(
         self,
         store: S,
@@ -1122,6 +1153,7 @@ class Placer[S: PlacedStore]:
         running = running_builds.get(store.store_id, 0) + assigned_this_pass.get(store.store_id, 0)
         return (
             running < store.build_limit.ceiling
+            and not self._node_is_full(store, running_builds, assigned_this_pass)
             and not leaves_builds_nothing(store)
             and lane_takes(store, build, self.queue.building, self.settings.memory_headroom_bytes)
         )
@@ -1181,9 +1213,7 @@ class Placer[S: PlacedStore]:
             roomy = candidate.store_id in notes.roomy if notes.roomy is not None else None
             # Read before the assignment counted: the chosen store had room.
             has_room = (
-                roomy
-                if roomy is not None
-                else has_build_room(candidate.store, running_builds, assigned_this_pass, self.queue.building)
+                roomy if roomy is not None else self._has_room(candidate.store, running_builds, assigned_this_pass)
             )
             candidates[candidate.store_id] = CandidateTrace(
                 store_id=str(candidate.store_id),

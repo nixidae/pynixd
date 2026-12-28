@@ -2345,6 +2345,11 @@ class KubernetesSettings(BaseModel):
     must keep their pods off it, with a node affinity.
 
     ``None`` reserves no node. docs/design/reserved-nodes.md."""
+    max_builds_label: str | None = None
+    """The label that says how many builds the builders of a node run at once, all together, build pods not counted.
+    It only lowers what a builder declares. A value that is no whole number from 1 up counts as 1.
+
+    ``None`` reads no such label. docs/design/reserved-nodes.md."""
 
 
 class ProvisioningSettings(BaseModel):

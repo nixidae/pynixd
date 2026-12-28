@@ -219,6 +219,18 @@ class ScheduledStore(Store):
         return None
 
     @property
+    def most_builds(self) -> int | None:
+        """The most builds that the builders of :attr:`node_name` run, all together; ``None`` for no such limit.
+        docs/design/reserved-nodes.md."""
+        return None
+
+    @property
+    def build_slots(self) -> int:
+        """How many builds this store runs at once now: its build limit, or less where its node allows less."""
+        limit = self.build_limit.limit
+        return limit if self.most_builds is None else min(limit, self.most_builds)
+
+    @property
     def link_lost(self) -> bool:
         """Whether the builder's own connection closed, before the store leaves: it counts as away then
         (:class:`~pynixd.coming_builders.ComingBuilders`). Only a store that the builder dialled has one."""

@@ -327,7 +327,7 @@ class Provisioner:
         stores = list(self._scheduler.stores.values())
         slots = {
             pool.name: sum(
-                store.build_limit.limit
+                store.build_slots
                 for store in stores
                 if store.pool != pool.name
                 and store.is_healthy

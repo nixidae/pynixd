@@ -349,6 +349,8 @@ class NodeCache:
     """That annotation, on each node that has it."""
     reserved_label: str | None = None
     """:attr:`KubernetesSettings.reserved_label`."""
+    max_builds_label: str | None = None
+    """:attr:`KubernetesSettings.max_builds_label`."""
 
     def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
         del asked
@@ -372,11 +374,20 @@ class NodeCache:
         if nodes == self.nodes:
             return
         before = {name for name, node in self.nodes.items() if self._keeps(node)}
+        labels_before = self._max_builds_labels()
         self.nodes = nodes
         self.version += 1
         now = {name for name, node in nodes.items() if self._keeps(node)}
         for name in sorted(before ^ now):
             log.info("node_reserved" if name in now else "node_not_reserved", node=name)
+        labels = self._max_builds_labels()
+        for name in sorted(labels_before.keys() | labels.keys()):
+            if (value := labels.get(name)) == labels_before.get(name):
+                continue
+            if value is not None and _whole_number(value) is None:
+                log.warning("node_build_limit_invalid", node=name, value=value, most_builds=1)
+            else:
+                log.info("node_build_limit", node=name, most_builds=self.most_builds(name))
         self.changed.set()
         self.changed = anyio.Event()
         self.on_change()
@@ -398,6 +409,21 @@ class NodeCache:
         node = self.nodes.get(name)
         return node is not None and self._keeps(node)
 
+    def most_builds(self, name: str) -> int | None:
+        """The most builds the label of the node *name* lets its builders run, all together; ``None`` without one.
+
+        A value that is no number counts as 1: somebody wanted fewer builds there.
+        """
+        node = self.nodes.get(name)
+        value = None if node is None else self._max_builds_of(node)
+        return None if value is None else _whole_number(value) or 1
+
+    def _max_builds_of(self, node: ClusterNode) -> str | None:
+        return None if self.max_builds_label is None else node.later.labels.get(self.max_builds_label)
+
+    def _max_builds_labels(self) -> dict[str, str]:
+        return {name: value for name, node in self.nodes.items() if (value := self._max_builds_of(node)) is not None}
+
     def _keeps(self, node: ClusterNode) -> bool:
         return self.reserved_label is not None and node.later.labels.get(self.reserved_label) == "true"
 
@@ -406,13 +432,22 @@ class NodeCache:
         return [node.later for node in self.nodes.values() if not self._keeps(node)]
 
 
+def _whole_number(value: str) -> int | None:
+    """*value* as a whole number from 1 up; ``None`` for any other text. ``int`` alone takes ``1_0`` for ten."""
+    return int(value) or None if value.isascii() and value.isdecimal() else None
+
+
 class KubernetesProvider:
     name = "kubernetes"
 
     def __init__(self, settings: KubernetesSettings) -> None:
         self._settings = settings
         self._api: kr8s.asyncio.Api | None = None
-        self.node_cache = NodeCache(annotation=settings.node_builds_annotation, reserved_label=settings.reserved_label)
+        self.node_cache = NodeCache(
+            annotation=settings.node_builds_annotation,
+            reserved_label=settings.reserved_label,
+            max_builds_label=settings.max_builds_label,
+        )
         self.build_pods = BuildPodWatches()
 
     async def _client(self) -> kr8s.asyncio.Api:
