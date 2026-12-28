@@ -19,7 +19,8 @@ POSTGRES_SEEN = "GREATEST(a.lastReferencedAt, v.registrationTime)"
 @dataclass(frozen=True, slots=True)
 class PathAccessSql:
     outdated: str
-    """The valid paths among these with no access time in the last given seconds: those :attr:`touch` has to write.
+    """The valid paths among these with no access time in the last given seconds: those :attr:`touch` has to write. Each
+    with the place of its row in the table, or ``NULL`` where it has none.
 
     It also reads the pages that :attr:`touch` changes, before that takes the write lock: a read under the lock keeps
     every other writer out. 1000 paths that were not in memory held it for 5.8 s on dynhetz's disk, and 1.5 s after
@@ -70,7 +71,7 @@ _SQLITE_REFERRERS_OF_SEEDS = """
 
 SQLITE = PathAccessSql(
     outdated=f"""
-SELECT v.path FROM ValidPaths v
+SELECT v.path, a.rowid FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
 WHERE v.path IN (SELECT value FROM json_each(?))
 AND COALESCE(a.lastReferencedAt NOT BETWEEN unixepoch() - ? AND unixepoch(), 1)
@@ -137,7 +138,7 @@ _POSTGRES_REFERRERS_OF_SEEDS = """
 
 POSTGRES = PathAccessSql(
     outdated=f"""
-SELECT v.path FROM ValidPaths v
+SELECT v.path, a.pathId FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
 WHERE v.path = ANY(%s)
 AND COALESCE(

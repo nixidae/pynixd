@@ -242,7 +242,8 @@ async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, m
 
     kinds = {"SELECT v.path": "read", "BEGIN": "lock", "INSERT": "touch", "COMMIT": "free"}
     seen = [kind for text in statements for start, kind in kinds.items() if text.lstrip().startswith(start)]
-    assert seen == ["read", "lock", "touch", "free"] * 2
+    # One read for both transactions: only with every row at hand can the flush write them in the table's order.
+    assert seen == ["read", *["lock", "touch", "free"] * 2]
 
 
 @pytest.mark.anyio

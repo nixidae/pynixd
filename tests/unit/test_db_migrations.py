@@ -320,3 +320,17 @@ class TestBuildStatisticsSurviveARestart:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.schema = db_migrations.SchemaState(version=0, usable=False, reason="test")
             assert await InstanceState(db).expected_build_ms(HELLO) is None
+
+
+async def test_the_unread_index_goes_and_the_version_stays(tmp_path: Path) -> None:
+    """An older pynixd made it, and one that comes back after this one runs without it."""
+    db_path = _nix_database(tmp_path)
+    before = await apply_migrations(db_path, read_only=False)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(f"CREATE INDEX idx_pynixd_path_access_time ON {db_migrations.PATH_ACCESS_TABLE}(lastReferencedAt)")
+
+    after = await apply_migrations(db_path, read_only=False)
+
+    assert (after.usable, after.version, after.applied) == (True, before.version, ())
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_pynixd_path_access_time'").fetchall()

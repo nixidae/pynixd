@@ -213,6 +213,10 @@ ever.
 A new column of pynixd follows the camelCase of the database it lives in.
 """
 
+DROP_PATH_ACCESS_INDEX: Final = "DROP INDEX IF EXISTS idx_pynixd_path_access_time"
+"""An index that older releases create and no statement of any release reads. It was a quarter of what dynhetz wrote to
+the WAL. Not a :class:`Migration`: an older pynixd runs without it, so the version must not move."""
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
@@ -244,9 +248,6 @@ MIGRATIONS: tuple[Migration, ...] = (
             "path TEXT PRIMARY KEY, "
             "lastReferencedAt INTEGER NOT NULL"
             ")",
-            # The garbage collector asks for the paths nothing has referenced
-            # since a moment, which reads this column and not the key.
-            f"CREATE INDEX IF NOT EXISTS idx_pynixd_path_access_time ON {PATH_ACCESS_TABLE}(lastReferencedAt)",
         ),
         creates=(PATH_ACCESS_TABLE,),
     ),
@@ -795,6 +796,7 @@ async def _migrate(conn: aiosqlite.Connection, *, additive_only: bool) -> Schema
 
         await conn.execute(_CREATE_SCHEMA_TABLE)
         applied = await _run_steps(conn, pending_steps(version, shape))
+        await conn.execute(DROP_PATH_ACCESS_INDEX)
         await conn.execute(
             f"INSERT INTO {SCHEMA_TABLE} (id, version, updatedAt) VALUES (1, ?, unixepoch()) "
             f"ON CONFLICT (id) DO UPDATE SET version = excluded.version, updatedAt = excluded.updatedAt",

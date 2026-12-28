@@ -253,6 +253,25 @@ class TestFlushingTheReferences:
 
             assert all(t > 1 for t in (await _access_times(db)).values())
 
+    async def test_the_rows_are_written_in_the_order_of_the_table(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """By path, each transaction changes pages all over the table, and the next one changes them again."""
+        _store_with_a_closure(tmp_path)
+        monkeypatch.setattr(local_store_db, "_TOUCH_CHUNK", 1)
+        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
+            async with db.transaction() as session:
+                await session.executemany(f"INSERT INTO {PATH_ACCESS_TABLE} VALUES (?, 1)", [(LIBC,), (HELLO,)])
+                await session.execute("CREATE TABLE Written (path TEXT)")
+                await session.execute(
+                    f"CREATE TRIGGER w AFTER UPDATE ON {PATH_ACCESS_TABLE} BEGIN INSERT INTO Written VALUES (new.path); END"
+                )
+
+            db.mark_path(HELLO)
+            await db.flush_references()
+
+            assert await db.fetchall("SELECT path FROM Written ORDER BY rowid") == [(LIBC,), (HELLO,)]
+
     async def test_the_pending_set_is_emptied(self, tmp_path: Path) -> None:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:

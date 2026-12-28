@@ -69,6 +69,8 @@ log = structlog.get_logger(__name__)
 
 _TOUCH_CHUNK: Final = 200
 """The paths :meth:`LocalStoreDB.flush_references` touches in one transaction."""
+_OUTDATED_CHUNK: Final = 5_000
+"""The paths it asks about at once, with no lock held."""
 TOUCH_RESOLUTION_S: Final = 300
 """How old the access time of a used path may get before a flush writes it again (:attr:`LocalStoreDB.touch_resolution_s`).
 
@@ -750,15 +752,18 @@ class LocalStoreDB:
                             touched.update(
                                 await self._expand_closure(db, self.sql.path_access.build_closure, build_seeds)
                             )
-                        for chunk in batched(sorted(touched), _TOUCH_CHUNK, strict=False):
-                            rows = await db.fetchall(
+                        rows: list[Row] = []
+                        for asked in batched(sorted(touched), _OUTDATED_CHUNK, strict=False):
+                            rows += await db.fetchall(
                                 self.sql.path_access.outdated,
-                                (self.sql.codec.path_set(chunk), self.touch_resolution_s),
+                                (self.sql.codec.path_set(asked), self.touch_resolution_s),
                             )
-                            if not rows:
-                                continue
-                            written += len(rows)
-                            paths = self.sql.codec.path_set(sorted(str(row[0]) for row in rows))
+                        # In the order of the table, so one transaction changes few pages and no other changes them
+                        # again. By path, which is random there, five minutes on dynhetz wrote 5,784 pages, not 3,143.
+                        rows.sort(key=lambda row: (row[1] is None, row[1] or 0, row[0]))
+                        for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
+                            written += len(chunk)
+                            paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
                             try:
                                 async with db.transaction():
                                     await db.execute(self.sql.path_access.touch, (paths,))
