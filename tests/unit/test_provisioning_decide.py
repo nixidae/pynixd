@@ -332,3 +332,12 @@ def test_a_pool_weight_comes_from_its_settings() -> None:
     settings = {"name": "g", "template": "t", "systems": ["aarch64-linux"], "claim_weight": 3, "boot_seconds": 33}
     pool = pool_of(ProvisioningPoolSettings.model_validate(settings))
     assert (pool.claim_weight, pool.boot_seconds) == (3.0, 33.0)
+
+
+def test_a_retiring_instance_gives_no_slot_and_ends_when_it_holds_no_build() -> None:
+    """It has a free slot, but not for the build that waits. nixidae/nixidae#2170."""
+    pool = Pool("two", frozenset({"aarch64-linux"}), max_instances=1, slots=2)
+    building = Held("i-1", "two", InstanceState.RUNNING, launched_at=0, builds=1, retiring=True)
+    assert decide([pool], [Want("aarch64-linux")], [building], now=10) == Decision(launch={"two": 1})
+    idle = Held("i-1", "two", InstanceState.RUNNING, launched_at=0, idle_since=9, retiring=True)
+    assert decide([pool], [], [idle], now=10) == Decision(terminate={"i-1": EndReason.LACKING})

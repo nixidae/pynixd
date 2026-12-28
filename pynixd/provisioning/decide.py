@@ -7,7 +7,7 @@ A waiting build counts against the first pool, in configuration order, that
 can build it. A pool launches enough instances to give each waiting build a
 slot, less the slots of instances still booting or idle, up to its maximum.
 An instance under an interruption notice gives no slot: a replacement starts
-before it ends. An idle instance is terminated once it has been idle for as
+before it ends. So does one that lacks what a waiting build needs (:attr:`Held.retiring`). An idle instance is terminated once it has been idle for as
 long as it took to boot, within the pool's :attr:`idle_seconds` and
 :attr:`idle_max_seconds`, and no build waits for its pool; one stuck booting past
 :attr:`launch_timeout` is terminated too.
@@ -55,6 +55,8 @@ class EndReason(StrEnum):
     """A single-use instance ran its build."""
     GONE = "gone"
     """The provider ended it: the end of a notice, or a boot that failed."""
+    LACKING = "lacking"
+    """A build waited for a feature or system its pool names and it did not prove. nixidae/nixidae#2170."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +134,8 @@ class Held:
     for a CI job, its queue time."""
     used: bool = False
     """A single-use instance that has taken its build."""
+    retiring: bool = False
+    """It lacks what a waiting build needs: it takes no more builds, and ends once it holds none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,10 +244,14 @@ def decide(
         for one in mine:
             if one.state is InstanceState.PENDING and now - one.launched_at > pool.launch_timeout:
                 terminate[one.id] = EndReason.LAUNCH_TIMEOUT
+            elif one.retiring:
+                # Before `used`, which a drained single-use one is too: this end counts for the back-off.
+                if one.idle_since is not None:
+                    terminate[one.id] = EndReason.LACKING
             elif pool.single_use and one.used and one.builds == 0:
                 terminate[one.id] = EndReason.USED
         live = [one for one in mine if one.id not in terminate]
-        lasting = [one for one in live if one.notice is None]
+        lasting = [one for one in live if one.notice is None and not one.retiring]
         free = sum(free_slots(pool, one) for one in lasting)
         need = max(math.ceil(max(demand[pool.name] - free, 0) / pool.slots), paid.get(pool.name, 0) - len(lasting))
         room = pool.max_instances - len(lasting)

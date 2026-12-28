@@ -59,7 +59,7 @@ from .system_features import BUILTIN_SYSTEM, effective_required_features
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import Callable, Iterable, Mapping, Set
+    from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
@@ -598,6 +598,7 @@ class Placer[S: PlacedStore]:
         dynamic: Mapping[str, set[str]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
+        pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: (),
         claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None,
         start_failures: Callable[[], Mapping[StoreId, StartFailure[S]]] = dict,
         handoff: Callable[[], S | None] = lambda: None,
@@ -624,6 +625,8 @@ class Placer[S: PlacedStore]:
         """The platforms a builder may still register for: the scheduler's mapping, which :meth:`add_dynamic_feature` writes."""
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (:attr:`demand.launchable`)."""
+        self.pool_refusals = pool_refusals
+        """Why pools that name what a build needs launch no machine for it now."""
         self.claim = claim
         """The pool whose stores alone may take a build, given its expected seconds, each pool's builds and
         claims, and the pools with a ranked store that has room (:meth:`Provisioner.claim`). nixidae/nixidae#1736."""
@@ -1385,6 +1388,7 @@ class Placer[S: PlacedStore]:
             for store_id, failure in sorted(self.start_failures().items()):
                 if failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):
                     reasons += f"\nStore '{store_id}' can build it, but failed to start: {failure.error}"
+            reasons += "".join(f"\n{refusal}" for refusal in self.pool_refusals(build))
         error_msg = f"Cannot build '{magenta(build.request.drv_path)}'.{reasons}"
         await self.queue.fail(build.build_id, error_msg, BuildResultStatus.INPUT_REJECTED)
         for line in error_msg.split("\n"):

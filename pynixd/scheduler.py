@@ -214,6 +214,8 @@ class Scheduler:
         a provisioner sets it (:meth:`Provisioner.claim`)."""
         self.pool_store_added: Callable[[Builder], None] = lambda _builder: None
         """Told each store of a provisioning pool as it joins, before the pass that may place on it."""
+        self.pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: ()
+        """Why no pool launches a machine for a build that its settings say it could; a provisioner sets it."""
         self.ahead = Ahead()
         """The builds goals will run once their inputs exist (:meth:`expect`); a provisioner counts them."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
@@ -238,6 +240,7 @@ class Scheduler:
             rng=random.Random(),  # noqa: S311 -- placement, not cryptography
             dynamic=self._dynamic_feature_matrix,
             launchable=lambda build: self.launchable(build),
+            pool_refusals=lambda build: self.pool_refusals(build),
             claim=lambda build, expected, taken, free: self.claim(build, expected, taken, free),
             spawn=self._spawn_worker,
             start_failures=self._start_failures,

@@ -33,7 +33,7 @@ from pynixd.provisioning.provider import INSTANCE_TAG, OWNER_TAG, Machine, Machi
 from pynixd.provisioning.provisioner import Provisioner, pool_of, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
-from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
+from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError
@@ -104,6 +104,7 @@ class _World:
         fetch_fixed_inputs_from: int | None = None,
         deferred_optimise: bool = False,
         enforce_sandbox: bool = False,
+        single_use: bool = False,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -132,6 +133,7 @@ class _World:
                     launch_timeout=120.0,
                     claim_weight=claim_weight,
                     boot_seconds=30.0,
+                    single_use=single_use,
                 )
             ],
         )
@@ -162,7 +164,9 @@ class _World:
         )
         await self.scheduler.schedule()
 
-    async def want(self, name: str, seconds: float, env: Mapping[str, str] | None = None) -> QueuedBuild:
+    async def want(
+        self, name: str, seconds: float, env: Mapping[str, str] | None = None, request_id: int = 7
+    ) -> QueuedBuild:
         """Queue an aarch64 build whose history says it runs *seconds*, and run a pass."""
         request = BuildDerivationRequest(
             drv_path=StorePath(path=f"/nix/store/0000000000000000000000000000000{name}-{name}.drv"),
@@ -170,7 +174,7 @@ class _World:
             build_mode=BuildMode.NORMAL,
         )
         build_id, _ = await self.scheduler.queue.enqueue(
-            request, from_goal_path=True, goal_request_id=RequestId(7), options=_options(4)
+            request, from_goal_path=True, goal_request_id=RequestId(request_id), options=_options(4)
         )
         build = self.scheduler.queue.by_id[build_id]
         build.estimates[LOCAL_STORE_ID] = StoreEstimate(build_ms=int(seconds * 1000))
@@ -844,7 +848,7 @@ async def test_the_pool_claims_no_more_builds_than_its_machines_take(
 
 
 async def test_a_prefer_local_build_is_not_claimed(claiming: tuple[_World, dict[BuildId, StoreId]]) -> None:
-    """No `preferLocalBuild` build launches a machine (`demand.counts`), so none may wait for one."""
+    """A `preferLocalBuild` build that a store takes launches no machine (`demand.counts`), so none may wait for one."""
     world, placed = claiming
     build = await world.want("1", seconds=600, env={"preferLocalBuild": "1"})
     await world.provisioner.step()
@@ -956,14 +960,24 @@ async def test_a_queued_build_no_store_took_is_backlog(
 KVM_AHEAD = dataclasses.replace(ARM_AHEAD, features=frozenset({"kvm"}))
 
 
-async def test_a_machine_that_proves_less_narrows_its_pool_and_warns(tmp_path: Path) -> None:
+async def _prove(world: _World, *machines: set[str]) -> None:
+    """Join machines of the pool `arm`, each launched after the last one joined, that prove these features."""
+    for n, features in enumerate(machines):
+        world.now += 1
+        store = MockStore(f"provisioned-proves-{n}", feature_matrix={"aarch64-linux": features})
+        store.pool = "arm"
+        world.scheduler.on_store_added(store)
+
+
+async def test_machines_that_prove_less_narrow_their_pool_and_warn(tmp_path: Path) -> None:
     """A pool's list is a prediction: a Graviton that proved no `kvm` cannot take a `kvm` build (#1726)."""
     async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
         with capture_logs() as logs:
-            world.provisioner.proved("arm", StoreId("provisioned-1"), {"aarch64-linux": set()})
+            await _prove(world, set(), set())
         [warning] = [entry for entry in logs if entry["event"] == "provisioning_pool_narrowed"]
         assert warning["log_level"] == "warning"
         assert warning["features"] == ["kvm"]
+        assert [entry["features"] for entry in logs if entry["event"] == "provisioning_machine_lacks"] == [["kvm"]] * 2
 
         _pods_take(world, 4)
         _ahead(world, 20, KVM_AHEAD)
@@ -975,25 +989,10 @@ async def test_a_machine_that_proves_less_narrows_its_pool_and_warns(tmp_path: P
         assert world.scheduler.launchable(plain), "the pool still launches for what it proved"
 
 
-async def test_a_build_whose_machine_proves_less_fails_at_once(tmp_path: Path) -> None:
-    """The long `kvm` build claimed the pool, and the machine that joins for it proved no `kvm`."""
-    async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
-        build = await world.want("kvm-long", 600, {"requiredSystemFeatures": "kvm"})
-        await world.provisioner.step()
-        assert world.provider.launches == 1
-        assert not build.is_done, "it waits for the machine"
-        with capture_logs() as logs:
-            await _join(world)
-            await world.scheduler.schedule()
-        assert any(entry["event"] == "provisioning_pool_narrowed" for entry in logs)
-        assert build.answer.done(), "no store and no pool takes it now"
-        assert build.answer.result().result.status != BuildResultStatus.BUILT
-
-
 async def test_a_ticket_declares_the_prediction_after_a_narrowing(tmp_path: Path) -> None:
     """A machine whose ticket left `kvm` out could never prove it back."""
     async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
-        world.provisioner.proved("arm", StoreId("provisioned-1"), {"aarch64-linux": set()})
+        await _prove(world, set(), set())
         _pods_take(world, 4)
         _ahead(world, 20)
         await world.provisioner.step()
@@ -1003,10 +1002,10 @@ async def test_a_ticket_declares_the_prediction_after_a_narrowing(tmp_path: Path
 
 async def test_a_machine_that_proves_the_feature_restores_the_prediction(tmp_path: Path) -> None:
     async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
-        world.provisioner.proved("arm", StoreId("first"), {"aarch64-linux": set()})
-        world.provisioner.proved("arm", StoreId("second"), {"aarch64-linux": {"kvm"}})
-        kvm = await world.want("kvm-now", 600, {"requiredSystemFeatures": "kvm"})
-        assert world.scheduler.launchable(kvm)
+        await _prove(world, set(), set())
+        assert world.provisioner.pools[0].features == frozenset()
+        await _prove(world, {"kvm"})
+        assert world.provisioner.pools[0].features == {"kvm"}
 
 
 async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:

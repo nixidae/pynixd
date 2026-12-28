@@ -178,7 +178,9 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `gone` | the machine ended by itself, often because its set-up failed | read the console output of the instance in AWS |
 | `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network; AWS can also have taken the machine back |
 | `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings |
-| `provisioning_pool_narrowed` | a machine joined without a system or feature that the pool names | correct the pool |
+| `provisioning_machine_lacks` | a machine joined without a system or feature that the pool names | nothing for one machine: pynixd ends it when a waiting build needs what it lacks, and starts another |
+| `provisioning_ending`, `lacking` | that machine ended | the same |
+| `provisioning_pool_narrowed` | two machines in a row lacked it, and no running machine has it | correct the pool, or the machine image |
 
 After a launch that failed, pynixd tries again in 30 seconds. After a machine that ended
 too early, it also waits 30 seconds, and that wait doubles each time, up to ten minutes.
@@ -186,7 +188,9 @@ The build waits in the queue, and pynixd starts machines for as long as it waits
 pay for each one, so stop the build while you look for the cause.
 
 When the build fails at once with a missing system or feature, no pool matches it.
-Compare its `requiredSystemFeatures` with the `features` of the pool.
+Compare its `requiredSystemFeatures` with the `features` of the pool. When a pool does
+name the feature but its last machines did not have it, the error names that pool. After
+ten minutes, the pool starts a machine for such a build again.
 
 ## Other providers
 

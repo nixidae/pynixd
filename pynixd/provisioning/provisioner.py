@@ -44,8 +44,9 @@ from pynixd_store.provisioning_tables import PENDING
 
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
-from .decide import EndReason, Held, InstanceState, Pool, backlog_machines, claiming_pool, decide
-from .demand import backlogs, counts, launchable, want_of, wants
+from .decide import EndReason, Held, InstanceState, Pool, Want, backlog_machines, claiming_pool, decide
+from .demand import backlogs, counts, launchable, reaches_pools, want_of, wants
+from .proof import PoolProof
 from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
 
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-EARLY_ENDS = frozenset({EndReason.GONE, EndReason.DISCONNECTED, EndReason.LAUNCH_TIMEOUT})
+EARLY_ENDS = frozenset({EndReason.GONE, EndReason.DISCONNECTED, EndReason.LAUNCH_TIMEOUT, EndReason.LACKING})
 """Ends that say the machine did not do its job: each one doubles the pool's wait before its next launch."""
 BACKOFF_CEILING = 600.0
 STORE_PREFIX = "provisioned-"
@@ -138,9 +139,14 @@ class Provisioner:
         """The local store's setting, which each machine's store takes too; the acceptor refuses one without it."""
         self._predicted = {pool.name: pool_of(pool) for pool in settings.pools}
         """Each pool as its settings predict it."""
-        self._unproven: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
-        """By pool, the systems and features a machine of it proved it lacks, and none proved since."""
+        self._proofs = {name: PoolProof(pool) for name, pool in self._predicted.items()}
+        """What each pool's machines proved. In memory: a restart predicts the settings' list again."""
         self.pools = list(self._predicted.values())
+        """Each pool as its machines let it be predicted now (:mod:`.proof`)."""
+        self._launched_at: dict[StoreId, float] = {}
+        """When each machine that joins now was launched, from :meth:`join` to :meth:`_joined_store`."""
+        self._retiring: set[str] = set()
+        """Machines that end because a waiting build needs what they lack."""
         self._templates = {pool.name: pool.template for pool in settings.pools}
         self._plugins = {
             pool.name: [spec.model_dump(mode="json", exclude_none=True) for spec in pool.derivation_plugins]
@@ -157,6 +163,8 @@ class Provisioner:
         """Pools that may not launch yet, and when they may: the provider refused, or machines ended early."""
         self._early_ends: dict[str, int] = {}
         """Early ends by pool since its last machine ended idle (:data:`EARLY_ENDS`)."""
+        self._early_end_at: dict[str, float] = {}
+        """When each pool's last early end was that lengthened its wait."""
         self._boots: dict[str, float] = {}
         """The boot of each pool's last machine to register: what :meth:`Scheduler.claim` prices."""
         self._paid_before: dict[str, int] = {}
@@ -180,6 +188,7 @@ class Provisioner:
         self._scheduler.single_use = lambda store: store.pool in single_use
         self._scheduler.claim = self.claim
         self._scheduler.pool_store_added = self._joined_store
+        self._scheduler.pool_refusals = self.refusals
         weighted = any(pool.claim_weight is not None for pool in self.pools)
         self._scheduler.estimator.needs_build_estimates = weighted
         self._scheduler.ahead.enabled = weighted
@@ -261,6 +270,7 @@ class Provisioner:
     async def step(self) -> float:
         """Launch and end what :func:`decide` says; answer how long until a timer could change the answer."""
         now = self._clock()
+        self._predict(now)
         rows = await self._tables.live()
         listed = await self._listed()
         await self._end_untracked(listed, {row.id for row in rows})
@@ -287,6 +297,7 @@ class Provisioner:
             busy,
             time.monotonic(),
         )
+        held = [self._retire(row, one, waiting) for row, one in zip(rows, held, strict=True)]
         decision = decide(self.pools, waiting, held, now, self._paid())
         by_id = {row.id: row for row in rows}
         for instance_id, reason in decision.terminate.items():
@@ -443,6 +454,25 @@ class Provisioner:
             used=self._used(store_id),
         )
 
+    def _retire(self, row: InstanceRow, one: Held, waiting: Sequence[Want]) -> Held:
+        """*one*, retiring when a waiting build of its pool needs what its machine lacks.
+
+        A machine that lacks a feature no build waits for stays, and takes the builds it can.
+        """
+        if one.state is not InstanceState.RUNNING or one.pool not in self._proofs:
+            return one
+        if row.id not in self._retiring:
+            store_id = store_id_of(row.id)
+            proof = self._proofs[one.pool]
+            firsts = [(want, next((pool for pool in self.pools if pool.builds(want)), None)) for want in waiting]
+            if all(pool is None or pool.name != one.pool or proof.takes(store_id, want) for want, pool in firsts):
+                return one
+            log.info("provisioning_retiring", instance=row.id, pool=row.pool, builds=one.builds)
+            self._retiring.add(row.id)
+            if (builder := self._scheduler.stores.get(store_id)) is not None:
+                builder.draining = True
+        return dataclasses.replace(one, retiring=True)
+
     def _used(self, store_id: StoreId) -> bool:
         """Whether the scheduler stopped a single-use builder taking builds (:attr:`Scheduler.single_use`)."""
         builder = self._scheduler.stores.get(store_id)
@@ -459,6 +489,7 @@ class Provisioner:
                 deadlines.append(one.launched_at + pool.launch_timeout - now)
             elif one.idle_since is not None:
                 deadlines.append(one.idle_since + pool.idle_limit(one.boot_seconds) - now)
+        deadlines.extend(at - now for proof in self._proofs.values() if (at := proof.next_change(now)) is not None)
         return max(min(deadlines), 0.0) + 0.05
 
     async def _launch(self, pool_name: str, now: float) -> bool:
@@ -515,23 +546,33 @@ class Provisioner:
                 for provider_id in provider_ids:
                     await self._terminate(provider, provider_id)
             await self._tables.ended(row.id, reason, at_ms=self._ms())
-            self._back_off(row.pool, reason)
+            self._back_off(row, reason)
             self._idle_since.pop(row.id, None)
             self._draining.discard(row.id)
+            self._retiring.discard(row.id)
+            self._launched_at.pop(store_id_of(row.id), None)
+            if (proof := self._proofs.get(row.pool)) is not None:
+                proof.left(store_id_of(row.id))
         finally:
             self._ending.discard(row.id)
         self.wake()
 
-    def _back_off(self, pool: str, reason: EndReason) -> None:
+    def _back_off(self, row: InstanceRow, reason: EndReason) -> None:
         """A machine ended by its provider, or lost, launches no replacement at once: on dynhetz a builder
-        terminated by hand was replaced 22 s later, eleven times in five minutes (nixidae/nixidae#1445)."""
+        terminated by hand was replaced 22 s later, eleven times in five minutes (nixidae/nixidae#1445).
+
+        Machines launched before the last early end count as part of it: ten that one loaded host spoils say no more
+        than one does, and each doubling the wait would stop the pool for its ceiling."""
+        pool, now = row.pool, self._clock()
         if reason in {EndReason.IDLE, EndReason.USED}:
             self._early_ends.pop(pool, None)
         if reason not in EARLY_ENDS:
             return
-        count = self._early_ends[pool] = self._early_ends.get(pool, 0) + 1
-        delay = min(self._settings.heartbeat * 2 ** (count - 1), BACKOFF_CEILING)
-        self._cool(pool, self._clock() + delay)
+        count = self._early_ends.get(pool, 0)
+        if count == 0 or row.launched_at_ms / 1000 > self._early_end_at[pool]:
+            count = self._early_ends[pool] = count + 1
+            self._early_end_at[pool] = now
+        self._cool(pool, now + min(self._settings.heartbeat * 2 ** (count - 1), BACKOFF_CEILING))
 
     def _cool(self, pool: str, until: float) -> None:
         """Launch nothing for *pool* before *until*, and run a pass: what the pool claimed goes elsewhere now."""
@@ -567,6 +608,7 @@ class Provisioner:
             return None
         boot = (at_ms - row.launched_at_ms) / 1000
         self._boots[row.pool] = boot
+        self._launched_at[store_id] = row.launched_at_ms / 1000
         pool = next((pool for pool in self.pools if pool.name == row.pool), None)
         # A row of a pool the settings no longer name keeps no rule: it builds nothing new for long.
         idle = (pool or Pool(name=row.pool, systems=frozenset())).idle_limit(boot)
@@ -581,45 +623,50 @@ class Provisioner:
         )
 
     def _joined_store(self, store: Builder) -> None:
-        if store.pool is not None:
-            self.proved(store.pool, store.store_id, store.feature_matrix)
-
-    def proved(self, pool_name: str, store_id: StoreId, matrix: Mapping[str, Set[str]]) -> None:
-        """Narrow *pool_name*'s prediction to what its machine *store_id* proved, or widen it back.
-
-        Kept in memory: a restart predicts the settings' list again. A machine that proves a system or feature
-        puts it back, so a pool that stops predicting one launches for it once another machine proves it.
-        """
-        predicted = self._predicted.get(pool_name)
-        if predicted is None:
+        now = self._clock()
+        launched_at = self._launched_at.pop(store.store_id, now)
+        if store.pool is None or (proof := self._proofs.get(store.pool)) is None:
             return
-        systems = predicted.systems & matrix.keys()
-        features = frozenset().union(*(matrix[system] for system in systems))
-        lacked_systems, lacked_features = self._unproven.get(pool_name, (frozenset(), frozenset()))
-        lacks = (
-            (lacked_systems | (predicted.systems - systems)) - systems,
-            (lacked_features | (predicted.features - features)) - features,
-        )
-        if lacks == (lacked_systems, lacked_features):
+        lacks = proof.joined(store.store_id, store.feature_matrix, launched_at, now)
+        if lacks:
+            log.warning(
+                "provisioning_machine_lacks",
+                pool=store.pool,
+                store_id=store.store_id,
+                systems=sorted(lacks.systems),
+                features=sorted(lacks.features),
+            )
+        self._predict(now)
+
+    def _predict(self, now: float) -> None:
+        """Take each pool as its proofs let it be predicted at *now*, and run a pass when that changed."""
+        before = {pool.name: pool for pool in self.pools}
+        self.pools = [proof.pool(now) for proof in self._proofs.values()]
+        changed = [pool for pool in self.pools if pool != before[pool.name]]
+        if not changed:
             return
-        self._unproven[pool_name] = lacks
-        narrowed = dataclasses.replace(
-            predicted, systems=predicted.systems - lacks[0], features=predicted.features - lacks[1]
-        )
-        self.pools = [narrowed if pool.name == pool_name else pool for pool in self.pools]
-        # The builds that waited for this pool are placed, or fail, by what it predicts now.
+        # The builds that waited for these pools are placed, or fail, by what the pools predict now.
         self._scheduler.trigger()
         self.wake()
-        if lacks[0] - lacked_systems or lacks[1] - lacked_features:
-            log.warning(
-                "provisioning_pool_narrowed",
-                pool=pool_name,
-                store_id=store_id,
-                systems=sorted(lacks[0]),
-                features=sorted(lacks[1]),
-            )
-        else:
-            log.info("provisioning_pool_restored", pool=pool_name, store_id=store_id)
+        for pool in changed:
+            lacks = self._proofs[pool.name].lacks(now)
+            if pool.systems >= before[pool.name].systems and pool.features >= before[pool.name].features:
+                log.info("provisioning_pool_restored", pool=pool.name)
+            else:
+                log.warning(
+                    "provisioning_pool_narrowed",
+                    pool=pool.name,
+                    systems=sorted(lacks.systems),
+                    features=sorted(lacks.features),
+                )
+
+    def refusals(self, build: QueuedBuild) -> list[str]:
+        """Why each pool that *build* could wait for launches no machine for it now."""
+        if not reaches_pools(build):
+            return []
+        want, now = want_of(build), self._clock()
+        found = (proof.refusal(want, now) for proof in self._proofs.values())
+        return [refusal for refusal in found if refusal is not None]
 
     async def left(self, store_id: StoreId) -> None:
         for row in await self._tables.live():
