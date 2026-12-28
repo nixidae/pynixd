@@ -460,6 +460,7 @@ let
           "nix"
           "sh"
           "md"
+          "dot"
           "c"
         ]
       ))
