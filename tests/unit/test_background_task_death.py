@@ -9,7 +9,8 @@ nixidae/nixidae#1143.
 
 from __future__ import annotations
 
-from typing import Self
+from types import SimpleNamespace
+from typing import Any, Self, cast
 
 import anyio
 import pytest
@@ -17,8 +18,12 @@ import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server, instance
-from pynixd.config import StoreSpecBase
+from pynixd.config import LocalSocketStoreSpec, StoreSpecBase
+from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode
+from pynixd_store.store_path import StorePath
 from tests.functional.mock_store import MockStore
+
+_DARWIN_DRV = StorePath("/nix/store/00000000000000000000000000000002-darwin.drv")
 
 
 async def _fails() -> None:
@@ -59,6 +64,8 @@ async def test_a_store_that_fails_to_start_leaves_the_stores() -> None:
     async with server:
         await server._stores_opened()
         assert StoreId("broken") not in server.ctx.stores
+        # Its construction mark goes with the start: left, it read as starting for ever. nixidae/nixidae#2377.
+        assert StoreId("broken") not in server.ctx.starting
         assert server.scheduler is not None
         assert StoreId("broken") not in server.scheduler.stores
         failure = server.scheduler.placer.start_failures()[StoreId("broken")]
@@ -112,6 +119,278 @@ async def test_a_configured_store_whose_start_fails_starts_again(monkeypatch: py
             assert StoreId("flaky") not in server.scheduler.placer.start_failures()
     failed = [entry for entry in logs if entry["event"] == "store_start_failed"]
     assert [entry["exc_info"] for entry in failed] == [True, False]
+
+
+class _Silent(MockStore):
+    """A builder that takes the connection and says nothing, until *answers* is set: dynhetz, 2026-12-28."""
+
+    def __init__(self, answers: anyio.Event) -> None:
+        super().__init__("silent", feature_matrix={"aarch64-darwin": set()})
+        self.answers = answers
+
+    async def __aenter__(self) -> Self:
+        await self.answers.wait()
+        return await super().__aenter__()
+
+
+@pytest.mark.anyio
+async def test_a_store_that_never_starts_does_not_hold_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every cache question waits for the store set to open. A builder whose start never ended held it for good, and
+    no cache was asked for 20 minutes. At the limit the set opens without it, and it joins when it starts.
+    nixidae/nixidae#2377.
+    """
+    monkeypatch.setattr(instance, "STORES_OPEN_LIMIT", 0.05)
+    answers = anyio.Event()
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("cache"): MockStore("cache", feature_matrix={"x86_64-linux": set()}),
+            StoreId("silent"): _Silent(answers),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    with structlog.testing.capture_logs() as logs:
+        async with server:
+            with anyio.fail_after(5):
+                await server._stores_opened()
+            assert server.scheduler is not None
+            assert StoreId("cache") in server.scheduler.stores
+            assert set(server.ctx.starting) == {StoreId("silent")}
+            answers.set()
+            with anyio.fail_after(5):
+                while StoreId("silent") in server.ctx.starting:  # noqa: ASYNC110 -- no event says a start ended
+                    await anyio.sleep(0.01)
+            assert StoreId("silent") in server.scheduler.stores
+            assert StoreId("silent") not in server.ctx.failed_starts
+    assert [entry["stores"] for entry in logs if entry["event"] == "stores_opened_without"] == [["silent"]]
+
+
+@pytest.mark.anyio
+async def test_a_build_waits_for_a_configured_store_that_still_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configured store sat in the stores from construction. Once the set opened without it, placement sent it a
+    build that only it could take, to a store that had not started. A store that still starts is no candidate: the
+    build waits for it, as for a store whose start failed for want of a connection, and goes to it when it starts.
+    nixidae/nixidae#2377.
+    """
+    monkeypatch.setattr(instance, "STORES_OPEN_LIMIT", 0.05)
+    answers = anyio.Event()
+    silent = _Silent(answers)
+    silent.block_build(_DARWIN_DRV)
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("silent"): silent,
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    async with server:
+        with anyio.fail_after(5):
+            await server._stores_opened()
+        scheduler = server.scheduler
+        assert scheduler is not None
+        build_id, answer = await scheduler.queue.enqueue(
+            BuildDerivationRequest(
+                drv_path=_DARWIN_DRV,
+                derivation=BasicDerivation(platform="aarch64-darwin", builder="/bin/sh"),
+                build_mode=BuildMode.NORMAL,
+            )
+        )
+        build = scheduler.queue.by_id[build_id]
+        scheduler.trigger()
+        await anyio.wait_all_tasks_blocked()
+        assert build.assigned_store_id is None
+        assert build.is_pending
+        assert not answer.done()
+        assert server.ctx.stores[StoreId("silent")] is silent
+        assert StoreId("silent") not in scheduler.stores
+        waits = scheduler.placer.start_failures()[StoreId("silent")]
+        assert (waits.unreachable, waits.starting) == (True, True)
+        assert waits.error.startswith("is starting since ")
+
+        answers.set()
+        with anyio.fail_after(5):
+            while build.assigned_store_id is None:  # noqa: ASYNC110 -- no event says a build was placed
+                await anyio.sleep(0.01)
+        assert build.assigned_store_id == StoreId("silent")
+        assert StoreId("silent") not in scheduler.placer.start_failures()
+        silent.unblock_build(_DARWIN_DRV)
+
+
+@pytest.mark.anyio
+async def test_a_store_that_dials_under_a_starting_id_does_not_start_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reverse builder that dials under the id of a configured store that still starts took its mark, and the
+    configured store read as started: placement sent it builds (nixidae/nixidae#1572). The id stays the configured
+    store's, and the newcomer is refused. nixidae/nixidae#2377."""
+    monkeypatch.setattr(instance, "STORES_OPEN_LIMIT", 0.05)
+    answers = anyio.Event()
+    silent = _Silent(answers)
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("silent"): silent,
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    async with server:
+        await server._stores_opened()
+        assert server.scheduler is not None
+        assert not await server.add_store(MockStore("silent", feature_matrix={"aarch64-darwin": set()}), True)
+        assert not server.ctx.started(silent)
+        assert StoreId("silent") not in server.scheduler.stores
+        answers.set()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.anyio
+async def test_the_cold_tier_waits_for_its_store_to_start(monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    """The open limit can pass while the cold store starts, and its bucket refuses every call until it has started:
+    the uploader raised, and a singleton loop that raises ends the daemon. A cold store whose start failed serves
+    nothing, and the log sweep would delete each log with no copy. nixidae/nixidae#2377."""
+    monkeypatch.setattr(instance, "STORES_OPEN_LIMIT", 0.05)
+    # `_RefusesStart` has no spec to start again from: the restart stays out of the test.
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (3600.0, 3600.0))
+    answers = anyio.Event()
+    cold = _RefusesStart("cold") if fails else _Silent(answers)
+    server = Server(
+        stores={StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}), cold.store_id: cold},
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    tier = cast("Any", SimpleNamespace(cold=cold))
+    serves: list[bool] = []
+
+    async def ask() -> None:
+        serves.append(await server._cold_store_started(tier))
+
+    async with server, anyio.create_task_group() as tg:
+        tg.start_soon(ask)
+        await server._stores_opened()
+        await anyio.wait_all_tasks_blocked()
+        if not fails:
+            assert serves == [], "the cold tier went on before its store started"
+            answers.set()
+    assert serves == [not fails]
+
+
+@pytest.mark.parametrize("draining", [True, False])
+@pytest.mark.anyio
+async def test_a_draining_process_starts_no_restart_loop(monkeypatch: pytest.MonkeyPatch, draining: bool) -> None:
+    """A drain has cancelled the singleton loops already, so a loop spawned after it ran until the process ended. The
+    successor opens its own stores. The control starts the store again. nixidae/nixidae#2377."""
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (0.01, 0.02))
+    _STARTS[:] = [False, True]
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("flaky"): _Flaky(),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    server.draining = draining
+    async with server:
+        await server._stores_opened()
+        assert server.scheduler is not None
+        with anyio.move_on_after(1):
+            while StoreId("flaky") not in server.scheduler.stores:  # noqa: ASYNC110 -- no event says a store came
+                await anyio.sleep(0.01)
+        assert (StoreId("flaky") in server.scheduler.stores) is not draining
+        assert ([True] if draining else []) == _STARTS
+
+
+def test_an_engine_store_does_not_dial() -> None:
+    """Its start migrates its database: seconds on dynhetz, 31 s for a VACUUM alone, unknown on PostgreSQL. A limit
+    would cut it, and each restart would cut it again. nixidae/nixidae#2377."""
+    spec = LocalSocketStoreSpec.model_validate({"store_id": "cell", "managed": True})
+    assert not instance._dials(spec.to_store("cell"))
+    assert instance._dials(MockStore("builder"))
+
+
+@pytest.mark.anyio
+async def test_a_start_that_does_not_dial_outlasts_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store whose start migrates its database takes as long as the migration does. nixidae/nixidae#2377."""
+    monkeypatch.setattr(instance, "STORE_START_LIMIT", 0.05)
+    monkeypatch.setattr(instance, "_dials", lambda store: store.store_id != StoreId("silent"))
+    answers = anyio.Event()
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("silent"): _Silent(answers),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    with structlog.testing.capture_logs() as logs:
+        async with server:
+            await anyio.sleep(0.2)  # four times the limit: the start must still run
+            assert StoreId("silent") in server.ctx.starting
+            answers.set()
+            with anyio.fail_after(5):
+                while StoreId("silent") in server.ctx.starting:  # noqa: ASYNC110 -- no event says a start ended
+                    await anyio.sleep(0.01)
+            assert server.scheduler is not None
+            assert StoreId("silent") in server.scheduler.stores
+    assert not [entry for entry in logs if entry["event"] == "store_start_failed"]
+
+
+_SILENT_STARTS: list[bool] = []
+"""Whether each start of `_SilentOnce` answers, in order."""
+
+
+class _SilentOnce(MockStore):
+    """Logs in and never answers its command on a start that `_SILENT_STARTS` says so; a fresh one comes from its spec."""
+
+    def __init__(self) -> None:
+        super().__init__("silent", feature_matrix={"aarch64-darwin": set()})
+        self.spec = _SilentOnceSpec(store_id=StoreId("silent"))
+
+    async def __aenter__(self) -> Self:
+        if not _SILENT_STARTS.pop(0):
+            await anyio.sleep_forever()
+        return await super().__aenter__()
+
+
+class _SilentOnceSpec(StoreSpecBase):
+    def to_store(self, store_id: str) -> _SilentOnce:
+        del store_id
+        return _SilentOnce()
+
+
+@pytest.mark.anyio
+async def test_a_start_that_never_ends_fails_and_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A builder that logged in and never answered its command held its start for good, so it never started again.
+    nixidae/nixidae#2377."""
+    monkeypatch.setattr(instance, "STORE_START_LIMIT", 0.05)
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (0.01, 0.02))
+    _SILENT_STARTS[:] = [False, True]
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("silent"): _SilentOnce(),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    with structlog.testing.capture_logs() as logs:
+        async with server:
+            await server._stores_opened()
+            assert server.scheduler is not None
+            with anyio.fail_after(5):
+                while StoreId("silent") not in server.scheduler.stores:  # noqa: ASYNC110 -- no event says a store came
+                    await anyio.sleep(0.01)
+            assert server.ctx.starting == {}
+    failed = [entry["error"] for entry in logs if entry["event"] == "store_start_failed"]
+    assert failed == ["its start took longer than 0.05 s"]
 
 
 @pytest.mark.parametrize("asked", [True, False])

@@ -10,10 +10,12 @@ from pynixd.config import ScheduleMode
 from pynixd.proxy import DaemonProxy
 
 
-def _queues(mode: ScheduleMode, *, stores: dict[str, object], local_builds: bool) -> bool:
+def _queues(
+    mode: ScheduleMode, *, stores: dict[str, object], local_builds: bool, away: dict[str, object] | None = None
+) -> bool:
     proxy = SimpleNamespace(
         schedule_mode=mode,
-        scheduler=SimpleNamespace(stores=stores),
+        scheduler=SimpleNamespace(stores=stores, placer=SimpleNamespace(start_failures=lambda: away or {})),
         local_store=SimpleNamespace(builds_itself=local_builds),
     )
     rule = DaemonProxy.use_scheduler_for_builds.fget
@@ -35,6 +37,12 @@ def test_auto_queues_unless_only_the_local_store_builds(
     stores: dict[str, object], local_builds: bool, queues: bool
 ) -> None:
     assert _queues(ScheduleMode.auto, stores=stores, local_builds=local_builds) is queues
+
+
+def test_a_builder_that_starts_or_failed_its_start_takes_the_build_to_the_queue() -> None:
+    """With no other builder, the build fell to the local daemon, which said "no builder for this system" for a
+    builder on its way. In the queue the build waits for it, or fails naming it. nixidae/nixidae#2377."""
+    assert _queues(ScheduleMode.auto, stores={}, local_builds=True, away={"remote": object()})
 
 
 def test_proxy_and_scheduler_ignore_the_stores() -> None:

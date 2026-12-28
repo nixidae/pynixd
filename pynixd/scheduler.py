@@ -195,6 +195,9 @@ class Scheduler:
         no client of this process reads from it."""
 
         self.ranker = TelemetryStoreRanker(ctx.settings.ranking)
+        # The started stores only: `Server` marks every configured store as starting before it builds the scheduler,
+        # and each reaches the allocator through `on_store_added` when its start ends. A copy of all stores held them
+        # before they started, and a build went to one that never had (nixidae/nixidae#2377).
         self.allocator = BuildAllocator(self.stores, self.local_builder, self.ranker)
         self.trigger_event = anyio.Event()
         self.running = False
@@ -334,7 +337,9 @@ class Scheduler:
         self.allocator.discard_store(store_id)
 
     def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
-        return {
+        """The configured builders that cannot take a build now: each whose start failed, and each whose first start
+        still runs. A build only one of them can take waits for it (``Placer._start_waits``)."""
+        failures = {
             # Every field: a dropped one silently took the wait away (run hatk3).
             store_id: StartFailure(
                 Builder(client, failure.store),
@@ -346,6 +351,24 @@ class Scheduler:
             for store_id, failure in self.ctx.failed_starts.items()
             if (client := failure.store.local_builder) is not None and not client.no_schedule
         }
+        for store_id, start in self.ctx.starting.items():
+            # A configured store sits in the stores while it starts; a store added at run time, or a restart's
+            # attempt, does not, and its adder or its failure answers for it.
+            if (
+                store_id in failures
+                or self.ctx.stores.get(store_id) is not start.store
+                or (client := start.store.local_builder) is None
+                or client.no_schedule
+            ):
+                continue
+            failures[store_id] = StartFailure(
+                Builder(client, start.store),
+                f"is starting since {start.began}",
+                unreachable=True,
+                attempted_at=start.since,
+                starting=True,
+            )
+        return failures
 
     def _sandbox_of(self, builder: Builder) -> SandboxBuilder | None:
         """pynixd's sandbox for *builder*: the local store's, or another local store's that runs no daemon.
@@ -389,11 +412,11 @@ class Scheduler:
 
     @property
     def stores(self) -> dict[StoreId, Builder]:
-        """The builders of the stores that serve now, by id; a builder whose store is gone is dropped."""
+        """The builders of the stores that serve now, by id; a builder whose store is gone or still starts is dropped."""
         builders = {
             store_id: self.builder_for(client, store)
             for store_id, store in self.ctx.stores.items()
-            if (client := store.local_builder) is not None and not client.no_schedule
+            if (client := store.local_builder) is not None and not client.no_schedule and self.ctx.started(store)
         }
         for store_id in self._builders.keys() - builders.keys():
             if self.local_builder is None or store_id != self.local_builder.store_id:

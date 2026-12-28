@@ -54,6 +54,7 @@ def _queue(*stores: HTTPBinaryCacheStore, **settings_kwargs: Any) -> Substitutio
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(**settings_kwargs),
             stores={store.store_id: store for store in stores},
         ),

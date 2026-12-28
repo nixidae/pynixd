@@ -52,7 +52,7 @@ class _Pass:
     """How many times placement asked the restart loop for a start now."""
 
 
-async def _place(*, unreachable: bool, wait: float, attempted_at: float = -math.inf) -> _Pass:
+async def _place(*, unreachable: bool, wait: float, attempted_at: float = -math.inf, starting: bool = False) -> _Pass:
     queue = BuildQueue()
     build_id, answer = await queue.enqueue(
         BuildDerivationRequest(
@@ -70,10 +70,11 @@ async def _place(*, unreachable: bool, wait: float, attempted_at: float = -math.
     failures = {
         ha.store_id: StartFailure(
             ha,
-            "ConnectionLost: Connection lost",
+            "is starting since 18:00:00 UTC" if starting else "ConnectionLost: Connection lost",
             unreachable=unreachable,
             attempted_at=attempted_at,
             again=lambda: asked.append(None),
+            starting=starting,
         )
     }
     placer = fake_placer(queue, FixedRanking.of(), Spawned(), local=local, start_failures=failures)
@@ -114,6 +115,29 @@ async def test_an_attempt_after_the_end_that_failed_fails_the_build() -> None:
     assert ANSI.sub("", str(result.error_msg)).splitlines()[-1] == (
         "Store 'ha' can build it, but failed to start: ConnectionLost: Connection lost"
     )
+
+
+@pytest.mark.anyio
+async def test_a_build_waits_for_a_store_whose_first_start_still_runs() -> None:
+    """The client read "whose start failed" for a store that had not failed. nixidae/nixidae#2377."""
+    seen = await _place(unreachable=True, wait=600, attempted_at=time.monotonic(), starting=True)
+
+    assert not seen.answer.done()
+    assert seen.told == "waits for store 'ha', which is starting since 18:00:00 UTC"
+
+
+@pytest.mark.anyio
+async def test_the_wait_for_a_store_that_still_starts_ends_at_its_deadline() -> None:
+    """Nothing can ask a start that runs to start sooner, so the deadline is final: the build fails and names the
+    store, and asks no restart. A failed start's build waits for one more attempt instead. nixidae/nixidae#2377."""
+    seen = await _place(unreachable=True, wait=0, attempted_at=time.monotonic() - 60, starting=True)
+
+    result = seen.answer.result().result
+    assert result.status == BuildResultStatus.INPUT_REJECTED
+    assert ANSI.sub("", str(result.error_msg)).splitlines()[-1] == (
+        "Store 'ha' can build it, but it is starting since 18:00:00 UTC"
+    )
+    assert seen.asked == 0
 
 
 @pytest.mark.anyio

@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import errno
 import importlib
+import math
 import os
 import random
 import socket
@@ -53,7 +54,7 @@ from .config import (
     SuccessorStoreSpec,
     UndecidedStoreError,
 )
-from .context import PynixdContext
+from .context import PynixdContext, StoreStart
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import output_paths
 from .gc import Collector, cold_tier_of, store_usage
@@ -97,7 +98,7 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from .build_queue import QueuedBuild
-    from .cold_tier import ColdUploader
+    from .cold_tier import ColdTier, ColdUploader
     from .daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
     from .handover import Inherited, Offer, SessionState
     from .holder_route import HolderRoute
@@ -150,6 +151,17 @@ _AGE_STEPS: Final = 24
 STORE_START_BACKOFF: Final = (1.0, 60.0)
 """Seconds before the first restart of a store whose start failed, and the most between two: :class:`SSHStore`'s
 ``INITIAL_BACKOFF`` and ``MAX_BACKOFF``, so a store that never started and one that lost its link wait alike."""
+STORES_OPEN_LIMIT: Final = 30.0
+"""How long the store set may wait for its slowest store before :meth:`Server._open_stores` says it is open. A cache
+not open by then is not asked, so the limit stays above the slowest healthy start: 1.3 to 5.1 s on dynhetz on
+2026-12-28, and more than 10 s for a test server's builder on a loaded CI runner. A store whose start never ended
+held every cache question for good: nixidae/nixidae#2377."""
+STORE_START_LIMIT: Final = 120.0
+"""How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
+handshake. Above the SSH connect limit (:data:`~pynixd.constants.SSH_NG_BUILDER_CONNECT_TIMEOUT`), which covers only
+the login. A builder that logged in and never answered its command held its start for good (nixidae/nixidae#2377);
+over the limit, the start counts as failed and :meth:`Server._restart` tries again. Not an :class:`EngineStore`: its
+start migrates its database, which may take minutes, and a cut migration would be cut again at each restart."""
 
 _SUN_PATH_LIMIT = {"linux": 108, "darwin": 104}
 _SUN_PATH_LIMIT_DEFAULT = 104
@@ -159,6 +171,19 @@ that a stricter limit accepts is bindable everywhere."""
 
 _UNREACHABLE_ERRNOS: Final = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN})
 """What a connect to an address with no host behind it gives, as a pod's address after the pod is gone."""
+
+
+class _StartTookTooLong(TimeoutError):
+    """A start that :data:`STORE_START_LIMIT` cut: unreachable, as :func:`failed_to_connect` reads a TimeoutError."""
+
+
+def _dials(store: Store) -> bool:
+    """Whether *store*'s start reaches another machine, so :data:`STORE_START_LIMIT` bounds it."""
+    return not isinstance(store, EngineStore)
+
+
+def _start_of(store: Store) -> StoreStart:
+    return StoreStart(store, time.monotonic(), time.strftime("%H:%M:%S UTC", time.gmtime()))
 
 
 def failed_to_connect(exc: BaseException) -> bool:
@@ -349,6 +374,7 @@ class Server:
             settings=settings,
             _stores=stores,
         )
+        self._mark_starting(stores)
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
         sessions = self.ctx.sessions
@@ -488,6 +514,7 @@ class Server:
         store: Store,
         dynamic: bool = False,
         admit: Callable[[Store], Awaitable[bool]] | None = None,
+        start_limit: float | None = None,
     ) -> bool:
         """Start *store* and serve from it until :meth:`remove_store` or shutdown.
 
@@ -496,7 +523,8 @@ class Server:
         waits for it after it leaves.
 
         *admit* runs on the started store, before any build can reach it; a
-        store it refuses closes. Answers whether the store was added.
+        store it refuses closes. A start that takes longer than *start_limit* seconds fails. Answers whether the
+        store was added.
         """
         # Wire reconnect callback before start so the loop is ready
         captured_dynamic = dynamic
@@ -511,17 +539,29 @@ class Server:
 
             scheduled._on_reconnect = _on_store_reconnect
 
-        attempted_at = time.monotonic()
+        start = _start_of(store)
+        attempted_at = start.since
+        held = self.ctx.starting.get(store.store_id)
+        # A configured store that still starts keeps its mark: a reverse builder that dials under its id would make it
+        # read as started, and placement would send it builds (nixidae/nixidae#1572). `_host_store` refuses the id.
+        if held is None or held.store is store or self.ctx._stores.get(store.store_id) is not held.store:
+            self.ctx.starting[store.store_id] = start
+        if not _dials(store):
+            start_limit = None
+        limit = anyio.CancelScope(deadline=math.inf if start_limit is None else anyio.current_time() + start_limit)
         try:
-            host = await self._background.start(self._host_store, store, dynamic, admit, False)
+            with limit:
+                host = await self._background.start(self._host_store, store, dynamic, admit, False)
+            if limit.cancelled_caught:
+                raise _StartTookTooLong
         except Exception as exc:
             # The traceback once: a store that keeps failing logs each attempt, and the cause rarely changes.
             again = store.store_id in self.ctx.failed_starts
+            # The limit's own scope, not any TimeoutError: asyncssh's connect limit raises one too, and names its cause.
+            timed_out = isinstance(exc, _StartTookTooLong)
+            error = f"its start took longer than {start_limit:g} s" if timed_out else error_text(exc)
             log.warning(
-                "store_start_failed",
-                store_id=store.store_id,
-                error=error_text(exc),
-                exc_info=not again,
+                "store_start_failed", store_id=store.store_id, error=error, exc_info=not again and not timed_out
             )
             # A configured store sits in `_stores` from construction. Left there, placement priced it and sent it
             # builds, which failed on its unopened task group and hid this error (nixidae/nixidae#1572).
@@ -531,7 +571,7 @@ class Server:
                     self.ctx.scheduler.forget_store(store.store_id)
             self.ctx.failed_starts[store.store_id] = StartFailure(
                 store,
-                error_text(exc),
+                error,
                 unreachable=failed_to_connect(exc),
                 attempted_at=attempted_at,
                 again=self._start_again.setdefault(store.store_id, anyio.Event()).set,
@@ -539,6 +579,10 @@ class Server:
             if self.ctx.scheduler is not None:
                 self.ctx.scheduler.substitution_queue.note_failed_start(store)
             return False
+        finally:
+            if self.ctx.starting.get(store.store_id) is start:
+                del self.ctx.starting[store.store_id]
+            self.ctx.start_ended()
         return host is not None
 
     async def _host_store(
@@ -592,10 +636,20 @@ class Server:
                 del self._store_hosts[store.store_id]
             host.done.set()
 
+    def _mark_starting(self, stores: Mapping[StoreId, Store]) -> None:
+        """Count each of *stores* but the local one as starting until :meth:`add_store` hosts it."""
+        for store_id, store in stores.items():
+            if store_id != LOCAL_STORE_ID:
+                self.ctx.starting[store_id] = _start_of(store)
+
     def _register_store(self, store: Store, dynamic: bool) -> None:
         # Server is the primary owner and mutator of the stores collection
         self.ctx._stores[store.store_id] = store
         self.ctx.failed_starts.pop(store.store_id, None)
+        # Before the pass `on_store_added` asks for: a pass that ran first would find the store still starting.
+        if (start := self.ctx.starting.get(store.store_id)) is not None and start.store is store:
+            del self.ctx.starting[store.store_id]
+            self.ctx.start_ended()
 
         client = store.daemon_client
         if self.scheduler and client is not None and not client.no_schedule:
@@ -1007,20 +1061,48 @@ class Server:
         self.drained.set()
 
     async def _open_stores(self, opened: anyio.Event) -> None:
-        """Open every store but the local one, at once, then set *opened*."""
+        """Open every store but the local one, at once, and set *opened* when all started or after :data:`STORES_OPEN_LIMIT`.
+
+        A store still starting at the limit goes on in the background and joins the set when it starts.
+        """
         started = time.monotonic()
+        opening = {store_id: store for store_id, store in self.ctx._stores.items() if store_id != LOCAL_STORE_ID}
+        waiting = set(opening)
+        all_started = anyio.Event()
+
+        async def open_one(store_id: StoreId, store: Store) -> None:
+            try:
+                await self._open_configured(store)
+            finally:
+                waiting.discard(store_id)
+                if not waiting:
+                    all_started.set()
+
         try:
             async with anyio.create_task_group() as tg:
-                for store_id, store in list(self.ctx._stores.items()):
-                    if store_id != LOCAL_STORE_ID:
-                        tg.start_soon(self._open_configured, store)
+                for store_id, store in opening.items():
+                    tg.start_soon(open_one, store_id, store)
+                with anyio.move_on_after(STORES_OPEN_LIMIT):
+                    if waiting:
+                        await all_started.wait()
+                opened.set()
+                seconds = round(time.monotonic() - started, 3)
+                if waiting:
+                    log.warning("stores_opened_without", stores=sorted(waiting), seconds=seconds)
+                else:
+                    log.info("stores_opened", stores=len(opening), seconds=seconds)
         finally:
             opened.set()
-        log.info("stores_opened", stores=len(self.ctx._stores) - 1, seconds=round(time.monotonic() - started, 3))
 
     async def _open_configured(self, store: Store) -> None:
         """Start a configured *store*; one whose start fails starts again in the background (:meth:`_restart`)."""
-        if not await self.add_store(store, False, None) and self._failed(store):
+        # Not in a draining process: the drain has cancelled the singletons already, so a loop spawned now would run
+        # until the process ends. The successor opens its own stores.
+        if (
+            not await self.add_store(store, False, None, STORE_START_LIMIT)
+            and self._failed(store)
+            and not self.draining
+        ):
             self._spawn_singleton(self._restart, store)
 
     def _failed(self, store: Store) -> bool:
@@ -1045,7 +1127,7 @@ class Server:
             self._start_again.pop(store.store_id, None)
             delay = min(delay * 2, STORE_START_BACKOFF[1])
             store = store.spec.to_store(str(store.store_id))
-            if await self.add_store(store, False, None):
+            if await self.add_store(store, False, None, STORE_START_LIMIT):
                 log.info("store_start_recovered", store_id=store.store_id)
 
     async def _sweep_memos(self) -> None:
@@ -1164,6 +1246,10 @@ class Server:
         if store.gc_allow_execute and store.bucket is not None:
             await self._stores_opened()
             tier = cold_tier_of(self.ctx)
+            # Without a cold store that started, the sweep would delete each log with no copy.
+            if tier is not None and not await self._cold_store_started(tier):
+                metrics.GC_BUCKET_STRAY_BYTES.set(store.meter.strays)
+                return
             sweep = BuildLogSweep(store.bucket, store.db, store.meter, None if tier is None else tier.cold)
             try:
                 logs = await sweep.run(logs)
@@ -1180,7 +1266,17 @@ class Server:
     async def _cold_upload(self, uploader: ColdUploader) -> None:
         """Run the cold tier's uploader. A drain cancels it anywhere: a cut NAR has no narinfo, so no client sees it."""
         await self._stores_opened()
-        await uploader.run()
+        if await self._cold_store_started(uploader.tier):
+            await uploader.run()
+
+    async def _cold_store_started(self, tier: ColdTier) -> bool:
+        """Wait for the cold store's start to end; whether it serves. The open limit can pass while it starts, and its
+        bucket refuses every call until it has started (nixidae/nixidae#2377)."""
+        await self.ctx.until_started(tier.cold)
+        if self.ctx.stores.get(tier.cold.store_id) is tier.cold:
+            return True
+        log.warning("gc_cold_tier_not_started", store_id=tier.cold.store_id)
+        return False
 
     async def _drive_to_target(self) -> bool:
         """Collect until the store's target, waiting on the cold tier between runs; whether it reached the target.
@@ -1632,6 +1728,7 @@ class Server:
         # cache.nixos.org in place of the caches the node is configured for.
         if _configured_substituters(local_store) is None:
             added = _add_substituter_stores(self.ctx._stores, self.ctx.trust.substituters, self.ctx.settings)
+            self._mark_starting({store.store_id: store for store in added})
             log.info("substituters_from_nix_conf", stores=[str(store.store_id) for store in added])
         if self.ctx.scheduler:
             self.ctx.scheduler.queue.on_built.append(self._hand_on_built_outputs)

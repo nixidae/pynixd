@@ -120,7 +120,9 @@ async def test_a_configured_cache_that_fails_to_open_is_absent_until_it_opens() 
         (store,) = stores.values()
         assert isinstance(store, HTTPBinaryCacheStore)
         store.opening = Cooldown(base=0.05)
-        queue = SubstitutionQueue(cast("PynixdContext", SimpleNamespace(settings=settings, stores=stores)))
+        queue = SubstitutionQueue(
+            cast("PynixdContext", SimpleNamespace(started=lambda store: True, settings=settings, stores=stores))
+        )
         async with store:
             assert not store.opened
             assert store.cache_info["WantMassQuery"] == "0"
@@ -142,6 +144,7 @@ async def test_a_configured_ssh_ng_store_that_fails_its_start_starts_again() -> 
     failed = spec_for(url)
     assert failed is not None
     ctx = SimpleNamespace(
+        started=lambda store: True,
         settings=settings,
         stores={},
         trust=SimpleNamespace(substituters=[url]),

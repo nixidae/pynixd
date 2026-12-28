@@ -562,6 +562,8 @@ class StartFailure[S]:
     store yet, so a build only it could take waits for it, up to its ``unreachable_wait``. nixidae/nixidae#1901.
     *attempted_at* (:func:`time.monotonic`) is when the failed attempt began, and *again* asks the restart loop
     for an attempt now.
+    *starting*: no attempt failed yet, the store's first start still runs, and *error* says since when. Nothing can
+    ask it to start sooner, so a build's wait for it ends at its deadline. nixidae/nixidae#2377.
     """
 
     store: S
@@ -569,6 +571,7 @@ class StartFailure[S]:
     unreachable: bool = False
     attempted_at: float = -math.inf
     again: Callable[[], None] = _nothing
+    starting: bool = False
 
 
 class Placer[S: PlacedStore]:
@@ -1038,7 +1041,9 @@ class Placer[S: PlacedStore]:
             start_waits = self._start_waits(build, build_features)
             for failure in start_waits[:1]:
                 await build.tell_wait(
-                    f"waits for store '{failure.store.store_id}', whose start failed: {failure.error}"
+                    f"waits for store '{failure.store.store_id}', which {failure.error}"
+                    if failure.starting
+                    else f"waits for store '{failure.store.store_id}', whose start failed: {failure.error}"
                 )
             node_wait = self._node_wait(ranked.excluded)
             # One text a pass: `tell_wait` repeats a text that another one came between.
@@ -1340,7 +1345,7 @@ class Placer[S: PlacedStore]:
             deadline = build.unreachable_since.setdefault(store_id, now) + store.unreachable_wait
             if now < deadline:
                 wake = deadline
-            elif failure.attempted_at < deadline:
+            elif not failure.starting and failure.attempted_at < deadline:
                 failure.again()
                 wake = now + REACH_RECHECK_SECONDS
             else:
@@ -1399,7 +1404,11 @@ class Placer[S: PlacedStore]:
             )
         if not here_only:
             for store_id, failure in sorted(self.start_failures().items()):
-                if failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):
+                if not failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):
+                    continue
+                if failure.starting:
+                    reasons += f"\nStore '{store_id}' can build it, but it {failure.error}"
+                else:
                     reasons += f"\nStore '{store_id}' can build it, but failed to start: {failure.error}"
             reasons += "".join(f"\n{refusal}" for refusal in self.pool_refusals(build))
             for store in self._stores_of(build):

@@ -421,6 +421,121 @@ keeps its records.
 - **`ManagedDaemon`**: the `nix-daemon` process and its socket, today in
   `LocalStore`. A `DaemonStore` talks to the socket. A stage.
 - **`Machine`**: monitors, pressure, sandbox helpers.
+- **The start of the stores** (`Server._open_stores`, nixidae/nixidae#2377). The
+  host starts every configured store at once. A configured store is in
+  `ctx.stores` from construction, so its id stays its own and set-up code
+  (the cold tier, the module preload, the build-pod stores, the substituter
+  list a client names, the handshake's feature matrix) finds it. A store is
+  *started* when `add_store` has hosted it: `PynixdContext.started(store)`.
+  Before that, `ctx.starting` holds it with the time its start began; the
+  constructor fills it for every configured store, so no window opens before
+  `_open_stores` runs. Only the readers that send work to a store ask
+  `started`:
+  - placement: `Scheduler.stores` leaves out a store that has not started;
+    the allocator starts with that set, which holds no configured store, and
+    gets each store from `on_store_added` when its start ends;
+  - substitution: `SubstitutionQueue.substituters` and `http_substituters`
+    leave it out. `configured_substituters` keeps it, so a client that names
+    its URL gets this backend and not a second one;
+  - the choice of the scheduler (`DaemonProxy.use_scheduler_for_builds`): a starting or
+    failed builder counts as a builder, so the build queues and does not fall
+    to the local daemon's "no builder for this system".
+
+  Refused: a configured store enters `ctx.stores` only when it has started
+  (proposed first). The readers above need the store before it starts. GC is
+  the worst case: with the cold store missing, `cold_tier_of` gives no tier,
+  the uploader never starts, and the age rule deletes paths no cold copy
+  covers. Moving about ten readers to a second view costs more than the
+  three filters.
+
+  GC while the cold store starts: the age rule deletes an aged path only
+  when the local database's record shows a cold copy (`ColdTier.covered`
+  reads `PynixdHeldBy`, not the bucket). A starting cold store changes no
+  row. With `gc_cold_verify`, the pass asks the bucket before it deletes
+  (`_cold_still_holds`); a cold store that has not started cannot answer,
+  so that pass deletes nothing and says why. The cold uploader and the
+  build-log sweep wait for the cold store's start to end
+  (`Server._cold_store_started`, on `PynixdContext.until_started`), not
+  only for the open limit: the bucket refuses every call before its start.
+  After a failed start they do nothing, so the sweep deletes no log without
+  its cold copy.
+
+  What ends each wait:
+  - `stores_opened` (the first scheduling pass, substitution, the `.narinfo`
+    server, a build pod): set when every configured store has started or
+    failed, or after `STORES_OPEN_LIMIT` (30 s). A `finally` sets it too, so
+    a cancelled or failed `_open_stores` (shutdown, a bug) frees every waiter.
+  - The local store's start (`_start_inner`: its lease, its schema wait, its
+    migration, its open) has no time limit. Without it pynixd serves nothing,
+    so a failure raises out of `Server.start` and the daemon ends with the
+    error; systemd starts it again. A migration that makes progress is never
+    cut off. `pynixd state` cannot answer yet, so the journal shows the wait.
+  - One start of another configured store (`add_store` from `_open_stores`
+    or `_restart`): ends when it succeeds, when it raises, or after
+    `STORE_START_LIMIT` (120 s) for a store that dials:
+    every store but an `EngineStore`. The limit counts the dial: connect,
+    login, remote command, handshake. Every engine store that writes migrates
+    its database in its start (`EngineStore.start`), and may check an unclean
+    stop, which can take minutes; it has no limit, and the build wait below
+    bounds what a build pays for it. A migration is one transaction: a cancel
+    leaves no table, and the next start migrates clean (measured on SQLite,
+    each of 64 statements). Two waits on another process have no limit and
+    no log line yet: the big lock (`flock` shared) and PostgreSQL's advisory
+    lock. They belong to the liveness design (nixidae/nixidae#2379). A dialling start
+    over the limit fails as unreachable, and `_restart` tries again with
+    backoff. A store that answers after the limit closes with its cancelled
+    start. Shutdown cancels a start, as it closes
+    the background task group. A drain cancels the restart loops and the
+    attempt inside one (`_stop_singletons`): the successor opens its own
+    stores. A first start from `_open_stores` goes on through a drain, and a
+    start that fails in a draining process spawns no restart loop.
+  - A build that only a starting configured store can take waits for it, by
+    the rules for a store whose start failed for want of a connection
+    (`Placer._start_waits`, nixidae/nixidae#1901). `Scheduler._start_failures`
+    gives each starting configured store as an unreachable `StartFailure`
+    marked `starting`. The wait counts from the first pass that found the
+    store away, up to the store's `unreachable_wait`. When the store starts,
+    `on_store_added` runs a pass. When its start fails, the wait goes on as a
+    failed start. The client reads "waits for store X, which is starting
+    since 18:01:02 UTC": a clock time, not seconds, so the text stays the
+    same from pass to pass and the client is told once. For a store that
+    still starts the deadline is final: nothing asks it to start again, so
+    the build fails at the deadline, and the message names the store and the
+    time its start began. After a failed start the message gives the start's
+    error.
+  - A build that a started store can take does not wait: placement reads the
+    start waits only when no started store took the build, and before it
+    fails one. A store added at run time (a session's builder, a reverse
+    builder, a build pod) is not in the wait: its adder awaits `add_store`.
+  - A store whose systems are not declared supports every build that needs no
+    feature until its handshake. Such a build waits for it, as for a failed
+    start of the same store today; `unreachable_wait` bounds it.
+
+  What a store that starts late does: `on_store_added` gives it to the
+  allocator and runs a pass. A build that waits for it goes to it. A build that
+  another store took stays there. Substitution asks it from the next query
+  on. A query that ran without it may have built what it could have
+  downloaded; the open limit bounds that cost.
+
+  What the open limit costs: each start of pynixd holds its first pass and
+  its substitution for at most 30 s, with no message to the client. A Nix
+  client sets no limit on a daemon operation, so it waits. A CI job pays it
+  once per pynixd start. 10 s was too short: in CI a test server's builder
+  took more than 10 s to start under load.
+
+  Seen from outside: the warning `stores_opened_without` names the stores
+  still starting, `store_start_failed` gives the reason, and `pynixd state`
+  has a row for each store in `ctx.stores` and each failed start:
+  `starting_s` while a start runs, `start_error` after a failed one.
+
+  A later reader of `ctx.stores` that sends work to a store must ask
+  `started`; the docstring of `PynixdContext.stores` says so. A meta test
+  that lists each reader with its reason would enforce it. It is not taken
+  here: about 35 readers, and a list that moves with each of them.
+
+  Next step: per-question readiness. Each reader waits for the stores that
+  its question needs (a substitution for the client's caches, a build pod for
+  central) and not for the whole set.
 - **Configuration does not change.** One spec still yields its store, its
   builder and its substituter: the factory maps a spec to those objects, and
   `store-model.md`'s rule that roles are spec settings holds.

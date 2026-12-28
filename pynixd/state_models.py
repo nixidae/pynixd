@@ -188,6 +188,10 @@ class StoreRow(_Model):
     limit: LimitRow | None = None
     deferred_optimise: DeferredOptimiseRow | None = None
     """``None`` for a store that links its outputs before the build answers, or not at all."""
+    starting_s: float | None = None
+    """Seconds its start has run, while it runs; ``None`` once it started or failed."""
+    start_error: str | None = None
+    """Why its last start failed, until a start succeeds; the restart loop tries again meanwhile."""
     sync: SyncRow | None = None
     """``None`` for a store that writes no files here."""
 

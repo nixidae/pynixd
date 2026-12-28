@@ -48,6 +48,18 @@ OUTPUT_LOCATIONS_KEPT = 100_000
 """How many backend locations pynixd remembers: about 20 MB at 200 bytes an entry."""
 
 
+@dataclass(frozen=True, slots=True)
+class StoreStart:
+    """A start of *store* that runs now: *since* is its :func:`time.monotonic`, *began* its wall-clock time.
+
+    *began* is what a waiting client reads: a text that does not change from pass to pass, so it is told once.
+    """
+
+    store: Store
+    since: float
+    began: str
+
+
 class OutputLocations(OrderedDict[str, StoreId]):
     """Where each pulled output lives, the newest :data:`OUTPUT_LOCATIONS_KEPT` of them.
 
@@ -76,6 +88,11 @@ class PynixdContext:
     failed_starts: dict[StoreId, StartFailure[Store]] = field(default_factory=dict)
     """Configured stores whose start failed, out of :attr:`_stores`; a build that only one of them could take names its
     error (nixidae/nixidae#1572)."""
+    starting: dict[StoreId, StoreStart] = field(default_factory=dict)
+    """Stores whose start runs now. The constructor puts every configured store here, so no pass counts one as
+    started before :meth:`Server.add_store <pynixd.instance.Server.add_store>` runs; ``pynixd state`` shows them, so
+    a start that hangs is named at once (nixidae/nixidae#2377)."""
+    _start_ended: anyio.Event = field(default_factory=anyio.Event)
     db: LocalStoreDB | None = None
     """The local store's database as its catalog: the Nix tables and the store's own (liveness, access, held-by)."""
     instance_state: InstanceState | None = None
@@ -191,5 +208,29 @@ class PynixdContext:
 
     @property
     def stores(self) -> Mapping[StoreId, Store]:
-        """Read-only view of all connected stores (including local)."""
+        """Read-only view of the stores, the local one included.
+
+        A configured store is here from construction, before its start ends, so its id stays its own and set-up
+        code finds it. A reader that sends work to a store asks :meth:`started` first
+        (``docs/design/store-architecture.md``, "The start of the stores").
+        """
         return self._stores
+
+    def started(self, store: Store) -> bool:
+        """Whether *store*'s start has ended: a store whose start runs takes no build and answers no query.
+
+        Ended, not succeeded: a store whose start failed is out of :attr:`stores` and in :attr:`failed_starts`.
+        By identity: a reverse builder that reconnects starts a new store under the id the old one still serves.
+        """
+        start = self.starting.get(store.store_id)
+        return start is None or start.store is not store
+
+    async def until_started(self, store: Store) -> None:
+        """Wait until :meth:`started` holds for *store*; the start limit, or the store's own start, ends the wait."""
+        while not self.started(store):
+            await self._start_ended.wait()
+
+    def start_ended(self) -> None:
+        """Wake :meth:`until_started`: a start has ended, or its store took its place in :attr:`stores`."""
+        self._start_ended.set()
+        self._start_ended = anyio.Event()

@@ -217,6 +217,12 @@ class FakeContext:
     def stores(self) -> dict[str, Any]:
         return {"local": self.local, "upstream": FakeCache()}
 
+    failed_starts: dict[str, Any] = field(default_factory=dict)
+
+    def started(self, store: object) -> bool:
+        del store
+        return True
+
 
 class FakeClient:
     """A downstream client collecting the streamed lines."""

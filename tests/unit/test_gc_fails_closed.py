@@ -152,7 +152,7 @@ class _Tier:
     def __init__(self, held: set[str], gone: set[str] | CacheFault) -> None:
         self.held = held
         self.gone = gone
-        self.cold = SimpleNamespace(store_id="cold")
+        self.cold = SimpleNamespace(store_id="cold", gc_cold_verify=True)
 
     async def covered(self, paths: set[str]) -> set[str]:
         return self.held & set(paths)

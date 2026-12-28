@@ -326,7 +326,13 @@ class DaemonProxy:
             return False
         if self.schedule_mode == ScheduleMode.scheduler:
             return True
-        return self.scheduler is not None and (bool(self.scheduler.stores) or not self.local_store.builds_itself)
+        # A configured builder whose start runs or failed counts: without it the build fell to the local daemon, which
+        # answered "no builder for this system" for a builder that was on its way (nixidae/nixidae#2377).
+        return self.scheduler is not None and (
+            bool(self.scheduler.stores)
+            or bool(self.scheduler.placer.start_failures())
+            or not self.local_store.builds_itself
+        )
 
     async def run(self) -> None:
         """Run the full session lifecycle."""

@@ -47,7 +47,7 @@ from .config import (
     S3BinaryCacheSpec,
     SSHSubprocessStoreSpec,
 )
-from .constants import OPENSSH_CONFIG_FILES
+from .constants import OPENSSH_CONFIG_FILES, SSH_NG_BUILDER_CONNECT_TIMEOUT as SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .ssh_options import SSHOptions
 
 if TYPE_CHECKING:
@@ -287,13 +287,6 @@ SSH_NG_CONFIG_FILES: tuple[str, ...] = OPENSSH_CONFIG_FILES
 SSH_NG_CONNECT_TIMEOUT: Final = 10.0
 """A dead host fails a substituter's start in this many seconds, not TCP's two minutes. ``ConnectTimeout`` of the
 config files wins, as Nix's ``ssh`` follows it."""
-SSH_NG_BUILDER_CONNECT_TIMEOUT: Final = 60.0
-"""The same for a builder, which may start on demand or be behind a slow jump host.
-
-NIX-DEVIATION (#27): Nix sets no limit (``SSHMaster::startCommand``, ``ssh.cc:155``), so a host that takes the
-connection and says nothing holds a build for as long as it likes. Measure a builder that needs longer and cannot
-have ``ConnectTimeout``, to reverse it.
-"""
 
 
 @functools.lru_cache(maxsize=1)

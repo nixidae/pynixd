@@ -122,7 +122,7 @@ def test_new_substitution_health_log_is_healthy_until_minimum_fill() -> None:
 
 
 def test_substitution_queue_records_positive_and_negative_results() -> None:
-    ctx = cast("PynixdContext", SimpleNamespace(settings=PynixdSettings()))
+    ctx = cast("PynixdContext", SimpleNamespace(started=lambda store: True, settings=PynixdSettings()))
     queue = SubstitutionQueue(ctx)
     path = StorePath("/nix/store/00000000000000000000000000000000-example")
     store_id = StoreId("cache")
@@ -145,6 +145,7 @@ async def test_can_substitute_returns_first_positive_and_keeps_probing() -> None
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -174,6 +175,7 @@ async def test_a_store_asked_last_is_asked_only_after_every_other_missed() -> No
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={StoreId("local"): SimpleNamespace(no_schedule=False), other.store_id: other, last.store_id: last},
         ),
@@ -200,6 +202,7 @@ async def test_can_substitute_does_not_wait_for_unhealthy_slow_store() -> None:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(substitution_health_window=10),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -226,6 +229,7 @@ async def test_a_probe_that_raises_costs_only_its_own_answer() -> None:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={StoreId("local"): SimpleNamespace(no_schedule=False), hit.store_id: hit},
         ),
@@ -251,6 +255,7 @@ async def test_a_slow_query_is_slow_and_not_absent() -> None:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={StoreId("local"): SimpleNamespace(no_schedule=False), slow_hit.store_id: slow_hit},
         ),
@@ -282,6 +287,7 @@ async def test_a_failed_query_is_no_substitute_and_not_an_error() -> None:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={StoreId("local"): SimpleNamespace(no_schedule=False), dead.store_id: dead},
         ),
@@ -304,6 +310,7 @@ async def test_close_cancels_the_stragglers() -> None:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -331,6 +338,7 @@ async def test_get_substituter_selects_highest_priority_positive_store() -> None
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -354,6 +362,7 @@ async def test_substitute_deduplicates_active_imports(monkeypatch: pytest.Monkey
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -390,6 +399,7 @@ async def test_a_waiter_that_leaves_leaves_the_import_to_the_others(monkeypatch:
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -438,6 +448,7 @@ async def test_imports_stream_max_substitution_jobs_at_once(monkeypatch: pytest.
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
+            started=lambda store: True,
             settings=PynixdSettings(),
             stores={
                 StoreId("local"): SimpleNamespace(no_schedule=False),
@@ -502,7 +513,10 @@ async def test_a_store_on_this_machine_hands_its_files_to_the_import(
             trees.append(kwargs["tree"])
 
     monkeypatch.setattr(substitution_queue, "write_router", lambda _store: Router())
-    ctx = cast("PynixdContext", SimpleNamespace(settings=PynixdSettings(), stores={}, local_store=object()))
+    ctx = cast(
+        "PynixdContext",
+        SimpleNamespace(started=lambda store: True, settings=PynixdSettings(), stores={}, local_store=object()),
+    )
     candidate = SubstitutionCandidate(
         substituter=Substituter(cast("Store", store), priority=1.0, trusted=False), path_info=info
     )

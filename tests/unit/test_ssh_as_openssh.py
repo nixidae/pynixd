@@ -14,6 +14,7 @@ import anyio
 import asyncssh
 import pytest
 
+from nix_daemon_protocol.ids import StoreId
 from pynixd import store_url
 from pynixd.config import PynixdSettings, SSHSubprocessStoreSpec
 from pynixd.machines import Machine
@@ -133,6 +134,13 @@ def test_a_builder_has_longer_to_connect_than_a_cache(tmp_path: Path) -> None:
     assert _timeout(spec_for("ssh-ng://nix@builder")) == (None, SSH_NG_CONNECT_TIMEOUT)
     assert _timeout(builder_spec(machine, settings, "nix")) == (None, SSH_NG_BUILDER_CONNECT_TIMEOUT)
     assert SSH_NG_BUILDER_CONNECT_TIMEOUT > SSH_NG_CONNECT_TIMEOUT
+
+
+def test_a_configured_builder_has_a_limit_too() -> None:
+    """A configured builder whose host took the connection and said nothing never started, and every cache question
+    waited for it. nixidae/nixidae#2377."""
+    spec = SSHSubprocessStoreSpec(store_id=StoreId("darwin"), host="darwin-build-box.example")
+    assert _timeout(spec) == (None, SSH_NG_BUILDER_CONNECT_TIMEOUT)
 
 
 @pytest.mark.parametrize(

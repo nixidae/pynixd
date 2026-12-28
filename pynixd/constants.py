@@ -105,6 +105,15 @@ SSH_KEEPALIVE_COUNT_MAX: Final[int] = 4
 OPENSSH_CONFIG_FILES: Final = ("~/.ssh/config", "/etc/ssh/ssh_config")
 OPENSSH_USER_KNOWN_HOSTS: Final = ("~/.ssh/known_hosts", "~/.ssh/known_hosts2")
 OPENSSH_GLOBAL_KNOWN_HOSTS: Final = ("/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")
+SSH_NG_BUILDER_CONNECT_TIMEOUT: Final = 60.0
+"""Seconds for a builder to take the connection and log in, which may start on demand or be behind a slow jump host.
+Every SSH store has it unless its spec or ``ConnectTimeout`` says otherwise.
+
+NIX-DEVIATION (#27): Nix sets no limit (``SSHMaster::startCommand``, ``ssh.cc:155``), so a host that takes the
+connection and says nothing holds a build for as long as it likes. Such a host held the start of a configured builder
+on dynhetz, and with it every cache question (nixidae/nixidae#2377). Measure a builder that needs longer and cannot
+have ``ConnectTimeout``, to reverse it.
+"""
 
 SSH_KNOWN_HOSTS_FILE: Final = Path("/var/lib/pynixd/known_hosts")
 """Where pynixd records the key each SSH peer presents first. nixidae/nixidae#1811."""

@@ -260,8 +260,10 @@ def _pools_of(store: Store) -> tuple[ConnectionPool, ...]:
 
 
 def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
-    """Configured stores by id: health, the systems each one serves, and its pools."""
+    """Configured stores by id: health, the systems each one serves, and its pools. A store whose start failed is out of
+    the stores, and keeps a row here with its error."""
     now = time.monotonic()
+    stores = {store_id: failure.store for store_id, failure in ctx.failed_starts.items()} | dict(ctx.stores)
     return {
         str(store_id): StoreRow(
             healthy=bool(store.is_healthy),
@@ -279,8 +281,10 @@ def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
             limit=_limit_of(store.daemon_client, now),
             deferred_optimise=_deferred_optimise_of(store.optimise_progress),
             sync=_sync_of(store.sync_state),
+            starting_s=round(now - start.since, 1) if (start := ctx.starting.get(store_id)) is not None else None,
+            start_error=failure.error if (failure := ctx.failed_starts.get(store_id)) is not None else None,
         )
-        for store_id, store in ctx.stores.items()
+        for store_id, store in stores.items()
     }
 
 

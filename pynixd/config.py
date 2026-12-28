@@ -42,6 +42,7 @@ from .constants import (
     SSH_KEEPALIVE_COUNT_MAX,
     SSH_KEEPALIVE_INTERVAL,
     SSH_KNOWN_HOSTS_FILE,
+    SSH_NG_BUILDER_CONNECT_TIMEOUT,
     STALL_TRACEBACK_MAX_BYTES,
 )
 from .experiments import Experiment
@@ -2489,13 +2490,14 @@ class SSHStoreSpecBase(StoreSpecBase):
     compress: bool = False
     """SSH compression, as Nix's ``compress`` (``ssh.cc:107``)."""
     connect_timeout: float | None = None
-    """Seconds to reach the host and log in; ``None`` takes ``ConnectTimeout`` of :attr:`ssh_config`, else waits on TCP."""
+    """Seconds to reach the host and log in; ``None`` takes ``ConnectTimeout`` of :attr:`ssh_config`, else
+    :attr:`default_connect_timeout`."""
     internal_fields: ClassVar[frozenset[str]] = StoreSpecBase.internal_fields | {
         "default_connect_timeout",
         "ssh_options",
     }
-    default_connect_timeout: float | None = None
-    """The limit of a store from an ``ssh-ng://`` URL, when neither this spec nor :attr:`ssh_config` has one."""
+    default_connect_timeout: float | None = SSH_NG_BUILDER_CONNECT_TIMEOUT
+    """The limit when neither :attr:`connect_timeout` nor :attr:`ssh_config` has one; a substituter's URL sets a shorter one."""
     ssh_options: list[str] = Field(default_factory=list)
     """Config lines that win over :attr:`ssh_config`: ``NIX_SSHOPTS``, for a store from an ``ssh-ng://`` URL."""
     ssh_config: list[str] = Field(default_factory=list)

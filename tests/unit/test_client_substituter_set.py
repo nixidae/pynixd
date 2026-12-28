@@ -31,8 +31,18 @@ def _client(*, use_substitutes: bool = True, **overrides: str) -> ClientConn:
     )
 
 
-def _queue(stores: dict[Any, Store] | None = None, settings: PynixdSettings | None = None) -> SubstitutionQueue:
-    ctx = SimpleNamespace(settings=settings or PynixdSettings(), stores=stores or {})
+def _queue(
+    stores: dict[Any, Store] | None = None,
+    settings: PynixdSettings | None = None,
+    starting: list[object] | None = None,
+) -> SubstitutionQueue:
+    """*starting* holds the stores whose start runs (:meth:`PynixdContext.started` is false for them)."""
+    away = starting if starting is not None else []
+    ctx = SimpleNamespace(
+        started=lambda store: all(store is not each for each in away),
+        settings=settings or PynixdSettings(),
+        stores=stores or {},
+    )
     return SubstitutionQueue(cast("PynixdContext", ctx))
 
 
@@ -111,6 +121,26 @@ async def test_a_named_substituter_the_daemon_has_reuses_its_backend() -> None:
     daemon_cache = HTTPBinaryCacheSpec(url="https://cache.example/").to_store("http-cache.example")
     queue = _queue({"http-cache.example": daemon_cache})
     assert _stores(await queue.substituters_for(_client(substituters="https://cache.example"))) == (daemon_cache,)
+
+
+async def test_a_cache_whose_start_runs_is_asked_by_no_query(tmp_path: Path) -> None:
+    """A configured store is in the stores before its start ends, and a directory cache counts as open from
+    construction. Asked while it started, it answered for a store that had not opened. A client that names its URL
+    gets no second backend for it: the starting one stands for the URL and is left out too. nixidae/nixidae#2377.
+    """
+    root = _cache(tmp_path / "cache")
+    daemon_cache = LocalBinaryCacheSpec(path=root).to_store("file-cache")
+    starting: list[object] = [daemon_cache]
+    queue = _queue({"file-cache": daemon_cache}, starting=starting)
+    async with queue.running():
+        assert await queue.substituters_for(None) == ()
+        assert await queue.substituters_for(_client(substituters=f"file://{root}")) == ()
+        assert queue.http_substituters() == []
+
+        starting.clear()
+        assert _stores(await queue.substituters_for(None)) == (daemon_cache,)
+        assert _stores(await queue.substituters_for(_client(substituters=f"file://{root}"))) == (daemon_cache,)
+        assert _stores(tuple(queue.http_substituters())) == (daemon_cache,)
 
 
 async def test_a_trusted_spelling_gets_a_backend_of_its_own(tmp_path: Path) -> None:

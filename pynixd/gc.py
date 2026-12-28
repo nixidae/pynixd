@@ -754,6 +754,13 @@ class Collector:
         batch, and the next plan, without its row, keeps it and them.
         """
         job.run.enter(GCPhase.VERIFYING)
+        # Started is not enough: a cold store whose start failed is out of the stores, and its bucket answers nothing.
+        failed = self.ctx.failed_starts.get(tier.cold.store_id)
+        serves = self.ctx.started(tier.cold) and (failed is None or failed.store is not tier.cold)
+        if tier.cold.gc_cold_verify and not serves:
+            log.warning("gc_cold_still_starts", store_id=tier.cold.store_id)
+            await job.say("the cold tier has not started and cannot answer for its paths: this pass deletes nothing")
+            return False
         try:
             gone = await tier.missing(batch)
         except CacheFault:

@@ -273,8 +273,14 @@ class SubstitutionQueue:
             if not self.restarting:
                 return configured
             restarted = await self.client_substituters.resolve(self.restarting, self.configured_substituters())
-            return (*configured, *(store for store in restarted if store not in configured))
-        resolved = await self.client_substituters.resolve(named.split(), self.configured_substituters())
+            return (*configured, *(store for store in restarted if store not in configured and self._started(store)))
+        # Resolved over every configured backend, started or not: one that still starts stands for its URL, so no
+        # second backend opens for it; the query skips it until its start ends.
+        resolved = tuple(
+            store
+            for store in await self.client_substituters.resolve(named.split(), self.configured_substituters())
+            if self._started(store)
+        )
         joining = tuple(store for store in self.substituters() if store.joins_every_client)
         if not joining:
             return resolved
@@ -474,8 +480,12 @@ class SubstitutionQueue:
         return substituter
 
     def substituters(self) -> Iterable[Substituter]:
-        """The configured substituter backends that a query may ask: the ones that opened."""
-        return (store for store in self.configured_substituters() if store.opened)
+        """The configured substituter backends that a query may ask: the ones whose start ended and that opened."""
+        return (store for store in self.configured_substituters() if store.opened and self._started(store))
+
+    def _started(self, substituter: Substituter) -> bool:
+        """Whether *substituter*'s store has ended its start (:meth:`PynixdContext.started <pynixd.context.PynixdContext.started>`)."""
+        return self.ctx.started(substituter.store)
 
     def stores_with_ids(self, ids: Iterable[str]) -> tuple[Substituter, ...]:
         """The substituter backends with *ids*, in that order: the daemon's and the ones clients named."""
@@ -490,7 +500,7 @@ class SubstitutionQueue:
         so the race leaves it out. Issue #85. So does a cache of another store
         directory: the race serves its narinfo text, which names paths there.
         """
-        return [store for store in self._caches_by_hash() if store.opened]
+        return [store for store in self._caches_by_hash() if store.opened and self._started(store)]
 
     def _caches_by_hash(self) -> list[Substituter]:
         """:meth:`http_substituters`, with the caches that are not open."""
@@ -529,7 +539,8 @@ class SubstitutionQueue:
         race = self._http_races.get(hash_part)
         if race is None:
             race = _UpstreamNarinfoRace(
-                remaining=len(stores), unanswered=any(not store.opened for store in self._caches_by_hash())
+                remaining=len(stores),
+                unanswered=any(not (store.opened and self._started(store)) for store in self._caches_by_hash()),
             )
             self._http_races[hash_part] = race
             for store in stores:
@@ -609,7 +620,9 @@ class SubstitutionQueue:
                 store = substituter.store
                 if not is_binary_cache(store):
                     continue
-                if store.opened:
+                if not self._started(substituter):
+                    unanswered[store.store_id] = "still starting"
+                elif store.opened:
                     tg.start_soon(ask, substituter, store)
                 else:
                     unanswered[store.store_id] = "not open"

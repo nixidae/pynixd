@@ -101,7 +101,9 @@ def test_the_scheduler_places_nothing_on_a_store_with_no_builder() -> None:
     local.local_builder = None
     remote = FakeStore(REMOTE)
     scheduler = SimpleNamespace(
-        ctx=SimpleNamespace(stores={LOCAL_STORE_ID: local, REMOTE: remote}), _builders={}, local_builder=None
+        ctx=SimpleNamespace(stores={LOCAL_STORE_ID: local, REMOTE: remote}, started=lambda store: True),
+        _builders={},
+        local_builder=None,
     )
     scheduler.builder_for = functools.partial(Scheduler.builder_for, cast("Scheduler", scheduler))
 

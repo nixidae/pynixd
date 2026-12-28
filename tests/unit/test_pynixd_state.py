@@ -18,7 +18,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd import metrics, state as state_collector
 from pynixd.build_queue import BuildQueue
 from pynixd.config import PynixdSettings
-from pynixd.context import PynixdContext
+from pynixd.context import PynixdContext, StoreStart
 from pynixd.daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.exceptions import OpNotImplementedError
@@ -95,6 +95,8 @@ def _ctx(
         gc_activity=GCActivity(),
         settings=SimpleNamespace(gc_high_watermark=0.9),
         loop_lag=None,
+        starting={},
+        failed_starts={},
     )
 
 
@@ -143,6 +145,41 @@ def test_collect_names_stores_and_sessions() -> None:
     assert report.stores == {"builder-a": StoreRow(healthy=True, systems=["x86_64-linux"])}
     assert report.sessions == {}
     assert report.queue is None
+
+
+def test_a_store_row_names_a_start_that_still_runs() -> None:
+    """A start that never ended took 15 minutes to find among ten stores. nixidae/nixidae#2377."""
+    store = SimpleNamespace(
+        is_healthy=False,
+        managed=None,
+        feature_matrix={"aarch64-darwin": set()},
+        daemon_client=None,
+        optimise_progress=None,
+        sync_state=None,
+    )
+    ctx = _ctx(stores={StoreId("builder-a"): store})
+    ctx.starting = {StoreId("builder-a"): StoreStart(cast("Any", store), time.monotonic() - 42.0, "18:00:00 UTC")}
+    report = state_collector.collect(cast("PynixdContext", ctx), ["stores"])
+    assert report.stores is not None
+    assert report.stores["builder-a"].starting_s == pytest.approx(42.0, abs=1.0)
+    assert report.stores["builder-a"].start_error is None
+
+
+def test_a_store_whose_start_failed_keeps_its_row_with_the_error() -> None:
+    """A failed start takes the store out of the stores; its row stays, so ``pynixd state`` says why."""
+    store = SimpleNamespace(
+        is_healthy=False,
+        managed=None,
+        feature_matrix={"aarch64-darwin": set()},
+        daemon_client=None,
+        optimise_progress=None,
+        sync_state=None,
+    )
+    ctx = _ctx()
+    ctx.failed_starts = {StoreId("builder-a"): SimpleNamespace(store=store, error="its start took longer than 120 s")}
+    report = state_collector.collect(cast("PynixdContext", ctx), ["stores"])
+    assert report.stores is not None
+    assert report.stores["builder-a"].start_error == "its start took longer than 120 s"
 
 
 def test_a_store_row_says_whether_pynixd_manages_the_store() -> None:
