@@ -503,15 +503,21 @@ async def place_outputs(
     cancellable, and a cancel releases every lock taken here. Only the file work runs in a thread. A worker thread
     that held a lock while it waited on the loop kept it for ever once its build was cancelled (nixidae/nixidae#1903).
     A mismatched fixed output whose path another build holds raises its :exc:`BuildFailure`.
+
+    Every lock stays held until *collected* is registered, so all are taken first, in path order: two builds that make
+    the same outputs never wait for each other. Nix holds one at a time, as it registers each output by itself
+    (``derivation-builder.cc:1600``).
     """
     try:
+        # `derivation-builder.cc:1510`: a floating output waits for a build of the same path.
+        for dest in sorted(p.dest for p in collected.placements if p.locked and p.fixed is None):
+            lock = PathLock(dest)
+            await lock.acquire_async()
+            collected.locks.append(lock)
         for placement in collected.placements:
-            if placement.locked:
+            if placement.locked and placement.fixed is not None:
                 lock = PathLock(placement.dest)
-                if placement.fixed is None:
-                    # `derivation-builder.cc:1510`: a floating output waits for a build of the same path.
-                    await lock.acquire_async()
-                elif not await anyio.to_thread.run_sync(lock.try_acquire):
+                if not await anyio.to_thread.run_sync(lock.try_acquire):
                     await anyio.to_thread.run_sync(delete_path, placement.actual)
                     raise _check(drv_path, placement.fixed) or RuntimeError(
                         f"'{drv_path}' made '{placement.path}' at another build's lock"
