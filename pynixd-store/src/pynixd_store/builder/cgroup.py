@@ -313,20 +313,28 @@ def since(before: BuildUsage, after: BuildUsage) -> BuildUsage:
     )
 
 
+def _remove_tree(path: Path) -> bool:
+    """Remove the cgroup at *path* and those below it, which a ``uid-range`` build may make; ``False`` while the kernel
+    keeps one busy. ``rmdir`` refuses a cgroup that has children. Blocking."""
+    for below, _directories, _files in os.walk(path, topdown=False):
+        try:
+            os.rmdir(below)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            if e.errno != errno.EBUSY:
+                raise
+            return False
+    return True
+
+
 async def _remove(path: Path) -> None:
     with contextlib.suppress(FileNotFoundError):
         (path / "cgroup.kill").write_text("1")
     for _ in range(REMOVE_TRIES):
-        try:
-            path.rmdir()
-        except FileNotFoundError:
+        if await anyio.to_thread.run_sync(_remove_tree, path):
             return
-        except OSError as e:
-            if e.errno != errno.EBUSY:
-                raise
-            await anyio.sleep(REMOVE_PAUSE)
-        else:
-            return
+        await anyio.sleep(REMOVE_PAUSE)
     _log.warning("build_cgroup_left", cgroup=str(path))
 
 

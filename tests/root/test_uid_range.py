@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from pynixd_store.builder import cgroup
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
@@ -141,3 +144,19 @@ async def test_a_fixed_output_uid_range_build_fails_on_sys_as_nixs_does(tmp_path
     rc, err = await _build_fixed(tmp_path, Side.pynixd)
     assert rc != 0, "pynixd gave the host's /sys to a build that no plugin opened"
     assert "/sys': Operation not permitted" in err, err
+
+
+async def test_the_cgroups_a_build_made_go_with_it() -> None:
+    """A `uid-range` build owns its cgroup, and systemd in it makes more. The kernel removes no cgroup with children.
+    `destroyCgroup` (`cgroup.cc:80`) goes through them first. nixidae/nixidae#2286."""
+    async with cgroup.build_cgroup() as build:
+        assert build is not None, "this suite gives pynixd a delegated cgroup"
+        deepest = build / "system.slice" / "a.service"
+        deepest.mkdir(parents=True)
+        (build / "init.scope").mkdir()
+        with subprocess.Popen(["sleep", "600"]) as left:
+            (deepest / "cgroup.procs").write_text(str(left.pid))
+            assert build.is_dir()
+            (build / "cgroup.kill").write_text("1")
+            assert left.wait(10) == -signal.SIGKILL
+    assert not build.exists()
