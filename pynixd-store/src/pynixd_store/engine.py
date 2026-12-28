@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from .background_sync import BackgroundSync
-    from .content import Content
+    from .content import Content, Progress
     from .content_address import Method
     from .deferred_optimise import DeferredOptimiser
     from .drv_parser import Derivation
@@ -807,9 +807,11 @@ class StoreEngine:
             return False
         return await self.content.contents_good(path, parse_any_sha256(str(info.info.nar_hash)))
 
-    async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]] | None:
+    async def check_after_unclean_stop(
+        self, since: int, progress: Progress = lambda _done, _total: None
+    ) -> tuple[list[str], list[str]] | None:
         """Repair what a stop part way through a write left (:meth:`Content.recover`): the removed and the kept paths."""
-        return await self.content.recover(since)
+        return await self.content.recover(since, progress)
 
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
         """``LocalStore::verifyStore`` (``local-store.cc:1380``): cross-check the database and the store directory.

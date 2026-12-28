@@ -6,21 +6,23 @@ Both run in this process: `flock` conflicts between two open files of one proces
 from __future__ import annotations
 
 import os
-from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+import socket
+from contextlib import asynccontextmanager, contextmanager
+from typing import TYPE_CHECKING, Final
 
+import anyio
 import pytest
 from structlog.testing import capture_logs
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import Store, local_store_for
+from pynixd.store import Store, local_store_for, start_check
 from pynixd_store import unclean
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
 pytestmark = pytest.mark.anyio
@@ -95,6 +97,51 @@ async def test_a_start_after_a_crash_checks_once(tmp_path: Path) -> None:
     checks = [entry for entry in logs if entry["event"] == "unclean_stop_checked"]
     assert [entry["removed"] for entry in checks] == [[damaged]]
     assert not marker.exists()
+
+
+EXTENDED: Final = b"EXTEND_TIMEOUT_USEC=1800000000"
+
+
+@contextmanager
+def _systemd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[socket.socket]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as manager:
+        manager.bind(str(tmp_path / "notify"))
+        manager.settimeout(0)
+        monkeypatch.setenv("NOTIFY_SOCKET", str(tmp_path / "notify"))
+        yield manager
+
+
+async def test_a_check_asks_systemd_for_time_at_each_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check of six hours of paths was ended after 90 s, again and again (nixidae/nixidae#2404)."""
+    async with _serve(tmp_path, "node") as node:
+        await _add(node, tmp_path, "one")
+        await _add(node, tmp_path, "two")
+    _crashed(tmp_path)
+    monkeypatch.setattr(start_check, "_EXTEND_EVERY", 0)
+    with _systemd(tmp_path, monkeypatch) as manager:
+        async with _serve(tmp_path, "node"):
+            pass
+        # Before the listing, after it, and after each of the two paths.
+        assert [manager.recv(64) for _ in range(4)] == [EXTENDED] * 4
+        with pytest.raises(BlockingIOError):
+            manager.recv(64)
+
+
+async def test_a_start_that_waits_for_another_check_asks_for_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def start() -> None:
+        async with _serve(tmp_path, "node"):
+            pass
+
+    state_dir = tmp_path / "store/nix/var/nix"
+    state_dir.mkdir(parents=True)
+    with _systemd(tmp_path, monkeypatch) as manager:
+        async with anyio.create_task_group() as tasks, unclean.checking(state_dir):
+            tasks.start_soon(start)
+            with anyio.fail_after(20):
+                await anyio.wait_readable(manager)
+            assert manager.recv(64) == EXTENDED
 
 
 async def test_a_start_with_no_store_directory_leaves_the_check_to_the_next(tmp_path: Path) -> None:

@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.signature import Signature
 
     from .bucket_id_tables import CatalogId
-    from .content import PutOptions
+    from .content import Progress, PutOptions
     from .drv_parser import Derivation
     from .engine import Report
     from .payload import Payload
@@ -602,7 +602,7 @@ class BucketContent(Attached):
         build_log.check_drv_base_name(drv)
         await self.bucket.put_log(drv, log if isinstance(log, bytes) else b"".join(log))
 
-    async def recover(self, since: int) -> tuple[list[str], list[str]]:
+    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]]:
         """Finish each add and delete that stopped part way, before the store serves.
 
         No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only
@@ -612,7 +612,7 @@ class BucketContent(Attached):
         A bucket that refuses one remove leaves that row for the next start: the store starts and serves what is
         whole. Raising instead stopped every start the same way.
         """
-        del since
+        del since, progress
         removed: list[str] = []
         for path, _url in await self.engine.db.bucket_nar.unfinished():
             try:

@@ -63,6 +63,7 @@ from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
 from .seed import Seed
+from .start_check import StartCheck
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -1270,11 +1271,13 @@ class EngineStore(Store):
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
         state_dir = self.layout.state_dir
-        async with unclean.checking(state_dir):
+        check = StartCheck(str(self.store_id))
+        async with unclean.checking(state_dir, check.waits):
             found = await anyio.to_thread.run_sync(unclean.find, state_dir)
             checked = found.last is None
             if found.last is not None and not found.live and not self.predecessor_runs:
-                checked = await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN))
+                check.goes_on()
+                checked = await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN), check)
             self._marker = await anyio.to_thread.run_sync(unclean.Marker, state_dir)
             await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
             # Last: a machine that stops during the check leaves them for the next start. So does a start that checked
@@ -1320,10 +1323,10 @@ class EngineStore(Store):
                     return int(background.finished)
         return int(time.time())
 
-    async def _check_paths_since(self, since: int) -> bool:
+    async def _check_paths_since(self, since: int, check: StartCheck) -> bool:
         """Whether the store could be checked."""
         started = time.monotonic()
-        repaired = await self.engine.check_after_unclean_stop(since)
+        repaired = await self.engine.check_after_unclean_stop(since, check.progress)
         if repaired is None:
             return False
         removed, kept = repaired

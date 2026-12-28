@@ -7,6 +7,7 @@ replaces :attr:`engine.db` at start, after the content exists.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
     from .payload import Payload
     from .register import DrvReader
     from .store_layout import StoreLayout
+
+    type Progress = Callable[[int, int], None]
 
 log = structlog.get_logger(__name__)
 
@@ -138,10 +141,11 @@ class Content(Protocol):
         """Keep *drv*'s build log (``LocalStore::addBuildLog``)."""
         ...
 
-    async def recover(self, since: int) -> tuple[list[str], list[str]] | None:
+    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]] | None:
         """Repair what a stop part way through a write left, before the store serves: the removed and the kept.
 
-        ``None`` where nothing could be checked. The next start has to try again."""
+        ``None`` where nothing could be checked. The next start has to try again. *progress* hears how many paths
+        are done, of how many."""
         ...
 
     async def optimise(
@@ -285,37 +289,59 @@ class DiskContent(Attached):
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 
-    async def recover(self, since: int) -> tuple[list[str], list[str]] | None:
+    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]] | None:
         """Drop each valid path with no files, then hash again each path registered at or after *since*.
 
-        A damaged one loses its row and its files.
+        A damaged one loses its row and its files. One that cannot be read stays: the disk may answer the next time.
 
         The newest go first, so a damaged referrer is gone before the path it refers to is judged. A damaged path
         that a valid path still refers to stays, as in :meth:`verify_store`: removing it would break that path's
         closure. Another process may write the store meanwhile, such as the machine's Nix, so a path is judged
         again under its lock before it goes.
         """
-        engine = self.engine
         lost = await self._drop_lost()
         if lost is None:
             return None
         removed, kept = lost
-        for path in await engine.db.nix.paths_registered_since(since):
-            if path in kept:
-                continue
-            if await engine.contents_good(path):
-                continue
-            async with self.hold(path):
-                if not await engine.is_valid_path_uncached(path) or await engine.contents_good(path):
-                    continue
-                referrers = {referrer.path for referrer in await engine.query_referrers(path)} - {path}
-                if referrers:
-                    kept.append(path)
-                    continue
-                await engine.invalidate_path(path)
-                await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
-                removed.append(path)
+        paths = await self.engine.db.nix.paths_registered_since(since)
+        progress(0, len(paths))
+        for done, path in enumerate(paths, start=1):
+            if path not in kept:
+                await self._recover_path(path, removed, kept)
+            progress(done, len(paths))
         return removed, kept
+
+    async def _recover_path(self, path: str, removed: list[str], kept: list[str]) -> None:
+        engine = self.engine
+        if await self._readable_and_good(path):
+            return
+        async with self.hold(path):
+            if not await engine.is_valid_path_uncached(path):
+                return
+            good = await self._readable_and_good(path)
+            if good:
+                return
+            referrers = {referrer.path for referrer in await engine.query_referrers(path)} - {path}
+            if good is None or referrers:
+                kept.append(path)
+                return
+            await engine.invalidate_path(path)
+            await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
+            removed.append(path)
+
+    async def _readable_and_good(self, path: str) -> bool | None:
+        """:meth:`StoreEngine.contents_good`, and ``None`` for a path that cannot be read.
+
+        Raised, the error would end this start, and each one after it the same way.
+        """
+        try:
+            # `contents_good` asks `os.path.lexists`, which answers False for an I/O error too.
+            with contextlib.suppress(FileNotFoundError):
+                await anyio.to_thread.run_sync(os.lstat, self.engine.files_of(path))
+            return await self.engine.contents_good(path)
+        except (OSError, ValueError):
+            log.exception("unclean_stop_path_unreadable", path=path)
+            return None
 
     async def _drop_lost(self) -> tuple[list[str], list[str]] | None:
         """Drop the row of each valid path that the store directory lacks, whatever its age: the removed and the kept.

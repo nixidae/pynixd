@@ -26,7 +26,7 @@ import anyio.to_thread
 import structlog
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Collection
+    from collections.abc import AsyncIterator, Callable, Collection
     from pathlib import Path
 
 log = structlog.get_logger(__name__)
@@ -92,11 +92,11 @@ class Marker:
 
 
 @asynccontextmanager
-async def checking(state_dir: Path) -> AsyncIterator[None]:
+async def checking(state_dir: Path, waits: Callable[[], None] = lambda: None) -> AsyncIterator[None]:
     """One process at a time reads the markers, checks the store and makes its own marker.
 
     Without it, a pynixd that starts while another still checks after a crash finds that one live, and serves paths
-    that nobody has checked yet.
+    that nobody has checked yet. *waits* is called at each try that finds another process there.
     """
     fd = await anyio.to_thread.run_sync(_open_check_lock, state_dir)
     try:
@@ -106,6 +106,7 @@ async def checking(state_dir: Path) -> AsyncIterator[None]:
             if not waited:
                 waited = True
                 log.info("unclean_stop_check_waits", state_dir=str(state_dir))
+            waits()
             await anyio.sleep(_CHECK_RETRY_SECONDS)
         yield
     finally:

@@ -152,6 +152,12 @@ the files of every valid path, and hashes the paths that came in last. A path wi
 missing or damaged files stops being valid, so Nix can build or download it again. If a
 good path refers to it, it stays valid, and the log names it in
 `unclean_stop_damaged_path_kept`. Repair that one with `sudo nix store repair <path>`.
+A path whose files cannot be read stays too, and the log also names it in
+`unclean_stop_path_unreadable`: look at the disk first.
+
+The check can take minutes. It then logs its progress every 30 seconds in
+`unclean_stop_check_progress`, and pynixd asks systemd for more time: systemd ends the start
+when 30 minutes pass with no path done.
 
 With [`sync = "background"`](../settings.md), a copied path of the last minutes can escape
 this check. After a power cut, run `sudo nix-store --verify --check-contents`. It reads

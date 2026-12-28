@@ -16,7 +16,7 @@ import pytest
 
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store import add, unclean
+from pynixd_store import add, unclean, verify
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
@@ -152,6 +152,49 @@ async def test_a_store_directory_that_is_not_mounted_costs_no_row(tmp_path: Path
 
         assert await engine.check_after_unclean_stop(2**40) is None
         assert await engine.is_valid_path_uncached(str(PATH))
+
+
+async def test_a_path_that_cannot_be_read_stays_and_the_check_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raised, the error ended this start and each one after it the same way."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add_present(engine, tmp_path / "present")
+        await _add(engine, _info(nar), nar)
+        _empty(engine.layout.real_path(PRESENT))
+        hashed = verify.nar_hash_and_size
+
+        def unreadable(path: Path) -> tuple[str, int]:
+            if path.name == PATH.name:
+                raise OSError(5, "Input/output error")
+            return hashed(path)
+
+        monkeypatch.setattr(verify, "nar_hash_and_size", unreadable)
+        heard: list[tuple[int, int]] = []
+
+        repaired = await engine.check_after_unclean_stop(0, lambda done, total: heard.append((done, total)))
+
+        assert repaired == ([str(PRESENT)], [str(PATH)])
+        assert await engine.is_valid_path_uncached(str(PATH))
+        assert heard == [(0, 2), (1, 2), (2, 2)]
+
+
+async def test_an_io_error_is_not_a_missing_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``os.path.lexists`` answers False for one, and the path then lost its row and its files."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add(engine, _info(nar), nar)
+        real, there = os.lstat, engine.layout.real_path(PATH)
+
+        def failing(path: Path) -> os.stat_result:
+            if path == there:
+                raise OSError(5, "Input/output error")
+            return real(path)
+
+        monkeypatch.setattr(os, "lstat", failing)
+
+        assert await engine.check_after_unclean_stop(0) == ([], [str(PATH)])
 
 
 async def test_a_path_that_another_process_writes_is_judged_after_that_write(tmp_path: Path) -> None:
