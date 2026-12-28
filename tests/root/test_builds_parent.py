@@ -15,11 +15,12 @@ from pynixd_store.builder import cgroup
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-HERE = Path("/var/lib/pynixd-root-tests/builds-parent")
+HERE = ROOT / "builds-parent"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="root makes the cgroup")
 
@@ -37,7 +38,7 @@ def parent(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(cgroup, "_lock", None)
     enable = " ".join(f"+{name}" for name in cgroup.CONTROLLERS)
     (cgroup.ROOT / "cgroup.subtree_control").write_text(enable)
-    path = cgroup.ROOT / "builds-parent-test"
+    path = cgroup.ROOT / f"builds-parent-{ROOT.name}"
     (path / "holder").mkdir(parents=True)
     with subprocess.Popen(["sleep", "600"]) as holder:
         (path / "holder/cgroup.procs").write_text(str(holder.pid))
