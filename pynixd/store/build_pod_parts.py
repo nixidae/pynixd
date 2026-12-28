@@ -39,9 +39,9 @@ def runner_references(request: BuildDerivationRequest, shell: str | None) -> fro
     return frozenset(inputs | ({shell} if shell is not None else set()))
 
 
-def farm_text(references: frozenset[str]) -> str:
+def farm_text(references: frozenset[str]) -> bytes:
     """The farm root's text: its references, one a line, so the same inputs make the same path."""
-    return "".join(f"{path}\n" for path in sorted(references))
+    return "".join(f"{path}\n" for path in sorted(references)).encode()
 
 
 class PodUnplaced(InfrastructureError):

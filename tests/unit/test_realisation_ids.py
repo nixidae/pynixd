@@ -48,7 +48,7 @@ from pynixd.serde import (
     Verbosity,
 )
 from pynixd_store.drv_hash import hashes_memo, output_hashes
-from pynixd_store.drv_parser import parse_drv
+from pynixd_store.drv_parser import drv_text, parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
 from tests import goal_fakes
@@ -144,15 +144,15 @@ class FakeLocalStore:
         self.valid: set[str] = {BASE_OUT}
         self.registered: list[Realisation] = []
         self.registered_under: list[str] = []
-        self.added: list[tuple[str, str, set[str]]] = []
+        self.added: list[tuple[str, bytes, set[str]]] = []
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         for name, text, _ in self.added:
             if drv_path == f"/nix/store/{'9' * 32}-{name}":
-                return parse_drv(text)
+                return parse_drv(drv_text(text))
         return await _read_drv(drv_path)
 
-    async def add_text_to_store(self, name: str, text: str, references: Any) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: Any) -> str:
         self.added.append((name, text, set(references)))
         return f"/nix/store/{'9' * 32}-{name}"
 

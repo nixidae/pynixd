@@ -73,7 +73,7 @@ async def one_pass(socket_path: Path, sample: list[StorePath], tag: str) -> tupl
         store_start = time.perf_counter()
         texts = sample[: max(1, len(sample) // 10)]
         for i, p in enumerate(texts):
-            await client.add_text_to_store(f"rawbench-{tag}-{i}", f"rawbench payload {p}", set())
+            await client.add_text_to_store(f"rawbench-{tag}-{i}", f"rawbench payload {p}".encode(), set())
         end = time.perf_counter()
 
         n = len(sample)

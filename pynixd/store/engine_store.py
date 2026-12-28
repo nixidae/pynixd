@@ -29,7 +29,6 @@ from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
 from pynixd_store.deferred_optimise import DeferredOptimiser
-from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
 from pynixd_store.gc import GarbagePlanner
@@ -443,11 +442,11 @@ class EngineStore(Store):
                 write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
             )
 
-    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
         """``Store::addTextToStore``: an AddToStore of ``text:sha256`` on the engine."""
 
         async def body() -> AsyncIterator[bytes]:
-            yield drv_bytes(text)
+            yield text
 
         async def unsigned(info: ValidPathInfo, conn: Connection | None) -> ValidPathInfo:
             return info

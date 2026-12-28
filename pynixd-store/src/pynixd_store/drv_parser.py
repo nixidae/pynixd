@@ -178,6 +178,13 @@ def _aterm_escape(s: str) -> str:
     return s.replace("\t", "\\t")
 
 
+def _escaped(s: str) -> list[str]:
+    """:func:`_aterm_escape` of *s*, one :data:`_PIECE` at a time. ATerm escapes each character alone."""
+    if len(s) <= _PIECE:
+        return [_aterm_escape(s)]
+    return [_aterm_escape(s[start : start + _PIECE]) for start in range(0, len(s), _PIECE)]
+
+
 @dataclass
 class Derivation:
     """A parsed .drv file."""
@@ -419,7 +426,7 @@ class Derivation:
         derivations, dynamic ones included, in one sorted set. The name is the derivation's own, not an
         environment variable: a derivation needs none called ``name``.
         """
-        address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(drv_bytes(self.serialize())).digest())
+        address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(self.unparse_bytes()).digest())
         references = {str(p) for p in (*self.input_srcs, *self.input_drvs, *self.dynamic_input_drvs)}
         return StorePath(content_addressed_path(address, f"{name}.drv", references, store_dir()))
 
@@ -496,6 +503,19 @@ class Derivation:
         Returns:
             ATerm string representation of the derivation.
         """
+        return "".join(self._unparse_parts(maskOutputs, actualInputs))
+
+    def unparse_bytes(self, mask_outputs: bool = False, actual_inputs: dict[str, _DrvInputNode] | None = None) -> bytes:
+        """:meth:`unparse` as the bytes of a ``.drv`` file, for a large derivation on a worker thread.
+
+        Each part is encoded alone, and they are joined once. One character outside the 16-bit range makes a 28 MB
+        :class:`str` take 110 MB, and each copy of it holds the GIL: printing that as a whole text kept the event loop
+        waiting 0.30 s (nixidae/nixidae#2319).
+        """
+        return b"".join([drv_bytes(part) for part in self._unparse_parts(mask_outputs, actual_inputs)])
+
+    def _unparse_parts(self, maskOutputs: bool, actualInputs: dict[str, _DrvInputNode] | None) -> list[str]:  # noqa: N803
+        """What :meth:`unparse` joins. No part of an environment value is much longer than :data:`_PIECE`."""
         parts: list[str] = []
 
         # **The derivation chooses the format, and the replacement inputs do
@@ -609,11 +629,13 @@ class Derivation:
             if maskOutputs and k in output_names:
                 parts.append('""')
             else:
-                parts.append(f'"{_aterm_escape(v)}"')
+                parts.append('"')
+                parts.extend(_escaped(v))
+                parts.append('"')
             parts.append(")")
         parts.append("])")
 
-        return "".join(parts)
+        return parts
 
     def hash_derivation_modulo(
         self,
@@ -668,8 +690,7 @@ class Derivation:
             actual = {h: (outs, {}) for h, outs in input_drv_hashes.items()}
 
         def compute() -> str:
-            aterm = self.unparse(maskOutputs=mask_outputs, actualInputs=actual)
-            return hashlib.sha256(drv_bytes(aterm)).hexdigest()
+            return hashlib.sha256(self.unparse_bytes(mask_outputs, actual)).hexdigest()
 
         source = self._hash_source(mask_outputs, input_drv_hashes)
         h = self.env.once("hash", source, compute) if isinstance(self.env, DerivationEnv) else compute()

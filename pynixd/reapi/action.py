@@ -250,10 +250,10 @@ def derivation(
         )
 
     sources = frozenset(sources)
-    masked = hashlib.sha256(unparse_basic_derivation(made("")).encode()).digest()
+    masked = hashlib.sha256(unparse_basic_derivation(made(""))).digest()
     output = make_output_path("out", masked, DERIVATION_NAME, store_dir)
     drv = made(output)
-    text = hashlib.sha256(unparse_basic_derivation(drv).encode()).digest()
+    text = hashlib.sha256(unparse_basic_derivation(drv)).digest()
     path = content_addressed_path(
         ContentAddress(Method.TEXT, "sha256", text), f"{DERIVATION_NAME}.drv", sources, store_dir
     )

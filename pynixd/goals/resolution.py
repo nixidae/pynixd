@@ -139,14 +139,14 @@ def canonical_derivation(drv: BasicDerivation, drv_name: str) -> BasicDerivation
     return drv.model_copy(update={"outputs": {**drv.outputs, "out": canonical}})
 
 
-def unparse_basic_derivation(drv: BasicDerivation) -> str:
-    """Serialize a :class:`BasicDerivation` to ATerm format, the way a ``.drv`` file holds it.
+def unparse_basic_derivation(drv: BasicDerivation) -> bytes:
+    """Serialize a :class:`BasicDerivation` to ATerm format, as the bytes of its ``.drv`` file.
 
     ``Derivation::unparse`` of Nix with ``maskOutputs`` false. A resolved
     derivation has no input derivation, so the form is ``Derive(`` and never
     ``DrvWithVersion(``.
     """
-    return from_basic_derivation(drv).serialize()
+    return from_basic_derivation(drv).unparse_bytes()
 
 
 def _is_deferred(output: DerivationOutput) -> bool:

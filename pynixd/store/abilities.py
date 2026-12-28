@@ -85,8 +85,11 @@ class WritableStore(Ability):
         """Nix's ``registerDrvOutput``: *realisation* of an output of *drv_path*."""
 
     @abstractmethod
-    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """Nix's ``addTextToStore``: put a text file in the store, and answer the path it took."""
+    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
+        """Nix's ``addTextToStore``: put a text file in the store, and answer the path it took.
+
+        *text* is bytes, so that a caller with a large one encodes it off the event loop.
+        """
 
 
 class IndexedStore(Ability):

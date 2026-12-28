@@ -56,7 +56,8 @@ LIMITS = Counter(
     # One per parse, and one for the text that resolving it makes.
     decode=5,
     # The masked hash, once per parsed derivation that needs it, and the text of the resolved derivation.
-    unparse=5,
+    # As bytes only: `unparse` makes the whole text a `str`, which can take four bytes a character.
+    unparse_bytes=5,
     # The builder reads every value: once to refuse what it cannot reproduce, once to write its two files.
     loads=2,
     dumps=1,
@@ -97,6 +98,7 @@ def _count(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, bool, str]]) -
     watch(msgspec.json, "encode", lambda _, result: len(result))
     watch(drv_parser, "parse_drv", lambda args, _: len(args[0]))
     watch(Derivation, "unparse", lambda _, result: len(result))
+    watch(Derivation, "unparse_bytes", lambda _, result: len(result))
 
 
 async def test_a_large_derivation_is_read_a_bounded_number_of_times(

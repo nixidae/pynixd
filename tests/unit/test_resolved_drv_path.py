@@ -35,7 +35,7 @@ import pytest
 from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest, QueryRealisationResponse
-from pynixd_store.drv_parser import Derivation, parse_drv
+from pynixd_store.drv_parser import Derivation, drv_text, parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
 from tests._conftest.wire_answers import realisation_over_execute, valid_path_over_execute
@@ -117,7 +117,7 @@ class FakeLocalStore:
     def __init__(self, *, takes_text: bool = True) -> None:
         self.layout = StoreLayout.chroot(None)
         self.takes_text = takes_text
-        self.added: list[tuple[str, str, set[str]]] = []
+        self.added: list[tuple[str, bytes, set[str]]] = []
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         if drv_path == BASE_DRV:
@@ -130,7 +130,7 @@ class FakeLocalStore:
             return _defer()
         return None
 
-    async def add_text_to_store(self, name: str, text: str, references: Any) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: Any) -> str:
         if not self.takes_text:
             raise RuntimeError("this store cannot add a text file")
         self.added.append((name, text, {str(item) for item in references}))
@@ -199,7 +199,7 @@ async def test_the_stored_text_is_the_derivation_that_the_wire_carries() -> None
     """The daemon reads this text, so it must say what the wire says."""
     engine, request = await _request()
     _name, text, _refs = engine.local_store.added[0]
-    stored = parse_drv(text)
+    stored = parse_drv(drv_text(text))
 
     assert stored.input_drvs == {}
     assert {str(path) for path in stored.input_srcs} == {BASE_OUT}

@@ -36,8 +36,8 @@ async def test_a_text_file_takes_the_path_nix_gives_it(tmp_path: Path) -> None:
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     async with Server(stores=stores, ssh_port=None, http_port=None):
-        assert await store.add_text_to_store("r", "x", set()) == reference
-        assert await store.add_text_to_store("t", f"refers to {reference}", {reference}) == text
+        assert await store.add_text_to_store("r", b"x", set()) == reference
+        assert await store.add_text_to_store("t", f"refers to {reference}".encode(), {reference}) == text
 
     (ca,) = rows(store_path, f"select ca from ValidPaths where path = '{text}'")[0]
     assert ca.startswith("text:sha256:")

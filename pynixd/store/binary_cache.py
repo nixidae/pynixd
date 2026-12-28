@@ -39,7 +39,6 @@ from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.bucket_content import Listed, StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
-from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.errors import BucketObjectDamaged
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.signing import PublicKey, SecretKey, nar_hash_for_a_fingerprint, sign_path_info
@@ -575,10 +574,10 @@ class CacheWrites(BinaryCacheStore, WritableStore):
             with anyio.CancelScope(shield=True):
                 await self.discard(staged)
 
-    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
         """``Store::addTextToStore`` over :meth:`add_to_store`: the text's NAR, as ``BinaryCacheStore::addToStoreFromDump``
         frames a flat dump (``binary-cache-store.cc:486``)."""
-        info, nar = text_path(name, drv_bytes(text), references, self.store_dir)
+        info, nar = text_path(name, text, references, self.store_dir)
 
         async def body() -> AsyncIterator[bytes]:
             yield nar

@@ -689,6 +689,22 @@ class TestSerialize:
         assert reparsed.args == parsed.args
         assert reparsed.env == parsed.env
 
+    @pytest.mark.parametrize("piece", [1, 2, 3, 5, 8])
+    @pytest.mark.parametrize("mask", [False, True])
+    def test_pieces_print_the_whole(self, piece: int, mask: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The bytes of a value printed in `_PIECE`-sized calls: escapes, each UTF-8 width, and bytes that are none."""
+        value = 'a\\"\n\r\t\\\\b\u00e5\u20ac\U0001f600' * 3 + drv_parser.drv_text(b"\xff\xc3")
+        drv = Derivation(
+            outputs=[DrvOutput(output_name="out", path=FOO, hash_algo="", hash_value="")],
+            platform="x86_64-linux",
+            builder="/bin/sh",
+            args=[value],
+            env={"out": FOO, "v": value, "w": ""},
+        )
+        whole = drv.unparse(maskOutputs=mask)
+        monkeypatch.setattr(drv_parser, "_PIECE", piece)
+        assert drv.unparse_bytes(mask) == drv_parser.drv_bytes(whole)
+
     def test_live_probe_roundtrip(self, probes: Probes) -> None:
         """Every live probe must roundtrip idempotently."""
         for name, drv_content, _ in probes.values():

@@ -142,7 +142,7 @@ def test_a_farm_holds_the_inputs_and_what_the_template_runs() -> None:
     references = farm_references(request, template_paths)
     assert references == {RUNS, INPUT}
     # The same inputs give the same text, so the same path.
-    assert farm_text(references) == f"{RUNS}\n{INPUT}\n" == farm_text(frozenset(reversed(sorted(references))))
+    assert farm_text(references) == f"{RUNS}\n{INPUT}\n".encode() == farm_text(frozenset(reversed(sorted(references))))
 
 
 def test_a_farm_pod_asks_nixkube_for_the_builds_path_on_each_system() -> None:
@@ -431,7 +431,7 @@ class TestPodFor:
         class Local:
             engine = SimpleNamespace(temp_roots=lambda: SimpleNamespace(add=_nothing, close=_nothing))
 
-            async def add_text_to_store(self, name: str, _text: str, references: Iterable[str]) -> str:
+            async def add_text_to_store(self, name: str, _text: bytes, references: Iterable[str]) -> str:
                 if lacking := set(references) - valid:
                     raise InfrastructureError(f"path {lacking} is not valid")
                 return f"/nix/store/{'0' * 32}-{name}"

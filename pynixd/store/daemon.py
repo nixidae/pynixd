@@ -22,7 +22,7 @@ from nix_daemon_protocol.build_result import DUMMY_DRV_HASH
 from nix_daemon_protocol.store_dir import store_dir, store_prefix
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.wire_ops import WireRequest
-from pynixd_store.drv_parser import drv_bytes, parse_store_drv
+from pynixd_store.drv_parser import parse_store_drv
 from pynixd_store.hintfmt import magenta
 
 from .. import metrics, wire
@@ -309,7 +309,7 @@ class DaemonStore(
         if self._background.open:
             self._background.spawn(self._on_a_pool_empty)
 
-    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
+    async def add_text_to_store(self, name: str, text: bytes, references: AbstractSet[str]) -> str:
         """Put a text file in the store of the daemon, and answer the path it took.
 
         ``AddToStore`` with ``text:sha256`` is what ``Store::addTextToStore`` of Nix
@@ -328,7 +328,7 @@ class DaemonStore(
         )
         await self.probe()
         async with self.transfer_conn() as conn:
-            response = await conn.call_with_payload(request, drv_bytes(text))
+            response = await conn.call_with_payload(request, text)
         info = response.info
         self.add_path_info(info)
         return str(info.path)

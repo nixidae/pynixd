@@ -223,7 +223,7 @@ async def test_a_text_file_lands_where_nix_names_it(lab: _Lab) -> None:
     """`add_text_to_store` takes the path `builtins.toFile` names, and Nix reads the file back from the cache."""
     text = f"the text file refers to {lab.child}\n"
     async with _stores(lab) as (_local, cache):
-        path = await require(cache, WritableStore).add_text_to_store("pynixd-text", text, {lab.child})
+        path = await require(cache, WritableStore).add_text_to_store("pynixd-text", text.encode(), {lab.child})
     expr = f'builtins.toFile "pynixd-text" "the text file refers to ${{builtins.storePath "{lab.child}"}}\\n"'
     assert path == await _nix("eval", "--raw", "--read-only", "--impure", "--expr", expr)
     assert await _nix("store", "cat", "--store", f"file://{lab.cache}", path) == text.strip()
