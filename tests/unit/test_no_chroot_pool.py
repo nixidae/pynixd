@@ -87,6 +87,7 @@ def test_the_pool_adds_its_feature_to_both_lists() -> None:
     [
         ({"single_use": False}, "single_use"),
         ({"derivation_plugins": [{"kind": "impure-cache"}]}, "derivation_plugins"),
+        ({"fetch_fixed_inputs_from": 0}, "fetch_fixed_inputs_from"),
         ({"features": ["uid-range"]}, "uid-range"),
         ({"allow_no_chroot": False, "features": ["unsandboxed"]}, "needs allow_no_chroot"),
     ],

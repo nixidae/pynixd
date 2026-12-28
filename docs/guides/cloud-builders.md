@@ -169,6 +169,9 @@ network and the devices of the machine. So:
 
 - **Each machine takes one build.** pynixd does not start when the pool lacks
   `single_use`.
+- **The build can add files to the machine's store.** A build user may create new names
+  in `/nix/store`. No other build uses that store, because the machine ends after this
+  one. The machine's pynixd refuses the build as a client.
 - **Keep your private networks out of reach.** The build can open any connection that
   the security group allows. Give the template a group that reaches the internet and
   pynixd, and nothing else.
@@ -181,7 +184,8 @@ network and the devices of the machine. So:
 
 pynixd does not start with such a pool when its own store has
 [`enforce_sandbox`](../architecture/sandbox.md#only-in-the-sandbox), or when the pool
-has `derivation_plugins`, the feature `uid-range`, or a template with a `store_volume`. The
+has `derivation_plugins`, `fetch_fixed_inputs_from`, the feature `uid-range`, or a
+template with a `store_volume`. The
 same holds for a store in a bucket, which signs every path. A [cold tier](garbage-collection.md) keeps such an output
 without a signature, so no client gets it back from there: the test runs again when
 something needs it after the garbage collection. The machine must have an installer

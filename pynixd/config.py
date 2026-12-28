@@ -1999,6 +1999,10 @@ class ProvisioningPoolSettings(BaseModel):
             raise ValueError(f"pool {self.name}: allow_no_chroot needs single_use: a build may change its machine")
         if self.derivation_plugins:
             raise ValueError(f"pool {self.name}: allow_no_chroot takes no derivation_plugins")
+        if self.fetch_fixed_inputs_from is not None:
+            raise ValueError(
+                f"pool {self.name}: allow_no_chroot takes no fetch_fixed_inputs_from: the machine refuses each fetch"
+            )
         if "uid-range" in self.features:
             raise ValueError(f"pool {self.name}: allow_no_chroot takes no feature 'uid-range', which needs the sandbox")
         return self

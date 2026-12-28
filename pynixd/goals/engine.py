@@ -220,7 +220,7 @@ class GoalEngine:
 
     @property
     def _unsandboxed_features(self) -> frozenset[str]:
-        """``unsandboxed`` when a pool has ``allow_no_chroot``; without one it is a label like any other."""
+        """``unsandboxed`` when a pool has ``allow_no_chroot``; without one no machine here asks for what follows."""
         allowed = any(pool.allow_no_chroot for pool in self.ctx.settings.provisioning.pools)
         return frozenset({SystemFeature.UNSANDBOXED}) if allowed else frozenset()
 

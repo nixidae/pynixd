@@ -435,6 +435,10 @@ def install(
         raise SystemExit("pynixd-install: --idle-poweroff needs systemd")
     if spot_notice and DARWIN:
         raise SystemExit("pynixd-install: --spot-notice needs systemd")
+    if record_built and only_no_chroot:
+        raise SystemExit(
+            "pynixd-install: --record-built excludes a pool with allow_no_chroot: it would publish its outputs"
+        )
     for name in trusted_users:
         pwd.getpwnam(name)  # KeyError names a user the machine lacks, before anything is written.
     if gha_cache is not None:
