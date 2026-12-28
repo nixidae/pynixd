@@ -856,7 +856,18 @@ let
   # the workflow runs, so a committed workflow does not name it
   # (nixidae/nixidae#1871). ci/workflows/bootstrap.nix says what a second
   # version on the machine cost.
-  ciCases = _select: { nix = [ defaultNixRelease.version ]; };
+  #
+  # `select` names jobs of the extended workflow. A misspelt one would run no
+  # job, and the run would be green.
+  ciCases =
+    select:
+    let
+      jobs = lib.remove "cases" (lib.attrNames ciTestWorkflows.extended.jobs);
+      unknown = lib.subtractLists ([ "" ] ++ jobs) (lib.splitString "," select);
+    in
+    lib.throwIf (unknown != [ ])
+      "select names no job: ${lib.concatStringsSep ", " unknown}. Jobs: ${lib.concatStringsSep ", " jobs}."
+      { nix = [ defaultNixRelease.version ]; };
 
   # The workflows that run the tests. nixidae renders each one to
   # `.github/workflows/pynixd-<name>.yml`, with this directory as the working
