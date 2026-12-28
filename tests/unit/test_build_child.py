@@ -151,7 +151,11 @@ def test_a_stopped_sandbox_has_no_process_when_its_helper_ends(tmp_path: Path) -
         try:
             said = helper.stdout.readline()
             assert said == b"up\n", (said, helper.poll(), os.read(read, 1000))
-            assert _count("7919") >= 1
+            # `up` comes before the shell's forks are `sleep`. Nothing announces an exec, so this asks again.
+            begun = time.monotonic()
+            while (running := _count("7919")) < 3 and time.monotonic() - begun < 10:
+                time.sleep(0.01)
+            assert running == 3
             helper.send_signal(signal.SIGTERM)
             helper.wait(timeout=20)
             assert _count("7919") == 0
