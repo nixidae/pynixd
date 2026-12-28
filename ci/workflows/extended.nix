@@ -128,14 +128,14 @@ let
           [
             {
               name = "Extended ${name} tests";
-              run = "nix develop --impure --file shell.nix --command pytest ${suite.path} -m extended";
+              run = "nix develop --impure --file shell.nix --command pytest ${suite.path} ${lib.escapeShellArgs suite.args} -m extended";
             }
           ]
           ++ map (lane: {
             name = "Extended ${name} tests on ${lane}";
             # A red lane says nothing about the next one.
             "if" = "\${{ !cancelled() }}";
-            run = "nix develop --impure --file . internal.laneShells.${lane} --command pytest ${suite.path} -m extended";
+            run = "nix develop --impure --file . internal.laneShells.${lane} --command pytest ${suite.path} ${lib.escapeShellArgs suite.args} -m extended";
           }) (suite.lanes or [ ])
         ) suites
       )
