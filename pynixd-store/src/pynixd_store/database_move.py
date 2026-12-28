@@ -42,6 +42,7 @@ from .db_migrations import (
     PLACEMENT_DECISION_TABLE,
     PROVISIONED_INSTANCE_TABLE,
     SCHEMA_TABLE,
+    UNSYNCED_TABLE,
     apply_migrations,
 )
 from .errors import PynixdError
@@ -139,6 +140,7 @@ TABLES: Final[tuple[Table, ...]] = (
     Table(LINK_TABLE),
     Table(BUILDER_PLATFORM_TABLE),
     Table(OPTIMISE_QUEUE_TABLE),
+    Table(UNSYNCED_TABLE),
     Table(BUCKET_ID_TABLE),
 )
 

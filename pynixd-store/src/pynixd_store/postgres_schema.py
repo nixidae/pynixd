@@ -46,6 +46,7 @@ from .db_migrations import (
     PROVISIONED_INSTANCE_TABLE,
     REQUIRED_VERSION,
     SCHEMA_TABLE,
+    UNSYNCED_TABLE,
     SchemaState,
     pending_steps,
 )
@@ -329,6 +330,7 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
         ),
     ),
     (22, (f"ALTER TABLE {BUILDER_PLATFORM_TABLE} ADD COLUMN IF NOT EXISTS node {_T}",)),
+    (23, (f"CREATE TABLE IF NOT EXISTS {UNSYNCED_TABLE} (seq {_ID}, id BIGINT NOT NULL)",)),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""
 

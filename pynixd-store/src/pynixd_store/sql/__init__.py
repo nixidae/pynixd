@@ -26,6 +26,7 @@ from . import (
     path_access,
     placement,
     provisioning,
+    unsynced,
 )
 from .bucket_id import BucketIdSql as BucketIdSql
 from .bucket_nar import BucketNarSql as BucketNarSql
@@ -41,6 +42,7 @@ from .optimise_queue import OptimiseQueueSql as OptimiseQueueSql
 from .path_access import PathAccessSql as PathAccessSql
 from .placement import PlacementSql as PlacementSql
 from .provisioning import ProvisioningSql as ProvisioningSql
+from .unsynced import UnsyncedSql as UnsyncedSql
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +61,7 @@ class Statements:
     builder_platform: BuilderPlatformSql
     links: LinksSql
     optimise_queue: OptimiseQueueSql
+    unsynced: UnsyncedSql
     liveness: LivenessSql
     codec: Codec
 
@@ -76,6 +79,7 @@ SQLITE = Statements(
     builder_platform=builder_platform.SQLITE,
     links=links.SQLITE,
     optimise_queue=optimise_queue.SQLITE,
+    unsynced=unsynced.SQLITE,
     liveness=liveness.SQLITE,
     codec=codec.SQLITE,
 )
@@ -93,6 +97,7 @@ POSTGRES = Statements(
     builder_platform=builder_platform.POSTGRES,
     links=links.POSTGRES,
     optimise_queue=optimise_queue.POSTGRES,
+    unsynced=unsynced.POSTGRES,
     liveness=liveness.POSTGRES,
     codec=codec.POSTGRES,
 )

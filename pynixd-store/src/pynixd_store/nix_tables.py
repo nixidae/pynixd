@@ -207,9 +207,13 @@ class NixTables:
             await anyio.sleep(_LOCK_RETRY_S)
 
     async def register_valid_paths(
-        self, registrations: list[register.Registration], optimise: Collection[str] = ()
+        self,
+        registrations: list[register.Registration],
+        optimise: Collection[str] = (),
+        unsynced: Collection[str] = (),
     ) -> None:
-        """*optimise* names the paths the deferred optimise pass links later: a crash keeps them queued."""
+        """*optimise* names the paths the deferred optimise pass links later, and *unsynced* the ones whose files a
+        later ``syncfs`` covers: a crash keeps both."""
 
         async def body(session: Session) -> None:
             await register.register_valid_paths(session, registrations)
@@ -218,6 +222,8 @@ class NixTables:
                 await session.executemany(
                     session.sql.optimise_queue.enqueue, [{"path": path, "at": at} for path in optimise]
                 )
+            if unsynced:
+                await session.executemany(session.sql.unsynced.add, [{"path": path} for path in unsynced])
 
         await self._write("register_valid_paths", body)
 

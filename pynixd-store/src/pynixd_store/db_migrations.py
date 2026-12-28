@@ -184,6 +184,12 @@ OPTIMISE_QUEUE_TABLE = f"{TABLE_PREFIX}OptimiseQueue"
 
 The build's registration writes the row in its own transaction, so a crash keeps it. The pass deletes it when the
 path is linked, or no longer valid. The files are on this machine, so the queue is this machine's."""
+UNSYNCED_TABLE = f"{TABLE_PREFIX}Unsynced"
+"""Each valid path whose files may not be on the disk yet: docs/design/unsynced-paths.md. nixidae/nixidae#2404.
+
+The registration writes the row in its own transaction, and a step deletes it after a ``syncfs``. A start after a stop of
+the machine checks the paths with a row. A step compares ``seq``, never ``id``: a repair writes the files of a valid path
+again, and its ``id`` stays. ``AUTOINCREMENT``, or a table that another process emptied would give a number again."""
 BUCKET_ID_TABLE = f"{TABLE_PREFIX}BucketId"
 """The id of the bucket this catalog wrote, one row: :data:`bucket_content.ID_OBJECT` holds the same. nixidae/nixidae#1923.
 
@@ -578,6 +584,15 @@ MIGRATIONS: tuple[Migration, ...] = (
         # The node of a dialling builder, nixidae/nixidae#2343: a builder that another of its node replaced may not
         # come. A row of an older pynixd has NULL and is not seeded; a builder with no node has "".
         columns=(Column(BUILDER_PLATFORM_TABLE, "node", "TEXT"),),
+        additive=True,
+    ),
+    Migration(
+        version=23,
+        name="unsynced",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {UNSYNCED_TABLE} (seq INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER NOT NULL)",
+        ),
+        creates=(UNSYNCED_TABLE,),
         additive=True,
     ),
 )

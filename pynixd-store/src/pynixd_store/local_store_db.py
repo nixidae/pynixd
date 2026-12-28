@@ -50,6 +50,7 @@ from .sql import SQLITE
 from .sqlite_db import SqliteBackend, SyncReader as SyncReader
 from .store_layout import StoreLayout
 from .store_path import StorePath
+from .unsynced_tables import UnsyncedTables
 from .write_lock import caller
 
 if TYPE_CHECKING:
@@ -236,6 +237,9 @@ class LocalStoreDB:
 
         self.optimise_queue = OptimiseQueueTables(self)
         """The valid paths the deferred optimise pass has still to link."""
+
+        self.unsynced = UnsyncedTables(self)
+        """The valid paths whose files may not be on the disk yet."""
 
     async def __aenter__(self) -> Self:
         return self

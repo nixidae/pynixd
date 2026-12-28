@@ -32,6 +32,7 @@ from pynixd_store.sql import (
     path_access,
     placement,
     provisioning,
+    unsynced,
 )
 from tests._conftest.engines import postgres_parameters, sqlite_parameters
 
@@ -54,6 +55,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "liveness": (liveness.POSTGRES, liveness.SQLITE),
     "builder_platform": (builder_platform.POSTGRES, builder_platform.SQLITE),
     "optimise_queue": (optimise_queue.POSTGRES, optimise_queue.SQLITE),
+    "unsynced": (unsynced.POSTGRES, unsynced.SQLITE),
 }
 """Each group's PostgreSQL twins and the SQLite statements they mirror."""
 
