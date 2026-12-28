@@ -172,6 +172,11 @@ CASES = [
         "cannot process __json attribute: [json.exception.type_error.302] type must be object, but is array",
         id="structured_attrs_not_an_object",
     ),
+    pytest.param(
+        drv(rest='"x86_64-linux","/bin/sh",[],[("__json","{}\0junk")])'),
+        "cannot process __json attribute: a NUL byte is no JSON",
+        id="structured_attrs_nul",
+    ),
 ]
 
 

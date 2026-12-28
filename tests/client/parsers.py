@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 STORE = "/nix/store"
+JSON_NUL = "cannot process __json attribute: a NUL byte"
+"""The NIX-DEFECT of `read_structured_attrs`: pynixd refuses a NUL in `__json`, and Nix may read what comes before it."""
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 

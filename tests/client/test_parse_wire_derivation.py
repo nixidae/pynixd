@@ -37,6 +37,7 @@ from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
     EXTENDED,
+    JSON_NUL,
     NO_DASH,
     SILENT,
     STANDARD,
@@ -314,6 +315,8 @@ def compare(case: Case) -> None:
         # The NIX-DEFECT of `check_output`: this lane reads what master refuses, or refuses it in other words. Nix
         # is not asked, because it reads on past where pynixd stopped, past `Lengths`.
         return
+    if isinstance(ours, Refusal) and ours.why.startswith(JSON_NUL):
+        return
     theirs = nix(case)
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
@@ -347,6 +350,7 @@ ALL = frozenset(XP)
         Case(_tokens(("out", GOOD, "r:sha256", "impure")), NAME, ALL),
         Case(_tokens(OUTPUTS[0], env=(ENV[1],)), NAME, ALL),
         Case(_tokens(OUTPUTS[0], env=(ENV[2],)), NAME, ALL),
+        Case(_tokens(OUTPUTS[0], env=((STRUCTURED_ATTRS, '{"a":1}\0junk'),)), NAME, ALL),
         Case(_tokens(OUTPUTS[0], env=(ENV[0], ENV[4])), NAME, ALL),
         Case(_tokens(OUTPUTS[0])[:-8], NAME, ALL),
     ],

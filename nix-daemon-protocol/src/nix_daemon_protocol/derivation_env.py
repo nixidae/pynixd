@@ -136,6 +136,10 @@ def read_structured_attrs(text: str) -> StructuredAttrs:
     hold the GIL throughout. msgspec, like nlohmann, refuses ``NaN`` and a lone surrogate escape and takes any
     nesting; ``pydantic_core`` refuses 500 levels, and :func:`json.loads` takes the first two. msgspec takes invalid
     UTF-8, which the strict encode refuses. The reason for a value that is no JSON is msgspec's, not nlohmann's.
+
+    NIX-DEFECT (#23): nlohmann's lexer ends the input at a NUL byte (``detail/input/lexer.hpp:1595``), so Nix takes
+    ``{"a":1}`` with a NUL and any bytes after it, and the builder's ``.attrs.json`` holds nothing of them. pynixd
+    refuses the NUL: the derivation's hash covers bytes that no reader sees. Lillecarl/nix#443.
     """
     try:
         encoded = text.encode()
@@ -147,7 +151,7 @@ def read_structured_attrs(text: str) -> StructuredAttrs:
         kind = _JSON_TYPES.get(encoded.lstrip(b" \t\n\r")[:1], "number")
         raise _structured_attrs_error(f"[json.exception.type_error.302] type must be object, but is {kind}") from None
     except msgspec.DecodeError as error:
-        raise _structured_attrs_error(str(error)) from None
+        raise _structured_attrs_error("a NUL byte is no JSON" if b"\0" in encoded else str(error)) from None
     # `json.loads` copies: a `Raw` is a view that keeps the whole encoded text.
     kept = {name: json.loads(bytes(attrs[name])) for name in KEPT_ATTRS if name in attrs}
     return StructuredAttrs(names=tuple(sorted(attrs)), values=kept)

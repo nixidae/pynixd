@@ -25,7 +25,18 @@ from hypothesis import given, strategies as st
 from pynixd_store.drv_parser import drv_text, parse_drv
 from tests._conftest.nix_golden import unit_test_data
 from tests.client.ops import CANONICAL_ATERM
-from tests.client.parsers import ANSI, EXTENDED, MASTER_WORDS, NOT_TEXT, STANDARD, Accepted, Refused, mutated, text_of
+from tests.client.parsers import (
+    ANSI,
+    EXTENDED,
+    JSON_NUL,
+    MASTER_WORDS,
+    NOT_TEXT,
+    STANDARD,
+    Accepted,
+    Refused,
+    mutated,
+    text_of,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -93,6 +104,8 @@ def compare(store: huggorm.Store, text: str, name: str) -> None:
     ours, parsed = pynixd(text, name), nix(store, text, name)
     if not CANONICAL_ATERM and isinstance(ours, Refused) and isinstance(parsed, Accepted):
         # 2.34 can accept a derivation it cannot print: a fixed output named `x-!out`.
+        return
+    if isinstance(ours, Refused) and ours.why.startswith(JSON_NUL):
         return
     # Outside the parse: a print that fails is no refusal.
     theirs = Accepted(store.print_derivation(parsed.parts)) if isinstance(parsed, Accepted) else parsed
