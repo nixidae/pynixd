@@ -63,9 +63,12 @@ class BuildLimit:
     def __post_init__(self) -> None:
         self.limit = self.ceiling
 
-    def has_room(self, running: int) -> bool:
-        """Whether a build may start next to *running* builds of this store."""
-        return running < self.limit
+    def has_room(self, running: int, in_lane: int = 0) -> bool:
+        """Whether a build may start next to *running* builds of this store, *in_lane* of them in its lane.
+
+        Those count against the ceiling alone: it is what the store declares, and its connections for builds.
+        """
+        return running - in_lane < self.limit and running < self.ceiling
 
     def observe(self, health: SystemHealth | None, running: int, now: float) -> bool:
         """Move the limit for one sample. Answers whether it rose."""

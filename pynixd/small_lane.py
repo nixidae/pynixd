@@ -2,7 +2,8 @@
 
 A store at its build limit runs compiles for minutes, and a build of a second waited for one of them to end. A small
 build that finds no normal slot takes the lane. No large build may, and a build in the lane does not count against the
-build limit, so the large builds lose no slot to it.
+build limit, so the large builds lose no slot to it. The lane goes no higher than the ceiling of the limit: that is the
+most builds the store declares, and a remote store has no connection for one more.
 
 The history decides what is small, and it can be wrong. A build still in the lane after :data:`LANE_SECONDS` counts
 against the build limit: the lane is free again, and no build takes a normal slot until the store is under its limit.

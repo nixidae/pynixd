@@ -192,8 +192,9 @@ it still takes a few small builds: one for each 8 cores of the machine, and at l
 one. A build is small when its history says so: under 5 seconds, and under 1 GiB of
 memory. A build without a history is not small. The memory must be free, and the
 `max-jobs` of the client still counts. A build that takes longer than expected counts
-against the build limit after 25 seconds. In `pynixd state --section builds`, `small`
-and `lane` show which builds these are.
+against the build limit after 25 seconds. No builder gets more builds than the maximum
+that you set for it, such as `max_jobs` or `slots`: small builds then wait for a slot. In
+`pynixd state --section builds`, `small` and `lane` show which builds these are.
 
 Set `ranking.min_schedule_score` to keep builds off a busy machine. A store with
 fewer points gets no build, and the build waits with `no_store`, also when no

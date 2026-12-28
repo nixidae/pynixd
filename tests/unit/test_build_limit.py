@@ -55,6 +55,15 @@ def test_no_signal_leaves_the_ceiling() -> None:
     assert (limit.limit, limit.reason) == (64, LimitReason.unmonitored)
 
 
+def test_a_build_in_the_lane_counts_against_the_ceiling_alone() -> None:
+    limit = _limit(ceiling=16)
+    assert limit.has_room(15)
+    assert not limit.has_room(16, in_lane=1)
+    limit.limit = 8
+    assert limit.has_room(8, in_lane=1)
+    assert not limit.has_room(8)
+
+
 def test_a_short_silence_keeps_the_limit() -> None:
     """A pause of central silences every builder at once: the ceiling would fill each one with builds."""
     limit = _limit()

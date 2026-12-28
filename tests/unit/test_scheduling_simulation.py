@@ -72,6 +72,20 @@ async def test_the_clients_own_max_jobs_still_holds_its_small_build(monkeypatch:
     assert set(ran["a-small"].held_by) == {"the local slot is full, and no other candidate has room"}
 
 
+@pytest.mark.parametrize(("ceiling", "beside"), [(16, 0), (17, 1)])
+async def test_the_lane_starts_no_build_above_the_stores_maximum(
+    monkeypatch: pytest.MonkeyPatch, ceiling: int, beside: int
+) -> None:
+    """A remote store has one connection for each build it declares: one more would only wait there for one."""
+    sim = Simulation(monkeypatch, replace(BUSY, ceiling=ceiling))
+    small = Work("a-small", 20.0, arrives=30.0, client=2, expected_seconds=1.0).times(LANE)
+
+    ran = await sim.run([*COMPILES, *small], until=100)
+
+    assert _waits(ran, "a-small").count(0.0) == beside
+    assert max(one.beside + 1 for one in ran.values() if one.started is not None) == ceiling
+
+
 async def test_a_flood_of_small_builds_waits_for_itself_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     sim = Simulation(monkeypatch, BUSY)
     flood = Work("a-flood", 1.0, arrives=10.0, client=2).times(100)

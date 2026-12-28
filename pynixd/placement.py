@@ -404,7 +404,9 @@ class TransferEstimator:
 
 
 class HasRoom(Protocol):
-    def has_room(self, running: int, /) -> bool: ...
+    @property
+    def ceiling(self) -> int: ...
+    def has_room(self, running: int, /, in_lane: int = 0) -> bool: ...
 
 
 class TakesAfterKill(Protocol):
@@ -456,11 +458,11 @@ def has_build_room(
 ) -> bool:
     """Whether the build limit of *store* lets one more build start. Issue #98.
 
-    Those of *building* in the lane for small builds do not count (:mod:`~pynixd.small_lane`).
+    Those of *building* in the lane for small builds count against its ceiling alone (:mod:`~pynixd.small_lane`).
     """
     running = running_builds.get(store.store_id, 0) + assigned_this_pass.get(store.store_id, 0)
-    running -= in_the_lane(building, store.store_id)
-    return store.build_limit.has_room(running) and not leaves_builds_nothing(store)
+    in_lane = in_the_lane(building, store.store_id)
+    return store.build_limit.has_room(running, in_lane=in_lane) and not leaves_builds_nothing(store)
 
 
 def leaves_builds_nothing(store: Monitored) -> bool:
@@ -858,7 +860,10 @@ class Placer[S: PlacedStore]:
                 + [c for c in ranked if c.store_id in build.store_failures]
             )
         if lane:
-            ranked = RankedStores([c for c in ranked if self._lane_takes(c.store, build)], ranked.excluded)
+            ranked = RankedStores(
+                [c for c in ranked if self._lane_takes(c.store, build, running_builds, assigned_this_pass)],
+                ranked.excluded,
+            )
             if not ranked:
                 return True
         # The local store is ranked like the others (nixidae/nixidae#1001). An
@@ -1101,14 +1106,25 @@ class Placer[S: PlacedStore]:
         """
         held = [build for build in waiting if build.build_id in self.held_by_pressure]
         for build in sorted(held, key=lambda b: (b.enqueued_at, int(b.build_id))):
-            if not any(self._lane_takes(store, build) for store in self.stores().values()):
+            if not any(
+                self._lane_takes(store, build, running_builds, assigned_this_pass) for store in self.stores().values()
+            ):
                 continue
             if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
                 self.held_by_pressure.discard(build.build_id)
 
-    def _lane_takes(self, store: S, build: QueuedBuild) -> bool:
-        return not leaves_builds_nothing(store) and lane_takes(
-            store, build, self.queue.building, self.settings.memory_headroom_bytes
+    def _lane_takes(
+        self,
+        store: S,
+        build: QueuedBuild,
+        running_builds: Mapping[StoreId, int],
+        assigned_this_pass: Mapping[StoreId, int],
+    ) -> bool:
+        running = running_builds.get(store.store_id, 0) + assigned_this_pass.get(store.store_id, 0)
+        return (
+            running < store.build_limit.ceiling
+            and not leaves_builds_nothing(store)
+            and lane_takes(store, build, self.queue.building, self.settings.memory_headroom_bytes)
         )
 
     def _node_wait(self, excluded: Iterable[ExcludedStore]) -> str | None:
