@@ -93,6 +93,13 @@ def test_the_walk_stops_once_the_counted_blocks_cover_the_need(tmp_path: Path) -
     assert take_until_freed(ordered, store, need=0) == ([], 0)
 
 
+def test_a_count_with_no_time_left_has_one_path(tmp_path: Path) -> None:
+    store, blocks = _store(tmp_path)
+    ordered = ["/nix/store/ccc-unique", "/nix/store/ddd-plain"]
+
+    assert take_until_freed(ordered, store, need=10**12, seconds=0) == (ordered[:1], blocks["ccc-unique"])
+
+
 def test_a_file_a_path_holds_twice_counts_once(tmp_path: Path) -> None:
     """Two names in the path and its `.links` entry: one inode, counted when the second name joins."""
     store = tmp_path / "store"

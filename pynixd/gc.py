@@ -22,6 +22,7 @@ After the paths, the same rules delete the derivation plugins' state
 
 from __future__ import annotations
 
+import math
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -82,8 +83,14 @@ _MAX_FREED = 2**63 - 1
 PROGRESS_SECONDS = 10.0
 """How often a pass that deletes says how far it is, to its client and to the journal."""
 
+MEASURE_SECONDS: Final = 60.0
+"""How long a pass counts blocks before it deletes what it has counted.
+
+The run plans and counts again while the disk is over its target. On dynhetz's busy disk, the count for 33 GB in 39,641
+paths took 9 minutes, and the full disk got nothing back meanwhile (nixidae/nixidae#2353)."""
+
 _FRUITLESS_PASSES: Final = 2
-"""The passes in a row with no fall in disk usage that end a run.
+"""How many times over a run deletes the bytes it needs, in as many passes or more, with no fall in disk usage.
 
 One is too few: on dynhetz other programs wrote 8 GB while a pass deleted as much, and the store stayed over its target
 for an hour. More would empty the plan for nothing where a snapshot holds the blocks. The reading is the same in both.
@@ -349,13 +356,14 @@ class Collector:
         the next pass counts again from that reading. *before* is the reading
         just ahead of the last pass's deletes.
 
-        :data:`_FRUITLESS_PASSES` passes in a row with no fall in usage end
-        the run, and the next run tries again: a snapshot may hold the blocks.
+        A run whose usage does not fall ends (:data:`_FRUITLESS_PASSES`), and the next run tries again: a snapshot
+        may hold the blocks. The passes alone do not say so: one that stopped counting early deletes little, and
+        other programs write as much meanwhile.
         """
         deleted = {str(path) for path in response.store_paths}
         freed_bytes = response.bytes
         last = response
-        fruitless = 0
+        fruitless = fruitless_bytes = enough = 0
         while last.store_paths:
             settled = await self.planner().settled_usage()
             if settled is None:
@@ -370,8 +378,14 @@ class Collector:
             )
             if not over_target(settled, target):
                 break
-            fruitless = fruitless + 1 if settled[0] >= before[0] else 0
-            if fruitless == _FRUITLESS_PASSES:
+            if settled[0] < before[0]:
+                fruitless = fruitless_bytes = 0
+            else:
+                if not fruitless:
+                    enough = _FRUITLESS_PASSES * (before[0] - int(target * before[1]))
+                fruitless += 1
+                fruitless_bytes += last.bytes
+            if fruitless >= _FRUITLESS_PASSES and fruitless_bytes >= enough:
                 log.warning(
                     "gc_freed_nothing",
                     before=before[0],
@@ -537,8 +551,14 @@ class Collector:
                     f"{render_size(sum(size for _, size, _ in rows))}"
                 )
                 head, freeing = rows, sum(size for _, size, _ in rows)
+                counted: int | None = None
                 if bound is not None:
-                    head, freeing = await self._head(plan, rows, bound, now, job)
+                    # Only a run that passes again may stop its count early.
+                    again = action == PynixdGCAction.EXECUTE and limit is None
+                    head, counted = await self._head(
+                        plan, rows, bound, now, job, MEASURE_SECONDS if again else math.inf
+                    )
+                    freeing = sum(size for _, size, _ in head) if counted is None else counted
                 if action != PynixdGCAction.EXECUTE:
                     # A dry-run answers the plan, not the pressure: under its target, a store with
                     # droppable paths must not read as clean. Issue #73. With no reading an execute takes nothing.
@@ -558,25 +578,34 @@ class Collector:
         if tier is not None and not await self._cold_still_holds(tier, batch, job):
             return empty, None
         before = await self._usage(self.ctx.local_store)
-        return await self._delete(batch, job), before
+        if not self.planner().on_disk or set(batch) != {path for path, _, _ in rows}:
+            counted = None
+        return await self._delete(batch, job, counted), before
 
     async def _head(
-        self, plan: SqlPlan | _MemoryPlan, rows: list[tuple[str, int, int]], bound: Bound, now: int, job: _Job
-    ) -> tuple[list[tuple[str, int, int]], int]:
-        """The first of *rows*, with their referrers, whose deletes bring the usage to *bound*, and about the bytes.
+        self,
+        plan: SqlPlan | _MemoryPlan,
+        rows: list[tuple[str, int, int]],
+        bound: Bound,
+        now: int,
+        job: _Job,
+        seconds: float,
+    ) -> tuple[list[tuple[str, int, int]], int | None]:
+        """The first of *rows*, with their referrers, whose deletes bring the usage to *bound*, and the bytes.
 
+        ``None`` for the bytes when only NAR sizes could say. After *seconds* of counting it answers fewer paths.
         A path takes its referrers along, and they free bytes too: uncounted, they take the store below its
         target. They only add, so the paths that suffice without them are enough to look at.
         """
         job.run.enter(GCPhase.MEASURING)
         need = bound.used - int(bound.target * bound.total)
-        head, counted = await self._take(rows, bound, need)
+        head, counted = await self._take(rows, bound, need, seconds)
         closed = await self._closed(plan, [path for path, _, _ in head])
         if set(closed) != {path for path, _, _ in head}:
             weights = {path: (size, age) for path, size, age in head}
             weights |= await plan.weights_of([path for path in closed if path not in weights], now)
             ordered = await run_sync(behind_referrers, closed, await plan.references_in(closed))
-            head, counted = await self._take([(path, *weights[path]) for path in ordered], bound, need)
+            head, counted = await self._take([(path, *weights[path]) for path in ordered], bound, need, seconds)
         nar_bytes = sum(size for _, size, _ in head)
         log.info(
             "gc_bounded_pass",
@@ -588,6 +617,7 @@ class Collector:
             batch=len(head),
             planned=len(rows),
             youngest_s=min((age for _, _, age in head), default=None),
+            seconds=job.run.seconds(),
         )
         freeing = nar_bytes if counted is None else counted
         if freeing >= need:
@@ -595,19 +625,24 @@ class Collector:
                 f"target: the first {len(head)} paths free about {render_size(freeing)}, "
                 f"and usage goes from {bound.used / bound.total:.1%} to {bound.target:.1%}"
             )
+        elif len(head) < len(rows):
+            text = (
+                f"target: {bound.target:.1%} takes {render_size(need)}. The first {len(head)} paths free about "
+                f"{render_size(freeing)} of it, and the next pass counts on"
+            )
         else:
             text = (
                 f"target: the whole plan frees about {render_size(freeing)}, "
                 f"and {bound.target:.1%} takes {render_size(need)}"
             )
         await job.say(text)
-        return head, freeing
+        return head, counted
 
     async def _take(
-        self, rows: list[tuple[str, int, int]], bound: Bound, need: int
+        self, rows: list[tuple[str, int, int]], bound: Bound, need: int, seconds: float
     ) -> tuple[list[tuple[str, int, int]], int | None]:
         """The first of *rows* that free *need* bytes, and the bytes; ``None`` when only NAR sizes could say."""
-        taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
+        taken = await self.planner().take_to_free([path for path, _, _ in rows], need, seconds)
         if taken is not None:
             return rows[: len(taken[0])], taken[1]
         sized = [(path, size) for path, size, _ in rows]
@@ -652,6 +687,7 @@ class Collector:
         One missing path stops the whole pass: dropping it from the batch would leave its referrers in the
         batch, and the next plan, without its row, keeps it and them.
         """
+        job.run.enter(GCPhase.VERIFYING)
         try:
             gone = await tier.missing(batch)
         except CacheFault:
@@ -1037,13 +1073,16 @@ class Collector:
             log.warning("gc_store_query_failed", store_id=str(store.store_id), exc_info=True)
             return set()
 
-    async def _delete(self, batch: list[str], job: _Job) -> PynixdCollectGarbageResponse:
-        """Delete the batch in one collection (:meth:`PolicyGcStore.delete_dead`)."""
+    async def _delete(self, batch: list[str], job: _Job, counted: int | None = None) -> PynixdCollectGarbageResponse:
+        """Delete the batch in one collection (:meth:`PolicyGcStore.delete_dead`).
+
+        *counted* is what its files free on disk, where the pass has counted them.
+        """
         local = self.ctx.local_store
         if not batch:
             return PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
         store = require(local, PolicyGcStore)
-        physical = await self.planner().space_of(batch)
+        physical = await self.planner().space_of(batch) if counted is None else counted
         await local.probe()
         await job.say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths")
         job.run.start_batch(len(batch))
@@ -1057,7 +1096,13 @@ class Collector:
                 freed = max(0, physical - remaining)
         kept = len(batch) - len(deleted)
         log.info(
-            "gc_pass_done", deleted=len(deleted), kept=kept, failed=result.failed, bytes=freed, paths=sorted(deleted)
+            "gc_pass_done",
+            deleted=len(deleted),
+            kept=kept,
+            failed=result.failed,
+            bytes=freed,
+            seconds=job.run.seconds(),
+            paths=sorted(deleted),
         )
         if result.failed:
             await job.say("the collection stopped at an error; the next pass takes what it left")

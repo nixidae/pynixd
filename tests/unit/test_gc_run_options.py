@@ -12,6 +12,7 @@ so they veto nothing here.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,7 +59,7 @@ B = "/nix/store/11111111111111111111111111111111-b"
 @pytest.fixture(autouse=True)
 def _nar_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake store has no files to count, so a bound falls back to NAR sizes; `test_gc_weights` counts real ones."""
-    monkeypatch.setattr(GarbagePlanner, "take_until_freed", lambda _self, _ordered, _need: None)
+    monkeypatch.setattr(GarbagePlanner, "take_until_freed", lambda *_args: None)
 
 
 def _weighed(path: str, nar_size: int, references: set[str]) -> ValidPathInfo:
@@ -495,6 +496,61 @@ async def test_a_writer_that_outran_one_pass_does_not_end_the_run(
     assert syncs == ["sync", "sync"]
     assert [entry["usage"] for entry in logs if entry["event"] == "gc_settled"] == [0.82, 0.45]
     assert not [entry for entry in logs if entry["event"] == "gc_freed_nothing"]
+
+
+def _one_at_a_time(monkeypatch: pytest.MonkeyPatch, freed: int) -> list[float]:
+    """A disk so slow that a pass counts one path, of *freed* bytes, in its time; returns the times it had."""
+    allowed: list[float] = []
+
+    def take(_self: Any, ordered: list[str], _need: int, seconds: float) -> tuple[list[str], int]:
+        allowed.append(seconds)
+        return ordered[:1], freed
+
+    monkeypatch.setattr(GarbagePlanner, "take_until_freed", take)
+    return allowed
+
+
+@pytest.mark.anyio
+async def test_a_pass_deletes_what_it_counted_in_its_time_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On dynhetz a pass counted for 9 minutes before a full disk got its first byte back (nixidae/nixidae#2353).
+
+    Two passes of 10 bytes with no fall do not end a run that needs 30: other programs can write as much meanwhile.
+    """
+
+    def counted_again(_self: Any, _paths: Any) -> int:
+        raise AssertionError("the pass has counted these files")
+
+    allowed = _one_at_a_time(monkeypatch, freed=10)
+    monkeypatch.setattr(GarbagePlanner, "space_of", counted_again)
+    syncs = _readings(monkeypatch, (80, 100))
+    collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
+
+    with structlog.testing.capture_logs() as logs:
+        resp = await collector.run(PynixdGCAction.EXECUTE)
+
+    assert local.deleted == [B, A]
+    assert resp.bytes == 20
+    assert syncs == ["sync", "sync"]
+    assert set(allowed) == {gc_module.MEASURE_SECONDS}
+    assert "gc_freed_nothing" not in {entry["event"] for entry in logs}
+    passes = [entry["seconds"].keys() for entry in logs if entry["event"] == "gc_pass_done"]
+    assert passes == [{GCPhase.PLANNING, GCPhase.MEASURING, GCPhase.DELETING}] * 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("action", "limit"), [(PynixdGCAction.DRY_RUN, None), (PynixdGCAction.EXECUTE, 2)])
+async def test_a_run_of_one_pass_counts_to_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: PynixdGCAction, limit: int | None
+) -> None:
+    allowed = _one_at_a_time(monkeypatch, freed=10)
+    _readings(monkeypatch, (80, 100))
+    collector, _local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
+
+    await collector.run(action, limit=limit)
+
+    assert allowed == [math.inf]
 
 
 @pytest.mark.anyio

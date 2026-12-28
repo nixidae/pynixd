@@ -7,6 +7,7 @@ catalog names every NAR object with its size, so their sum is the usage, with wh
 from __future__ import annotations
 
 import contextlib
+import math
 from collections import Counter
 from typing import TYPE_CHECKING, Any, Final
 
@@ -134,7 +135,11 @@ class BucketPlanner(GarbagePlanner):
         """:meth:`usage`: a deleted object's row goes with it."""
         return await self.usage()
 
-    async def take_to_free(self, ordered: Sequence[str], need: int) -> tuple[list[str], int] | None:
+    async def take_to_free(
+        self, ordered: Sequence[str], need: int, seconds: float = math.inf
+    ) -> tuple[list[str], int] | None:
+        """From the catalog, in one query: *seconds* bounds nothing."""
+        del seconds
         return take_objects(ordered, await self.db.bucket_nar.holders(ordered), need)
 
     async def space_of(self, paths: Iterable[str]) -> int | None:

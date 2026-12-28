@@ -140,11 +140,13 @@ async def test_a_path_a_client_asked_about_after_the_plan_can_still_be_copied(
     delete = Collector._delete
     asked: list[str] = []
 
-    async def asked_first(self: Collector, batch: list[str], job: _Job) -> PynixdCollectGarbageResponse:
+    async def asked_first(
+        self: Collector, batch: list[str], job: _Job, counted: int | None = None
+    ) -> PynixdCollectGarbageResponse:
         if not asked:
             asked.append(batch[-1])
             await run_subproc([CLIENT_BIN, "path-info", "--store", uri, batch[-1]], verbose=False)
-        return await delete(self, batch, job)
+        return await delete(self, batch, job, counted)
 
     monkeypatch.setattr(Collector, "_delete", asked_first)
     await _gc(socket, execute=True)

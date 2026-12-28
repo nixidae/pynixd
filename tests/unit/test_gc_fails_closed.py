@@ -31,7 +31,7 @@ EXECUTE = PynixdGCAction.EXECUTE
 @pytest.fixture(autouse=True)
 def _nar_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake store has no files to count, so a bound falls back to NAR sizes."""
-    monkeypatch.setattr(GarbagePlanner, "take_until_freed", lambda _self, _ordered, _need: None)
+    monkeypatch.setattr(GarbagePlanner, "take_until_freed", lambda *_args: None)
 
 
 async def _refuse(*_args: object, **_kwargs: object) -> Any:

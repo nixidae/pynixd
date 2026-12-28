@@ -24,6 +24,8 @@ class GCPhase(StrEnum):
     """It reads the roots and the store database."""
     MEASURING = "measuring"
     """It counts what the first planned paths free, up to the target."""
+    VERIFYING = "verifying"
+    """It asks the cold tier whether it still holds those paths."""
     DELETING = "deleting"
     PLUGIN_STATE = "plugin-state"
 
@@ -45,10 +47,20 @@ class GCRun:
     """Paths the run deleted, over all its passes."""
     bytes: int = 0
     """Bytes of those paths as the store counts each delete."""
+    spent: dict[GCPhase, float] = field(default_factory=dict)
+    """The seconds of each phase of this pass that ended."""
 
     def enter(self, phase: GCPhase) -> None:
+        now = time.monotonic()
+        # A run is one pass after the other, and each begins with a plan.
+        self.spent = {} if phase is GCPhase.PLANNING else self.spent | {self.phase: now - self.phase_since}
         self.phase = phase
-        self.phase_since = time.monotonic()
+        self.phase_since = now
+
+    def seconds(self) -> dict[str, float]:
+        """The seconds of each phase of this pass, the one it is in included."""
+        spent = self.spent | {self.phase: time.monotonic() - self.phase_since}
+        return {phase.value: round(seconds, 1) for phase, seconds in spent.items()}
 
     def start_batch(self, paths: int) -> None:
         self.batch = paths

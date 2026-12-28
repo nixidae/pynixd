@@ -9,6 +9,7 @@ client and deletes through the daemon.
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import stat
 import time
@@ -175,8 +176,12 @@ def plan_plugin_state[T](
     return PluginPlan(aged, pressed)
 
 
-def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tuple[list[str], int]:
+def take_until_freed(
+    ordered: Iterable[str], store_dir: Path, need: int, seconds: float = math.inf
+) -> tuple[list[str], int]:
     """The leading paths whose deletes free *need* bytes on disk, and the bytes they free.
+
+    After *seconds* it takes no further path, however few bytes it has; it always takes one.
 
     A NAR size is no measure of that: two sparse images on dynhetz held
     17.2 GB of NAR and 144 MB of blocks, and a file ``.links`` shares with a
@@ -189,8 +194,9 @@ def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tupl
     names: dict[tuple[int, int], int] = {}
     batch: list[str] = []
     freed = 0
+    deadline = time.monotonic() + seconds
     for top in ordered:
-        if freed >= need:
+        if freed >= need or (batch and time.monotonic() >= deadline):
             break
         batch.append(top)
         pending = [store_dir / Path(top).name]
@@ -290,9 +296,14 @@ class GarbagePlanner:
 
         return await run_sync(settle)
 
-    async def take_to_free(self, ordered: Sequence[str], need: int) -> tuple[list[str], int] | None:
-        """The leading paths of *ordered* whose deletes free *need* bytes of :meth:`usage`, and the bytes; or ``None``."""
-        return await run_sync(self.take_until_freed, ordered, need)
+    async def take_to_free(
+        self, ordered: Sequence[str], need: int, seconds: float = math.inf
+    ) -> tuple[list[str], int] | None:
+        """The leading paths of *ordered* whose deletes free *need* bytes of :meth:`usage`, and the bytes; or ``None``.
+
+        A count that reads the disk ends after *seconds* with what it has.
+        """
+        return await run_sync(self.take_until_freed, ordered, need, seconds)
 
     async def space_of(self, paths: Iterable[str]) -> int | None:
         """The bytes of :meth:`usage` that *paths* hold, or ``None`` when only the delete itself can say."""
@@ -389,12 +400,14 @@ class GarbagePlanner:
             log.warning("gc_store_device_failed", exc_info=True)
             return None
 
-    def take_until_freed(self, ordered: Iterable[str], need: int) -> tuple[list[str], int] | None:
+    def take_until_freed(
+        self, ordered: Iterable[str], need: int, seconds: float = math.inf
+    ) -> tuple[list[str], int] | None:
         """:func:`take_until_freed` over the store's real directory, or ``None`` without one. Blocks: call it in a thread."""
         directory = getattr(self.layout, "real_store_dir", None)
         if directory is None:
             return None
-        return take_until_freed(ordered, Path(directory), need)
+        return take_until_freed(ordered, Path(directory), need, seconds)
 
     async def weigh(self, paths: Iterable[str]) -> dict[str, tuple[int, int]] | None:
         """``(nar_size, age_seconds)`` per planned path, or ``None`` when unknown.
