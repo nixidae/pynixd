@@ -170,6 +170,39 @@ def _count(argument: str) -> int:
     return found
 
 
+ORPHAN = """
+import os, signal, time
+from pynixd_store.builder import child
+
+PR_SET_CHILD_SUBREAPER = 36
+child._prctl(PR_SET_CHILD_SUBREAPER, 1)
+read, write = os.pipe()
+if os.fork() == 0:
+    helper = os.getpid()
+    if os.fork() == 0:
+        def setuid(uid):
+            os.kill(helper, signal.SIGKILL)
+            while os.getppid() == helper:
+                time.sleep(0.001)
+        os.setuid = setuid
+        try:
+            child._set_user(None, os.getgid(), os.getuid())
+            os.write(write, b"went on")
+        except child.SetupError as e:
+            os.write(write, str(e).encode())
+        os._exit(0)
+    signal.pause()
+os.close(write)
+print(os.read(read, 100).decode())
+"""
+
+
+def test_a_builder_whose_helper_died_below_a_subreaper_does_not_go_on() -> None:
+    """The helper dies as the builder changes its user, which clears the parent death signal. nixidae/nixidae#2291."""
+    done = subprocess.run([sys.executable, "-c", ORPHAN], capture_output=True, text=True, timeout=30, check=False)
+    assert done.stdout.strip() == "the sandbox helper died", done.stderr
+
+
 def _effective_capabilities() -> int:
     for line in Path("/proc/self/status").read_text().splitlines():
         if line.startswith("CapEff:"):

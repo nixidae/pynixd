@@ -474,13 +474,16 @@ def _set_user(groups: list[int] | None, gid: int, uid: int) -> None:
 
     *groups* ``None`` keeps them: in a user namespace with ``setgroups`` denied, the call fails.
     """
+    # 0 in a pid namespace, which cannot name a parent outside it. An orphan's new parent is not always pid 1:
+    # a subreaper, such as a systemd user session, takes it.
+    parent = os.getppid()
     if groups is not None:
         os.setgroups(groups)
     os.setgid(gid)
     os.setuid(uid)
     if LINUX:
         _prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
-        if os.getppid() == 1:
+        if os.getppid() != parent:
             raise SetupError("the sandbox helper died")
 
 
