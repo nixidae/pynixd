@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
@@ -20,7 +21,7 @@ from pynixd.provisioning import runner_wait
 from pynixd_store.builder.runner import ETC_NAME, EXIT_NAME, LAUNCH_EXIT, LAUNCH_LOG, LAUNCH_READY
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable
 
 SPEC = {"sandbox_uid": 1000, "sandbox_gid": 30000, "private_network": True}
 
@@ -83,3 +84,35 @@ async def test_a_launcher_that_ends_without_a_status_is_a_setup_error(
     with pytest.raises(runner_wait.SetupError, match="without the builder's exit status"):
         await _wait(tmp_path, monkeypatch, [b"partial\n"], None)
     assert not (tmp_path / "top" / EXIT_NAME).exists()
+
+
+def _link(path: Path) -> None:
+    target = path.with_name("target")
+    target.write_text("7")
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_link, id="link"),
+        pytest.param(os.mkfifo, id="fifo"),
+        pytest.param(Path.mkdir, id="directory"),
+        pytest.param(lambda path: path.write_text("marker"), id="text"),
+        pytest.param(lambda path: path.write_text("256"), id="too-large"),
+        pytest.param(lambda path: path.write_text("7" * 100_000), id="long"),
+        pytest.param(lambda path: path.write_text(""), id="empty"),
+    ],
+)
+def test_only_a_short_number_in_a_plain_file_is_a_status(tmp_path: Path, make: Callable[[Path], object]) -> None:
+    """The builder can write the directory that holds its exit file (nixidae/security#103)."""
+    make(tmp_path / LAUNCH_EXIT)
+    with pytest.raises(runner_wait.SetupError) as refused:
+        runner_wait.read_status(tmp_path / LAUNCH_EXIT)
+    assert "marker" not in str(refused.value)
+
+
+@pytest.mark.parametrize("status", [0, 7, 255])
+def test_a_status_is_read(tmp_path: Path, status: int) -> None:
+    (tmp_path / LAUNCH_EXIT).write_text(f"{status}\n")
+    assert runner_wait.read_status(tmp_path / LAUNCH_EXIT) == status

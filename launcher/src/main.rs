@@ -188,7 +188,12 @@ fn run() -> Result<u8, String> {
 
 fn write_exit(dir: &Path, code: u8) -> io::Result<()> {
     let partial = dir.join("exit.partial");
-    let mut file = File::create(&partial)?;
+    // The builder can write this directory: a link it left here is removed, never followed.
+    match fs::remove_file(&partial) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&partial)?;
     writeln!(file, "{code}")?;
     file.sync_all()?;
     fs::rename(partial, dir.join("exit"))

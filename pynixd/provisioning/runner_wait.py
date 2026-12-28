@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
 
 POD_HOSTS: Final = "/etc/hosts"
 """The controller's ``/etc/hosts``, which the kubelet writes for the pod."""
+STATUS_BYTES: Final = 4
+"""The launcher's exit file: a number up to 255 and a newline."""
 
 
 class SetupError(Exception):
@@ -123,6 +126,26 @@ async def copy_log(log: int, out: int) -> None:
         await anyio.to_thread.run_sync(os.write, out, piece)
 
 
+def read_status(path: Path) -> int:
+    """The builder's exit status in *path*, a file of a directory the builder can write.
+
+    So no link is followed, a FIFO does not block, and only a short number is taken: an error never repeats the content.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise SetupError("the runner's launcher ended without the builder's exit status") from None
+    except OSError as error:
+        raise SetupError(f"the runner's exit status cannot be opened: {error.strerror}") from None
+    try:
+        text = os.read(fd, STATUS_BYTES + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    finally:
+        os.close(fd)
+    if len(text) > STATUS_BYTES or not text.strip().isdigit() or int(text) > 255:
+        raise SetupError("the runner's exit status is not a file with a number from 0 to 255")
+    return int(text)
+
+
 async def wait_launched(top: Path, spec_file: Path, ready: Path, launch: Path, out: int = 1) -> None:
     """The NRI store route: the runner's ``/bin/launcher`` runs the builder, and the log and exit status come
     through *launch*. No API: central wrote the runner's command from the same job this spec is."""
@@ -142,11 +165,8 @@ async def wait_launched(top: Path, spec_file: Path, ready: Path, launch: Path, o
     finally:
         os.close(log)
     # The launcher writes its status before it closes the log: an end without one is a launcher that died.
-    try:
-        status = (await anyio.Path(launch / LAUNCH_EXIT).read_text()).strip()
-    except FileNotFoundError:
-        raise SetupError("the runner's launcher ended without the builder's exit status") from None
-    await anyio.Path(top / EXIT_NAME).write_text(status)
+    status = await anyio.to_thread.run_sync(read_status, launch / LAUNCH_EXIT)
+    await anyio.Path(top / EXIT_NAME).write_text(str(status))
 
 
 async def wait(top: Path, spec_file: Path, container: str, ready: Path) -> None:

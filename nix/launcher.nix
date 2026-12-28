@@ -74,6 +74,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
     wait
     expect "$(cat $D/exit)" 127 "a builder that never started"
     grep -q "launcher: starting /nonexistent" got || { echo "no reason in the log" >&2; exit 1; }
+
+    # The builder can write the directory: a link it left at the temporary name is not followed.
+    echo kept > target
+    rm $D/exit; cat $D/log > /dev/null &
+    $L $D -- /bin/sh -c "ln -s $PWD/target $D/exit.partial; exit 3" && status=0 || status=$?
+    wait
+    expect "$status" 3 "a builder that left a link"
+    expect "$(cat target)" kept "the link's target"
+    [ ! -L $D/exit ] || { echo "the exit file is the builder's link" >&2; exit 1; }
+    expect "$(cat $D/exit)" 3 "the exit file beside a link"
     touch $out
   '';
 })
