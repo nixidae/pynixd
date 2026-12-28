@@ -197,7 +197,7 @@ a tree on this machine; only it has `tree` and `optimise`.
 | `contents_good(path)` | hash the tree | hash | hash the object |
 | `remove(path)` | delete the tree | whiteout; `remount` after the collection | narinfo; NAR when no row shares it; the row |
 | `entries()` | the store directory | the upper | the catalog rows |
-| `recover(since)` | the unclean check | as disk | sweep rows whose path is not valid |
+| `recover(since)` | the unclean check, after a listing that drops each valid path with no files | as disk | sweep rows whose path is not valid |
 | `put_dump(path, dump)` (a fast path) | write the tree, copy offload | as disk | none: the engine frames a NAR |
 | `put_log(drv, log)` | the log directory | as disk | `log/` in the bucket† |
 | `tree(path)`, `optimise()` (`LocalContent`) | the path; hard links | the path; the upper | — |

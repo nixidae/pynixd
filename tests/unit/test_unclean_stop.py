@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.anyio
 
+PRESENT = StorePath(path=f"/nix/store/{'3' * 32}-present")
 REFERRER = StorePath(path=f"/nix/store/{'2' * 32}-referrer")
 
 
@@ -101,6 +102,56 @@ async def test_a_damaged_referrer_goes_first_and_frees_what_it_refers_to(tmp_pat
         removed, kept = await engine.check_after_unclean_stop(0)
 
         assert (removed, kept) == ([str(REFERRER), str(PATH)], [])
+
+
+async def _add_present(engine: StoreEngine, at: Path) -> None:
+    """A path with its files: a store directory with none of the valid paths reads as not mounted."""
+    at.write_text("here")
+    nar = b"".join(dump_path(at))
+    await _add(engine, ValidPathInfo(path=PRESENT, info=_info(nar).info), nar)
+
+
+async def test_an_old_path_with_no_files_loses_its_row(tmp_path: Path) -> None:
+    """A collection unlinked both, and the machine stopped before the delete of their rows was on the disk."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add_present(engine, tmp_path / "present")
+        await _add(engine, _info(nar), nar)
+        info, referrer_nar = _referrer(tmp_path / "referrer")
+        await _add(engine, info, referrer_nar)
+        add.delete_path(engine.layout.real_path(PATH))
+        add.delete_path(engine.layout.real_path(REFERRER))
+
+        removed, kept = await engine.check_after_unclean_stop(2**40)
+
+        assert (removed, kept) == ([str(REFERRER), str(PATH)], [])
+        assert not await engine.is_valid_path_uncached(str(PATH))
+        assert not await engine.is_valid_path_uncached(str(REFERRER))
+        assert await engine.is_valid_path_uncached(str(PRESENT))
+
+
+@pytest.mark.parametrize("since", [0, 2**40])
+async def test_a_path_with_no_files_stays_for_a_referrer_that_has_them(tmp_path: Path, since: int) -> None:
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add(engine, _info(nar), nar)
+        info, referrer_nar = _referrer(tmp_path / "referrer")
+        await _add(engine, info, referrer_nar)
+        add.delete_path(engine.layout.real_path(PATH))
+
+        assert await engine.check_after_unclean_stop(since) == ([], [str(PATH)])
+        assert await engine.is_valid_path_uncached(str(PATH))
+
+
+async def test_a_store_directory_that_is_not_mounted_costs_no_row(tmp_path: Path) -> None:
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        await _add(engine, _info(nar), nar)
+        engine.layout.real_store_dir.rename(tmp_path / "elsewhere")
+        engine.layout.real_store_dir.mkdir()
+
+        assert await engine.check_after_unclean_stop(2**40) == ([], [])
+        assert await engine.is_valid_path_uncached(str(PATH))
 
 
 async def test_a_path_that_another_process_writes_is_judged_after_that_write(tmp_path: Path) -> None:

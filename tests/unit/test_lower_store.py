@@ -18,6 +18,7 @@ import anyio.to_thread
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
+from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
@@ -48,6 +49,7 @@ CONFIG: dict[str, Any] = {
 FARM_INPUT = StorePath(path=f"/nix/store/{'1' * 32}-farm-input")
 OWN_INPUT = StorePath(path=f"/nix/store/{'2' * 32}-own-input")
 OUTPUT = StorePath(path=f"/nix/store/{'3' * 32}-output")
+GONE = StorePath(path=f"/nix/store/{'5' * 32}-gone")
 FARM_DRV = StorePath(path=f"/nix/store/{'6' * 32}-farm.drv")
 FARM_DRV_TEXT = 'Derive([("out","","","")],[],[],"x86_64-linux","/bin/sh",[],[("name","farm")])'
 
@@ -154,6 +156,27 @@ async def test_a_farm_path_keeps_its_files_in_the_farm_after_an_output_refers_to
         # A collection of the pod's store frees nothing of the farm's.
         assert await engine.delete_store_path(FARM_INPUT.name) == 0
         assert (farm / FARM_INPUT.name).exists()
+
+
+async def test_a_farm_path_is_not_lost(tmp_path: Path) -> None:
+    """Its row is in the pod's database, and its files are not in the pod's store directory."""
+
+    async def report(_level: Verbosity, text: str) -> None:
+        lines.append(text)
+
+    lines: list[str] = []
+    async with _pod_store(tmp_path) as engine:
+        engine.layout.real_store_dir.joinpath(OWN_INPUT.name).write_text("own")
+        assert await engine.is_valid_path(str(FARM_INPUT))
+        await engine.register_valid_paths([_info(OWN_INPUT, {FARM_INPUT}), _info(GONE, set())])
+
+        assert await engine.check_after_unclean_stop(2**40) == ([str(GONE)], [])
+        assert not await engine.verify_store(check_contents=False, report=report)
+        assert not [line for line in lines if "disappeared" in line]
+        assert FARM_INPUT in await engine.db.nix.valid_paths([str(FARM_INPUT)])
+        # Where the check of the newest paths, and `--check-contents`, read it.
+        digest, _size = await engine.content.hash_of(str(FARM_INPUT))
+        assert await engine.content.contents_good(str(FARM_INPUT), bytes.fromhex(digest))
 
 
 async def test_a_farm_derivation_reads_from_the_farm_and_an_own_path_is_deleted(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 import anyio.to_thread
+import structlog
 
 from nix_daemon_protocol.protocol import Verbosity
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
     from .payload import Payload
     from .register import DrvReader
     from .store_layout import StoreLayout
+
+log = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +228,7 @@ class DiskContent(Attached):
         return await read_drv_file(drv_path, self.layout)
 
     async def contents_good(self, path: str, expected: bytes) -> bool:
-        real = self.layout.real_path(path)
+        real = self.engine.files_of(path)
         if not await anyio.to_thread.run_sync(os.path.lexists, real):
             return False
         if expected == bytes(32):
@@ -242,7 +245,10 @@ class DiskContent(Attached):
         return await anyio.to_thread.run_sync(collect.delete_path, self.layout.real_store_dir / base_name, shared)
 
     async def present(self) -> set[str]:
-        return await anyio.to_thread.run_sync(verify.scan_store_dir, self.layout.real_store_dir)
+        names = await anyio.to_thread.run_sync(verify.scan_store_dir, self.layout.real_store_dir)
+        lower = self.engine.lower
+        # A farm's files are not under this directory, and its rows can be in this catalog.
+        return names if lower is None else names | lower.names
 
     async def check_links(self, report: Report, *, repair: bool) -> bool:
         """The link-hash pass of ``verifyStore`` (``local-store.cc:1394``): a modified ``.links`` entry is an error.
@@ -267,7 +273,7 @@ class DiskContent(Attached):
         return errors
 
     async def hash_of(self, path: str) -> tuple[str, int]:
-        return await anyio.to_thread.run_sync(verify.nar_hash_and_size, self.tree(path))
+        return await anyio.to_thread.run_sync(verify.nar_hash_and_size, self.engine.files_of(path))
 
     async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> bool:
         del path
@@ -278,7 +284,9 @@ class DiskContent(Attached):
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 
     async def recover(self, since: int) -> tuple[list[str], list[str]]:
-        """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
+        """Drop each valid path with no files, then hash again each path registered at or after *since*.
+
+        A damaged one loses its row and its files.
 
         The newest go first, so a damaged referrer is gone before the path it refers to is judged. A damaged path
         that a valid path still refers to stays, as in :meth:`verify_store`: removing it would break that path's
@@ -286,9 +294,13 @@ class DiskContent(Attached):
         again under its lock before it goes.
         """
         engine = self.engine
-        removed: list[str] = []
-        kept: list[str] = []
+        lost = await self._drop_lost()
+        if lost is None:
+            return [], []
+        removed, kept = lost
         for path in await engine.db.nix.paths_registered_since(since):
+            if path in kept:
+                continue
             if await engine.contents_good(path):
                 continue
             async with self.hold(path):
@@ -302,6 +314,42 @@ class DiskContent(Attached):
                 await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
                 removed.append(path)
         return removed, kept
+
+    async def _drop_lost(self) -> tuple[list[str], list[str]] | None:
+        """Drop the row of each valid path that the store directory lacks, whatever its age: the removed and the kept.
+
+        A collection commits the delete of a row and then unlinks the files. The commit is not on the disk when it
+        returns (``synchronous = NORMAL``), so a stop of the machine can lose it and keep the unlink
+        (nixidae/nixidae#2344). A lost path that a path with files refers to stays, as in :meth:`verify_store`.
+
+        ``None`` where the directory has none of the valid paths: its file system is not mounted, most likely, and
+        each row would go.
+        """
+        engine = self.engine
+        # The rows first: a path that another process adds in between has its files in the listing.
+        valid = await engine.query_all_valid_paths()
+        in_dir = await self.present()
+        lost = {path.path for path in valid if path.name not in in_dir}
+        if lost and len(lost) == len(valid):
+            log.error("unclean_stop_store_directory_empty", store_dir=str(self.layout.real_store_dir), paths=len(lost))
+            return None
+        removed: list[str] = []
+        progress = True
+        while progress:
+            progress = False
+            for path in sorted(lost):
+                if {referrer.path for referrer in await engine.query_referrers(path)} - {path}:
+                    continue
+                lost.discard(path)
+                progress = True
+                async with self.hold(path):
+                    # Another process may have collected or repaired it since.
+                    back = await anyio.to_thread.run_sync(os.path.lexists, self.layout.real_path(path))
+                    if back or not await engine.is_valid_path_uncached(path):
+                        continue
+                    await engine.invalidate_path(path)
+                removed.append(path)
+        return removed, sorted(lost)
 
     async def collected(self, report: Report) -> None:
         del report
