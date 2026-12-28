@@ -8,7 +8,8 @@ other client never goes to such a store.
 
 A line ``pynixd-pool://NAME`` names a provisioning pool, not a machine: the
 client's builds may go to that pool's builders, and a waiting one launches
-a builder there, though it lacks the pool's :obj:`mandatory_features`. The
+a builder there, though it lacks the pool's :obj:`mandatory_features`, all but
+``unsandboxed`` (:attr:`ProvisioningPoolSettings.allow_no_chroot`). The
 other columns of such a line are not read. nixidae/nixidae#1198.
 
 An empty ``builders``, or one that names no machine, keeps the client's builds

@@ -211,6 +211,8 @@ class BuildSettings:
     enforce_sandbox: bool = False
     """The store's own, from pynixd's settings and never from Nix's: a build that would run outside the sandbox
     is refused, whatever the other settings say."""
+    only_no_chroot: bool = False
+    """The store's own too: a build runs outside the sandbox or is refused, and Nix's ``sandbox`` does not count."""
     require_own_proc: bool = False
     """The store's own too: a build is refused where its sandbox would take the container's ``/proc``."""
 
@@ -353,6 +355,12 @@ def enforcement_error(config: Mapping[str, Any]) -> str | None:
 
 
 ENFORCED_RULE: Final = f"this store builds only in the sandbox ('{magenta('enforce_sandbox')}')"
+
+
+UNSANDBOXED_FEATURE: Final = "unsandboxed"
+"""What a pool with ``allow_no_chroot`` adds: its machines have ``only_no_chroot``. pynixd's own name, not Nix's."""
+
+ONLY_NO_CHROOT_RULE: Final = f"this store builds only derivations with '__noChroot' ('{magenta('only_no_chroot')}')"
 
 
 def no_chroot_refusal(drv_path: object, env: Mapping[str, str]) -> str | None:

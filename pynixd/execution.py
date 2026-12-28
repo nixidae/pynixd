@@ -58,7 +58,7 @@ from .serde import (
 from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
 from .store.build_pod_parts import NoNodeNow, PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
-from .system_features import effective_required_features
+from .system_features import effective_required_features, vouched_for
 from .tracing import Phase
 from .trust import warning_text
 from .wire import FEATURE_ADD_TEMP_ROOTS
@@ -352,6 +352,11 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
     ca_paths = {StorePath(str(r.out_path)).with_store_prefix() for r in realised.values() if r.out_path}
     static_paths = {p for p in build.request.derivation.output_paths().values() if p != StorePath("")}
     return static_paths | ca_paths
+
+
+def unvouched(build: QueuedBuild) -> bool:
+    """Whether pynixd does not answer for what *build* made (:func:`~pynixd.system_features.vouched_for`)."""
+    return not vouched_for(build.request.derivation.required_system_features)
 
 
 def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
@@ -726,6 +731,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         ca_derivations: Callable[[], bool] = lambda: False,
         builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
         stager: Stager | None = None,
+        note_unvouched: Callable[[Collection[str]], Awaitable[None]] | None = None,
     ) -> None:
         self.queue = queue
         self.local = local
@@ -751,6 +757,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
+        self._note_unvouched = note_unvouched
+        """Records the outputs that pynixd does not answer for, where the cold tier reads it."""
         self.ca_derivations = ca_derivations
         """Whether the local store keeps a build trace: ``ca-derivations`` is on."""
         self.builder_may_come = builder_may_come
@@ -802,7 +810,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                         await staged.into_local(StorePath(str(p)) for p in build.request.derivation.input_srcs)
                         await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
                     return
-                build_resp, completed = await self._build_remote(build, self._talks(store), store, staged=staged)
+                if unvouched(build) and self._note_unvouched is not None:
+                    # Before the build: the cold tier uploads a path as soon as it is valid.
+                    await self._note_unvouched([str(p) for p in build.request.derivation.output_paths().values()])
+                build_resp, completed = await self._build_remote(
+                    build, self._talks(store), store, confined=unvouched(build), staged=staged
+                )
 
         except Exception as e:
             # Decided by the leaves: a task group on the way wraps a
@@ -878,8 +891,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         builder whose pod *target* is. *check* reads the response before anything is held or pulled.
-        *confined*: *target* is a build pod, and the pull takes from it only what its grant lets it add
-        (``build_grant.admitted``): a path they refer to that the local store lacks and that is no output and not
+        *confined*: *target* is a build pod or builds outside the sandbox, and the pull takes from it only what a pod's
+        grant lets it add (``build_grant.admitted``): a path they refer to that the local store lacks and that is no output and not
         content-addressed fails the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
@@ -944,7 +957,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def _may_defer(self, build: QueuedBuild, charged: S, *, confined: bool) -> bool:
         """Whether a run of *build* on *charged* may leave its outputs there (``docs/design/deferred-outputs.md``).
 
-        Not a build pod's, which ends with the build; not a client's own builder's, which pynixd signs nothing
+        Not a confined one's: a build pod ends with the build, and the pull of a held output does not check what an
+        unsandboxed build refers to, and signs it. Not a client's own builder's, which pynixd signs nothing
         from; not when the local store's post-build hook runs for the client, as it must for each built output.
         A build a goal wants here asks nothing more: :attr:`QueuedBuild.wants_here` only turns true later.
         """
@@ -1178,8 +1192,11 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         ``buildWithHook`` runs the hook locally once the outputs are valid (``derivation-building-goal.cc:765``),
         and the builder runs its own as well. ``build-remote-input-addressed.sh:35`` counts both. The local
         goal never sees the builder's status, so an :attr:`ALREADY_VALID` answer runs the hook too.
+
+        NIX-DEVIATION (#27): Nix runs the hook after any build. A hook is how outputs are signed and pushed, and pynixd
+        does not answer for a build outside the sandbox on a pool's machine (:func:`unvouched`).
         """
-        if store.builds_here or self.post_build_hook is None or not result_succeeded(resp.result):
+        if store.builds_here or self.post_build_hook is None or not result_succeeded(resp.result) or unvouched(build):
             return resp
         failed = await self.post_build_hook.after(
             build.request, build.options, output_paths(build, resp), build.post_log_and_fanout
@@ -1277,7 +1294,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         # The outputs alone: the pull brings their closure, which pynixd did
         # not build. A client's own builder signs nothing with pynixd's key.
         signer = self._signer()
-        if signer is not None and not charged.builds_here and not charged.session_only:
+        if signer is not None and not charged.builds_here and not charged.session_only and not unvouched(build):
             await signer.sign_pulled(all_output_paths)
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.

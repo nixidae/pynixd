@@ -105,6 +105,7 @@ class _World:
         deferred_optimise: bool = False,
         enforce_sandbox: bool = False,
         single_use: bool = False,
+        allow_no_chroot: bool = False,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -134,6 +135,7 @@ class _World:
                     claim_weight=claim_weight,
                     boot_seconds=30.0,
                     single_use=single_use,
+                    allow_no_chroot=allow_no_chroot,
                 )
             ],
         )
@@ -613,7 +615,7 @@ async def test_a_builder_fetches_fixed_inputs_as_its_pool_says(tmp_path: Path) -
     assert joined.fetch_fixed_inputs_from == 1 << 20
 
 
-@pytest.mark.parametrize("field", ["deferred_optimise", "enforce_sandbox"])
+@pytest.mark.parametrize("field", ["deferred_optimise", "enforce_sandbox", "only_no_chroot"])
 @pytest.mark.parametrize("on", [True, False])
 async def test_a_ticket_carries_an_optional_field_only_when_it_is_on(tmp_path: Path, field: str, *, on: bool) -> None:
     """An installer older than the field forbids an unknown key, so a pool without it sends a ticket without it."""
@@ -630,9 +632,12 @@ async def test_a_ticket_carries_an_optional_field_only_when_it_is_on(tmp_path: P
             _Provider(),
             deferred_optimise=on and field == "deferred_optimise",
             enforce_sandbox=on and field == "enforce_sandbox",
+            allow_no_chroot=on and field == "only_no_chroot",
+            single_use=on and field == "only_no_chroot",
         )
-        scheduler.add_dynamic_feature("aarch64-linux")
-        await world.wait_for("1")
+        feature = "unsandboxed" if on and field == "only_no_chroot" else ""
+        scheduler.add_dynamic_feature("aarch64-linux", feature)
+        await world.wait_for("1", feature)
         await world.provisioner.step()
         [launched] = world.provider.machines_.values()
 

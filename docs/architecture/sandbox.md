@@ -179,6 +179,9 @@ much, set `enforce_sandbox` on the store. Then the rule holds for every client:
 - **A build fails when the machine cannot make the sandbox.** This is so without
   the setting too.
 
+A [pool for tests that cannot run in the sandbox](../guides/cloud-builders.md#run-tests-that-cannot-run-in-the-sandbox)
+is the opposite of this setting, so pynixd does not start with both.
+
 What the administrator sets stays: `sandbox-paths`, the hooks and the derivation
 plugins. A plugin can give a build the network, so name only plugins that you want.
 A relay does not take the setting, because the `nix-daemon` behind it builds.

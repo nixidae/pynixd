@@ -81,7 +81,7 @@ from .outputs import (
 from .plugin import PluginBuild, SandboxShape
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
-from .settings import ENFORCED_RULE, SandboxPath, no_chroot_refusal
+from .settings import ENFORCED_RULE, ONLY_NO_CHROOT_RULE, SandboxPath, no_chroot_refusal
 from .sibling import SiblingSandbox
 from .site import KVM_DEVICE, BuilderFailed, BuildPaths, BuildSite, HostSite, builder_ended, choose_site, listen
 from .spec import REAPI_PORT, AwsCredentials, BuildenvSpec, ChildSpec, DarwinSpec, FetchSpec
@@ -132,7 +132,12 @@ def uses_sandbox(drv: BasicDerivation, settings: BuildSettings, *, relocated: bo
     *relocated* is ``isRelocatedStore``: a store whose real directory is not its logical one always sandboxes.
     ``build`` refuses ``__noChroot`` under ``sandbox = true`` first, as Nix does.
     """
-    if relocated or settings.sandbox == "true":
+    if relocated:
+        return True
+    if settings.only_no_chroot:
+        # Not the derivation's word: `_only_no_chroot_refusal` refuses each one that has no `__noChroot`.
+        return False
+    if settings.sandbox == "true":
         return True
     if settings.sandbox == "false":
         return False
@@ -201,14 +206,31 @@ def unsupported(
     return None
 
 
+def _only_no_chroot_refusal(
+    drv_path: StorePath, drv: BasicDerivation, *, use_sandbox: bool, external: bool
+) -> str | None:
+    """Why ``only_no_chroot`` refuses the build, or ``None``: the machine's own check, whatever the controller sent."""
+    if not bool_attr(drv.env, "__noChroot", default=False):
+        return f"derivation '{magenta(drv_path)}' has no '__noChroot', and {ONLY_NO_CHROOT_RULE}"
+    if external:
+        return f"derivation '{magenta(drv_path)}' has an external builder, and {ONLY_NO_CHROOT_RULE}"
+    if any(o.kind not in (OutputKind.INPUT_ADDRESSED, OutputKind.CA_FIXED) for o in drv.outputs.values()):
+        return f"derivation '{magenta(drv_path)}' does not name its output paths, and {ONLY_NO_CHROOT_RULE}"
+    if use_sandbox:
+        return f"derivation '{magenta(drv_path)}' would build in the sandbox, and {ONLY_NO_CHROOT_RULE}"
+    return None
+
+
 def _enforcement_refusal(
     drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings, *, use_sandbox: bool, external: bool
 ) -> str | None:
-    """Why ``enforce_sandbox`` refuses the build, or ``None``.
+    """Why ``enforce_sandbox`` or ``only_no_chroot`` refuses the build, or ``None``.
 
     It reads what the build would do, not the settings that led there: a way around the sandbox that no other check
     knows ends here.
     """
+    if settings.only_no_chroot:
+        return _only_no_chroot_refusal(drv_path, drv, use_sandbox=use_sandbox, external=external)
     if not settings.enforce_sandbox:
         return None
     if external:
@@ -233,7 +255,8 @@ def _builder_refusal(
 
     *darwin_host*: the build runs under the darwin helper, not in a Mac's Linux build VM.
     """
-    if settings.sandbox == "true" and bool_attr(drv.env, "__noChroot", default=False):
+    no_chroot = bool_attr(drv.env, "__noChroot", default=False)
+    if settings.sandbox == "true" and no_chroot and not settings.only_no_chroot:
         return f"derivation '{magenta(drv_path)}' has '__noChroot' set, but that's not allowed when 'sandbox' is 'true'"
     if darwin_host and settings.sandbox == "true" and darwin.additional_profile(drv.env):
         return (

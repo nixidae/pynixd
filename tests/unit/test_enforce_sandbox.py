@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec
+from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSettings
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde.auth import Role
 from pynixd.session_builders import SessionBuilderError
@@ -244,7 +244,9 @@ def test_a_request_is_refused_before_a_machine_is_chosen(
     env: dict[str, str], role: Role, *, leaves: bool, enforce: bool
 ) -> None:
     """The store has no sandbox of its own, as a bucket store."""
-    ctx: Any = SimpleNamespace(local_store=SimpleNamespace(enforce_sandbox=enforce, sandbox_builder=None))
+    ctx: Any = SimpleNamespace(
+        local_store=SimpleNamespace(enforce_sandbox=enforce, sandbox_builder=None), settings=PynixdSettings()
+    )
     drv = BasicDerivation(outputs={}, input_srcs=set(), platform=SYSTEM, builder="/bin/sh", args=[], env=env)
     refused = GoalEngine(ctx, role).refusal("/nix/store/x-a.drv", drv)
     assert (refused is not None) is (leaves and enforce)

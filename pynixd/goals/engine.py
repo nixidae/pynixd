@@ -35,8 +35,9 @@ from ..serde import (
     QueryValidPathsRequest,
 )
 from ..store.engine_store import EngineStore
+from ..system_features import SystemFeature
 from ..tracing import NO_OP_TRACE
-from ..trust import plugin_refusal
+from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
 from .keys import BuildDerivationKey, EnsureDerivedPathKey, ProbePathKey, SubstitutePathKey, keys_for
@@ -211,7 +212,23 @@ class GoalEngine:
 
     def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
         """Why this request may not build *derivation* on any machine, or ``None``."""
-        return self.role_refusal(drv_path, derivation) or self.sandbox_refusal(drv_path, derivation)
+        return (
+            self.role_refusal(drv_path, derivation)
+            or self.sandbox_refusal(drv_path, derivation)
+            or self.unsandboxed_refusal(drv_path, derivation)
+        )
+
+    @property
+    def _unsandboxed_features(self) -> frozenset[str]:
+        """``unsandboxed`` when a pool has ``allow_no_chroot``; without one it is a label like any other."""
+        allowed = any(pool.allow_no_chroot for pool in self.ctx.settings.provisioning.pools)
+        return frozenset({SystemFeature.UNSANDBOXED}) if allowed else frozenset()
+
+    def unsandboxed_refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """Why the pools with ``allow_no_chroot`` refuse *derivation*, or ``None``, also when it does not ask for one."""
+        if not self._unsandboxed_features & derivation.required_system_features:
+            return None
+        return unsandboxed_refusal(drv_path, derivation)
 
     def sandbox_refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
         """Why the local store's ``enforce_sandbox`` refuses *derivation*, or ``None``.
@@ -222,11 +239,13 @@ class GoalEngine:
         return no_chroot_refusal(drv_path, derivation.env) if self.ctx.local_store.enforce_sandbox else None
 
     def role_refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
-        """Why the client's role refuses *derivation*, or ``None``: it requires a plugin's feature, and the client is
-        untrusted."""
+        """Why the client's role refuses *derivation*, or ``None``: it requires a plugin's feature or a machine outside
+        the sandbox, and the client is untrusted."""
         sandbox = self.ctx.local_store.sandbox_builder
         features = sandbox.plugins.features if sandbox is not None else frozenset[str]()
-        return plugin_refusal(drv_path, derivation.required_system_features, features, self.role)
+        return plugin_refusal(
+            drv_path, derivation.required_system_features, features | self._unsandboxed_features, self.role
+        )
 
     def release_expected(self, drv_path: str) -> None:
         """Release what :meth:`expect` held: the build reached the queue, or its goal ended."""

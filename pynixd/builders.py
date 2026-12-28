@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
+from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.logs import LogNext, LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
 from nix_daemon_protocol.protocol import ActivityType
 from pynixd_store.build_stats import BuildObservation
@@ -37,6 +38,7 @@ from .execution import (
     output_paths,
     ran_with,
     say_where_it_builds,
+    unvouched,
     with_build_times,
     without_error_prefix,
 )
@@ -411,6 +413,12 @@ class _OutputClock:
         self._local_ids.clear()
 
 
+def fixed_outputs(build: QueuedBuild) -> set[StorePath]:
+    """The outputs of *build* whose path its content address gives."""
+    outputs = build.request.derivation.outputs.values()
+    return {StorePath(o.path).with_store_prefix() for o in outputs if o.kind is OutputKind.CA_FIXED and o.path}
+
+
 class RemoteBuild[T: Talks, L: Answers]:
     """The sequence of a build on a machine that speaks the daemon protocol: the inputs there, the build, the outputs back.
 
@@ -506,8 +514,10 @@ class RemoteBuild[T: Talks, L: Answers]:
                 with build.trace.phase(Phase.OUTPUTS):
                     if staged is not None:
                         await staged.before_pull(paths, target)
+                    # A fixed output counts by its content address alone: other builds, signed ones too, take it by it.
+                    by_name = paths - fixed_outputs(build) if unvouched(build) else paths
                     admit = (
-                        functools.partial(admitted, frozenset(str(p.with_store_prefix()) for p in paths))
+                        functools.partial(admitted, frozenset(str(p.with_store_prefix()) for p in by_name))
                         if confined
                         else None
                     )

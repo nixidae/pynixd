@@ -39,7 +39,7 @@ from ..serde import (
 from ..session import detached
 from ..staging import InputsUnavailable
 from ..store.base import unmarked
-from ..system_features import required_features
+from ..system_features import required_features, vouched_for
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import substitutes_allowed
@@ -1233,7 +1233,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             and (changed or parsed.needs_realisations)
             and FEATURE_REALISATION_WITH_PATH not in local.features
         ):
-            signer = self.engine.ctx.signer
+            # As the outputs, which carry no signature of pynixd's either (`Executor.keep_outputs`).
+            signer = self.engine.ctx.signer if vouched_for(parsed.required_system_features) else None
             client = next((c for c in self._watchers if c.options is not None), None)
             named = (
                 None if client is None or client.options is None else client.options.overrides.get("secret-key-files")

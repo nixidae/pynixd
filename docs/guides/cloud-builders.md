@@ -141,6 +141,52 @@ disk. They are new, and have not run on a real EC2 machine yet:
   own NVMe disk. The type must have one, such as `c8id.2xlarge`. AWS erases the disk
   when the machine ends.
 
+## Run tests that cannot run in the sandbox
+
+Some tests need more of a machine than Nix's sandbox gives them. Such a derivation has
+`__noChroot = true`. Give these builds a pool of their own:
+
+```nix
+{
+  name = "open";
+  template = "kvm";
+  systems = [ "x86_64-linux" ];
+  features = [ "kvm" ];
+  allow_no_chroot = true;
+  single_use = true;
+}
+```
+
+The pool adds the feature `unsandboxed` to its `features` and `mandatory_features`. A
+derivation goes there when it has `__noChroot`, names `unsandboxed` in its
+`requiredSystemFeatures`, and comes from a trusted client. Every other derivation is
+refused, also when the client names the pool in `builders`. So the dependencies of the
+test still build in the sandbox. A derivation whose output path is not known before the
+build is refused too.
+
+The build runs as a build user of the machine, not as root. It sees the files, the
+network and the devices of the machine. So:
+
+- **Each machine takes one build.** pynixd does not start when the pool lacks
+  `single_use`.
+- **Keep your private networks out of reach.** The build can open any connection that
+  the security group allows. Give the template a group that reaches the internet and
+  pynixd, and nothing else.
+- **pynixd does not answer for the result.** It does not sign the outputs, and runs no
+  `post-build-hook` on them. A store that checks signatures refuses them. When an output
+  refers to a path that only the machine has, the build fails.
+- **Whatever builds on such an output is signed as usual.** So let only the test's own
+  reader use it: a small derivation in the sandbox that turns the output into a pass or
+  a failure.
+
+pynixd does not start with such a pool when its own store has
+[`enforce_sandbox`](../architecture/sandbox.md#only-in-the-sandbox), or when the pool
+has `derivation_plugins` or the feature `uid-range`. The same holds for a store in a
+bucket, which signs every path. A [cold tier](garbage-collection.md) keeps such an output
+without a signature, so no client gets it back from there: the test runs again when
+something needs it after the garbage collection. The machine must have an installer
+of the same pynixd version: it refuses each build that has no `__noChroot` itself.
+
 ## Keep the store between machines
 
 Each EC2 machine starts with an empty `/nix`, so it gets every input again. A store
@@ -192,7 +238,7 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `launch-timeout` | the machine did not join in `launch_timeout`, 180 seconds by default | check `acceptor_host`, the firewall and the way out |
 | `provisioning_ending`, `gone` | the machine ended by itself, often because its set-up failed | read the console output of the instance in AWS |
 | `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network; AWS can also have taken the machine back |
-| `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings |
+| `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings; the same for `allow_no_chroot`, with `only_no_chroot` in the pod's settings |
 | `provisioning_machine_lacks` | a machine joined without a system or feature that the pool names | nothing for one machine: pynixd ends it when a waiting build needs what it lacks, and starts another |
 | `provisioning_ending`, `lacking` | that machine ended | the same |
 | `provisioning_pool_narrowed` | two machines in a row lacked it, and no running machine has it | correct the pool, or the machine image |

@@ -30,6 +30,7 @@ from pynixd_store import active_builds
 from pynixd_store.build_stats import (
     identity_of,
 )
+from pynixd_store.held_by_tables import UNVOUCHED
 from pynixd_store.hintfmt import magenta
 
 from . import metrics, state
@@ -280,9 +281,14 @@ class Scheduler:
             stager=Stager(
                 local, importer, self._staging_roots, puller=lambda hold: functools.partial(self._pull_held, hold)
             ),
+            note_unvouched=self._note_unvouched,
         )
         for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(builder.store)
+
+    async def _note_unvouched(self, paths: Collection[str]) -> None:
+        if (db := self.local_store.db) is not None:
+            await db.held_by.record(UNVOUCHED, paths, int(time.time()))
 
     def builder_for(self, store: ScheduledStore, builds_into: Store) -> Builder:
         """The builder of *store*, made on first sight; another store object under a known id is another builder."""

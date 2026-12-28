@@ -21,6 +21,7 @@ from nix_daemon_protocol import StorePath
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from pynixd_store.errors import BucketObjectGone
 from pynixd_store.gc_sql import referrer_first
+from pynixd_store.held_by_tables import UNVOUCHED
 from pynixd_store.local_store_db import DatabaseError
 
 from . import metrics
@@ -71,6 +72,12 @@ class ColdTier:
         self.cold = cold
         self.stable = stable
         self.local = local
+        cold.vouched = self._vouched
+
+    async def _vouched(self, path: StorePath) -> bool:
+        """Whether pynixd answers for *path*. One that a build outside the sandbox made goes up unsigned, so that no
+        client takes it from the bucket for pynixd's own."""
+        return not await self._db().held_by.held({UNVOUCHED}, (str(path),))
 
     @classmethod
     def of(cls, ctx: PynixdContext) -> ColdTier | None:

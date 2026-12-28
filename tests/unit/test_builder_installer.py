@@ -87,6 +87,14 @@ def test_a_ticket_s_enforce_sandbox_reaches_the_store_and_nix_conf(*, darwin: bo
         assert named[-1] == ("sandbox = true" if enforce else "sandbox = false")
 
 
+def test_a_ticket_s_only_no_chroot_reaches_the_store() -> None:
+    for only in (True, False):
+        settings = install.builder_settings(JoinTicket(token="t", only_no_chroot=only))
+        assert settings.only_no_chroot is only
+        conf = install.pynixd_conf(False, settings.initiator, only_no_chroot=settings.only_no_chroot)
+        assert _local(conf).only_no_chroot is only
+
+
 def test_the_installer_reads_the_ticket_the_initiator_names(tmp_path: Path) -> None:
     """A provider's bootstrap writes the ticket before the installer runs, so its store settings need no flag."""
     path = tmp_path / "join-ticket.json"

@@ -91,7 +91,10 @@ class BuildDerivationHandler(Handler):
         outputs_known = {str(path) for path in derivation.output_paths().values() if path != StorePath("")}
         await ctx.proxy.hold({str(self_req.drv_path), *map(str, derivation.input_srcs), *outputs_known})
 
-        refused = ctx.proxy.goal_engine.sandbox_refusal(str(self_req.drv_path), derivation)
+        engine = ctx.proxy.goal_engine
+        refused = engine.sandbox_refusal(str(self_req.drv_path), derivation) or engine.unsandboxed_refusal(
+            str(self_req.drv_path), derivation
+        )
         if refused is not None:
             # Both answers from here: no builder gets the derivation. Nix looks for the outputs before it refuses. The
             # refusal is not `INPUT_REJECTED`, which is final: the pynixd that asks may have no such setting.

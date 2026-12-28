@@ -57,6 +57,7 @@ class _Ctx:
 def test_the_builder_declares_its_plugins_features() -> None:
     class _Sandbox:
         plugin_features = frozenset({"impure-cache"})
+        only_no_chroot = False
 
     class _Local:
         sandbox_builder = _Sandbox()

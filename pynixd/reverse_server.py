@@ -31,6 +31,7 @@ from .provisioning.ticket import LEASE_COMMAND
 from .ssh_auth import load_pinned_keys, write_private_key
 from .ssh_startups import Startups, StartupSlot, peer_address
 from .store.reverse import ReverseStore
+from .system_features import SystemFeature
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -415,6 +416,19 @@ async def start_reverse_acceptor(
                     store_id=store_id,
                     pool=admitted.pool,
                     reason="this pynixd's store has enforce_sandbox, and the builder does not say that its own has",
+                )
+                conn.abort()
+                return
+            unsandboxed = SystemFeature.UNSANDBOXED in admitted.mandatory_features
+            if unsandboxed != (reg.get("only_no_chroot") is True):
+                log.warning(
+                    "reverse_builder_refused",
+                    store_id=store_id,
+                    pool=admitted.pool,
+                    reason="its pool has allow_no_chroot, and the builder does not say that it builds nothing else"
+                    if unsandboxed
+                    else "the builder builds outside the sandbox (only_no_chroot), and no pool with allow_no_chroot"
+                    " launched it",
                 )
                 conn.abort()
                 return

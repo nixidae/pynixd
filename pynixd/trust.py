@@ -16,14 +16,19 @@ import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from nix_daemon_protocol.basic_derivation import bool_attr
+from nix_daemon_protocol.derivation_output import OutputKind
 from pynixd_store.builder.settings import TransferSettings
 from pynixd_store.hintfmt import ANSI_NORMAL, ANSI_RED, magenta
 
 from .exceptions import PynixdError
 from .serde.auth import Role
+from .system_features import SystemFeature
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
+
+    from nix_daemon_protocol.basic_derivation import BasicDerivation
 
 
 class PeerRefusedError(PynixdError):
@@ -224,6 +229,23 @@ def authorise(peer: Peer, policy: TrustPolicy) -> tuple[Role, str | None]:
     if refused or (policy.build_users_group and group == policy.build_users_group):
         raise PeerRefusedError(f"user '{user or '<unknown>'}' is not allowed to connect to the Nix daemon")
     return (Role.ADMIN if trusted else Role.USER), user
+
+
+def unsandboxed_refusal(drv_path: str, derivation: BasicDerivation) -> str | None:
+    """Why no pool with ``allow_no_chroot`` builds *derivation*, which requires its feature, or ``None``.
+
+    The machine refuses the same (``only_no_chroot``). Here the client hears it before a machine starts.
+    """
+    if not bool_attr(derivation.env, "__noChroot", default=False):
+        reason = "needs '__noChroot': a machine outside the sandbox builds nothing else"
+    elif any(o.kind in (OutputKind.CA_FLOATING, OutputKind.IMPURE) for o in derivation.outputs.values()):
+        reason = "needs outputs with paths known before the build"
+    else:
+        return None
+    return (
+        f"Cannot build '{magenta(drv_path)}'."
+        f"\nReason: {ANSI_RED}the feature '{SystemFeature.UNSANDBOXED}' {reason}{ANSI_NORMAL}"
+    )
 
 
 def plugin_refusal(drv_path: str, required: Iterable[str], plugin_features: AbstractSet[str], role: Role) -> str | None:

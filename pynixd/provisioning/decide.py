@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from ..system_features import pool_asks
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence, Set
 
@@ -92,13 +94,14 @@ class Pool:
         return limit if self.idle_max_seconds is None else min(limit, self.idle_max_seconds)
 
     def builds(self, want: Want) -> bool:
-        """Whether a builder of this pool takes *want*. A build whose client named the pool needs not its
-        :attr:`mandatory_features`; a build that names other pools never comes here."""
+        """Whether a builder of this pool takes *want*. A build that names other pools never comes here, and one that
+        names this pool needs fewer of its :attr:`mandatory_features` (:func:`pool_asks`)."""
         named = self.name in want.pools
         return (
             want.system in self.systems
             and want.features <= self.features
-            and (named or (not want.pools and self.mandatory_features <= want.features))
+            and (named or not want.pools)
+            and pool_asks(self.mandatory_features, named=named) <= want.features
             and (want.held_for is None or want.held_for >= self.pressure_wait)
         )
 

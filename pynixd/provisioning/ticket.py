@@ -27,7 +27,7 @@ LEASE_COMMAND: Final = "pynixd-lease"
 KEY_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_KEYBYTES
 _NONCE_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
 _TAG_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_ABYTES
-_SENT_WHEN_ON: Final = ("deferred_optimise", "enforce_sandbox")
+_SENT_WHEN_ON: Final = ("deferred_optimise", "enforce_sandbox", "only_no_chroot")
 """The fields of a :class:`JoinTicket` that an off value leaves out of its JSON."""
 
 
@@ -58,6 +58,10 @@ class JoinTicket(BaseModel):
     """The controller's own :attr:`LocalSocketStoreSpec.enforce_sandbox <pynixd.config.LocalSocketStoreSpec.enforce_sandbox>`:
     the installer sets the builder's store. Sent only when on. A builder that does not know the field then refuses the
     ticket and never registers, which is right: it could not keep the rule."""
+    only_no_chroot: bool = False
+    """The pool's :attr:`ProvisioningPoolSettings.allow_no_chroot`: the installer sets the builder's store
+    (:attr:`LocalSocketStoreSpec.only_no_chroot`). Sent only when on, and refused by an older builder, as
+    :attr:`enforce_sandbox`."""
 
     @model_serializer(mode="wrap")
     def _leave_out_what_is_off(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:  # Any: JSON

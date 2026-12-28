@@ -176,6 +176,7 @@ def pynixd_conf(
     *,
     deferred_optimise: bool = False,
     enforce_sandbox: bool = False,
+    only_no_chroot: bool = False,
     record_built: Path | None = None,
 ) -> dict[str, object]:  # object: JSON, which `PynixdSettings` parses
     """pynixd on the daemon socket, serving the machine's store `/` with no daemon under it.
@@ -184,7 +185,8 @@ def pynixd_conf(
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
     With *derivation_plugins*, the store loads them. With *gc*, the store collects its garbage. With
     *deferred_optimise*, the store links a built output after its build answers. With *enforce_sandbox*, it builds
-    only in the sandbox. With *record_built*, it is pynixd's post-build hook.
+    only in the sandbox, and with *only_no_chroot* only what asks to leave it. With *record_built*, it is pynixd's
+    post-build hook.
     """
     local: dict[str, object] = {
         "type": "local-socket",
@@ -203,6 +205,8 @@ def pynixd_conf(
         local["deferred_optimise"] = True
     if enforce_sandbox:
         local["enforce_sandbox"] = True
+    if only_no_chroot:
+        local["only_no_chroot"] = True
     if record_built is not None:
         # Not in nix.conf: a user's own Nix reads that, and a build into a private store would run the hook as
         # the user and fail. Not `nix_config`: pynixd then stops reading nix.conf's substituters.
@@ -255,6 +259,7 @@ class BuilderSettings:
     derivation_plugins: list[object]  # object: JSON, which `DerivationPluginSpec` parses
     deferred_optimise: bool = False
     enforce_sandbox: bool = False
+    only_no_chroot: bool = False
 
 
 def builder_settings(ticket: JoinTicket) -> BuilderSettings:
@@ -264,7 +269,12 @@ def builder_settings(ticket: JoinTicket) -> BuilderSettings:
         initiator["max_jobs"] = ticket.max_jobs
     extra = f"extra-system-features = {' '.join(ticket.system_features)}\n" if ticket.system_features else ""
     return BuilderSettings(
-        initiator, extra, list(ticket.derivation_plugins), ticket.deferred_optimise, ticket.enforce_sandbox
+        initiator,
+        extra,
+        list(ticket.derivation_plugins),
+        ticket.deferred_optimise,
+        ticket.enforce_sandbox,
+        ticket.only_no_chroot,
     )
 
 
@@ -418,6 +428,7 @@ def install(
     *,
     deferred_optimise: bool = False,
     enforce_sandbox: bool = False,
+    only_no_chroot: bool = False,
     record_built: bool = False,
 ) -> None:
     if idle_poweroff is not None and DARWIN:
@@ -461,6 +472,7 @@ def install(
         gc,
         deferred_optimise=deferred_optimise,
         enforce_sandbox=enforce_sandbox,
+        only_no_chroot=only_no_chroot,
         record_built=bundle.record_built if record_built else None,
     )
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
@@ -556,10 +568,12 @@ def main() -> None:
         reverse_initiator, plugins = settings.initiator, settings.derivation_plugins
         extra = settings.extra_conf + extra
         deferred_optimise, enforce_sandbox = settings.deferred_optimise, settings.enforce_sandbox
+        only_no_chroot = settings.only_no_chroot
     else:
         ticket = None if reverse_initiator is None else initiator_ticket(reverse_initiator)
         deferred_optimise = ticket is not None and ticket.deferred_optimise
         enforce_sandbox = ticket is not None and ticket.enforce_sandbox
+        only_no_chroot = ticket is not None and ticket.only_no_chroot
     gc = store_gc(args.gc_max_age, args.gc_target_usage, args.gc_high_watermark)
     install(
         Bundle.read(ROOT),
@@ -573,6 +587,7 @@ def main() -> None:
         args.spot_notice,
         deferred_optimise=deferred_optimise,
         enforce_sandbox=enforce_sandbox,
+        only_no_chroot=only_no_chroot,
         record_built=args.record_built,
     )
 

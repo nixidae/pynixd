@@ -24,6 +24,7 @@ from ..serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildRes
 __all__ = [
     "ACCEPTED",
     "BUILT_FEATURES",
+    "NO_CHROOT_ENV",
     "PROBE_CONCURRENCY",
     "PROBE_SYSTEM_SCRIPT",
     "PROVEN_MATRIX",
@@ -137,6 +138,10 @@ def probe_request(
         ),
         build_mode=BuildMode.NORMAL,
     )
+
+
+NO_CHROOT_ENV: Final[dict[str, str]] = {"__noChroot": "1"}
+"""The *extra_env* of a probe of a store that builds nothing else (``only_no_chroot``)."""
 
 
 def feature_args(feature: str) -> list[str]:

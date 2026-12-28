@@ -7,6 +7,7 @@ deleted path comes back.
 
 from __future__ import annotations
 
+import json
 from contextlib import aclosing, asynccontextmanager
 from typing import TYPE_CHECKING
 
@@ -167,6 +168,30 @@ async def test_a_path_goes_only_with_its_closure_in_the_bucket(tmp_path: Path, m
         trusted = ["--option", "require-sigs", "true", "--option", "trusted-public-keys", public]
         await _nix("copy", *trusted, "--from", source, "--to", str(restored), lab.parent)
         assert await _valid(restored) == {lab.parent, lab.child}
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["closure", "uploader"])
+async def test_what_a_build_outside_the_sandbox_made_goes_up_without_a_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """`child` is the output of a pool with `allow_no_chroot`, and the ordinary `parent` refers to it. Both ways up: a
+    closure at once, and the uploader's stages. nixidae/nixidae#2360."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint) as (server, tier):
+            assert server.ctx.scheduler is not None
+            await server.ctx.scheduler._note_unvouched([lab.child])
+            assert await _plan(server) == set(), "the note covers no path: nothing may be deleted for it"
+            if workers:
+                async with _uploading(tier, workers) as uploader:
+                    await _cover(uploader, {lab.parent, lab.child})
+            else:
+                await tier.upload_closure({StorePath(lab.parent)})
+            assert await _plan(server) >= {lab.parent, lab.child}
+        source = f"s3://cache?endpoint={bucket.endpoint}&region=us-east-1"
+        infos = json.loads(await _nix("path-info", "--json", "--store", source, lab.parent, lab.child))
+    signed = {path: bool(infos[path].get("signatures")) for path in (lab.parent, lab.child)}
+    assert signed == {lab.parent: True, lab.child: False}
 
 
 async def test_over_the_target_it_stops_short_of_what_the_bucket_lacks(

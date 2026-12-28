@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from .config import StoreRankingSettings
-from .system_features import PYNIXD_HANDLED_FEATURES, effective_required_features
+from .system_features import PYNIXD_HANDLED_FEATURES, effective_required_features, pool_asks
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
@@ -638,9 +638,9 @@ def outside_the_session(store: SessionMember, build: Placeable) -> str | None:
 
 
 def steered_features(store: SessionMember, build: Placeable, features: set[str]) -> set[str]:
-    """*features*, plus the mandatory ones of a builder of a pool the client named: naming the pool asks for it."""
+    """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named."""
     if store.pool is not None and store.pool in build.pools:
-        return features | store.mandatory_features
+        return features | (store.mandatory_features - pool_asks(store.mandatory_features, named=True))
     return features
 
 

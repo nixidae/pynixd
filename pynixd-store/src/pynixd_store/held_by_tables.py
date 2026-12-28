@@ -6,12 +6,18 @@ key names the bucket or cache the answer came from.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Collection
 
     from .local_store_db import LocalStoreDB
+
+
+UNVOUCHED: Final = "unvouched"
+"""A key that names no store: its rows are the paths that pynixd does not answer for, which a build outside the sandbox
+made. The cold tier signs none of them. No covering set holds the key, so no row of it lets a path be deleted.
+nixidae/nixidae#2360."""
 
 
 class HeldByTables:

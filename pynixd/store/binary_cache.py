@@ -57,7 +57,7 @@ from .wire_adapter import NativeStore
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Set as AbstractSet
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Set as AbstractSet
     from pathlib import Path
 
     from pynixd_store.background import Background
@@ -168,6 +168,8 @@ class BinaryCacheStore(NativeStore):
         self.secret_key_file: Path | None = None
         """Nix's ``secret-key``: the key that signs each path the store writes; ``None`` signs nothing."""
         self._secret_key: SecretKey | None = None
+        self.vouched: Callable[[StorePath], Awaitable[bool]] | None = None
+        """Whether :meth:`stage` may sign a path of the local store; ``None`` signs each. A cold tier sets it."""
 
     @property
     def store_dir(self) -> str:
@@ -440,11 +442,13 @@ class BinaryCacheStore(NativeStore):
             info = await local.query_path_info(path)
         if info is None:
             raise PathGone(f"{path} is not valid in {local.store_id}")
+        sign = self.vouched is None or await self.vouched(info.path)
         async with contextlib.aclosing(Pieces(local.read_nar(info.path, info.info.nar_size))) as nar:
-            return await self.stage_nar(info, nar)
+            return await self.stage_nar(info, nar, sign=sign)
 
-    async def stage_nar(self, info: ValidPathInfo, nar: Source) -> StagedNar:
-        """Sign *info* and put the NAR that *nar* gives in the cache; no client sees it until :meth:`publish`.
+    async def stage_nar(self, info: ValidPathInfo, nar: Source, *, sign: bool = True) -> StagedNar:
+        """Sign *info*, unless *sign* is false, and put the NAR that *nar* gives in the cache; no client sees it until
+        :meth:`publish`.
 
         NIX-DEFECT (#23): ``BinaryCacheStore::addToStore`` (``binary-cache-store.cc:320``) does not compare the NAR it
         read with the NAR hash and size of the path info: the check is commented out, with a FIXME. Nix then
@@ -452,7 +456,7 @@ class BinaryCacheStore(NativeStore):
         before the NAR object commits (:class:`_NarCheck`). Lillecarl/nix#447.
         """
         self._refuse_writes()
-        info = self.sign(info)
+        info = self.sign(info) if sign else info
         checked = _NarCheck(nar, info, self.store_id)
         staged = await self._stage(info, checked)
         if not checked.checked:

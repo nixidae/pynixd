@@ -28,12 +28,13 @@ MACHINE = StoreId("provisioned-p1")
 
 
 class _Joiner:
-    def __init__(self, pool: str | None) -> None:
+    def __init__(self, pool: str | None, mandatory: frozenset[str] = frozenset()) -> None:
         self.pool = pool
+        self.mandatory = mandatory
         self.gone = anyio.Event()
 
     async def join(self, token: str) -> Admitted | None:
-        return Admitted(MACHINE, pool=self.pool) if token == "good" else None
+        return Admitted(MACHINE, self.mandatory, pool=self.pool) if token == "good" else None
 
     async def left(self, store_id: StoreId) -> None:
         assert store_id == MACHINE
@@ -81,6 +82,28 @@ async def test_a_machine_of_a_pool_confirms_the_rule_or_gets_no_build(
     controller, joiner = _Controller(enforce=controller_enforces), _Joiner(pool)
     local = MockStore("local", feature_matrix={"x86_64-linux": set()})
     local.enforce_sandbox = builder_enforces
+    await _register(controller, joiner, local, builder)
+    assert controller.added == ([MACHINE] if served else [])
+
+
+@pytest.mark.parametrize("pool_allows", [True, False], ids=["open-pool", "other-pool"])
+@pytest.mark.parametrize("says", [True, False], ids=["outside", "sandboxed"])
+async def test_a_machine_outside_the_sandbox_and_its_pool_name_each_other(*, pool_allows: bool, says: bool) -> None:
+    """A pool with `allow_no_chroot` takes no machine that would build anything else, and no other pool, nor a builder
+    of the settings file, takes one that builds outside the sandbox. nixidae/nixidae#2360."""
+    mandatory = frozenset({"unsandboxed"}) if pool_allows else frozenset[str]()
+    for pool in ("spot", None):
+        controller, joiner = _Controller(enforce=False), _Joiner(pool, mandatory)
+        local = MockStore("local", feature_matrix={"x86_64-linux": set()})
+        local.sandbox_builder = cast("Any", SimpleNamespace(only_no_chroot=says, plugin_features=frozenset()))
+        await _register(controller, joiner, local, ReverseInitiator)
+        assert controller.added == ([MACHINE] if pool_allows is says else [])
+
+
+async def _register(
+    controller: _Controller, joiner: _Joiner, local: MockStore, builder: type[ReverseInitiator]
+) -> None:
+    """Dial *controller* once from a machine whose store is *local*, until the connection ends."""
     context = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local})
     host_key = asyncssh.generate_private_key("ssh-ed25519")
 
@@ -115,5 +138,3 @@ async def test_a_machine_of_a_pool_confirms_the_rule_or_gets_no_build(
         finally:
             acceptor.close()
             await acceptor.wait_closed()
-
-    assert controller.added == ([MACHINE] if served else [])

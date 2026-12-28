@@ -89,7 +89,7 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
         name=settings.name,
         systems=frozenset(settings.systems),
         features=frozenset(settings.all_features),
-        mandatory_features=frozenset(settings.mandatory_features),
+        mandatory_features=frozenset(settings.all_mandatory_features),
         pressure_wait=settings.pressure_wait,
         max_instances=settings.max_instances,
         min_instances=settings.min_instances,
@@ -129,6 +129,10 @@ class Provisioner:
         self._pool_providers = {pool.name: pool.provider or settings.provider for pool in settings.pools}
         if missing := set(self._pool_providers.values()) - set(self._providers):
             raise ValueError(f"provisioning: no provider {sorted(missing)} for the pools that name it")
+        if enforce_sandbox and (open_ := [pool.name for pool in settings.pools if pool.allow_no_chroot]):
+            raise ValueError(
+                f"provisioning: pools {open_} have allow_no_chroot, and this pynixd's store has enforce_sandbox"
+            )
         self._tables = tables
         self._scheduler = scheduler
         self._remove_store = remove_store
@@ -155,6 +159,7 @@ class Provisioner:
         """By pool, the plugin specs its tickets carry, as the installer reads them."""
         self._fetch_fixed_inputs_from = {pool.name: pool.fetch_fixed_inputs_from for pool in settings.pools}
         self._deferred_optimise = {pool.name: pool.deferred_optimise for pool in settings.pools}
+        self._no_chroot = frozenset(pool.name for pool in settings.pools if pool.allow_no_chroot)
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
@@ -511,6 +516,7 @@ class Provisioner:
             derivation_plugins=self._plugins[pool_name],
             deferred_optimise=self._deferred_optimise[pool_name],
             enforce_sandbox=self._enforce_sandbox,
+            only_no_chroot=pool_name in self._no_chroot,
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
         try:

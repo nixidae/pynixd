@@ -47,7 +47,7 @@ from ..connection import KEPT_FROM_THE_DAEMON
 from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
-from .probe import ACCEPTED, probe_request, refusal
+from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
 if TYPE_CHECKING:
@@ -141,6 +141,7 @@ class SandboxBuilder:
         #: The labels this machine registers with at a controller, which places builds here by them.
         self.registered_labels: frozenset[str] = frozenset()
         self.enforce_sandbox = spec.enforce_sandbox
+        self.only_no_chroot = spec.only_no_chroot
         self.require_own_proc = spec.require_own_proc
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
@@ -270,13 +271,14 @@ class SandboxBuilder:
 
     def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
         """*settings* with what pynixd's own settings say: the features of the plugins and the registered labels, each
-        granted as nix.conf grants one, and ``require_own_proc``."""
+        granted as nix.conf grants one, ``only_no_chroot`` and ``require_own_proc``."""
         granted = self.plugin_features | self.registered_labels
-        if not granted and not self.require_own_proc:
+        if not granted and not self.require_own_proc and not self.only_no_chroot:
             return settings
         return dataclasses.replace(
             settings,
             system_features=settings.system_features | granted,
+            only_no_chroot=self.only_no_chroot,
             require_own_proc=self.require_own_proc,
         )
 
@@ -602,6 +604,8 @@ class SandboxBuilder:
         extra_env: dict[str, str] | None = None,
     ) -> Answer | None:
         """Build one probe in pynixd's sandbox. ``None`` when it did not end in time: a busy machine is not a "no"."""
+        if self.only_no_chroot:
+            extra_env = NO_CHROOT_ENV | (extra_env or {})
         request = probe_request(name, system, required_features, args, extra_env)
         messages: list[LogMessage] = []
 

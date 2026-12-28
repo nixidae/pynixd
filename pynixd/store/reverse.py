@@ -19,8 +19,9 @@ from pynixd_store.builder.capabilities import FeatureKind, kind_of
 from .. import wire
 from ..connection import Connection
 from ..monitor import PeerHealthMonitor
+from ..system_features import SystemFeature
 from ..wire import SSHNixReader, SSHNixWriter
-from .probe import PROBE_SYSTEM_SCRIPT
+from .probe import NO_CHROOT_ENV, PROBE_SYSTEM_SCRIPT
 from .scheduled import ProbeState
 from .ssh import RemoteStderr, SSHStore
 
@@ -160,6 +161,7 @@ class ReverseStore(SSHStore):
                     system,
                     "",
                     ["-c", PROBE_SYSTEM_SCRIPT.format(system=system)],
+                    NO_CHROOT_ENV if SystemFeature.UNSANDBOXED in self.mandatory_features else None,
                 )
         except TimeoutError:
             return f"registration probe timed out after {timeout} seconds"

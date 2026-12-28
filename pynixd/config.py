@@ -31,7 +31,7 @@ from pydantic_settings import (
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
-from pynixd_store.builder.settings import enforcement_error
+from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
 from pynixd_store.developer import Subsystem
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
@@ -1291,6 +1291,15 @@ class LocalSocketStoreSpec(StoreSpecBase):
     :attr:`derivation_plugins`, which may open the network to a build. Only a store pynixd manages takes it: a Nix
     daemon reads its clients' settings itself.
     """
+    only_no_chroot: bool = False
+    """Build only a derivation with ``__noChroot``, outside the sandbox, and refuse every other one.
+
+    For the machine of a pool with :attr:`ProvisioningPoolSettings.allow_no_chroot`: the installer sets it from the join
+    ticket. Nix's ``sandbox`` does not count here, a client's included, so no fixed-output or impure derivation leaves
+    the sandbox by ``sandbox = relaxed``. A derivation whose output paths are not known before the build is refused.
+    Only a store pynixd manages takes it, and not with :attr:`enforce_sandbox`, :attr:`derivation_plugins` or a
+    container or VM that builds for the store.
+    """
     postgres: Annotated[
         PostgresSpec | None,
         Experiment(
@@ -1369,6 +1378,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "runner_sandbox": self.runner_sandbox is not None,
             "migrate": not self.migrate,
             "enforce_sandbox": self.enforce_sandbox,
+            "only_no_chroot": self.only_no_chroot,
             "require_own_proc": self.require_own_proc,
             "gc_elsewhere": self.gc_elsewhere,
         }
@@ -1392,6 +1402,17 @@ class LocalSocketStoreSpec(StoreSpecBase):
             }
             if error := enforcement_error({name: {"value": value} for name, value in named.items()}):
                 raise ValueError(error)
+        if self.only_no_chroot:
+            sandboxes = {
+                "enforce_sandbox": self.enforce_sandbox,
+                "derivation_plugins": self.derivation_plugins,
+                "build_vm": self.build_vm,
+                "darwin_build_vm": self.darwin_build_vm,
+                "sibling_sandbox": self.sibling_sandbox,
+                "runner_sandbox": self.runner_sandbox,
+            }
+            if named_too := [name for name, set_ in sandboxes.items() if set_]:
+                raise ValueError(f"only_no_chroot takes no {named_too[0]}: the store builds nothing in a sandbox")
         if not self.migrate and (self.postgres is not None or read_only):
             raise ValueError("migrate = false needs a writable store with SQLite")
         if read_only and self.overlay is not None:
@@ -1953,6 +1974,35 @@ class ProvisioningPoolSettings(BaseModel):
     """Each machine takes one build and is ended when that build ends, so no build sees what another left.
     :attr:`slots` must be 1. nixidae/nixidae#1560."""
 
+    allow_no_chroot: bool = False
+    """The pool's machines build derivations with ``__noChroot``, outside Nix's sandbox, and nothing else.
+
+    Such a build runs as a build user of the machine, and sees its files, its network and its devices. So the pool must
+    be :attr:`single_use`, takes no :attr:`derivation_plugins`, and pynixd does not start with it when its own store has
+    :attr:`LocalSocketStoreSpec.enforce_sandbox`, or a :attr:`~LocalSocketStoreSpec.bucket`, which signs every path.
+    The pool adds the feature ``unsandboxed`` to its :attr:`features` and :attr:`mandatory_features`, and naming the
+    pool in ``builders`` does not waive it.
+
+    pynixd sends a derivation there only for a trusted client, and only when it has ``__noChroot``, requires
+    ``unsandboxed`` and names its output paths. It signs neither the outputs nor their realisations, also not in a cold
+    tier (:attr:`S3BinaryCacheSpec.gc_cold`), runs no post-build hook on them, and refuses a build whose outputs refer to a path that only the machine has. A template's installer
+    must know the field. nixidae/nixidae#2360."""
+
+    @model_validator(mode="after")
+    def _no_chroot_is_alone(self) -> ProvisioningPoolSettings:
+        named = UNSANDBOXED_FEATURE in {*self.features, *self.mandatory_features}
+        if not self.allow_no_chroot:
+            if named:
+                raise ValueError(f"pool {self.name}: the feature 'unsandboxed' needs allow_no_chroot")
+            return self
+        if not self.single_use:
+            raise ValueError(f"pool {self.name}: allow_no_chroot needs single_use: a build may change its machine")
+        if self.derivation_plugins:
+            raise ValueError(f"pool {self.name}: allow_no_chroot takes no derivation_plugins")
+        if "uid-range" in self.features:
+            raise ValueError(f"pool {self.name}: allow_no_chroot takes no feature 'uid-range', which needs the sandbox")
+        return self
+
     @model_validator(mode="after")
     def _single_use_has_one_slot(self) -> ProvisioningPoolSettings:
         if self.single_use and self.slots != 1:
@@ -1980,8 +2030,18 @@ class ProvisioningPoolSettings(BaseModel):
 
     @property
     def all_features(self) -> set[str]:
-        """`features` and the features of `derivation_plugins`: what a machine of this pool declares."""
-        return set(self.features) | {spec.feature for spec in self.derivation_plugins}
+        """`features` and the features of `derivation_plugins` and `allow_no_chroot`: what a machine of this pool
+        declares."""
+        return set(self.features) | {spec.feature for spec in self.derivation_plugins} | self._unsandboxed
+
+    @property
+    def all_mandatory_features(self) -> set[str]:
+        """`mandatory_features`, and the one of `allow_no_chroot`."""
+        return set(self.mandatory_features) | self._unsandboxed
+
+    @property
+    def _unsandboxed(self) -> set[str]:
+        return {UNSANDBOXED_FEATURE} if self.allow_no_chroot else set()
 
 
 class Ec2StoreVolumeSettings(BaseModel):
@@ -3308,6 +3368,12 @@ class PynixdSettings(BaseSettings):
         )
         if len(cold) > 1:
             raise ValueError(f"one gc_cold store at most, and {', '.join(cold)} set it")
+        buckets = [name for name, s in self.stores.items() if isinstance(s, LocalSocketStoreSpec) and s.bucket]
+        if buckets and (open_ := [pool.name for pool in self.provisioning.pools if pool.allow_no_chroot]):
+            raise ValueError(
+                f"pool {open_[0]} has allow_no_chroot, and store {buckets[0]} is in a bucket, where pynixd signs every"
+                " path that it writes: it would sign what a build outside the sandbox made"
+            )
         return self
 
     @model_validator(mode="after")

@@ -11,10 +11,14 @@ arbitrary/custom feature strings (not in this module) are fully supported.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.derivation_output import OutputKind
+from pynixd_store.builder.settings import UNSANDBOXED_FEATURE
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Set as AbstractSet
 
 
 class SystemFeature:
@@ -36,6 +40,9 @@ class SystemFeature:
     CA_DERIVATIONS = "ca-derivations"
     DYNAMIC_DERIVATIONS = "dynamic-derivations"
     RECURSIVE_NIX = "recursive-nix"
+    UNSANDBOXED = UNSANDBOXED_FEATURE
+    """What a pool with :attr:`~pynixd.config.ProvisioningPoolSettings.allow_no_chroot` adds, and pynixd's own. Not in
+    :data:`KNOWN_FEATURES`: a probe of a daemon for it proves nothing."""
 
 
 # All known feature strings for validation/display
@@ -73,6 +80,22 @@ PYNIXD_HANDLED_FEATURES: frozenset[str] = frozenset(
         SystemFeature.DYNAMIC_DERIVATIONS,
     },
 )
+
+
+def vouched_for(required: Collection[str]) -> bool:
+    """Whether pynixd answers for the outputs of a derivation that requires *required*: signs them and their
+    realisations, runs its post-build hook on them, and takes what they refer to.
+
+    Not for :attr:`SystemFeature.UNSANDBOXED`: such a build saw its machine. The rule reads the derivation, not the
+    store it ran on, so it holds after a hand-over too, where the build ran on the successor. nixidae/nixidae#2360.
+    """
+    return SystemFeature.UNSANDBOXED not in required
+
+
+def pool_asks(mandatory: AbstractSet[str], *, named: bool) -> AbstractSet[str]:
+    """The *mandatory* features of a pool that a build must require. A client that names the pool asks for it, and
+    waives them all but :attr:`SystemFeature.UNSANDBOXED`."""
+    return mandatory & {SystemFeature.UNSANDBOXED} if named else mandatory
 
 
 def effective_required_features(derivation: BasicDerivation) -> set[str]:
