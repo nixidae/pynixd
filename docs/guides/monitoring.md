@@ -15,7 +15,7 @@ part with `--section`, which you can repeat:
 | section | shows |
 | --- | --- |
 | `queue`, `builds` | the builds that run or wait, and what a waiting one waits for |
-| `stores` | each store: healthy or not, the build limit and the reason for it, and the pass of `deferred_optimise` if it is on |
+| `stores` | each store: healthy or not, if it still starts or why its start failed, the build limit and the reason for it, and the pass of `deferred_optimise` if it is on |
 | `clients`, `sessions` | who is connected, and the operation that each one runs |
 | `upstream` | operations that wait for a store, and for how long it is silent |
 | `transfers`, `totals` | bytes and counts since the start |
@@ -27,6 +27,18 @@ part with `--section`, which you can repeat:
 
 `--federated` also asks the other pynixd instances. Only a user that Nix trusts
 gets an answer.
+
+When pynixd starts, it opens its builders and caches at the same time. Builds and questions to
+the caches wait until each of these stores is open or has failed, but at most 30 seconds. After that,
+pynixd works without the slow ones and uses each one when it is ready. These lines in
+the log name them:
+
+| log line | says |
+| --- | --- |
+| `stores_opened` | every store is open or has failed |
+| `stores_opened_without` | 30 seconds passed, and `stores` still start |
+| `store_start_failed` | one store failed to start, with its `error` |
+| `store_start_recovered` | a store that failed before is open now |
 
 ## Metrics and traces
 

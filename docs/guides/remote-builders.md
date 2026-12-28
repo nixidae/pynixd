@@ -41,7 +41,16 @@ Look at the result:
 $ sudo pynixd state --section stores
 ```
 
-A builder that pynixd cannot reach shows `healthy` as false.
+A builder that pynixd cannot reach shows `healthy` as false. Two more fields show a
+builder that is not ready yet:
+
+- `starting_s`: pynixd connects to it now, for this many seconds.
+- `start_error`: the last try failed, and this is why. pynixd tries again, first after
+  a second and later about once a minute.
+
+A builder over SSH has 60 seconds to take the connection and the login. Set
+`connect_timeout` in its entry for one that needs longer. The whole start, with the
+first answer of its Nix, has 120 seconds, and no setting changes that.
 
 ## How pynixd chooses
 
@@ -178,7 +187,8 @@ What to do about each one:
 When the only store for a build does not answer, the build waits for it. pynixd logs
 in again and again, and the build fails after `unreachable_wait` seconds, 600 by
 default. Set it in the entry of the store. So a builder can restart without a failed
-build.
+build. The same holds for a store that still starts. The client then reads
+`waits for store 'big', which is starting since 18:01:02 UTC`.
 
 pynixd gives each store points, and a build goes to the store with the most. An
 idle machine has 100 points, and other work and each build there take some away.
