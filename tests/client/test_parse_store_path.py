@@ -25,6 +25,7 @@ from tests.client.parsers import (
     STORE,
     Accepted,
     Refused,
+    as_nix_words,
     base_skips_the_dash,
     base_words_compare,
     mutated,
@@ -67,7 +68,7 @@ def theirs(read: Callable[[], object]) -> Accepted[str] | Refused:
 def same(a: Accepted[str] | Refused, b: Accepted[str] | Refused, *, words: bool = True) -> None:
     assert a == b
     if words and isinstance(a, Refused) and isinstance(b, Refused) and NOT_TEXT not in {a.why, b.why}:
-        assert a.why == b.why
+        assert as_nix_words(a.why, b.why) == b.why
 
 
 def _base(base: str) -> str:

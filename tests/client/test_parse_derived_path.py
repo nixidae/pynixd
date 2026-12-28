@@ -29,6 +29,7 @@ from tests.client.parsers import (
     STORE,
     Accepted,
     Refused,
+    as_nix_words,
     base_words_compare,
     mutated,
     skips_the_dash,
@@ -140,7 +141,7 @@ def compare(store: huggorm.Store, spelling: Spelling, text: str) -> None:
         and theirs.why != NOT_TEXT
         and base_words_compare(base)
     ):
-        assert ours.why == theirs.why
+        assert as_nix_words(ours.why, theirs.why) == theirs.why
 
 
 @STANDARD

@@ -29,6 +29,7 @@ from tests.client.parsers import (
     STORE,
     Accepted,
     Refused,
+    as_nix_words,
     base_skips_the_dash,
     mutated,
     skips_the_dash,
@@ -177,7 +178,6 @@ CHECKS_COMPRESSION = _checks_compression()
 written (`nar-info.cc:55` of 2.34)."""
 
 _EMPTY_STORE_PATH = re.compile(r"(?:\A|\n)StorePath:[^\n]\n")
-_BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
 
 
 def _lane_reads_more(ours: Refused, theirs: Accepted[Parts]) -> bool:
@@ -206,8 +206,7 @@ def _words(ours: Refused, theirs: Refused) -> tuple[str, str]:
     A base name is refused in master's words by pynixd, and in its own by a Nix without them (`MASTER_WORDS`).
     Where pynixd refuses at a line Nix reads, Nix refuses a later line, if any: a base name with no `-` after its
     hash or a `Compression:` it does not know on Nix 2.34, and a URL or key name that is no UTF-8 (the NIX-DEVIATION
-    of `parse_nar_info`). Nix names a bad Base64 character as the ESC of its colour (the NIX-DEFECT of
-    `decode_base64`), so pynixd's character is named the same way here.
+    of `parse_nar_info`). `as_nix_words` holds the other differences.
     """
     if theirs.why == NOT_TEXT or (not MASTER_WORDS and "store path" in theirs.why):
         return "", ""
@@ -215,9 +214,7 @@ def _words(ours: Refused, theirs: Refused) -> tuple[str, str]:
         return "", ""
     if (not CHECKS_COMPRESSION and "invalid Compression" in ours.why) or ours.why.startswith("'utf-8' codec"):
         return "", ""
-    if "Base64 string: '\x1b'" in theirs.why:
-        return _BASE64_CHAR.sub("\\1\x1b", ours.why), theirs.why
-    return ours.why, theirs.why
+    return as_nix_words(ours.why, theirs.why), theirs.why
 
 
 def compare(store: huggorm.Store, text: str) -> None:
