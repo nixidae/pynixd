@@ -4,7 +4,7 @@ Status: proposed, nothing is built (nixidae/nixidae#2410). A client can name a [
 its builds, but not for one of them, and pynixd still builds here when it can. This page adds a **route**: the client
 sends a small program with its request, pynixd asks it about each derivation that it must build, and a build with a route
 runs on that pool only. pynixd's core knows routes and no language. The language is a **plugin** in pynixd's process, and only
-trusted clients may send a rule. The first language is Nix. One [other place for the rule](#open) is still open.
+trusted clients may send a rule. The first language is Nix.
 
 ## Problem
 
@@ -82,7 +82,7 @@ rule of one line in either.
 | --- | --- | --- |
 | **A Python plugin in pynixd's process** | chosen by the maintainer | the least code: no process, no protocol, no second Python. pynixd itself does not depend on huggorm; the plugin does. Price: a crash or a full memory is pynixd's |
 | A program that pynixd starts, with JSON lines on a pipe | refused for now | a kill limits time, and `setrlimit` limits memory, but it is a process to own, start and end, for a convenience of trusted users. The interface below allows it later, inside the plugin, with no change in core |
-| pynix asks the rule itself, and sends a table from `.drv` path to pool | [open](#open) | `SetOptions` can go out again after evaluation, and pynixd keeps the last value. pynix has the evaluator already, and a bad rule then hurts only its author. Price: pynix only; no build history; not for a derivation that appears during evaluation or a build. Not tried |
+| pynix asks the rule itself, and sends a table from `.drv` path to pool | refused by the maintainer | `SetOptions` can go out again after evaluation, and pynixd keeps the last value. pynix has the evaluator already, and a bad rule then hurts only its author. Price: pynix only; no build history; not for a derivation that appears during evaluation or a build. Not tried |
 
 ## Design
 
@@ -133,7 +133,8 @@ type OpenRule = Callable[[str], AbstractAsyncContextManager[Ask]]  # what the fa
   with the same words. A plugin must stop when it is cancelled.
 - **Core closes the rule** after the builds of the request are released (`let_go_of_every_build`), and waits 5 seconds for it.
 
-The Nix plugin, `pynixd-route-nix`, is a package of its own that depends on huggorm:
+The Nix plugin is called NEL, for Nix Expression Language. It is a project of its own beside pynixd's other ones,
+`pynixd/pynixd-nel/`, as `pynixd-containerfile` is, and it alone depends on huggorm:
 
 - **It is imported at the start of pynixd**, on the main thread: Nix's garbage collector needs a thread that never ends.
   This costs 150 ms and 68 MiB, and only a daemon that has the plugin pays it.
@@ -143,6 +144,19 @@ The Nix plugin, `pynixd-route-nix`, is a package of its own that depends on hugg
   of it tried on 2026-12-28.) These settings of Nix count for the whole process. Nothing else in pynixd evaluates Nix.
 - **A cancel** acts at the next function call of Nix, but not inside a long builtin: 8 s in the worst case tried.
 - **`startup.prepare` runs before the first evaluator**: it needs a process with one thread.
+
+### How it is installed
+
+pynixd and the plugin must be in one Python environment. huggorm brings compiled code, so that environment comes from one
+package set: huggorm's `pythonSetWith`, with pynixd's projects and pynixd's own versions of anyio, uvloop, aiohttp and
+botocore. The development shell and the test guests are made in this way already (`devPythonSetAt`), so the two work together.
+
+- **`packages.pynixd` does not change**: no huggorm, no larger closure.
+- **`packages.pynixd-nel` is a second pynixd**, with the plugin in its environment and the same wrapper (`PYNIXD_AGENTS`,
+  `krunVariables`). A host takes it with `services.pynixd.package`, and sets
+  `provisioning.route_plugin.factory = "pynixd_nel:open_rules"`.
+- **The machines of a pool keep the ordinary pynixd.** Only the controller asks rules.
+- `lib` is a store path in the options of the plugin. The Nix package sets it to the `lib` of its own nixpkgs.
 
 ### When pynixd asks
 
@@ -228,11 +242,23 @@ that says to ask again.
 1. **Not here**, for a session: the option `pynixd-pool-only`, beside `pynixd-pool`. `not_here` in queue, placement, demand,
    state and hand-over, the wishes of each request, and the messages of a wait. It needs the repair of a machine that its build
    cannot use (nixidae/nixidae#2411) first. It has a use alone: today `--max-jobs 0` does this, and not over `ssh-ng://`.
-2. **Routes**: `pynixd-route`, `routes.py`, the wait of inputs, and the Nix plugin as a package.
+2. **Routes**: `pynixd-route`, `routes.py`, the wait of inputs, NEL, and the package `pynixd-nel`.
 3. **Share.** Until then only builds with a route use the machine, as with `share = false`. A rule that sets the key before
    this step fails as for an unknown key.
 
 Each step is safe alone: without the options, nothing changes. Step 3 is the default for routes from its landing on.
+
+A step is done when all of this holds:
+
+| Step | Proof, beside its rows under [Tests](#tests) |
+| --- | --- |
+| nixidae/nixidae#2411 | the fault seen in a test of placement joined with `decide`, then gone |
+| 1 | `tests.provisioning`, with vivarium as the cloud: a build that the controller could do runs on the machine |
+| 2 | the same, with the package `pynixd-nel`: the rule sends one derivation to the machine, and its dependency builds here; with the same rule again, no machine starts |
+| 3 | the same: a build with no rule runs on the machine while it is up, and starts none |
+| each | the pages that it changes, a review of the diff against this page, and one full run of the guest suites with the slow tests |
+
+A proof on real EC2 comes last, once a host runs the package: one small build in a small pool.
 
 ## Owners
 
@@ -336,7 +362,7 @@ Two reviews on 2026-12-28, one for faults and one for a simpler design: 33 findi
 | Step 1 had no user | accepted | it is an option now |
 | `share` and `early` solve nothing under Problem | accepted for `early`, refused for `share` | the maintainer wants a rented machine to be shared by default |
 | Two protocols where two functions do | accepted | |
-| "Options go out before evaluation" is false | accepted | the option is back, under Open |
+| "Options go out before evaluation" is false | accepted | the table above has the true reasons |
 | The collector stops the event loop | accepted, with a measurement | too short to refuse the plugin |
 | Give `limit_reached` and the deadline to the scheduler's pass | refused | with a timeout for each request, the goal that waits already has a clock |
 | Ask in the `BuildDerivation` handler too | refused | no client that sends it sends rules |
@@ -345,14 +371,11 @@ Two reviews on 2026-12-28, one for faults and one for a simpler design: 33 findi
 
 For the maintainer:
 
-1. **Where the rule runs.** The maintainer chose a plugin in pynixd. The review then showed that pynix can ask the rule as
-   well, which was refused before for a wrong reason. In pynix, a bad rule hurts only its author, and pynixd needs no plugin.
-   But there is no build history, and no route for a derivation that appears during a build. The page keeps the plugin. Step 1
-   is the same for both, so this can wait until step 2.
-2. **One delay to accept**: a rule that matches everything holds up the other clients of its pool. It needs a trusted client.
+1. **One delay to accept**: a rule that matches everything holds up the other clients of its pool. It needs a trusted client.
 
-Decided by the maintainer on 2026-12-28: Nix is the first language; a machine is shared by default; a route rests when
-another client wants the build without it. A key of the route can change the last one later.
+Decided by the maintainer on 2026-12-28: the rule runs in a plugin of pynixd, not in pynix; Nix is the first language; a machine is shared by default,
+with the builds of every client and over the pool's `mandatory_features`; a route rests when another client wants the
+build without it. A key of the route can change the last one later.
 
 Left out on purpose, as only trusted clients send rules (the maintainer, 2026-12-28):
 
