@@ -15,7 +15,9 @@
 }:
 
 let
-  cores = 4;
+  # Fewer than a GitHub runner's four. virtiofsd on the host serves the guest's store, and the busy loops of a guest
+  # with every processor starve it: `pynixd state` then took 76 s to start, and 8 s of them ran (nixidae/nixidae#2322).
+  cores = 3;
   # A build waits here until the phase opens the gate, so the builds of a burst run at the same time.
   gate = "/run/gate";
 
