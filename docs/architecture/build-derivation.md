@@ -149,7 +149,7 @@ broken derivation must not go from machine to machine.
 | The connection breaks during the build | The build goes back to the queue. Other machines come first. After three failures of this build on one machine, pynixd does not try it there again. |
 | pynixd cannot connect to the machine | This counts as no failure. Another machine takes the build. If there is none, the build waits up to `unreachable_wait`, 600 seconds by default, and then fails. |
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
-| The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
+| The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. A builder on a node that is cordoned or not Ready does not count. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
 | The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, any machine may take it. After 10 such kills, the build goes elsewhere or fails. |
 | The build was killed alone at the limit over all builds, and held less than half of what the machine had for builds at its best | Other work on the machine took the memory. The build waits in the same way. It does not go to a build pod that is a last resort, because the pod would take the same memory. |
