@@ -153,6 +153,10 @@ missing or damaged files stops being valid, so Nix can build or download it agai
 good path refers to it, it stays valid, and the log names it in
 `unclean_stop_damaged_path_kept`. Repair that one with `sudo nix store repair <path>`.
 
+With [`sync = "background"`](../settings.md), a copied path of the last minutes can escape
+this check. After a power cut, run `sudo nix-store --verify --check-contents`. It reads
+the whole store, and names each damaged path.
+
 If the store directory has none of the valid paths, pynixd removes nothing and logs
 `unclean_stop_store_directory_empty`. The usual cause is a file system that is not
 mounted. Mount it, and restart pynixd: it then does the check.

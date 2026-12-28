@@ -1,8 +1,12 @@
 # Background sync of new paths
 
-Status: proposal, nixidae/nixidae#1080. Nothing here is built. Decided: the
-mark is a row in the store database; two modes; the bounds below. Open: what
-the check does with a damaged path that something rooted reaches (last section).
+Status: the first step is built, nixidae/nixidae#1080: the setting `sync`, the
+steps with `syncfs`, and the `sync` row of `pynixd state`. The mark is in
+memory only, so the start after a crash checks by time, and can miss a copied
+path. The durable mark, the check by id and the repair of a damaged path are
+not built. Decided: the mark is a row in the store database; two modes; the
+bounds below. Open: what the check does with a damaged path that something
+rooted reaches (last section).
 
 ## Problem
 
