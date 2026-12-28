@@ -463,7 +463,8 @@ let
           "c"
         ]
       ))
-      # `docs/architecture.md` names it, and `tests/unit/test_architecture_doc.py` checks each name.
+      # `tests/unit/test_publish_installers.py` loads it.
+      ./ci/publish_installers.py
     ];
   };
 
