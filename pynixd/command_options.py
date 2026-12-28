@@ -31,10 +31,25 @@ effect: the client chooses the command."""
 class PynixdOption(StrEnum):
     POOL = "pynixd-pool"
     """Comma-separated provisioning pools the session's builds run on, as ``pynixd-pool://NAME`` in ``builders``."""
+    POOL_ONLY = "pynixd-pool-only"
+    """A Nix boolean: the session's builds run on the pools that the session names, and never here."""
 
 
-TRUSTED_ONLY: frozenset[PynixdOption] = frozenset({PynixdOption.POOL})
+TRUSTED_ONLY: frozenset[PynixdOption] = frozenset({PynixdOption.POOL, PynixdOption.POOL_ONLY})
 """Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix."""
+
+
+_YES = frozenset({"true", "yes", "1"})
+_NO = frozenset({"false", "no", "0"})
+
+
+def said_yes(option: PynixdOption, value: str) -> bool:
+    """*value* as Nix reads a boolean setting (``BaseSetting<bool>::parse``); raises :exc:`ValueError` for another word."""
+    if value in _YES:
+        return True
+    if value in _NO:
+        return False
+    raise ValueError(f"Boolean setting '{option}' has invalid value '{value}'")
 
 
 @dataclass(frozen=True, slots=True)

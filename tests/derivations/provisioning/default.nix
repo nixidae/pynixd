@@ -160,9 +160,13 @@ vivariumLib.mkTest {
     script = ../../provisioning/ssh_options.py;
     after = [ "steer" ];
   };
+  phases.pool-only = {
+    script = ../../provisioning/pool_only.py;
+    after = [ "ssh-options" ];
+  };
   phases.interrupt = {
     script = ../../provisioning/interrupt.py;
-    after = [ "ssh-options" ];
+    after = [ "pool-only" ];
   };
   phases.crash = {
     script = ../../provisioning/crash.py;

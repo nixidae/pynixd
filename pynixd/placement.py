@@ -42,7 +42,7 @@ from .allocator import (
     fit_memory,
     incapable_reason,
     memory_room,
-    outside_the_session,
+    outside_its_reach,
     pick_store,
     reserved_memory,
     steered_features,
@@ -509,11 +509,12 @@ def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[
 
 def hands_off(target: PlacedStore, build: QueuedBuild, features: set[str]) -> bool:
     """Whether the hand-off *target* takes *build*: it can build it, the build never failed there, and a check or
-    repair build goes only to a target that builds into the served store.
+    repair build goes only to a target that builds into the served store. A build that only a pool takes stays: its
+    pool's name does not travel with it.
 
     A failure falls back to the ranking of the other stores, so the target needs no fallback of its own.
     """
-    if build.request.build_mode != BuildMode.NORMAL and not target.builds_here:
+    if build.not_here or (build.request.build_mode != BuildMode.NORMAL and not target.builds_here):
         return False
     return incapable_reason(target, build, features) is None and target.store_id not in build.store_failures
 
@@ -600,8 +601,10 @@ class Placer[S: PlacedStore]:
         claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None,
         start_failures: Callable[[], Mapping[StoreId, StartFailure[S]]] = dict,
         handoff: Callable[[], S | None] = lambda: None,
+        starts_no_machines: Callable[[], bool] = lambda: False,
     ) -> None:
         self.queue = queue
+        self.starts_no_machines = starts_no_machines
         self.handoff = handoff
         """The builder that takes, before any ranking, each build it can take and has not failed: a hand-over's
         successor (:meth:`Scheduler.hand_off_to <pynixd.scheduler.Scheduler.hand_off_to>`), or ``None``."""
@@ -778,6 +781,13 @@ class Placer[S: PlacedStore]:
             await self.queue.cancel_unwanted(build.build_id)
             return False
 
+        if build.not_here and self.starts_no_machines():
+            text = "pynixd is being replaced, and this build may only run on a machine of a pool: ask for it again"
+            notes.end(Outcome.FAILED, text)
+            await self.queue.fail(build.build_id, text, BuildResultStatus.TRANSIENT_FAILURE)
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {text}\n"))
+            return False
+
         if (target := self.handoff()) is not None and hands_off(target, build, build_features):
             return self._hand_off(build, target, running_builds, assigned_this_pass, notes)
 
@@ -795,7 +805,8 @@ class Placer[S: PlacedStore]:
 
         local_store = self.local
         local_can_build = local_store is not None and (
-            local_store.is_healthy
+            not build.not_here
+            and local_store.is_healthy
             and not local_store.draining
             and not local_store.no_schedule
             and not build.is_blacklisted(local_store.store_id)
@@ -807,7 +818,7 @@ class Placer[S: PlacedStore]:
         # `derivation-building-goal.cc:599`: a check acts on this store, so it builds here or nowhere.
         here_only = build.request.build_mode != BuildMode.NORMAL
         no_local_jobs = self.settings.no_local_jobs
-        if no_local_jobs is not NoLocalJobs.one_slot and client_forbids_local(self.queue, build):
+        if no_local_jobs is not NoLocalJobs.one_slot and not build.not_here and client_forbids_local(self.queue, build):
             # No remote takes a check, so `-j0` refuses it with Nix's max-jobs reason. nixidae/nixidae#1617.
             has_remote = not here_only and self._has_compatible_store(build, build_features)
             if not has_remote and no_local_jobs is NoLocalJobs.remote_only:
@@ -1256,9 +1267,9 @@ class Placer[S: PlacedStore]:
         await self.queue.fail(build.build_id, error_msg, BuildResultStatus.INPUT_REJECTED)
 
     def _stores_of(self, build: QueuedBuild) -> list[S]:
-        """The stores *build* may use: the local store, and the remote ones :func:`outside_the_session` keeps."""
+        """The stores *build* may use: those that :func:`outside_its_reach` keeps."""
         local_id = self.local_id
-        return [s for s in self.stores().values() if s.store_id == local_id or outside_the_session(s, build) is None]
+        return [s for s in self.stores().values() if outside_its_reach(s, build, local=s.store_id == local_id) is None]
 
     def _dynamic_supports(self, build: QueuedBuild, features: set[str]) -> bool:
         """Whether one builder that may still register for *build* supports its system with each of *features*."""
@@ -1366,7 +1377,7 @@ class Placer[S: PlacedStore]:
             if (
                 not failure.unreachable
                 or build.is_blacklisted(store_id)
-                or outside_the_session(store, build) is not None
+                or outside_its_reach(store, build, local=store_id == self.local_id) is not None
                 or not store.supports_derivation(
                     build.request.derivation.platform, steered_features(store, build, build_features)
                 )
@@ -1432,6 +1443,8 @@ class Placer[S: PlacedStore]:
                 f"\nRequired features: {{{', '.join(sorted(required))}}}"
                 f"\nAvailable features: {{{', '.join(sorted(available))}}}"
             )
+        if build.not_here:
+            reasons += f"\nIt may only run on a machine of pool '{', '.join(sorted(build.pools))}'"
         if not here_only:
             for store_id, failure in sorted(self.start_failures().items()):
                 if not failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):

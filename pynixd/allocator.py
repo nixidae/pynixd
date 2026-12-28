@@ -126,6 +126,8 @@ class Placeable(Protocol):
     @property
     def pools(self) -> frozenset[str]: ...
     @property
+    def not_here(self) -> bool: ...
+    @property
     def external_systems(self) -> frozenset[str]: ...
     @property
     def leaves_machine(self) -> bool: ...
@@ -637,6 +639,14 @@ def outside_the_session(store: SessionMember, build: Placeable) -> str | None:
     return "another client's builder" if store.session_only else None
 
 
+def outside_its_reach(store: SessionMember, build: Placeable, *, local: bool) -> str | None:
+    """Why *build* may not use *store* at all, or ``None``: :func:`outside_the_session`, and for the *local* store
+    :attr:`Reach.not_here <pynixd.reach.Reach.not_here>`."""
+    if local:
+        return "the client wants a machine of its pool only" if build.not_here else None
+    return outside_the_session(store, build)
+
+
 def steered_features(store: SessionMember, build: Placeable, features: set[str]) -> set[str]:
     """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named."""
     if store.pool is not None and store.pool in build.pools:
@@ -779,7 +789,7 @@ class BuildAllocator[S: Candidate]:
         order = [*here, *remotes] if settings.local_wins_ties else [*remotes, *here]
         for store in order:
             local = store is self.local_store
-            reason = (None if local else outside_the_session(store, build)) or incapable_reason(
+            reason = outside_its_reach(store, build, local=local) or incapable_reason(
                 store, build, build_features, local=local
             )
             if reason is None:

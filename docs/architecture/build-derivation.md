@@ -125,7 +125,10 @@ keep the kernel from swapping out other programs (`pressure.swap_hold`).
 Some builds have a rule of their own. A tiny build can say that it prefers the
 local machine. A client can forbid builds on pynixd's machine with
 `--max-jobs 0`. A check of an old build (`nix build --rebuild`) runs only here,
-because only this store has the outputs to compare with.
+because only this store has the outputs to compare with. A trusted client can also
+keep its builds off pynixd's machine and on a [cloud
+pool](../guides/cloud-builders.md#which-builds-get-a-machine) (`pynixd-pool-only`), as long as no other client wants the
+same build.
 [Send builds to other machines](../guides/remote-builders.md) has the settings.
 
 ## The kinds of machine

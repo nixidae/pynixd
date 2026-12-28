@@ -175,6 +175,8 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
                 lane=build.is_building
                 and build.assigned_store_id is not None
                 and in_the_lane([build], build.assigned_store_id) == 1,
+                not_here=build.not_here,
+                pools=sorted(build.pools),
                 waits_for=None if build.is_building else pending_reason(scheduler, build, wanters),
             )
         )

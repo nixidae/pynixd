@@ -14,6 +14,7 @@ every queued build is schedulable.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import json
 import math
@@ -43,7 +44,7 @@ from .allocator import (
 from .build_queue import BuildQueue, QueuedBuild
 from .builders import Builder, PodBuilder, RemoteBuild
 from .coming_builders import ComingBuilders
-from .command_options import PynixdOption
+from .command_options import PynixdOption, said_yes
 from .exceptions import BackendError, PynixdError, error_text
 from .execution import Executor
 from .placement import (
@@ -54,13 +55,16 @@ from .placement import (
     request_has_a_local_slot,
 )
 from .placement_trace import PlacementTrace
+from .reach import Reach
 from .serde import (
     BuildDerivationRequest,
     BuildDerivationResponse,
+    BuildMode,
     LogNext,
 )
 from .service import served
 from .session import detached
+from .session_builders import SessionBuilderError
 from .small_lane import in_the_lane
 from .staging import Stager
 from .store import DaemonStore, ScheduledStore, is_build_pod_store
@@ -88,7 +92,6 @@ if TYPE_CHECKING:
     from .serde import (
         BasicDerivation,
         BuildDerivationRequest,
-        BuildMode,
         SetOptionsRequest,
     )
     from .service import StoreService
@@ -159,6 +162,11 @@ async def merged_active_builds(
     return QueryActiveBuildsResponse(builds=json.dumps(builds, separators=(",", ":")))
 
 
+def _option(askers: Sequence[ClientConn], option: PynixdOption) -> str:
+    """What the first of *askers* that set *option* gave it, or nothing."""
+    return next((asker.pynixd_options[option] for asker in askers if option in asker.pynixd_options), "")
+
+
 class Scheduler:
     """Schedules builds across stores based on locality and DAG deps."""
 
@@ -174,6 +182,7 @@ class Scheduler:
         self.defers_inputs = importer is not None
         """Whether a goal may leave an input where a substituter serves it: staging can import it later."""
         self.queue = BuildQueue()
+        self.queue.on_new_reach = self.trigger
         metrics.watch_queue(self.queue)
         metrics.watch_waiting(lambda: state.pending_reasons(self))
         self.substitution_queue = SubstitutionQueue(ctx)
@@ -190,6 +199,8 @@ class Scheduler:
             self._builders[self.local_builder.store_id] = self.local_builder
         self.coming = ComingBuilders()
         """The builders that may still register: placement waits for one that supports a build no store here takes."""
+        self.starts_no_machines = False
+        """Set when this process drains: no pool gets a new machine, so a build that only a pool takes fails."""
         self.handoff: Builder | None = None
         """The hand-off target (:meth:`hand_off_to`), or ``None``. Outside :attr:`stores`: no ranking weighs it, and
         no client of this process reads from it."""
@@ -251,6 +262,7 @@ class Scheduler:
             spawn=self._spawn_worker,
             start_failures=self._start_failures,
             handoff=lambda: self.handoff,
+            starts_no_machines=lambda: self.starts_no_machines,
         )
         local = self.local_store
         stream = functools.partial(stream_paths_store_to_store, flights=Flights())
@@ -620,12 +632,10 @@ class Scheduler:
         external = None if sandbox is None else functools.partial(sandbox.external_builder_systems, options)
         return await can_build_locally(platform, features, self.local_builder, external)
 
-    async def reach(
-        self, options: SetOptionsRequest | None, askers: Sequence[ClientConn]
-    ) -> tuple[frozenset[StoreId] | None, frozenset[str]]:
-        """The stores and the pools a build of these clients may run on: their ``builders``, and the pools they named.
+    async def reach(self, options: SetOptionsRequest | None, askers: Sequence[ClientConn]) -> Reach:
+        """Where a build of these clients may run: the stores of their ``builders``, and the pools they named.
 
-        ``None`` stores: any store.
+        Raises :exc:`SessionBuilderError` for a pool that does not exist, and for ``pynixd-pool-only`` with no pool.
         """
         builders = None
         pools: frozenset[str] = frozenset()
@@ -637,13 +647,19 @@ class Scheduler:
         elif value and self.ctx.session_builders is not None:
             target = await self.ctx.session_builders.stores_for(value)
             builders, pools = (target.stores, target.pools) if target is not None else (frozenset(), frozenset())
-        named = next((c.pynixd_options[PynixdOption.POOL] for c in askers if PynixdOption.POOL in c.pynixd_options), "")
+        named = _option(askers, PynixdOption.POOL)
         if named and self.ctx.session_builders is not None:
             pools |= self.ctx.session_builders.named_pools(name for name in named.split(",") if name)
             if builders is None:
                 # Not `None`: the build runs on its pools and the local store only.
                 builders = frozenset()
-        return builders, pools
+        if not said_yes(PynixdOption.POOL_ONLY, _option(askers, PynixdOption.POOL_ONLY) or "false"):
+            return Reach(builders, pools)
+        if not pools:
+            raise SessionBuilderError(
+                f"'{PynixdOption.POOL_ONLY}' needs a pool: name one with '--option {PynixdOption.POOL} NAME'"
+            )
+        return Reach(frozenset(), pools, not_here=True)
 
     async def expect(
         self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, askers: Sequence[ClientConn]
@@ -655,7 +671,7 @@ class Scheduler:
         if not self.ahead.enabled:
             return False
         options = next((c.options for c in askers if c.options is not None), None)
-        builders, pools = await self.reach(options, askers)
+        reach = await self.reach(options, askers)
         db = self.ctx.instance_state
         ms = None if db is None else await db.expected_build_ms(identity_of(derivation))
         kind = AheadKind(
@@ -663,8 +679,9 @@ class Scheduler:
             features=frozenset(effective_required_features(derivation)),
             build_mode=build_mode,
             build_local=derivation.build_local,
-            builders=builders,
-            pools=pools,
+            builders=reach.builders,
+            pools=reach.pools,
+            not_here=reach.not_here and build_mode == BuildMode.NORMAL,
         )
         self.ahead.hold(drv_path, kind, None if ms is None else ms / 1000)
         return True
@@ -701,7 +718,11 @@ class Scheduler:
             cores_used = await db.cores_used(identity)
         t_hint = time.monotonic()
 
-        builders, pools = await self.reach(options, askers)
+        reach = await self.reach(options, askers)
+        here_anyway = reach.not_here and request.build_mode != BuildMode.NORMAL
+        if here_anyway:
+            # A check or a repair acts on this store, so it builds here or nowhere.
+            reach = dataclasses.replace(reach, not_here=False)
         sandbox = self.local_store.sandbox_builder
         external = frozenset() if sandbox is None else await sandbox.external_builder_systems(options)
         # No await after the enqueue: a caller cancelled there would hold a claim and not know its build.
@@ -715,11 +736,12 @@ class Scheduler:
             options=options,
             delegated=delegated,
             askers=askers,
-            builders=builders,
-            pools=pools,
+            reach=reach,
             outputs_here=outputs_here,
         )
         queued = self.queue.by_id.get(res[0])
+        if queued is not None and here_anyway:
+            queued.notices.append("a check or a repair always builds here, not on a pool")
         if queued is not None and slot_of is not None:
             queued.slot_of = slot_of
         if queued is not None and queued.service is None:
@@ -880,6 +902,10 @@ class Scheduler:
             self._update_store_metrics()
             self._passed()
             return
+
+        for build in pending:
+            if build.notices:
+                await build.send_notices()
 
         schedulable, running_builds = self._filter_schedulable(pending)
 

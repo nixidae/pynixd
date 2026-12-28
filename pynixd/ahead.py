@@ -31,6 +31,7 @@ class AheadKind:
     builders: frozenset[StoreId] | None
     """The stores the client's ``builders`` names, as :meth:`Scheduler.reach` reads them."""
     pools: frozenset[str]
+    not_here: bool = False
 
 
 @dataclass(slots=True)

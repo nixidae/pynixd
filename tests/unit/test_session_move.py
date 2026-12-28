@@ -345,7 +345,7 @@ async def test_the_state_the_successor_resumes_is_the_session_s() -> None:
     state = SessionState.model_validate_json(old._state().model_dump_json())
 
     new = DaemonProxy(None, None, ctx=_context(), transport="unix")  # type: ignore[arg-type]  # never reads
-    await new._resume(state)
+    await new._resume(state.model_copy(update={"pynixd_options": {**state.pynixd_options, "pynixd-from-later": "1"}}))
 
     assert new.version == old.version
     assert new.standard_features == old.standard_features == new.client.standard_features

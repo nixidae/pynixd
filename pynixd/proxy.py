@@ -516,7 +516,11 @@ class DaemonProxy:
         self.standard_features = frozenset(state.standard_features)
         self.client.standard_features = self.standard_features
         self.client.delegated = state.delegated
-        self.client.pynixd_options = {PynixdOption(name): value for name, value in state.pynixd_options.items()}
+        # The predecessor may be newer, and know an option that this one does not.
+        known = {name: value for name, value in state.pynixd_options.items() if name in set(PynixdOption)}
+        if unknown := state.pynixd_options.keys() - known:
+            log.warning("client_session_options_dropped", options=sorted(unknown))
+        self.client.pynixd_options = {PynixdOption(name): value for name, value in known.items()}
         if state.options is not None:
             self.client.options = SetOptionsRequest.model_validate(state.options)
         await wire.warm_codecs(self.version, self.standard_features)

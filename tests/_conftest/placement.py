@@ -236,6 +236,7 @@ class FakeBuild:
     failed_on: frozenset[StoreId] = frozenset()
     external_systems: frozenset[str] = frozenset()
     pools: frozenset[str] = frozenset()
+    not_here: bool = False
     leaves_machine: bool = False
     last_resort_from: float | None = None
 

@@ -917,6 +917,52 @@ async def test_a_client_reads_once_that_the_pool_has_no_machine(world: _World, e
     assert build.log_bytes().count(b"waits for a machine") == 1
 
 
+async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World) -> None:
+    """A wait for a pool can take hours, and the client saw a reason for one case of it only. nixidae/nixidae#2410."""
+    build = await world.want("1", seconds=1)
+    said = b"waits for a machine of pool 'arm': "
+    await world.provisioner.step()
+    assert build.log_bytes().count(said + b"one starts now") == 1
+
+    world.now += 121
+    await world.provisioner.step()
+    await world.provisioner.step()
+    late = said + b"the last one did not join in time, and the next one comes later"
+    assert build.log_bytes().count(late) == 1, build.log_bytes()
+
+    world.now += 31
+    await world.provisioner.step()
+    assert build.log_bytes().count(said + b"one starts now") == 2
+    await world.provisioner.step()
+    assert build.log_bytes().count(said) == 3, "a machine that boots is no news"
+
+
+async def test_a_client_reads_that_the_pool_is_full(world: _World) -> None:
+    """The pool may have two machines, and each one is at work with a build of another client."""
+    for name in ("1", "2"):
+        await world.want(name, seconds=1)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    for machine in list(world.provider.machines_.values()):
+        joined = await world.provisioner.join(world.ticket(machine.provider_id).token)
+        assert joined is not None
+        store = MockStore(joined.store_id, feature_matrix={"aarch64-linux": set()})
+        store.pool = joined.pool
+        world.scheduler.ctx.stores[joined.store_id] = store  # type: ignore[index]  # the acceptor's add, by hand
+        world.scheduler.on_store_added(store)
+        store.build_limit.limit = 0
+    build = await world.want("3", seconds=1)
+    build.builders, build.pools, build.not_here = frozenset(), frozenset({"arm"}), True
+    await world.scheduler.schedule()
+    assert build.build_id in world.scheduler.held_by_pressure
+    held = world.provisioner._held
+    world.provisioner._held = lambda *args: dataclasses.replace(held(*args), builds=1)  # type: ignore[method-assign]  # at work
+
+    await world.provisioner.step()
+
+    assert b"it may have 2 at once, and each one is at work" in build.log_bytes()
+
+
 async def test_a_long_build_whose_machine_never_registers_goes_to_the_pods(
     claiming: tuple[_World, dict[BuildId, StoreId]],
 ) -> None:

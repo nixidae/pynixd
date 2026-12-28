@@ -1,6 +1,6 @@
 # A client's rule sends single builds to a pool
 
-Status: proposed, nothing is built (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
+Status: step 1 of the [steps](#steps) is built, steps 2 and 3 are not (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
 its builds, but not for one of them, and pynixd still builds here when it can. This page adds a **route**: the client
 sends a small program with its request, pynixd asks it about each derivation that it must build, and a build with a route
 runs on that pool only. pynixd's core knows routes and no language. The language is a **plugin** in pynixd's process, and only
@@ -179,7 +179,7 @@ stores. `not_here` takes out the local one, in one function that `rank_stores`, 
 `_compatible_and_used_up`, `_start_waits` and `retryable_elsewhere` all ask. With it:
 
 - `local_can_build` is false, so a build whose pool goes away or loses a feature fails and says so. It does not wait.
-- `claim`, `preferLocalBuild`, the client's `max-jobs` and the lane for small builds do not apply.
+- `preferLocalBuild` and the client's `max-jobs` do not apply. `claim` finds no other store to keep it off.
 - The build counts as demand also with `preferLocalBuild`, and without `pressure_wait`: no other store will ever take it.
 - In `_lets_inputs_wait` it replaces the last question only, `builds_elsewhere`. The reasons to refuse stay ([](deferred-inputs.md)).
   Where inputs may wait, pynixd does not download what only the machine needs. That took 347 s for one large build.
@@ -219,8 +219,8 @@ the answer beside the machine, in memory: a restart ends the machines too.
 The queue runs a derivation once for all. A route is the wish of one client, so the build keeps the wish of each request
 that holds it. pynixd looks at them again when a request joins, when one leaves, and when the build comes back to the queue:
 
-- **All have a route to the same pool**: the build runs there only.
-- **Otherwise the route rests.** The build goes where the oldest request without this route lets it go. A client with a
+- **All have a route**: the build runs on that pool only. With routes to two pools, the oldest one decides.
+- **Otherwise the route rests.** The build goes where the oldest request without a route lets it go. A client with a
   route reads one line about it. A machine on its way may come for nothing.
 - **A build that runs** goes on where it is.
 
@@ -281,7 +281,7 @@ No table and no file.
 | A goal, for its turn on the rule's thread (huggorm's) | the goals before it have their answers | its question is dropped | the next one gets its turn | 5 s, once: after the first limit all fail at once | it leaves the line |
 | The request, for its rule to close | the evaluation has ended | a thread: it cannot be cancelled from outside | it is logged | 5 s, then log `route_rule_stuck`, and the request ends. The thread ends with its builtin | shielded for these 5 s. At the stop of pynixd the same 5 s count |
 | A request with a route, for a machine | a machine of the pool joins with room | the launch fails: the provisioner tries again after 30 s, or later by its back-off, and the client reads why | the same. A machine that AWS takes back puts the build in the queue again; `pool.timeout` counts on | `pool.timeout`. Without it no limit: the client reads the reason, and a person ends it | its wish goes. The last one to leave takes the build out of the queue, and a machine on its way ends as idle |
-| The same, when its machine fails the build and stays up | the machine counts as no room for this build, so another one starts | a machine | the same | two machines (`COMING_BUILDER_WAITS`), then the build fails | as above |
+| The same, when its machine fails the build and stays up | the machine counts as no room for this build, so another one starts | a machine | the same | the build gives up on two machines of the pool (`QueuedBuild.worth_a_launch`), then it fails. A fault that the machine answers counts for each store, so it may fail after one | as above |
 | A build with a route, for a slot that a shared build has | the shared build ends | its slot is free at once | the same | the limits of the shared build, which may be none; `pool.timeout` of the one that waits | its wish goes, as above |
 | A hand-over, for a build that only a pool takes | it does not wait: refused before it starts, and such a build fails during it | nothing to wait for | nothing to wait for | nothing to wait for | nothing to wait for |
 

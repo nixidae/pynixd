@@ -16,6 +16,7 @@ from pynixd.config import PlacementTraceSettings, StoreRankingSettings
 from pynixd.execution import Executor
 from pynixd.placement_trace import PlacementTrace
 from pynixd.provisioning.kubernetes import BuildPodWatch
+from pynixd.reach import Reach
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -372,7 +373,7 @@ async def queued(
 ) -> QueuedBuild:
     """A build in *queue*, as a client's `BuildDerivation` enqueues it."""
     build_id, _ = await queue.enqueue(
-        request(name, platform, input_srcs=input_srcs, outputs=outputs), options=options, builders=builders
+        request(name, platform, input_srcs=input_srcs, outputs=outputs), options=options, reach=Reach(builders)
     )
     return queue.by_id[build_id]
 

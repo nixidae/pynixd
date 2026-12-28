@@ -9,6 +9,9 @@ build whose client named a pool does: that pool's new machine takes it. A
 ``fetchurl``, and one that needs a pool's feature has no local store to prefer. A build that gave up on
 enough machines (:attr:`QueuedBuild.worth_a_launch`) counts for none.
 
+A build that only a pool may take (:attr:`QueuedBuild.not_here`) counts at once and always: no other store will ever
+free a slot for it, and ``preferLocalBuild`` has no local store to prefer.
+
 A pool's backlog (:func:`backlogs`) counts by the same rule, over every queued
 build and every build a goal will run once its inputs exist
 (:attr:`Scheduler.ahead`). nixidae/nixidae#1740.
@@ -47,7 +50,10 @@ def counting(builders: frozenset[StoreId] | None, pools: frozenset[str], mode: i
 
 def counts(build: QueuedBuild) -> bool:
     return build.worth_a_launch and counting(
-        build.builders, build.pools, build.request.build_mode, build.request.derivation.build_local
+        build.builders,
+        build.pools,
+        build.request.build_mode,
+        build.request.derivation.build_local and not build.not_here,
     )
 
 
@@ -69,7 +75,7 @@ def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
 def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: float = 0.0) -> list[Want]:
     """Each build as demand. One in *held* waits for a busy store; *now* is :func:`time.monotonic`."""
     return [
-        want_of(build, now - build.enqueued_at if build.build_id in held else None)
+        want_of(build, now - build.enqueued_at if build.build_id in held and not build.not_here else None)
         for build in builds
         if build.is_pending and (counts(build) if build.build_id in held else counts_without_store(build))
     ]
@@ -97,7 +103,7 @@ def backlogs(
             ms = build.expected_duration
             add(want_of(build), 0.0 if ms is None else ms / 1000, int(ms is None))
     for kind, tally in ahead.items():
-        if counting(kind.builders, kind.pools, kind.build_mode, kind.build_local):
+        if counting(kind.builders, kind.pools, kind.build_mode, kind.build_local and not kind.not_here):
             want = Want(kind.platform, kind.features, pools=kind.pools)
             add(want, tally.known_seconds, tally.unknown)
     return {

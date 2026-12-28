@@ -77,6 +77,10 @@ class BuildRow(_Model):
     """Whether the history expects a short build that holds little memory, which may take a lane."""
     lane: bool = False
     """Whether it runs in the lane for small builds, beside the store's build limit."""
+    not_here: bool = False
+    """Whether only a machine of :attr:`pools` may take it."""
+    pools: list[str] = []
+    """The pools that its clients named."""
     waits_for: str | None = None
     """A :data:`WaitReason` for a pending build. A plain string, because a daemon
     from before the keys sent the sentence itself."""

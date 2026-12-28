@@ -133,6 +133,8 @@ The provisioner starts builders at a cloud provider while builds wait for a stor
 ### Steering (`pynixd-pool://`)
 A trusted client names a pool with a `pynixd-pool://NAME` line in its `builders` (`pynixd/session_builders.py`). Its builds then run only on that pool's machines and on the local store, and the pool's `mandatory_features` no longer keep them off: naming the pool asks for it. A build that waits for such a pool counts as demand for it. `Pool.builds` is the one rule for both launch and placement (`demand.launchable`). An unknown name fails the build, and an untrusted client's `builders` is dropped, as Nix drops it.
 
+With the option `pynixd-pool-only`, the local store takes none of them either: the build is **not here** (`QueuedBuild.not_here`), and waits for a machine. When several requests hold one build, each has its own wish (`Reach`, `pynixd/reach.py`), and the build is not here only while all of them say so (`QueuedBuild.settle`).
+
 An `ssh-ng://` client sends no `SetOptions`, so it names the pool on its SSH command instead: `?remote-program=nix-daemon%20--option%20pynixd-pool%20NAME` (`pynixd/command_options.py`). The SSH server reads only `pynixd-` settings there, and warns the client of every other one. `ssh-ng://localhost` (that authority exactly) runs `remote-program` locally with no ssh (`fakeSSH`, `ssh.cc:82`), so it never reaches pynixd's SSH server: use `user@host` or an address.
 
 ### `set-options-by-name`

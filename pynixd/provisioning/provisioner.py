@@ -45,7 +45,19 @@ from pynixd_store.provisioning_tables import PENDING
 from ..coming_builders import PROVISIONED_PREFIX
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
-from .decide import EndReason, Held, InstanceState, Pool, Want, backlog_machines, claiming_pool, decide
+from .decide import (
+    Decision,
+    EndReason,
+    Held,
+    InstanceState,
+    Pool,
+    Want,
+    attribute,
+    backlog_machines,
+    claiming_pool,
+    decide,
+    free_slots,
+)
 from .demand import backlogs, counts, counts_without_store, launchable, reaches_pools, want_of, wants
 from .proof import PoolProof
 from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError
@@ -66,8 +78,14 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-EARLY_ENDS = frozenset({EndReason.GONE, EndReason.DISCONNECTED, EndReason.LAUNCH_TIMEOUT, EndReason.LACKING})
-"""Ends that say the machine did not do its job: each one doubles the pool's wait before its next launch."""
+EARLY_END_WORDS: Mapping[EndReason, str] = {
+    EndReason.GONE: "was ended by its provider",
+    EndReason.DISCONNECTED: "lost its connection",
+    EndReason.LAUNCH_TIMEOUT: "did not join in time",
+    EndReason.LACKING: "could not take the build",
+}
+"""Ends that say the machine did not do its job, as a client reads them: each one doubles the pool's wait before its next
+launch."""
 BACKOFF_CEILING = 600.0
 SHUTDOWN_SECONDS = 30.0
 """How long ending every machine at shutdown may take; the next start ends what is left."""
@@ -167,7 +185,9 @@ class Provisioner:
         self._cooldown: dict[str, float] = {}
         """Pools that may not launch yet, and when they may: the provider refused, or machines ended early."""
         self._early_ends: dict[str, int] = {}
-        """Early ends by pool since its last machine ended idle (:data:`EARLY_ENDS`)."""
+        """Early ends by pool since its last machine ended idle (:data:`EARLY_END_WORDS`)."""
+        self._early_end_reason: dict[str, EndReason] = {}
+        """Why the last machine of a pool ended early; absent since a launch."""
         self._early_end_at: dict[str, float] = {}
         """When each pool's last early end was that lengthened its wait."""
         self._boots: dict[str, float] = {}
@@ -311,11 +331,18 @@ class Provisioner:
             if self.launches_held:
                 break
             if self._cooldown.get(pool_name, 0.0) > now:
+                if (ended := self._early_end_reason.get(pool_name)) is not None:
+                    await self._tell_waiting(
+                        pool_name, f"the last one {EARLY_END_WORDS[ended]}, and the next one comes later"
+                    )
                 continue
             for _ in range(count):
+                self._early_end_reason.pop(pool_name, None)
                 if not await self._launch(pool_name, now):
                     self._cool(pool_name, now + self._settings.heartbeat)
                     break
+                await self._tell_waiting(pool_name, "one starts now")
+        await self._tell_full(decision, waiting, held)
         until = self._until_next(held, now)
         return until if converging is None else min(until, converging)
 
@@ -520,39 +547,60 @@ class Provisioner:
             only_no_chroot=pool_name in self._no_chroot,
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
+        again = f"; pynixd tries again every {self._settings.heartbeat:.0f} seconds"
         try:
             machine = await provider.launch(self._templates[pool_name], tags, ticket.model_dump_json())
         except NoCapacity as error:
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
             await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())
-            await self._tell_waiting(pool_name, "its provider has none free now")
+            await self._tell_waiting(pool_name, f"its provider has none free now{again}")
             return False
         except ProviderError:
             log.warning("provisioning_launch_failed", pool=pool_name, exc_info=True)
             await self._tables.ended(instance_id, EndReason.LAUNCH_FAILED, at_ms=self._ms())
-            await self._tell_waiting(pool_name, "the launch failed, and pynixd's log has the error")
+            await self._tell_waiting(pool_name, f"the launch failed, and pynixd's log has the error{again}")
             return False
         await self._tables.set_provider_id(instance_id, machine.provider_id)
         log.info("provisioning_launched", pool=pool_name, instance=instance_id, provider_id=machine.provider_id)
         return True
 
+    async def _tell_full(self, decision: Decision, waiting: Sequence[Want], held: Sequence[Held]) -> None:
+        """Tell the builds that wait for a pool with all its machines at work."""
+        demand = attribute(self.pools, waiting)
+        for pool in self.pools:
+            # As `decide` counts them: one that goes away gives its place to another.
+            lasting = [
+                one
+                for one in held
+                if one.pool == pool.name
+                and one.id not in decision.terminate
+                and one.notice is None
+                and not one.retiring
+            ]
+            full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) for one in lasting)
+            if demand[pool.name] and full and pool.name not in decision.launch:
+                await self._tell_waiting(
+                    pool.name, f"it may have {pool.max_instances} at once, and each one is at work"
+                )
+
     async def _tell_waiting(self, pool_name: str, why: str) -> None:
         """Tell the clients of each build that only *pool_name* can take why no machine comes. The provider's own words
         stay in the log: they can name the account's subnets and limits, and a client need not be trusted."""
         pool = next(pool for pool in self.pools if pool.name == pool_name)
+        subject = f"waits for a machine of pool '{pool_name}': "
         for build in list(self._scheduler.queue.queue):
             # A build with a reason of its own keeps it: two reasons in turn would print a line at each pass.
+            waits_for_it = build.build_id in self._scheduler.no_candidate or (
+                build.not_here and build.build_id in self._scheduler.held_by_pressure
+            )
             if (
-                build.build_id in self._scheduler.no_candidate
-                and build.told_wait is None
+                waits_for_it
+                and (build.told_wait is None or build.told_wait.startswith(subject))
                 and build.is_pending
                 and counts_without_store(build)
                 and pool.builds(want_of(build))
             ):
-                await build.tell_wait(
-                    f"waits for a machine of pool '{pool_name}': {why}; pynixd tries again every "
-                    f"{self._settings.heartbeat:.0f} seconds"
-                )
+                await build.tell_wait(f"{subject}{why}")
 
     async def _end(self, row: InstanceRow, reason: EndReason) -> None:
         if row.id in self._ending:
@@ -593,8 +641,10 @@ class Provisioner:
         pool, now = row.pool, self._clock()
         if reason in {EndReason.IDLE, EndReason.USED}:
             self._early_ends.pop(pool, None)
-        if reason not in EARLY_ENDS:
+            self._early_end_reason.pop(pool, None)
+        if reason not in EARLY_END_WORDS:
             return
+        self._early_end_reason[pool] = reason
         count = self._early_ends.get(pool, 0)
         if count == 0 or row.launched_at_ms / 1000 > self._early_end_at[pool]:
             count = self._early_ends[pool] = count + 1

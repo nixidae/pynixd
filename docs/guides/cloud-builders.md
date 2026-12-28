@@ -126,6 +126,19 @@ it. A check with `--rebuild` starts none.
   The build then runs on that pool or in the local store. An unknown name fails the
   build. Over `ssh-ng://`, the pool goes in the address; the
   [glossary](../glossary.md) has the form.
+- The local store takes such a build when it is free. To use the pool *only*, a trusted
+  client that sends pynixd's options, such as `pynix`, adds one more:
+
+  ```console
+  $ pynix build --option pynixd-pool arm --option pynixd-pool-only true --file . my-package
+  ```
+
+  Each build of this command then runs on a machine of the pool, its dependencies
+  included, and waits for one. The client reads why it waits. `max-jobs` and
+  `preferLocalBuild` do not count, and other builders get nothing. A check with
+  `--rebuild` still runs here. When another client wants the same build without this
+  option, the build may run anywhere again, so nobody waits for a machine that they did
+  not ask for. A pynixd before 2026-12-29 ignores the option with a warning.
 
 ## When a machine ends
 
@@ -134,7 +147,8 @@ it. A check with `--rebuild` starts none.
   output for a request that still runs is not idle. A pool with `min_instances` keeps
   that many machines up with no build.
 - **pynixd stops or restarts.** It ends all its machines, and the builds on them stop.
-  While a machine runs, an [upgrade](upgrades.md) restarts pynixd too.
+  While a machine runs, or a build waits for one with `pynixd-pool-only`, an
+  [upgrade](upgrades.md) restarts pynixd too.
 - **AWS takes it back.** AWS says so two minutes before. pynixd sends no more builds
   there, and starts another machine if builds wait. A build that does not finish in
   time goes back to the queue.

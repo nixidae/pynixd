@@ -685,7 +685,16 @@ class Server:
 
     async def _pending_builders(self) -> list[frozenset[StoreId] | None]:
         scheduler = self.ctx.scheduler
-        return [] if scheduler is None else [build.builders for build in await scheduler.queue.get_pending()]
+        if scheduler is None:
+            return []
+        needed: list[frozenset[StoreId] | None] = []
+        for build in await scheduler.queue.get_pending():
+            # The builders of a request that does not decide now count when another one leaves. And the client whose
+            # builder runs the build may have left it to others.
+            needed += [reach.builders for reach in build.wishes.values()]
+            if build.assigned_store_id is not None:
+                needed.append(frozenset({build.assigned_store_id}))
+        return needed
 
     async def _arm_build_pods(self, host_key: str) -> None:
         """Give each build pod store what it reaches only once the server runs (nixidae/nixidae#1560, spike)."""
@@ -834,6 +843,11 @@ class Server:
             # The successor says ready only once it holds the lease, and this process gives the lease up only
             # when it exits, after the drain that the ready starts. A restart releases it at once.
             return "the store database has a lease; restart instead"
+        scheduler = self.ctx.scheduler
+        if scheduler is not None and (waiting := sum(b.not_here and b.is_pending for b in scheduler.queue.queue)):
+            # The successor names the systems of the stores that are up, not of its pools, and this process starts no
+            # machine once it drains.
+            return f"{waiting} builds wait for a machine of a pool, and a build does not take its pool to a successor"
         if self.provisioner is not None:
             # The successor's `reconcile` ends every live machine; none passes over yet. With none live, the
             # old process launches none until the hand-over ends.
@@ -929,6 +943,9 @@ class Server:
             return
         self.draining = True
         log.info("server_draining", limit=self.settings.drain_limit)
+        if self.ctx.scheduler is not None:
+            self.ctx.scheduler.starts_no_machines = True
+            self.ctx.scheduler.trigger()
         if self.unix_server is not None:
             self.unix_server.owns_path = False
             await self.unix_server.aclose()

@@ -31,7 +31,7 @@ from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from . import metrics
 from ._lazy import ssh_errors
-from .allocator import outside_the_session, takes_no_build_now
+from .allocator import outside_its_reach, takes_no_build_now
 from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
 from .coming_builders import COMING_BUILDER_WAITS
@@ -1399,7 +1399,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             other
             for other in self._stores().values()
             if other.store_id != store.store_id
-            and (other.store_id == self.local_id or outside_the_session(other, build) is None)
+            and outside_its_reach(other, build, local=other.store_id == self.local_id) is None
             and not takes_no_build_now(other)
             and other.store_id not in build.store_failures
             and not (other.store_id == self.local_id and local_forbidden)

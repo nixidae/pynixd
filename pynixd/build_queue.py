@@ -23,6 +23,7 @@ from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
 from .pod_size import GROWTH
+from .reach import ANYWHERE, Reach, agreed
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
 from .session import NO_SESSION, SharedGroup
@@ -206,11 +207,20 @@ class QueuedBuild:
         self.builders: frozenset[StoreId] | None = None
         """The stores of the client's ``builders``, the only remote stores this build may use; ``None`` is pynixd's own.
 
-        The first client to ask decides, as for :attr:`options`.
+        This one, :attr:`pools` and :attr:`not_here` are what the requests in :attr:`wishes` agree on.
         """
         self.pools: frozenset[str] = frozenset()
         """The provisioning pools the client's ``builders`` names: their builders take this build, and lack of one
-        launches one, whatever the pool's :attr:`mandatory_features`. The first client to ask decides."""
+        launches one, whatever the pool's :attr:`mandatory_features`."""
+        self.not_here = False
+        """Whether only a machine of :attr:`pools` may take this build, and never the local store."""
+        self.wishes: dict[RequestId | None, Reach] = {}
+        """Where each request that holds the build lets it run, the oldest first. ``None`` is every request that is no
+        goal's (:attr:`standalone`), together: the wish of one that has left counts until the last of them leaves."""
+        self.notices: list[str] = []
+        """Lines for the clients of this build, which the next scheduling pass sends."""
+        self._told_rests: set[str] = set()
+        """The lines of the wishes that rest now, for :attr:`notices`."""
         self.nested_in: set[BuildId] = set()
         """The running builds whose recursive Nix asked for this one (nixidae/nixidae#1576)."""
         self.depth = 0
@@ -358,6 +368,33 @@ class QueuedBuild:
     def is_blacklisted(self, store_id: StoreId) -> bool:
         """Check if a specific store has exceeded the retry limit for this build."""
         return self.store_failures.get(store_id, 0) >= MAX_STORE_RETRIES
+
+    def wish(self, request_id: RequestId | None, reach: Reach) -> None:
+        """*request_id* wants the build within *reach*. Of the requests that are no goal's, one that lets the build run
+        here counts before one that does not."""
+        if request_id is not None or None not in self.wishes or self.wishes[None].not_here:
+            self.wishes[request_id] = reach
+
+    def settle(self, given_up: AbstractSet[RequestId] = frozenset()) -> bool:
+        """Take what the requests agree on now (:func:`~pynixd.reach.agreed`); those in *given_up* count only alone.
+
+        Answers whether that changed where the build may run."""
+        wishes = [reach for holder, reach in self.wishes.items() if holder not in given_up] or list(
+            self.wishes.values()
+        )
+        if not wishes:
+            return False
+        reach = agreed(wishes)
+        rests = {_rests(wish) for wish in wishes if wish.not_here and not reach.not_here}
+        if new := rests - self._told_rests:
+            log.info("route_rests", build_id=self.build_id)
+            self.notices.extend(sorted(new))
+        # A wish that rests no more takes its line back, unless a pass has sent it already.
+        self.notices = [line for line in self.notices if line not in self._told_rests - rests]
+        self._told_rests = rests
+        before = (self.builders, self.pools, self.not_here)
+        self.builders, self.pools, self.not_here = reach.builders, reach.pools, reach.not_here
+        return before != (self.builders, self.pools, self.not_here)
 
     @property
     def worth_a_launch(self) -> bool:
@@ -586,6 +623,11 @@ class QueuedBuild:
         """:meth:`post_log`: the senders fan the message out."""
         await self.post_log(msg)
 
+    async def send_notices(self) -> None:
+        notices, self.notices = self.notices, []
+        for text in notices:
+            await self.post_log_and_fanout(LogNext(text=f"pynixd: {text}\n"))
+
     async def tell_wait(self, reason: str) -> None:
         """Tell the clients why the build waits, once for each reason; a pass runs every few seconds."""
         if reason != self.told_wait:
@@ -761,6 +803,12 @@ class _Sender:
         await self._moved.wait()
 
 
+def _rests(wish: Reach) -> str:
+    """What a client reads when its build may run elsewhere than on its pool alone."""
+    pools = ", ".join(sorted(wish.pools))
+    return f"another client wants this build too, and not only on pool '{pools}': it may run here"
+
+
 def _the_order_nix_takes(build: QueuedBuild) -> tuple[int, str, str, int]:
     """The sort key of :meth:`get_pending`: the deepest nested build first, then the name of the derivation, then the
     path. A build an outer one waits on goes first, or the outer one waits on a slot it holds itself."""
@@ -800,6 +848,8 @@ class BuildQueue:
         self._requests: dict[RequestId, SchedulerBuildRequest] = {}
         self.next_id = 1
         self.next_request_id = 1
+        self.on_new_reach: Callable[[], None] = lambda: None
+        """Runs when a request that left changed where a build may run; the scheduler makes it a pass."""
         self.on_built: list[Callable[[QueuedBuild, BuildDerivationResponse], None]] = []
         """Called with each build that ran here or on a builder and succeeded, after its outputs arrived."""
         # Each goal system that met a failed build and did not set
@@ -927,8 +977,7 @@ class BuildQueue:
         options: SetOptionsRequest | None = None,
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
-        builders: frozenset[StoreId] | None = None,
-        pools: frozenset[str] = frozenset(),
+        reach: Reach = ANYWHERE,
         outputs_here: bool = True,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue (deduplicates if already present).
@@ -984,6 +1033,8 @@ class BuildQueue:
                     self._hold_locked(existing, goal_request_id)
                 if goal_request_id is None:
                     existing.standalone += 1
+                existing.wish(goal_request_id, reach)
+                existing.settle(self._given_up)
                 if scheduler_request_id is not None:
                     existing.scheduler_request_ids.add(scheduler_request_id)
                     if derived_paths_for_request:
@@ -1014,8 +1065,8 @@ class BuildQueue:
             )
             build.from_goal_path = from_goal_path
             build.wants_here = outputs_here
-            build.builders = builders
-            build.pools = pools
+            build.wish(goal_request_id, reach)
+            build.settle()
             build.askers.update(askers)
             build.trace = self.tracing.build(build, next((a.traceparent for a in askers if a.traceparent), ""))
             if from_goal_path and goal_request_id is not None:
@@ -1073,6 +1124,8 @@ class BuildQueue:
             build = self._by_id.get(build_id)
             if build is not None:
                 build.standalone -= 1
+                if not build.standalone:
+                    self._drop_wish_locked(build, None)
                 self._end_unwanted_locked(build, "pynixd: build cancelled because all clients disconnected")
 
     async def release_build(self, build_id: BuildId, request_id: RequestId) -> bool:
@@ -1086,8 +1139,17 @@ class BuildQueue:
             if build is None or build.is_done:
                 return False
             build.holders.discard(request_id)
+            self._drop_wish_locked(build, request_id)
             self._end_unwanted_locked(build, "pynixd: build cancelled because no goal waits for it")
             return True
+
+    def _drop_wish_locked(self, build: QueuedBuild, request_id: RequestId | None) -> None:
+        """Where *request_id* lets *build* run counts no more. With no other wish, the last one stays: a build that only
+        its outer build holds goes on as it was asked."""
+        if len(build.wishes) > 1:
+            build.wishes.pop(request_id, None)
+            if build.settle(self._given_up):
+                self.on_new_reach()
 
     def _end_unwanted_locked(self, build: QueuedBuild, reason: str) -> None:
         """Cancel *build* unless a goal request, another request or a build that it is nested in still claims it."""
@@ -1155,6 +1217,7 @@ class BuildQueue:
                 if build is None:
                     continue
                 build.holders.discard(request_id)
+                self._drop_wish_locked(build, request_id)
                 build.scheduler_request_ids.discard(request_id)
                 # Here and not in the goals: a cancelled goal may leave subscriptions, and it can hold more than one.
                 while client is not None and await build.remove_subscriber(client):
@@ -1290,7 +1353,12 @@ class BuildQueue:
         # Each holder by its own option: `keepGoing` belongs to one worker
         # (`worker.cc:173`). The build's own options are the first asker's.
         # nixidae/nixidae#1012.
-        self._given_up |= {holder for holder in build.holders if not self._keeps_going.get(holder, True)}
+        stopped = {holder for holder in build.holders if not self._keeps_going.get(holder, True)} - self._given_up
+        self._given_up |= stopped
+        for build_id in {held for holder in stopped for held in self._held.get(holder, ())}:
+            other = self._by_id.get(build_id)
+            if other is not None and not other.is_done and other.settle(self._given_up):
+                self.on_new_reach()
 
     def nobody_wants(self, build: QueuedBuild) -> bool:
         """Has every goal system that wanted *build* already given up?
