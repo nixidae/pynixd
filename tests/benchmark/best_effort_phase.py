@@ -99,6 +99,13 @@ async def _cpu(_vm: Machine, case: Case) -> None:
         _require(off["build_cores"] > 0.2 * off["other_cores"], f"the {beside} loses nothing without the limit", off)
         _require(on["build_cores"] < 0.1 * on["other_cores"], f"builds took cores that the {beside} wanted", off, on)
         _require(on["pynixd_late_ms_p99"] < 100, "pynixd itself came to a stop", on)
+        # Below a unit with `CPUWeight=idle` the kernel does it, without the limit and with it.
+        behind = [await case(limit, beside, "behind") for limit in ("off", "on")]
+        for one in behind:
+            _require(one["build_cores"] < 0.1 * one["other_cores"], f"builds took cores that the {beside} wanted", one)
+            _require(one["build_cores"] > 0, "a build came to a stop", one)
+    idle = await case("off", "nobody", "behind")
+    _require(idle["build_cores"] > 0.8, "builds alone do not use the cores", idle)
 
 
 async def _memory(vm: Machine, case: Case) -> None:

@@ -3,16 +3,22 @@
 cgroup v2 lets no cgroup that holds a process enable a controller for its children, so pynixd first moves
 its own processes into a ``pynixd`` leaf, as Nix's daemon moves itself into ``nix-daemon`` (``daemon.cc:266``).
 The helper joins the build's cgroup itself (``child.py``), before it forks the builder.
+
+A cgroup counts against its siblings alone, so builds below pynixd's own share the weight of its unit or its pod.
+:func:`place_below` puts them below another cgroup, which the machine's administrator gave a weight (nixidae/nixidae#2324).
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import functools
 import itertools
 import math
 import os
+import secrets
+import socket
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +31,7 @@ import structlog
 from .usage import BuildUsage, UsageSample, UsageSource
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 ROOT = Path("/sys/fs/cgroup")
 LEAF = "pynixd"
@@ -47,6 +53,13 @@ SETTLE_PAUSE = 0.005
 _log = structlog.get_logger(__name__)
 _serial = itertools.count()
 
+
+PLACED_PREFIX = "pynixd-"
+"""The start of the name of each cgroup that :func:`place_below` makes. It removes no other one."""
+
+_placed: Path | None = None
+_lock: int | None = None
+"""The open directory of :data:`_placed`, locked for the life of this process."""
 
 GUEST = Path(ROOT, "build")
 """The build's cgroup in the build VM. ``nix/krun/init.c`` makes it and gives it to the build's uid."""
@@ -157,9 +170,96 @@ def _base() -> Path | None:
     return None
 
 
-@functools.cache
+class CgroupParentError(Exception):
+    """Builds cannot run below the cgroup that the settings name."""
+
+
+def place_below(parent: Path) -> Path:
+    """Put every build of this process below a new cgroup in *parent*, in place of pynixd's own. Blocking.
+
+    *parent* is a cgroup that systemd delegates and that holds no process itself. pynixd stays where it is. It has to see
+    the cgroups of the whole machine: the kernel moves a process only for one who may write their common ancestor.
+    The directory of the new cgroup stays locked, so the next pynixd knows which one a killed process left.
+    """
+    global _placed, _lock  # noqa: PLW0603 -- one per process, as `_base`
+    if _placed is not None and _placed.parent == parent and _placed.is_dir():
+        return _placed
+    try:
+        available = (parent / "cgroup.controllers").read_text().split()
+    except OSError as e:
+        raise CgroupParentError(f"pynixd can read no cgroup at '{parent}': {e.strerror}") from e
+    if missing := [name for name in CONTROLLERS if name not in available]:
+        raise CgroupParentError(f"the cgroup '{parent}' does not have the controllers {', '.join(missing)}")
+    enable = " ".join(f"+{name}" for name in CONTROLLERS)
+    path = parent / f"{PLACED_PREFIX}{socket.gethostname()}-{secrets.token_hex(4)}"
+    try:
+        with _locked(parent):
+            (parent / "cgroup.subtree_control").write_text(enable)
+            _remove_left(parent)
+            path.mkdir()
+            lock = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (path / "cgroup.subtree_control").write_text(enable)
+    except OSError as e:
+        why = "it holds processes itself" if e.errno == errno.EBUSY else str(e)
+        raise CgroupParentError(f"builds cannot run below the cgroup '{parent}': {why}") from e
+    if _lock is not None:
+        os.close(_lock)
+    _placed, _lock = path, lock
+    _log.info("builds_placed", cgroup=str(path))
+    return path
+
+
+@contextlib.contextmanager
+def _locked(directory: Path) -> Iterator[None]:
+    """Another pynixd that starts now would take a cgroup for a left one before its owner locks it."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _remove_left(parent: Path) -> None:
+    """End and remove what each pynixd that is gone left in *parent*."""
+    for path in parent.glob(f"{PLACED_PREFIX}*/"):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue
+        finally:
+            os.close(fd)
+        (path / "cgroup.kill").write_text("1")
+        for _ in range(REMOVE_TRIES):
+            if _remove_tree(path):
+                _log.info("left_builds_removed", cgroup=str(path))
+                break
+            time.sleep(REMOVE_PAUSE)
+        else:
+            _log.warning("build_cgroup_left", cgroup=str(path))
+
+
+def placed() -> Path | None:
+    """The cgroup that :func:`place_below` made; ``None`` while builds go below pynixd's own."""
+    return _placed
+
+
+def daemon(builds: Path) -> Path:
+    """The cgroup that holds pynixd itself, for *builds*. Below pynixd's own cgroup, it holds the builds too."""
+    if _placed is None:
+        return builds.parent
+    return delegation(Path("/proc/self/cgroup").read_text()) or builds.parent
+
+
 def builds() -> Path | None:
     """The parent of every build cgroup, made once per process; ``None`` where builds get no cgroup."""
+    return _own_builds() if _placed is None else _placed
+
+
+@functools.cache
+def _own_builds() -> Path | None:
     base = _base()
     if base is None:
         return None

@@ -248,6 +248,14 @@ build's observation, and a pynixd peer gets it in `BuildResult.resources`.
   Every `usage_sample_seconds` (5 by default) pynixd also samples the
   cgroup's CPU time, current memory and IO. The samples travel in
   `BuildResources.samples`, and the observation keeps them in its own table.
+- **Below another cgroup**, with `pressure.builds_parent`. A cgroup's weight counts
+  against its siblings alone, so builds below pynixd's own cannot come after the
+  machine's other work. `place_below` makes one cgroup for this pynixd in the
+  named one, in place of `builds`. pynixd itself stays where it is. It keeps
+  the directory locked, and the next pynixd ends and removes each one that nobody
+  locks. Without the named cgroup, or without `cpu`, `io` or `memory` in it, the store
+  does not start. A build that gets no cgroup there fails, and starts nowhere else
+  on this machine.
 - **Otherwise `wait4`** on the sandbox's pid 1: only what it reaped, memory as
   the largest single process, and no stall times. That figure includes the
   helper's interpreter, about 30 MB, which the builder inherits at the fork.

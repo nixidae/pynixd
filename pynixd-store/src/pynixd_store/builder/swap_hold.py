@@ -73,14 +73,14 @@ def saved_values(saved: Path) -> dict[str, int]:
 class SwapHold:
     """Holds *swappiness* (``vm.swappiness``) and *lru_gen* (``/sys/kernel/mm/lru_gen/enabled``) at :data:`HELD`.
 
-    *saved* has the machine's own values while the hold is on, and is empty without it: the next pynixd restores what a
+    *own* is the cgroup of pynixd. *saved* has the machine's own values while the hold is on, and is empty without it: the next pynixd restores what a
     killed one left. Two of them may share it, as at the update of a builder. So each locks it while it reads or moves the
     settings: the kernel sets the bits of ``lru_gen/enabled`` one by one, and a read during another's write of 7 often
     gives 1.
     """
 
-    def __init__(self, builds: Path, swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
-        self._builds, self._saved = builds, saved
+    def __init__(self, builds: Path, own: Path, swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
+        self._builds, self._own_cgroup, self._saved = builds, own, saved
         # A kernel without the multi-generational LRU has no file for it.
         self._files = {name: path for name, path in ((SWAPPINESS, swappiness), (LRU_GEN, lru_gen)) if path.exists()}
         self._until = 0.0
@@ -104,8 +104,7 @@ class SwapHold:
     def _works(self) -> bool:
         if busy(self._builds):
             return True
-        # Of pynixd and its builds together.
-        stat = cgroup.fields((self._builds.parent / "memory.stat").read_text())
+        stat = cgroup.fields((self._own_cgroup / "memory.stat").read_text())
         return stat["file_dirty"] >= LEAST_DIRTY
 
     def _hold(self) -> None:
@@ -158,7 +157,8 @@ async def keep(swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
         if not missing and not await anyio.to_thread.run_sync(os.access, file, os.R_OK | os.W_OK):
             _log.warning("swap_hold_off", reason="pynixd may not write the file", path=str(file))
             return
-    hold = await anyio.to_thread.run_sync(SwapHold, builds, swappiness, lru_gen, saved)
+    own = await anyio.to_thread.run_sync(cgroup.daemon, builds)
+    hold = await anyio.to_thread.run_sync(SwapHold, builds, own, swappiness, lru_gen, saved)
     _log.info("swap_hold_on", swappiness=str(swappiness), lru_gen=str(lru_gen))
     # As often without a build: the next one may write before a slower look sees it.
     await steer(builds, hold.step, hold.lift, SAMPLE_SECONDS, SAMPLE_SECONDS)

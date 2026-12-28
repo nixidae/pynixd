@@ -1170,6 +1170,11 @@ async def build(
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, refused)
             cgroup = await stack.enter_async_context(build_cgroup.build_cgroup())
             spec["cgroup"] = None if cgroup is None else str(cgroup)
+            if cgroup is None and (parent := build_cgroup.placed()) is not None:
+                # Elsewhere it would run with the weight of pynixd.
+                return LocalBuildResult(
+                    BuildResultStatus.MISC_FAILURE, show_error(f"no cgroup for the build in '{parent}'")
+                )
             if id_range and user is not None:
                 # `prepareBuild` (`linux-derivation-builder.cc:449`): a build of many ids needs its own cgroup,
                 # which its root manages (`:499`).

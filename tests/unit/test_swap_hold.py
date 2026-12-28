@@ -31,7 +31,7 @@ class Node:
 
     def hold(self) -> SwapHold:
         """Of one pynixd."""
-        return SwapHold(self.builds, self.swappiness, self.lru_gen, self.saved)
+        return SwapHold(self.builds, self.builds.parent, self.swappiness, self.lru_gen, self.saved)
 
     def builds_run(self, *, running: bool) -> None:
         (self.builds / "cgroup.events").write_text(f"populated {int(running)}\nfrozen 0\n")
@@ -201,7 +201,7 @@ def test_an_idle_pynixd_does_not_fight_one_that_builds(node: Node, tmp_path: Pat
     idle.mkdir(parents=True)
     (idle / "cgroup.events").write_text("populated 0\n")
     (idle.parent / "memory.stat").write_text("file_dirty 0\n")
-    new = SwapHold(idle, node.swappiness, node.lru_gen, node.saved)
+    new = SwapHold(idle, idle.parent, node.swappiness, node.lru_gen, node.saved)
     new.step()
     old.step()
     for _ in range(3):

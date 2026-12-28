@@ -9,6 +9,7 @@ The cgroups are those the kubelet makes on a node of two cores, and only the rat
         pynixd/  builds/            as pynixd makes them itself (``cgroup.builds``)
       besteffort/other/             a pod that asks for nothing: cpu.weight 1
     service/                        a service of the node: cpu.weight 100
+    builds.slice/unit/              a unit that the node gives to the builds: cpu.idle (``pressure.builds_parent``)
 
 The builder is a process that runs pynixd's own loops. A build is a process of this script, with the priority that
 pynixd gives one (``child.py``). One case is one JSON object on stdout.
@@ -51,6 +52,7 @@ BUILDS: Final = CONTAINER / cgroup.BUILDS
 BUILD: Final = BUILDS / "build-1"
 POD: Final = KUBEPODS / "besteffort/other"
 SERVICE: Final = ROOT / "service"
+BEHIND: Final = ROOT / "builds.slice/unit"
 WEIGHTS: Final = {
     KUBEPODS: 79,
     KUBEPODS / "burstable": 10,
@@ -114,6 +116,8 @@ class Cpu:
     pynixd_late_ms_p50: float
     pynixd_late_ms_p99: float
     """How late a loop of pynixd's own cgroup wakes up and does 1 ms of work."""
+    behind: bool = False
+    """The builds run below :data:`BEHIND`, not in the pod."""
     case: str = "cpu"
 
 
@@ -326,7 +330,9 @@ async def _builder(cpu: bool, frees: Frees, floor: bool, hold_swap: bool, store:
                 tg.cancel_scope.cancel()
 
 
-def builder(cpu: str, frees: str, floor: str, hold_swap: str, store: str) -> None:
+def builder(cpu: str, frees: str, floor: str, hold_swap: str, store: str, behind: str) -> None:
+    if behind:
+        cgroup.place_below(Path(behind))
     if cgroup.builds() is None:
         raise SystemExit("no cgroup for the builds")
     anyio.run(_builder, cpu == "1", Frees(frees), floor == "1", hold_swap == "1", store)
@@ -340,7 +346,7 @@ ROLES: Final[dict[str, Callable[..., None]]] = {
 
 def enter(where: str) -> None:
     (Path(where) / "cgroup.procs").write_text(str(os.getpid()))
-    if Path(where) == BUILD:
+    if Path(where).name == BUILD.name:
         _lowest_priority()
         _raise_oom_score()
 
@@ -372,21 +378,27 @@ def a_builder(
     floor: bool = False,
     hold_swap: bool = False,
     store: str = "",
-) -> Iterator[None]:
+    behind: bool = False,
+) -> Iterator[Path]:
+    """The cgroup of its builds."""
     READY.unlink(missing_ok=True)
     own = kernel_settings()
-    process = child(LEAF, builder, str(int(cpu)), frees, str(int(floor)), str(int(hold_swap)), store)
+    below = str(BEHIND) if behind else ""
+    process = child(LEAF, builder, str(int(cpu)), frees, str(int(floor)), str(int(hold_swap)), store, below)
+    builds = BUILDS
     try:
         while not READY.exists():
             if process.poll() is not None:
                 raise SystemExit("the builder ended")
             time.sleep(0.05)
-        BUILD.mkdir(exist_ok=True)
-        yield
+        if behind:
+            [builds] = BEHIND.glob(f"{cgroup.PLACED_PREFIX}*")
+        (builds / BUILD.name).mkdir(exist_ok=True)
+        yield builds
     finally:
         process.terminate()  # its loops lift their limits
         process.wait()
-        left = {name: (BUILDS / name).read_text() for name in ("cpu.max", "memory.max", "io.max")}
+        left = {name: (builds / name).read_text() for name in ("cpu.max", "memory.max", "io.max")}
         if any(text and not text.startswith("max") for text in left.values()):
             raise SystemExit(f"the builder left a limit: {left}")
         if kernel_settings() != own:
@@ -417,12 +429,12 @@ def samples(since: int = 0) -> list[float]:
     return [float(line) for line in SAMPLES.read_text().splitlines()[since:-1]]
 
 
-def cpu(*, limit: bool, beside: Beside, seconds: float = 8.0) -> Cpu:
+def cpu(*, limit: bool, beside: Beside, behind: bool = False, seconds: float = 8.0) -> Cpu:
     cores = os.cpu_count() or 1
     where = {Beside.NOBODY: None, Beside.POD: POD, Beside.SERVICE: SERVICE}[beside]
     idle = usage(where) if where else 0.0
-    with a_builder(cpu=limit):
-        busy = [child(BUILD, spin) for _ in range(2 * cores)]
+    with a_builder(cpu=limit, behind=behind) as ours:
+        busy = [child(ours / BUILD.name, spin) for _ in range(2 * cores)]
         others = [child(where, spin) for _ in range(cores)] if where else []
         SAMPLES.write_text("")
         with running(*busy, *others, child(LEAF, beat)):
@@ -432,10 +444,10 @@ def cpu(*, limit: bool, beside: Beside, seconds: float = 8.0) -> Cpu:
                 time.sleep(0.1)
             time.sleep(SETTLE)
             since, begun = len(samples()), time.monotonic()
-            builds, other = usage(BUILDS), usage(where) if where else 0.0
+            builds, other = usage(ours), usage(where) if where else 0.0
             time.sleep(seconds)
             span = time.monotonic() - begun
-            builds, other = usage(BUILDS) - builds, usage(where) - other if where else 0.0
+            builds, other = usage(ours) - builds, usage(where) - other if where else 0.0
             late = samples(since)
     return Cpu(
         limit,
@@ -444,6 +456,7 @@ def cpu(*, limit: bool, beside: Beside, seconds: float = 8.0) -> Cpu:
         round(other / span, 2),
         percentile(late, 0.5),
         percentile(late, 0.99),
+        behind,
     )
 
 
@@ -650,11 +663,13 @@ def layout() -> None:
     shutil.rmtree(HELD, ignore_errors=True)
     HELD.mkdir()
     # In the leaf from its start, for the second builder: a cgroup that has given controllers on takes no process.
-    for path in (LEAF, POD, SERVICE):
+    for path in (LEAF, POD, SERVICE, BEHIND):
         path.mkdir(parents=True, exist_ok=True)
     # The container's own cgroup is pynixd's to divide (`cgroup._base`).
-    for path in (ROOT, KUBEPODS, KUBEPODS / "burstable", KUBEPODS / "burstable/builder", KUBEPODS / "besteffort"):
+    burstable = KUBEPODS / "burstable"
+    for path in (ROOT, KUBEPODS, burstable, burstable / "builder", KUBEPODS / "besteffort", BEHIND.parent):
         (path / "cgroup.subtree_control").write_text("+cpu +memory +io")
+    (BEHIND.parent / "cpu.idle").write_text("1")
     for path, weight in WEIGHTS.items():
         (path / "cpu.weight").write_text(str(weight))
 
@@ -671,7 +686,9 @@ def main() -> None:
     on = "on" in options
     match kind:
         case "cpu":
-            report: Cpu | Memory | Crowded | Reserved | Disk = cpu(limit=on, beside=Beside(options[1]))
+            report: Cpu | Memory | Crowded | Reserved | Disk = cpu(
+                limit=on, beside=Beside(options[1]), behind="behind" in options
+            )
         case "memory":
             report = memory(limit=on, eats=Eats(options[1]), data=Path(options[2]))
         case "crowded":

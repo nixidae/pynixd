@@ -19,7 +19,7 @@ import structlog
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from pynixd_store.builder import cpu_yield, disk_yield, memory_floor, swap_hold
-from pynixd_store.builder.cgroup import BUILDS, delegation
+from pynixd_store.builder.cgroup import BUILDS, delegation, place_below, placed
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
 from ..exceptions import NoDaemonError
@@ -75,6 +75,8 @@ class NoDaemonStore(LocalHost):
         return self._own_cgroup() if configured is None else configured
 
     def _own_cgroup(self) -> Path | None:
+        if self.pressure_settings.builds_parent is not None:
+            return placed()
         try:
             own = delegation(Path("/proc/self/cgroup").read_text())
         except OSError:
@@ -89,6 +91,10 @@ class NoDaemonStore(LocalHost):
         return None if floor is None else floor * 1024 * 1024
 
     async def start(self, sync_paths: bool = True) -> None:
+        if (parent := self.pressure_settings.builds_parent) is not None:
+            await anyio.to_thread.run_sync(place_below, parent)
+            if self.monitor is not None:
+                self.monitor.build_memory_fn = self.build_memory_sampler()
         if (floor := self.memory_floor) is not None:
             settings = self.pressure_settings
             self._background.spawn(memory_floor.keep, floor, settings.others_cgroup)

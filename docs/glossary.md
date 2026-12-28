@@ -255,7 +255,7 @@ The memory of a machine that its builds leave free (`pressure.memory_floor_mb`, 
 Two settings of the machine that pynixd holds while builds run: `vm.swappiness` at 1, and the multi-generational LRU off (`pressure.swap_hold`, `pynixd_store/builder/swap_hold.py`). The kernel then swaps only as its last resort. Without it the kernel can swap out other work to get memory in one piece for the files that a build writes, whatever is free.
 
 ### Yield
-Builds that give way to the other work of a machine (`pressure.yield_cpu`, `pressure.yield_disk_ms`, `pynixd_store/builder/cpu_yield.py`, `pynixd_store/builder/disk_yield.py`). pynixd moves `cpu.max` and `io.max` of the one cgroup over all builds, by what the other work uses and how long it waits. A cgroup's weight counts only against its siblings, so it cannot do this from inside a pod.
+Builds that give way to the other work of a machine (`pressure.yield_cpu`, `pressure.yield_disk_ms`, `pynixd_store/builder/cpu_yield.py`, `pynixd_store/builder/disk_yield.py`). pynixd moves `cpu.max` and `io.max` of the one cgroup over all builds, by what the other work uses and how long it waits. A cgroup's weight counts only against its siblings, so it cannot do this from inside a pod. `pressure.builds_parent` puts the builds below a cgroup of the machine that has a low weight.
 
 ### Placeholder Pod
 A Kubernetes pod that does nothing and requests the memory that the builds on its node hold (`pressure.pod_request`, `pynixd/store/pod_request.py`). The scheduler counts the request. An ordinary pod that needs the room preempts the placeholder, not the builder.

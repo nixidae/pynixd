@@ -246,16 +246,16 @@ class Ahead:
     """Keeps *floor* bytes of the machine free with page cache alone.
 
     What the builds read and wrote goes first, then what the rest of pynixd did, such as the paths that it copied into its
-    store. *shared*, the ``memory.reclaim`` of a cgroup with other work, is last.
+    store: *own* is the cgroup of pynixd. *shared*, the ``memory.reclaim`` of a cgroup with other work, is last.
 
     Without a build too: one in a pod of its own gets no limit from here, and its memory comes from the same machine. But
     then others give way only while the machine has page cache to spare. Other work that fills a machine by itself needs
     its last.
     """
 
-    def __init__(self, builds: Path, floor: int, shared: Path | None, *, own: bool = True) -> None:
+    def __init__(self, builds: Path, floor: int, shared: Path | None, own: Path | None) -> None:
         self._builds, self._floor = builds, floor
-        self._own = Cache(builds.parent / "memory.reclaim") if own else None
+        self._own = None if own is None else (own, Cache(own / "memory.reclaim"))
         self._shared = None if shared is None else Cache(shared)
         self._until = 0.0
 
@@ -267,7 +267,8 @@ class Ahead:
         if held(self._builds).cache >= LEAST_CACHE:
             _asked(self._builds / "memory.reclaim", short)
         if self._own is not None:
-            self._own.free(min(self._short(), held(self._builds.parent).cache - OWN_CACHE))
+            path, cache = self._own
+            cache.free(min(self._short(), held(path).cache - OWN_CACHE))
         spare = available_bytes(MEMINFO.read_text()) >= self._floor
         if self._shared is not None and (spare or time.monotonic() < self._until):
             self._shared.free(self._short())
@@ -288,7 +289,8 @@ async def keep(floor: int, others: Path | None) -> None:
         return
     await anyio.to_thread.run_sync(_no_swap, builds)
     # The machine's root has no limit, and in a container that path is the container's own cgroup, one of the ancestors.
-    shared = None if others == cgroup.ROOT else others
+    # Builds that run outside it take nothing from its limit.
+    shared = None if others == cgroup.ROOT or cgroup.placed() is not None else others
     if shared is not None and not await anyio.Path(shared / "memory.max").exists():
         _log.warning("memory_floor_shared_limit_missing", path=str(shared))
         shared = None
@@ -297,8 +299,8 @@ async def keep(floor: int, others: Path | None) -> None:
     if reclaim is not None and (reason := await anyio.to_thread.run_sync(swapless, reclaim)) is not None:
         _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
         reclaim = None
-    own = builds.parent / "memory.reclaim"
-    if (reason := await anyio.to_thread.run_sync(swapless, own)) is not None:
+    own = await anyio.to_thread.run_sync(cgroup.daemon, builds)
+    if (reason := await anyio.to_thread.run_sync(swapless, own / "memory.reclaim")) is not None:
         _log.warning("memory_floor_keeps_cache", reason=reason, path=str(own))
     async with anyio.create_task_group() as tg:
         # A lowered limit reclaims, and may write dirty pages back, before the write returns. So the two loops are apart.
@@ -306,7 +308,7 @@ async def keep(floor: int, others: Path | None) -> None:
         tg.start_soon(steer, builds, limit, lift, SAMPLE_SECONDS, IDLE_SECONDS)
         if reclaim is not None or reason is None:
             # As often without a build: a server that reads its page cache back took 1 GiB in 0.5 s, and that swapped.
-            ahead = Ahead(builds, floor, reclaim, own=reason is None)
+            ahead = Ahead(builds, floor, reclaim, own if reason is None else None)
             tg.start_soon(steer, builds, ahead.step, None, SAMPLE_SECONDS, SAMPLE_SECONDS)
 
 

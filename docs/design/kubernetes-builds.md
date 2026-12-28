@@ -181,7 +181,8 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
   cache first, then one build ends.
 - **Free means free or page cache.** Builds can push the page cache of other pods out. The maintainer accepts this.
 - **CPU.** Builds get what is idle. By weight they would count as the builder pod's request, 250m, which is more than a pod
-  without a request has. So pynixd moves `cpu.max` of all builds (`pressure.yield_cpu`).
+  without a request has. So pynixd moves `cpu.max` of all builds (`pressure.yield_cpu`). A privileged builder can put its
+  builds below a cgroup of the node, which has the lowest weight itself (`pressure.builds_parent`, nixidae/nixidae#2324).
 - **Swap.** `MemAvailable` counts page cache, and to use it the kernel swaps out idle work too. So pynixd drops page cache
   ahead of the builds, with `memory.reclaim` and `swappiness=0`: that of the builds, then its own, then that of all pods
   (`pressure.others_cgroup`). It also has the kernel swap only as its last resort while builds run (`pressure.swap_hold`).
@@ -332,7 +333,8 @@ It does not get these:
 
   To reverse this: a limit on the builder's own pod that pynixd must see. Then mount the three files of that pod, as for all pods.
 - **The node's cgroup tree, to write.** Root in the container could then freeze or end each pod and the kubelet. The delegation of a
-  cgroup does not protect the cgroups outside it.
+  cgroup does not protect the cgroups outside it. The builder on the host's store is privileged for other reasons and sees
+  the tree, so there pynixd uses it for one thing: the cgroup of its builds in a unit that the node's administrator delegates.
 - **`privileged`.** It does not help on each node that refuses user namespaces: pynixd's sandbox makes one as root too, and with
   `user.max_user_namespaces` at 0 the kernel refuses root as well. It needs a sandbox without a user namespace, a second DaemonSet
   and tests of its own, and a build that escapes would be root on the node. On such nodes, a build pod whose sandbox the

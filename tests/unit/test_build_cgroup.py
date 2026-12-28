@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 from typing import TYPE_CHECKING
 
 import anyio
@@ -32,9 +34,9 @@ def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(cgroup, "_base", lambda: tmp_path)
     (tmp_path / cgroup.BUILDS).mkdir()
     (tmp_path / cgroup.BUILDS / "cgroup.controllers").write_text("cpu io memory pids\n")
-    cgroup.builds.cache_clear()
+    cgroup._own_builds.cache_clear()
     yield tmp_path
-    cgroup.builds.cache_clear()
+    cgroup._own_builds.cache_clear()
 
 
 def test_the_builds_get_the_least_cpu_and_io(base: Path) -> None:
@@ -55,6 +57,62 @@ def test_the_oom_killer_takes_a_whole_build(base: Path) -> None:
     made = cgroup._make()
     assert made is not None
     assert (made / "memory.oom.group").read_text() == "1"
+
+
+@pytest.fixture
+def parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A directory in the place of a unit that systemd delegates."""
+    monkeypatch.setattr(cgroup, "_placed", None)
+    monkeypatch.setattr(cgroup, "_lock", None)
+    (tmp_path / "cgroup.controllers").write_text("cpu io memory pids\n")
+    yield tmp_path
+    if (lock := cgroup._lock) is not None:
+        os.close(lock)
+
+
+def test_builds_go_below_the_named_cgroup(parent: Path) -> None:
+    placed = cgroup.place_below(parent)
+    assert placed.parent == parent
+    assert (cgroup.builds(), cgroup.placed()) == (placed, placed)
+    for path in (parent, placed):
+        assert (path / "cgroup.subtree_control").read_text() == "+cpu +memory +io"
+    assert not (placed / "cpu.weight").exists(), "the administrator chose the weight, on the parent"
+    assert cgroup.place_below(parent) == placed, "a second store of this process"
+    made = cgroup._make()
+    assert made is not None and made.parent == placed
+
+
+@pytest.mark.parametrize(
+    ("controllers", "words"), [(None, "can read no cgroup"), ("cpu memory pids\n", "does not have the controllers io")]
+)
+def test_a_parent_that_cannot_hold_builds_is_refused(parent: Path, controllers: str | None, words: str) -> None:
+    """Builds with the weight of pynixd, and no word about it, is what the setting is there to prevent."""
+    file = parent / "cgroup.controllers"
+    file.unlink() if controllers is None else file.write_text(controllers)
+    with pytest.raises(cgroup.CgroupParentError, match=words) as raised:
+        cgroup.place_below(parent)
+    assert str(parent) in str(raised.value)
+    assert cgroup.placed() is None
+
+
+def test_only_what_no_pynixd_holds_is_removed(parent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An update runs two builders at once, and the older one still builds."""
+    removed: list[str] = []
+
+    def remove(path: Path) -> bool:
+        removed.append(path.name)
+        return True
+
+    monkeypatch.setattr(cgroup, "_remove_tree", remove)
+    for name in ("holder", "pynixd-left", "pynixd-lives"):
+        (parent / name).mkdir()
+    lives = os.open(parent / "pynixd-lives", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lives, fcntl.LOCK_EX)
+        cgroup.place_below(parent)
+    finally:
+        os.close(lives)
+    assert removed == ["pynixd-left"]
 
 
 @pytest.mark.parametrize(("populated", "sampled"), [(0, False), (1, True)])

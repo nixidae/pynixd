@@ -484,6 +484,16 @@ class PressureSettings(BaseModel):
     store whose builds the daemon runs. Leave it ``None`` with :attr:`memory_floor_mb`: placement reads the limit of this
     cgroup, and the floor moves the limit of pynixd's own. nixidae/nixidae#1568."""
 
+    builds_parent: Path | None = None
+    """The cgroup v2 directory below which builds in pynixd's own sandbox run, such as
+    ``/sys/fs/cgroup/builds.slice/nixkube.service``; ``None``: below pynixd's own.
+
+    The kernel weighs a cgroup against its siblings alone. In a pod, or in a service, builds have that one's weight against
+    the machine's other work. Below a cgroup with a low ``CPUWeight`` and ``IOWeight`` they come after it, and pynixd itself
+    does not. It must be a unit that systemd delegates (``Delegate=``) with ``cpu``, ``io`` and ``memory``, whose own process
+    is in a ``DelegateSubgroup=``. A container has to be privileged. The store does not start without it, and a build that
+    gets no cgroup there fails here. nixidae/nixidae#2324."""
+
     decrease_factor: float = 0.5
     """A fall sets the limit to this share of the builds that run."""
 
