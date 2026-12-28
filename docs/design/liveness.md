@@ -330,6 +330,10 @@ stops: the process dies or its loop stalls. It does not stop when the
 build waits for ever inside the remote; part J ends those waits there. A
 test holds the rule: a session whose handler has ended goes silent.
 
+The beat proves that the task that waits for the build lives, not that the
+build moves. A queued build that beats for ever is part J's; a running one
+is parts 1 to 3's (deadlines from history).
+
 **What the client does.** Unchanged for a remote without the feature: the
 silence check and its handshake. With the feature, silence means the
 process that holds the build stopped, because nothing else stops the beat:
@@ -370,7 +374,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | step | limit today | starts | with this page |
 | --- | --- | --- | --- |
 | wait for a place | none (`pool.py:448`); a bounded read's 300 s covers it | - | bounded by what the holders do; part K bounds the writes |
-| queue for the SSH dial (`ssh_lock`, backoff up to 60 s, `ssh.py:453-464`) | none | after the place | outside the limit; the dial's own failure counts once |
+| queue for the SSH dial (`ssh_lock`, backoff up to 60 s, `ssh.py:453-464`) | none | after the place | outside the limit |
 | SSH dial and login | `connect_timeout`, 60 s for a builder, 10 s for a substituter, or `ConnectTimeout` from `ssh_config` | after the place | unchanged |
 | Unix socket connect (`unix_socket.py:115`) | none | after the place | inside the limit |
 | SSH channel open, exec (`ssh.py:698`, `:763`, `reverse.py:137`) | none; SSH keepalive 15 s × 4 ends a dead transport | after the place | inside the limit; the channel is closed |
@@ -390,11 +394,16 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 (SSH) or from the start of the connect (a socket), to the end of the Nix
 handshake. The dial and login keep their own limit as today. The queue for
 the dial and its backoff stay outside, so a caller that waited in line
-still gets its full 60 s; only the caller that dialled counts the dial's
-failure, once. This is the same 60 s as gc's row in waits.md, "a new
+still gets its full 60 s. This is the same 60 s as gc's row in waits.md, "a new
 connection, 60 s". A store's start, limited to `STORE_START_LIMIT` (120 s),
 always holds one dial and one handshake: when `connect_timeout` is above
-60 s, the start's limit is `connect_timeout + 60` s.
+60 s, the start's limit grows by the difference (`_start_limit`,
+`instance.py`).
+
+The limit is a cancel, not `anyio.fail_after`: its `TimeoutError` is an
+`OSError`, and an SSH store closes the whole transport, with every build on
+it, for an `OSError` on a channel (`_open_once`). So only the channel
+closes. The clock starts in `_open_once`, after `ensure_ssh` returns.
 
 A connection that misses the limit is closed with its SSH channel: a
 cancel inside `create_process` leaks the channel otherwise (n-1544). The
@@ -416,6 +425,10 @@ A failure from silence is cleared only by a bounded read that completes,
 not by a reconnect or a handshake (part F). With `_CB_THRESHOLD` (3) in a
 row the store cools down, first for 30 s. Its value on 2026-12-28 was
 small: part D is a fault fix, not the cure of that case.
+
+A failed SSH dial counts twice today: `ensure_ssh` calls `record_failure`
+(`ssh.py:485`), and `DaemonStore.call` does again for the same
+`StoreUnreachable` (`daemon.py:464`). Part D counts it once.
 
 ### Part E: holding outputs on a builder
 
@@ -518,6 +531,10 @@ remote ends such waits itself.
   then moves it to another store, never back to this one for that build.
   A test shows that two pynixds do not pass one build back and forth. A
   plain Nix client keeps today's wait: it has no other store to try.
+  Before this ships: what each client does with that status, Nix's build
+  hook and `ssh-ng` too, and that pynixd counts it neither as a fault of
+  the build nor against the store's health. A long queue must not fail a
+  build.
 
 **What ends each wait of part J.**
 
@@ -539,6 +556,12 @@ the holders do. gc's page owns the number.
 A channel that the remote refuses (`MaxSessions`) does not close the
 transport and the builds on it (`_open_once`, `ssh.py:580-626`). The
 caller gets `StoreUnreachable` for that session only.
+
+A channel whose open part C cancels before the remote confirms it stays
+open on the remote: asyncssh opens it at the late confirmation, and nobody
+holds it (`process_open_confirmation`, asyncssh 2.24.0 `channel.py:518`).
+It counts against `MaxSessions` until the transport ends. Part L must
+close such a channel, or count it, before a refused channel can be kept.
 
 ### Order
 
