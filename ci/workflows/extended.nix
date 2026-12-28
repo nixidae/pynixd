@@ -27,6 +27,18 @@ let
       path = "/tmp/pynixd-logs";
       cond = "failure()";
     };
+
+  kubernetes = suffix: name: {
+    runs-on = "ubuntu-latest";
+    timeout-minutes = 90;
+    ghanix = divertedStores;
+    steps = [
+      {
+        inherit name;
+        run = "nix build --file . internal.tests.provisioning-kubernetes${suffix} --no-link --print-build-logs";
+      }
+    ];
+  };
 in
 {
   name = "extended";
@@ -58,26 +70,17 @@ in
         name = "Run a GitHub Actions job as a builder";
         run = "nix build --file . internal.tests.provisioning-gha --no-link --print-build-logs";
       }
-      {
-        name = "Run a Kubernetes pod as a builder";
-        run = "nix build --file . internal.tests.provisioning-kubernetes --no-link --print-build-logs";
-      }
-      {
-        name = "Build on Kubernetes pods from a managed store";
-        run = "nix build --file . internal.tests.provisioning-kubernetes-managed --no-link --print-build-logs";
-      }
-      {
-        name = "Build on Kubernetes pods from a bucket store on RustFS";
-        run = "nix build --file . internal.tests.provisioning-kubernetes-s3 --no-link --print-build-logs";
-      }
-      {
-        name = "Build on Kubernetes pods from a bucket store in a directory";
-        run = "nix build --file . internal.tests.provisioning-kubernetes-file --no-link --print-build-logs";
-      }
     ];
   };
 
-  # What a busy machine and a burst of builds do to placement: QEMU guests, for four processors each.
+  # A job for each Kubernetes test: the first one alone ran for 52 minutes and had not ended
+  # (nixidae/nixidae#1860), and a red one does not hide the others.
+  jobs.provisioning-kubernetes = kubernetes "" "Run a Kubernetes pod as a builder";
+  jobs.provisioning-kubernetes-managed = kubernetes "-managed" "Build on Kubernetes pods from a managed store";
+  jobs.provisioning-kubernetes-s3 = kubernetes "-s3" "Build on Kubernetes pods from a bucket store on RustFS";
+  jobs.provisioning-kubernetes-file = kubernetes "-file" "Build on Kubernetes pods from a bucket store in a directory";
+
+  # What a busy machine and a burst of builds do to placement: QEMU guests, for a processor count of their own.
   # nixidae/nixidae#2023.
   jobs.busy-machine = {
     runs-on = "ubuntu-latest";
@@ -139,6 +142,8 @@ in
         ]
         ++ map (lane: {
           name = "Extended ${name} tests on ${lane}";
+          # A red lane says nothing about the next one.
+          "if" = "\${{ !cancelled() }}";
           run = "nix develop --impure --file . internal.laneShells.${lane} --command pytest ${suite.path} -m extended";
         }) (suite.lanes or [ ])
       ) suites
