@@ -34,9 +34,14 @@ class PynixdOption(StrEnum):
     POOL_ONLY = "pynixd-pool-only"
     """A Nix boolean: the session's builds run on the pools that the session names, and never here."""
 
+    ROUTE = "pynixd-route"
+    """A rule that names the pool of single builds, in the language of ``provisioning.route_plugin``
+    (:mod:`pynixd.routes`)."""
 
-TRUSTED_ONLY: frozenset[PynixdOption] = frozenset({PynixdOption.POOL, PynixdOption.POOL_ONLY})
-"""Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix."""
+
+TRUSTED_ONLY: frozenset[PynixdOption] = frozenset(PynixdOption)
+"""Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix, and a rule runs
+in pynixd's process."""
 
 
 _YES = frozenset({"true", "yes", "1"})

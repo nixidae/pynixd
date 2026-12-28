@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,9 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
+from ..command_options import PynixdOption
+from ..machines import MachinesError
+from ..routes import RULE_LIMIT, RouteError
 from ..serde import (
     LogNext,
     QueryMissingRequest,
@@ -29,7 +33,7 @@ from .goal import ExecutionGoal
 from .realisations import realisations_of, substitutable_realisations
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from anyio.abc import TaskGroup
 
@@ -40,6 +44,8 @@ if TYPE_CHECKING:
     from .engine import GoalEngine
 
 log = structlog.get_logger(__name__)
+
+_NAMES_IN_A_LINE = 10
 
 
 @dataclass
@@ -73,6 +79,11 @@ def substitutes_allowed(parsed: Derivation, client: ClientConn | None) -> bool:
     return always or parsed.allow_substitutes
 
 
+def _some(names: Sequence[str]) -> str:
+    more = len(names) - _NAMES_IN_A_LINE
+    return ", ".join(names[:_NAMES_IN_A_LINE]) + (f" and {more} more" if more > 0 else "")
+
+
 @dataclass
 class _Walk:
     """The state of one walk over the derived paths of a request.
@@ -87,6 +98,8 @@ class _Walk:
     task_group: TaskGroup
     seen: set[DerivedPath] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
+    builds: dict[StorePath, Derivation] = field(default_factory=dict)
+    """:attr:`QueryMissingPlan.will_build`, parsed."""
 
 
 @dataclass
@@ -133,7 +146,34 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         )
         for text in walk.warnings if walk is not None else ():
             response.logs.add(LogNext(text=f"warning: {text}\n"))
+        if walk is not None and self.client is not None:
+            rule = self.client.pynixd_options.get(PynixdOption.ROUTE)
+            if rule is not None and walk.builds:
+                response.logs.add(LogNext(text=f"{await self._what_the_rule_does(rule, walk.builds)}\n"))
         return response
+
+    async def _what_the_rule_does(self, rule: str, builds: Mapping[StorePath, Derivation]) -> str:
+        """What the client's rule does with this plan. A client asks for one before it builds, and for a dry run: so a
+        rule that names nothing, or fails, says so before a build runs in the wrong place."""
+        sent: dict[str, list[str]] = {}
+        end = time.monotonic() + RULE_LIMIT
+        of = str(len(builds))
+        for asked, (drv_path, parsed) in enumerate(sorted(builds.items(), key=lambda one: str(one[0]))):
+            if time.monotonic() > end:
+                of = f"the first {asked} of {len(builds)}"
+                break
+            try:
+                reach = await self.engine.planned_route(rule, drv_path, parsed)
+            except (RouteError, MachinesError) as error:
+                return f"warning: '{PynixdOption.ROUTE}' fails for '{drv_path}': {error}"
+            for pool in reach.pools if reach is not None else ():
+                sent.setdefault(pool, []).append(drv_path.base_name().removesuffix(".drv"))
+        if not sent:
+            return f"'{PynixdOption.ROUTE}' sends none of {of} builds to a pool"
+        return "\n".join(
+            f"'{PynixdOption.ROUTE}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
+            for pool, names in sorted(sent.items())
+        )
 
     def _enqueue(self, walk: _Walk, derived_path: DerivedPath) -> None:
         """Classify one derived path, unless the walk did that already.
@@ -182,6 +222,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         walk.plan.will_build.add(StorePath(path=str(drv_path)))
         if parsed is None:
             return
+        walk.builds[drv_path] = parsed
         for input_drv_path, output_names in parsed.input_drvs.items():
             if not output_names:
                 continue

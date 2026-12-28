@@ -43,8 +43,10 @@ class _Build(FakeBuildGoal):
 
 
 class _Engine(FakeEngine):
-    async def expect(self, drv_path: str, derivation: BasicDerivation, build_mode: Any, clients: Any) -> bool:
-        del build_mode, clients
+    async def expect(
+        self, drv_path: str, derivation: BasicDerivation, build_mode: Any, clients: Any, route: Any = None
+    ) -> bool:
+        del build_mode, clients, route
         EVENTS.append(("expect", f"{drv_path} {derivation.platform}"))
         return True
 

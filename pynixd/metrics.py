@@ -154,6 +154,12 @@ BUILDS_COMPLETED = Counter(
     ["status"],  # success, failure
 )
 
+ROUTES = Counter(
+    "pynixd_routes_total",
+    "Answers of the clients' rules for single builds, and what became of them (docs/design/build-routes.md)",
+    ["result"],
+)
+
 OUTPUTS_DEFERRED = Counter(
     "pynixd_outputs_deferred_total",
     "Outputs of remote builds left on the builder because no goal needed them here (docs/design/deferred-outputs.md)",

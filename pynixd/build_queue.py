@@ -173,6 +173,9 @@ class QueuedBuild:
         self.external_systems: frozenset[str] = frozenset()
         """The systems an external builder of the local store takes under the client's settings."""
         self.enqueued_at = time.monotonic()
+        self._waited = 0.0
+        self._waits_since: float | None = None
+        """Since when it waits for a machine of its pool; ``None`` while it does not (:meth:`waited`)."""
         self.started_at: float | None = None
         self.observation: BuildObservation | None = None
         """What this build cost, by phase, filled while :meth:`Executor.run` runs."""
@@ -217,6 +220,8 @@ class QueuedBuild:
         self.wishes: dict[RequestId | None, Reach] = {}
         """Where each request that holds the build lets it run, the oldest first. ``None`` is every request that is no
         goal's (:attr:`standalone`), together: the wish of one that has left counts until the last of them leaves."""
+        self._leaves_after: dict[RequestId, float] = {}
+        """The seconds of :meth:`waited` after which a request with a :attr:`Reach.timeout` leaves."""
         self.notices: list[str] = []
         """Lines for the clients of this build, which the next scheduling pass sends."""
         self._told_rests: set[str] = set()
@@ -320,6 +325,7 @@ class QueuedBuild:
     @worker.setter
     def worker(self, scope: anyio.CancelScope | None) -> None:
         self._worker = scope
+        self._keep_time()
         if scope is None:
             self._worker_gone.set()
         elif self._worker_gone.is_set():
@@ -330,6 +336,22 @@ class QueuedBuild:
             self._building.discard(self)
         else:
             self._building.add(self)
+
+    def _keep_time(self) -> None:
+        """Start or stop the clock of :meth:`waited`, after a change of :attr:`worker` or :attr:`not_here`."""
+        now = time.monotonic()
+        if self.not_here and self._worker is None:
+            if self._waits_since is None:
+                self._waits_since = now
+        elif self._waits_since is not None:
+            self._waited += now - self._waits_since
+            self._waits_since = None
+
+    def waited(self, now: float) -> float:
+        """The seconds this build waited for a machine that only its pool gives, every wait together; *now* is
+        :func:`time.monotonic`. Not the time in which it may run elsewhere: another client's wish, and no wait for a
+        machine."""
+        return self._waited + (0.0 if self._waits_since is None else now - self._waits_since)
 
     @property
     def is_building(self) -> bool:
@@ -365,6 +387,14 @@ class QueuedBuild:
         """Whether the build is queued but not yet assigned or running."""
         return not self.is_building and not self.is_done
 
+    def patience(self, now: float) -> dict[RequestId, float]:
+        """The seconds that each request with a :attr:`Reach.timeout` still waits for a machine."""
+        waited = self.waited(now)
+        return {request_id: end - waited for request_id, end in self._leaves_after.items()}
+
+    def forget_patience(self, request_id: RequestId) -> None:
+        self._leaves_after.pop(request_id, None)
+
     def is_blacklisted(self, store_id: StoreId) -> bool:
         """Check if a specific store has exceeded the retry limit for this build."""
         return self.store_failures.get(store_id, 0) >= MAX_STORE_RETRIES
@@ -374,6 +404,8 @@ class QueuedBuild:
         here counts before one that does not."""
         if request_id is not None or None not in self.wishes or self.wishes[None].not_here:
             self.wishes[request_id] = reach
+            if request_id is not None and reach.timeout is not None:
+                self._leaves_after.setdefault(request_id, self.waited(time.monotonic()) + reach.timeout)
 
     def settle(self, given_up: AbstractSet[RequestId] = frozenset()) -> bool:
         """Take what the requests agree on now (:func:`~pynixd.reach.agreed`); those in *given_up* count only alone.
@@ -387,6 +419,7 @@ class QueuedBuild:
         reach = agreed(wishes)
         rests = {_rests(wish) for wish in wishes if wish.not_here and not reach.not_here}
         if new := rests - self._told_rests:
+            metrics.ROUTES.labels(result="rests").inc(len(new))
             log.info("route_rests", build_id=self.build_id)
             self.notices.extend(sorted(new))
         # A wish that rests no more takes its line back, unless a pass has sent it already.
@@ -394,6 +427,7 @@ class QueuedBuild:
         self._told_rests = rests
         before = (self.builders, self.pools, self.not_here)
         self.builders, self.pools, self.not_here = reach.builders, reach.pools, reach.not_here
+        self._keep_time()
         return before != (self.builders, self.pools, self.not_here)
 
     @property
@@ -1128,15 +1162,18 @@ class BuildQueue:
                     self._drop_wish_locked(build, None)
                 self._end_unwanted_locked(build, "pynixd: build cancelled because all clients disconnected")
 
-    async def release_build(self, build_id: BuildId, request_id: RequestId) -> bool:
+    async def release_build(self, build_id: BuildId, request_id: RequestId, *, only_waiting: bool = False) -> bool:
         """A goal request gives back one build before it ends, because its own time limit for the build passed.
 
         :attr:`_held` keeps the build: :meth:`release_request` still ends the client's subscriptions to it. False when the
-        build has ended meanwhile, so its answer counts and not the limit.
+        build has ended meanwhile, so its answer counts and not the limit; with *only_waiting*, also when it runs, or no
+        longer waits for a pool alone.
         """
         async with self.lock:
             build = self._by_id.get(build_id)
             if build is None or build.is_done:
+                return False
+            if only_waiting and (build.is_building or not build.not_here):
                 return False
             build.holders.discard(request_id)
             self._drop_wish_locked(build, request_id)
@@ -1146,6 +1183,8 @@ class BuildQueue:
     def _drop_wish_locked(self, build: QueuedBuild, request_id: RequestId | None) -> None:
         """Where *request_id* lets *build* run counts no more. With no other wish, the last one stays: a build that only
         its outer build holds goes on as it was asked."""
+        if request_id is not None:
+            build.forget_patience(request_id)
         if len(build.wishes) > 1:
             build.wishes.pop(request_id, None)
             if build.settle(self._given_up):

@@ -22,9 +22,8 @@ from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.config import LocalSocketStoreSpec, ProvisioningPoolSettings, ProvisioningSettings, PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.goals.engine import GoalEngine
-from pynixd.provisioning.decide import Pool
+from pynixd.provisioning.decide import Pool, pool_of
 from pynixd.provisioning.demand import launchable
-from pynixd.provisioning.provisioner import pool_of
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildResultStatus, DerivationOutput
 from pynixd.serde.auth import Role

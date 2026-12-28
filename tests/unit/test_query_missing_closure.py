@@ -106,7 +106,7 @@ async def test_the_references_of_a_substitute_are_counted() -> None:
 
 @pytest.mark.anyio
 async def test_substitute_false_substitutes_nothing() -> None:
-    client = SimpleNamespace(options=_options(use_substitutes=False))
+    client = SimpleNamespace(options=_options(use_substitutes=False), pynixd_options={})
 
     response = await _plan(HELLO, {HELLO: _available(10)}, client=client)
 

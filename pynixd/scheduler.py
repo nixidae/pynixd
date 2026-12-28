@@ -55,6 +55,7 @@ from .placement import (
     request_has_a_local_slot,
 )
 from .placement_trace import PlacementTrace
+from .provisioning.decide import Want, pool_of
 from .reach import Reach
 from .serde import (
     BuildDerivationRequest,
@@ -689,8 +690,26 @@ class Scheduler:
             )
         return Reach(frozenset(), pools, not_here=True)
 
+    def routed(self, pool: str, platform: str, features: Set[str], timeout: float | None) -> Reach:
+        """The reach of a build that a client's rule sends to *pool*. Raises :exc:`SessionBuilderError` for a pool that
+        does not exist, or that its settings say cannot build it: before the inputs, and not after hours of them."""
+        builders = self.ctx.session_builders
+        if builders is None:
+            raise SessionBuilderError(f"pynixd has no provisioning pool '{pool}'")
+        builders.named_pools([pool])
+        [settings] = [one for one in self.ctx.settings.provisioning.pools if one.name == pool]
+        if not pool_of(settings).builds(Want(platform, frozenset(features), pools=frozenset({pool}))):
+            needs = f"{platform} with {{{', '.join(sorted(features))}}}" if features else platform
+            raise SessionBuilderError(f"pool '{pool}' does not build for {needs}")
+        return Reach(frozenset(), frozenset({pool}), not_here=True, timeout=timeout)
+
     async def expect(
-        self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, askers: Sequence[ClientConn]
+        self,
+        drv_path: str,
+        derivation: BasicDerivation,
+        build_mode: BuildMode,
+        askers: Sequence[ClientConn],
+        route: Reach | None = None,
     ) -> bool:
         """Hold a build a goal will run once its inputs exist in :attr:`ahead`; whether it did. nixidae/nixidae#1740.
 
@@ -699,9 +718,8 @@ class Scheduler:
         if not self.ahead.enabled:
             return False
         options = next((c.options for c in askers if c.options is not None), None)
-        reach = await self.reach(options, askers)
-        db = self.ctx.instance_state
-        ms = None if db is None else await db.expected_build_ms(identity_of(derivation))
+        reach = route or await self.reach(options, askers)
+        seconds = await self.expected_seconds(derivation)
         kind = AheadKind(
             platform=derivation.platform,
             features=frozenset(effective_required_features(derivation)),
@@ -711,8 +729,14 @@ class Scheduler:
             pools=reach.pools,
             not_here=reach.not_here and build_mode == BuildMode.NORMAL,
         )
-        self.ahead.hold(drv_path, kind, None if ms is None else ms / 1000)
+        self.ahead.hold(drv_path, kind, seconds)
         return True
+
+    async def expected_seconds(self, derivation: BasicDerivation) -> float | None:
+        """How long the build ran before, or ``None`` with no history."""
+        db = self.ctx.instance_state
+        ms = None if db is None else await db.expected_build_ms(identity_of(derivation))
+        return None if ms is None else ms / 1000
 
     async def build_derivation(
         self,
@@ -728,12 +752,14 @@ class Scheduler:
         service: StoreService | None = None,
         absent_inputs: Mapping[StorePath, DeferredPath] | None = None,
         outputs_here: bool = True,
+        route: Reach | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue and trigger the scheduler. *askers* go to :meth:`BuildQueue.enqueue`.
 
         *slot_of* is the derivation of a running build that waits for this one (:attr:`QueuedBuild.slot_of`). *service* is
         what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's. *absent_inputs* are the
         deferred inputs of the build (:attr:`QueuedBuild.absent_inputs`). *outputs_here*: as :meth:`BuildQueue.enqueue`'s.
+        *route* is where the client's rule sends the build (:meth:`routed`), in place of :meth:`reach`.
         """
         t0 = time.monotonic()
         hint = None
@@ -746,7 +772,7 @@ class Scheduler:
             cores_used = await db.cores_used(identity)
         t_hint = time.monotonic()
 
-        reach = await self.reach(options, askers)
+        reach = route or await self.reach(options, askers)
         here_anyway = reach.not_here and request.build_mode != BuildMode.NORMAL
         if here_anyway:
             # A check or a repair acts on this store, so it builds here or nowhere.

@@ -18,6 +18,7 @@ from pynixd.deferred import DeferredPath
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.placement import TransferEstimator
+from pynixd.reach import ANYWHERE, Reach
 from pynixd.serde import BuildMode, BuildResultStatus, QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.serde.auth import Role
 from pynixd.staging import InputsUnavailable, Staged
@@ -107,6 +108,9 @@ class _Scheduler:
         self.defers_inputs = defers_inputs
         self.asked: list[str] = []
 
+    async def reach(self, _options: object, _clients: object) -> Reach:
+        return ANYWHERE
+
     async def can_build_here(self, platform: str, _features: set[str], _options: object) -> bool:
         self.asked.append(platform)
         return self.here
@@ -120,7 +124,7 @@ def _parent(scheduler: _Scheduler | None, *, fallback: bool = False) -> EnsureDe
         build_mode=BuildMode.NORMAL,
         substituter_ids=(),
     )
-    goal._watchers.append(SimpleNamespace(options=SimpleNamespace(try_fallback=int(fallback))))  # type: ignore[arg-type]  # noqa: SLF001 -- the client of the goal
+    goal._watchers.append(SimpleNamespace(pynixd_options={}, options=SimpleNamespace(try_fallback=int(fallback))))  # type: ignore[arg-type]  # noqa: SLF001 -- the client of the goal
     return goal
 
 

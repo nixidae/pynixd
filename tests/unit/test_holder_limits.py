@@ -19,6 +19,7 @@ from nix_daemon_protocol.ids import RequestId
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.connection import ClientConn
 from pynixd.goals.build_derivation import BuildDerivationGoal, limit_reached, limits_the_owner_leaves
+from pynixd.reach import ANYWHERE, Reach
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -99,6 +100,7 @@ class _QueueScheduler:
         askers: Sequence[ClientConn] = (),
         absent_inputs: object = None,
         outputs_here: bool = True,
+        route: Reach | None = None,
     ) -> object:
         del absent_inputs, outputs_here
         return await self.queue.enqueue(
@@ -108,6 +110,7 @@ class _QueueScheduler:
             options=options,
             askers=askers,
             delegated=delegated,
+            reach=route or ANYWHERE,
         )
 
 

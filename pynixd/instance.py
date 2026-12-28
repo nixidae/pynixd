@@ -65,6 +65,7 @@ from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .placement import StartFailure, hands_off
+from .plugins import load_route_plugin
 from .recursive import RecursiveNix
 from .scheduler import Scheduler
 from .serde.auth import Role
@@ -395,6 +396,8 @@ class Server:
         self._mark_starting(stores)
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
+        if (route_plugin := settings.provisioning.route_plugin) is not None:
+            self.ctx.open_rule = load_route_plugin(route_plugin)
         sessions = self.ctx.sessions
         self.ctx.session_builders = SessionBuilders(
             settings,

@@ -57,6 +57,7 @@ from .decide import (
     claiming_pool,
     decide,
     free_slots,
+    pool_of,
 )
 from .demand import backlogs, counts, counts_without_store, launchable, reaches_pools, want_of, wants
 from .proof import PoolProof
@@ -72,7 +73,7 @@ if TYPE_CHECKING:
 
     from ..build_queue import QueuedBuild
     from ..builders import Builder
-    from ..config import ProvisioningPoolSettings, ProvisioningSettings
+    from ..config import ProvisioningSettings
     from ..scheduler import Scheduler
     from .provider import Machine, Provider
 
@@ -100,26 +101,6 @@ def token_sha256(token: str) -> str:
 
 def store_id_of(instance_id: str) -> StoreId:
     return StoreId(f"{PROVISIONED_PREFIX}{instance_id}")
-
-
-def pool_of(settings: ProvisioningPoolSettings) -> Pool:
-    return Pool(
-        name=settings.name,
-        systems=frozenset(settings.systems),
-        features=frozenset(settings.all_features),
-        mandatory_features=frozenset(settings.all_mandatory_features),
-        pressure_wait=settings.pressure_wait,
-        max_instances=settings.max_instances,
-        min_instances=settings.min_instances,
-        slots=settings.slots,
-        idle_seconds=settings.idle_seconds,
-        idle_max_seconds=settings.idle_max_seconds,
-        launch_timeout=settings.launch_timeout,
-        single_use=settings.single_use,
-        claim_weight=settings.claim_weight,
-        boot_seconds=settings.boot_seconds,
-        unknown_build_seconds=settings.unknown_build_seconds,
-    )
 
 
 def boot_seconds(row: InstanceRow) -> float | None:

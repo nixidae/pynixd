@@ -90,17 +90,17 @@ class FakeGoalEngine:
     async def hold_what_it_made(self, result: Any) -> None:
         del result
 
-    async def expect(self, drv_path: str, derivation: Any, build_mode: Any, clients: Any) -> bool:
+    async def expect(self, drv_path: str, derivation: Any, build_mode: Any, clients: Any, route: Any = None) -> bool:
         """No scheduler: nothing counts a build ahead of the queue."""
-        del drv_path, derivation, build_mode, clients
+        del drv_path, derivation, build_mode, clients, route
         return False
 
     def release_expected(self, drv_path: str) -> None:
         del drv_path
 
-    async def builds_elsewhere(self, platform: str, features: Any, options: Any) -> bool:
+    async def builds_elsewhere(self, platform: str, features: Any, options: Any, clients: Any) -> bool:
         """No scheduler: no input waits for a builder."""
-        del platform, features, options
+        del platform, features, options, clients
         return False
 
     async def get_build_derivation_goal(self, request: BuildDerivationRequest) -> FakeBuildGoal:

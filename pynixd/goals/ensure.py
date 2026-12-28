@@ -26,7 +26,11 @@ from pynixd_store.hintfmt import (
 )
 from pynixd_store.store_path import StorePath
 
+from .. import metrics
 from ..build_result import result_succeeded
+from ..command_options import PynixdOption
+from ..machines import MachinesError
+from ..routes import RouteError, RouteResult
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -56,6 +60,7 @@ if TYPE_CHECKING:
 
     from ..connection import ClientConn
     from ..deferred import DeferredPath
+    from ..reach import Reach
     from ..serde import BasicDerivation
     from .build_derivation import BuildDerivationGoal
     from .dispatch_order import DispatchTurn
@@ -168,6 +173,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     """
 
     _ahead: str | None = None
+    _route: Reach | None = None
     """The derivation this goal holds in :attr:`Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
 
     outcome: Outcome | None = None
@@ -317,8 +323,22 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _hold_ahead(self, drv_path: StorePath, parsed: Derivation) -> None:
         """Count the build this goal will run once its inputs exist, so a pool can launch for it early."""
-        if await self.engine.expect(str(drv_path), outline(parsed), self.build_mode, list(self._watchers)):
+        if await self.engine.expect(str(drv_path), outline(parsed), self.build_mode, list(self._watchers), self._route):
             self._ahead = str(drv_path)
+
+    async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
+        """Take where the client's rule sends this build; the failure of the build when the rule gives no answer."""
+        rules = (client.pynixd_options.get(PynixdOption.ROUTE) for client in self._watchers)
+        text = next((rule for rule in rules if rule is not None), None)
+        if text is None:
+            return None
+        try:
+            self._route = await self._timed("ask the rule", self.engine.route(text, drv_path, parsed))
+        except (RouteError, MachinesError) as error:
+            log.warning("route_failed", drv_path=str(drv_path), error=str(error))
+            metrics.ROUTES.labels(result=RouteResult.FAILED).inc()
+            return goal_failure(f"Cannot build '{_magenta(str(drv_path))}'.\nReason: '{PynixdOption.ROUTE}': {error}")
+        return None
 
     def _release_ahead(self) -> None:
         if self._ahead is not None:
@@ -621,6 +641,10 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if refusal is not None:
             return refusal
 
+        # Before the inputs: a wrong rule fails now, and not after they are built.
+        refusal = await self._ask_for_a_route(drv_path, parsed)
+        if refusal is not None:
+            return refusal
         await self._hold_ahead(drv_path, parsed)
         inputs = await self._timed("inputs", self._realise_input_derivations(parsed))
         child_results = [result for _, result in inputs]
@@ -714,6 +738,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
             build_goal.defer_inputs(absent_inputs)
         build_goal.wanted(here=not self.deferrable)
+        build_goal.route = self._route
         async with self._lock:
             self._build_goal = build_goal
             subscribers = list(self._subscribers)
@@ -1685,8 +1710,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _lets_inputs_wait(self, parsed: Derivation) -> bool:
         """Whether this derivation's inputs may stay where a substituter serves them (``docs/design/deferred-inputs.md``).
 
-        Only when the local store could never build the derivation, so its build runs elsewhere and staging puts
-        the inputs there. Not for a check, a repair or an impure derivation, which build here or read the store.
+        Only when the local store could never build the derivation, or the client keeps it off that store, so its build
+        runs elsewhere and staging puts the inputs there. When another client then lets the build run here, staging
+        brings the inputs here first. Not for a check, a repair or an impure derivation, which build here or read the store.
         Not for a derivation that resolves: the resolved ``.drv`` names its inputs as references, which must be
         valid here. Not under ``--fallback``: a deferred input that cannot be had at staging fails the build, where
         the usual path would build the input instead.
@@ -1701,7 +1727,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return False
         known_paths = all(path and path.base() for path in parsed.output_paths().values())
         features = required_features(parsed.required_system_features, known_paths=known_paths)
-        return await self.engine.builds_elsewhere(parsed.platform, features, options)
+        if self._route is not None:
+            return self._route.not_here
+        return await self.engine.builds_elsewhere(parsed.platform, features, options, list(self._watchers))
 
     @property
     def _input_mode(self) -> BuildMode:

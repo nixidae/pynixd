@@ -20,8 +20,8 @@ from pynixd.provisioning.decide import (
     backlog_machines,
     claiming_pool,
     decide,
+    pool_of,
 )
-from pynixd.provisioning.provisioner import pool_of
 
 ARM = Pool(
     name="arm", systems=frozenset({"aarch64-linux"}), max_instances=3, slots=2, idle_seconds=60, launch_timeout=100

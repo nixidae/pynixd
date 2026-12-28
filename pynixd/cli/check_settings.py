@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from pynixd_store.builder.plugin import PluginError
+
 from ..config import settings_of_file
+from ..plugins import find_callable
 from ..unknown_settings import dotted
 
 if TYPE_CHECKING:
@@ -36,5 +39,12 @@ def check_main(args: argparse.Namespace) -> None:
     if undecided := settings.undecided_store():
         print(f"{args.file}: {undecided}", file=sys.stderr)  # noqa: T201
         raise SystemExit(1)
+    if (plugin := settings.provisioning.route_plugin) is not None:
+        try:
+            # Not called: its options can name files of the machine, which a build does not see.
+            find_callable(plugin.factory)
+        except PluginError as e:
+            print(f"{args.file}: provisioning.route_plugin.factory: {e}", file=sys.stderr)  # noqa: T201
+            raise SystemExit(1) from None
     report = {"stores": sorted(settings.stores), "unknown_settings": list(settings.unknown_settings)}
     print(json.dumps(report))  # noqa: T201

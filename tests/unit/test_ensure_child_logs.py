@@ -89,6 +89,7 @@ class FakeClient:
     def __init__(self) -> None:
         self.lines: list[str] = []
         self.options = None
+        self.pynixd_options: dict[str, str] = {}
         """No option set, so this client names no substituter. Issue nixidae/nixidae#226."""
 
     async def send(self, msg: Any) -> None:

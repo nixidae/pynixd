@@ -11,8 +11,10 @@ import structlog
 
 from pynixd_store.store_path import StorePath
 
+from .. import metrics
 from ..build_result import result_succeeded
 from ..exceptions import DelegationLoopError
+from ..routes import RouteResult
 from ..serde import (
     BuildDerivationRequest,
     BuildDerivationResponse,
@@ -33,13 +35,18 @@ if TYPE_CHECKING:
     from ..build_queue import QueuedBuild
     from ..connection import ClientConn
     from ..deferred import DeferredPath
+    from ..reach import Reach
     from ..serde import SetOptionsRequest
     from .engine import GoalEngine
 
 log = structlog.get_logger(__name__)
 
 _RECHECK_S = 60.0
-"""How often a holder that waits on a build not yet started looks again."""
+"""How often a holder that waits on a build with no limit running looks again."""
+
+
+_LOST_MACHINE_RECHECK_S = 0.1
+"""The shortest pause between two looks at a build whose wait for a machine is nearly over."""
 
 
 def _timeout_of(options: SetOptionsRequest) -> int:
@@ -86,6 +93,8 @@ def limit_reached(build: QueuedBuild, silent: int, timeout: int, now: float) -> 
         deadlines.append(((build.last_output_at or started) + silent, silent))
     if timeout:
         deadlines.append((started + timeout, timeout))
+    if not deadlines:
+        return None, _RECHECK_S
     deadline, limit = min(deadlines)
     if now >= deadline:
         return limit, 0.0
@@ -98,6 +107,21 @@ def _timed_out(seconds: int) -> BuildDerivationResponse:
         result=BuildResult(
             status=BuildResultStatus.TIMED_OUT,
             error_msg=f"timed out after {seconds} seconds",
+        )
+    )
+
+
+def _no_machine(build: QueuedBuild, route: Reach | None, patience: float) -> BuildDerivationResponse:
+    """The end of a client's wait for a machine of its pool, with the last reason it read. The pool of its *route*: those
+    of *build* are another client's now."""
+    pools = ", ".join(sorted(route.pools if route is not None else build.pools))
+    why = f": {build.told_wait}" if build.told_wait else ""
+    log.warning("route_timeout", build_id=int(build.build_id), pools=pools, after_s=patience)
+    metrics.ROUTES.labels(result=RouteResult.TIMEOUT).inc()
+    return BuildDerivationResponse(
+        result=BuildResult(
+            status=BuildResultStatus.TIMED_OUT,
+            error_msg=f"no machine of pool '{pools}' took the build within {patience:g} seconds{why}",
         )
     )
 
@@ -120,6 +144,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     _active_subscribers: list[ClientConn] = field(default_factory=list)
     absent_inputs: dict[StorePath, DeferredPath] = field(default_factory=dict)
     """The deferred inputs the ensure goals found for this build, for :attr:`QueuedBuild.absent_inputs`."""
+    route: Reach | None = None
+    """Where the client's rule sends the build, in place of what its options say."""
     _build_id: BuildId | None = None
     _wants_here: bool | None = None
     """:meth:`wanted`: ``None`` until an ensure goal says; a caller that says nothing needs the outputs here."""
@@ -235,6 +261,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 askers=list(self._subscribers),
                 absent_inputs=self.absent_inputs,
                 outputs_here=self._wants_here is not False,
+                route=self.route,
             )
         except DelegationLoopError as exc:
             return goal_failure(str(exc))
@@ -341,10 +368,24 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         if scheduler is None or build is None:
             return await answer.wait()
         silent, timeout = limits_the_owner_leaves(mine, build.options)
-        if not silent and not timeout:
+        patience = None if self.route is None else self.route.timeout
+        if not silent and not timeout and patience is None:
             return await answer.wait()
         while not answer.done():
-            passed, wait = limit_reached(build, silent, timeout, time.monotonic())
+            now = time.monotonic()
+            passed, wait = limit_reached(build, silent, timeout, now)
+            if patience is not None:
+                left = build.patience(now).get(self.engine.request_id, patience)
+                # The machine may have joined in this moment: then the build runs, and nothing is over.
+                if (
+                    left <= 0
+                    and build.not_here
+                    and await scheduler.queue.release_build(build_id, self.engine.request_id, only_waiting=True)
+                ):
+                    return _no_machine(build, self.route, patience)
+                # Also while it runs, or may run elsewhere: a machine that goes away, or a client that leaves, starts the
+                # wait again, and says nothing here.
+                wait = min(wait, max(left, _LOST_MACHINE_RECHECK_S))
             if passed is not None:
                 if not await scheduler.queue.release_build(build_id, self.engine.request_id):
                     break

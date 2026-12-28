@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.ids import StoreId
 
+    from ..config import ProvisioningPoolSettings
+
 
 class InstanceState(StrEnum):
     PENDING = "pending"
@@ -109,6 +111,26 @@ class Pool:
             and pool_asks(self.mandatory_features, named=named) <= want.features
             and (want.held_for is None or want.held_for >= self.pressure_wait)
         )
+
+
+def pool_of(settings: ProvisioningPoolSettings) -> Pool:
+    return Pool(
+        name=settings.name,
+        systems=frozenset(settings.systems),
+        features=frozenset(settings.all_features),
+        mandatory_features=frozenset(settings.all_mandatory_features),
+        pressure_wait=settings.pressure_wait,
+        max_instances=settings.max_instances,
+        min_instances=settings.min_instances,
+        slots=settings.slots,
+        idle_seconds=settings.idle_seconds,
+        idle_max_seconds=settings.idle_max_seconds,
+        launch_timeout=settings.launch_timeout,
+        single_use=settings.single_use,
+        claim_weight=settings.claim_weight,
+        boot_seconds=settings.boot_seconds,
+        unknown_build_seconds=settings.unknown_build_seconds,
+    )
 
 
 @dataclass(frozen=True, slots=True)

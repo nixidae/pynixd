@@ -81,6 +81,8 @@ class BuildRow(_Model):
     """Whether only a machine of :attr:`pools` may take it."""
     pools: list[str] = []
     """The pools that its clients named."""
+    leaves_in_s: dict[int, float] = {}
+    """The seconds that each request with a ``pool.timeout`` still waits for a machine (docs/design/build-routes.md)."""
     waits_for: str | None = None
     """A :data:`WaitReason` for a pending build. A plain string, because a daemon
     from before the keys sent the sentence itself."""

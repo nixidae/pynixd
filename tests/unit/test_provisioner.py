@@ -28,10 +28,10 @@ from pynixd.config import (
 )
 from pynixd.context import PynixdContext
 from pynixd.pressure import BuildLimit
-from pynixd.provisioning.decide import Backlog, EndReason
+from pynixd.provisioning.decide import Backlog, EndReason, pool_of
 from pynixd.provisioning.demand import backlogs
 from pynixd.provisioning.provider import INSTANCE_TAG, OWNER_TAG, Machine, MachineState, NoCapacity, ProviderError
-from pynixd.provisioning.provisioner import Provisioner, pool_of, store_id_of, token_sha256
+from pynixd.provisioning.provisioner import Provisioner, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath

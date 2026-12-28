@@ -946,6 +946,17 @@ class PythonPluginSpec(BaseModel):
     """Given to the factory as they are: each plugin owns their shape."""
 
 
+class RoutePluginSpec(BaseModel):
+    """The plugin that reads ``pynixd-route``, a trusted client's rule (:mod:`pynixd.routes`). It runs in pynixd's process."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    factory: str
+    """``module:callable``. Called with :attr:`options`, it gives a :data:`pynixd.routes.OpenRule`."""
+    options: dict[str, Any] = Field(default_factory=dict)
+    """Given to the factory as they are: each plugin owns their shape."""
+
+
 class ContainerfilePluginSpec(BaseModel):
     """The ``containerfile`` plugin: a container engine in the sandbox builds a Containerfile.
 
@@ -2385,6 +2396,9 @@ class ProvisioningSettings(BaseModel):
     """The machines to start, in order: a waiting build counts against the first pool that builds it."""
     heartbeat: float = Field(default=30.0, gt=0)
     """The longest the loop sleeps without a scheduling pass, a join or a leave to wake it."""
+    route_plugin: RoutePluginSpec | None = None
+    """Lets a trusted client send a rule that names the pool of single builds (``docs/guides/build-routes.md``). ``None``
+    refuses each build of a session that sends one."""
 
     @property
     def providers(self) -> frozenset[ProviderName]:

@@ -487,6 +487,7 @@ def _client(*, try_fallback: bool) -> Any:
         del message
 
     return SimpleNamespace(
+        pynixd_options={},
         send=send,
         options=SetOptionsRequest(
             keep_failed=False,

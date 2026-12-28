@@ -16,14 +16,16 @@ from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
 from pynixd_store.builder.settings import no_chroot_refusal
-from pynixd_store.drv_parser import drv_bytes
+from pynixd_store.drv_parser import drv_bytes, outline
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
 
-from .. import session
+from .. import metrics, session
 from ..build_result import result_succeeded
+from ..command_options import PynixdOption
 from ..exceptions import BackendError
+from ..routes import RequestRule, RouteError, RouteResult, facts_of
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -35,7 +37,7 @@ from ..serde import (
     QueryValidPathsRequest,
 )
 from ..store.engine_store import EngineStore
-from ..system_features import SystemFeature
+from ..system_features import BUILTIN_SYSTEM, SystemFeature, effective_required_features
 from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
@@ -51,10 +53,12 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.ids import BuildId
     from pynixd_store.content_address import ContentAddress
+    from pynixd_store.drv_parser import Derivation
     from pynixd_store.signing import KeyOverrides
 
     from ..connection import ClientConn
     from ..context import PynixdContext
+    from ..reach import Reach
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse, SetOptionsRequest
     from ..serde.auth import Role
     from ..substitution_queue import SubstitutionQueue
@@ -128,6 +132,8 @@ class GoalEngine:
         self.substitution_import_limiter = anyio.Semaphore(4)
         self._contents: dict[str, bool] = {}
         """``Worker::pathContentsGoodCache`` (``worker.cc:556``): a path's contents are checked once per request."""
+        self._rule: RequestRule | None = None
+        self._ended = False
         self.hold: Hold | None = None
         """Roots what each goal makes, for the client of a build request."""
 
@@ -178,7 +184,13 @@ class GoalEngine:
         self._background = session.SharedGroup("GoalEngine")
         try:
             async with self._background.running():
-                yield
+                try:
+                    yield
+                finally:
+                    # A build request has released its builds by now. A goal that still runs opens no new rule.
+                    self._ended = True
+                    if self._rule is not None:
+                        self._rule.close()
         finally:
             self._background = None
 
@@ -228,13 +240,64 @@ class GoalEngine:
         await scheduler.queue.release_request(self.request_id, client)
 
     async def expect(
-        self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, clients: Sequence[ClientConn]
+        self,
+        drv_path: str,
+        derivation: BasicDerivation,
+        build_mode: BuildMode,
+        clients: Sequence[ClientConn],
+        route: Reach | None = None,
     ) -> bool:
         """:meth:`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
         scheduler = self.ctx.scheduler
         if self.refusal(drv_path, derivation) is not None:
             return False
-        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients)
+        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route)
+
+    async def route(self, text: str, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+        """:meth:`planned_route` for a build that starts now, counted and logged."""
+        reach = await self.planned_route(text, drv_path, parsed)
+        if reach is None:
+            metrics.ROUTES.labels(result=RouteResult.NONE).inc()
+        else:
+            log.info("route_taken", drv_path=str(drv_path), pools=sorted(reach.pools), timeout=reach.timeout)
+            metrics.ROUTES.labels(result=RouteResult.POOL).inc()
+        return reach
+
+    async def planned_route(self, text: str, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+        """Where the rule *text*, the client's ``pynixd-route``, sends the build of *parsed*, or ``None`` for no route.
+
+        Raises :exc:`RouteError` for a rule that fails or answers nonsense, and :exc:`MachinesError` for a pool that
+        cannot take the build. A ``builtin`` derivation, such as a download, runs in the daemon that has it: no pool
+        names that system, and no rule is asked.
+        """
+        scheduler = self.ctx.scheduler
+        if scheduler is None or parsed.platform == BUILTIN_SYSTEM:
+            return None
+        rule = self._open_rule(text)
+        derivation = outline(parsed)
+        features = effective_required_features(derivation)
+        facts = facts_of(
+            drv_path,
+            derivation,
+            features=features,
+            fixed_output=parsed.is_fixed_output,
+            expected_seconds=await scheduler.expected_seconds(derivation),
+        )
+        pool = (await rule.route(facts)).pool
+        return None if pool is None else scheduler.routed(pool.name, parsed.platform, features, pool.timeout)
+
+    def _open_rule(self, text: str) -> RequestRule:
+        """The rule of this request, opened at the first call. :meth:`running` closes it."""
+        if self._rule is None:
+            if self._ended:
+                raise RouteError("the request has ended")
+            if self.ctx.open_rule is None:
+                raise RouteError(
+                    f"this pynixd reads no '{PynixdOption.ROUTE}': it has no plugin for it ('provisioning.route_plugin')"
+                )
+            self._rule = RequestRule(self.ctx.open_rule, text)
+            self.goal_group.spawn(self._rule.run, session=session.NO_SESSION)
+        return self._rule
 
     def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
         """Why this request may not build *derivation* on any machine, or ``None``."""
@@ -279,11 +342,15 @@ class GoalEngine:
         if scheduler is not None:
             scheduler.ahead.release(drv_path)
 
-    async def builds_elsewhere(self, platform: str, features: set[str], options: SetOptionsRequest | None) -> bool:
+    async def builds_elsewhere(
+        self, platform: str, features: set[str], options: SetOptionsRequest | None, clients: Sequence[ClientConn]
+    ) -> bool:
         """Whether a scheduler that stages deferred inputs must build this elsewhere (:meth:`Scheduler.can_build_here`)."""
         scheduler = self.ctx.scheduler
         if scheduler is None or not scheduler.defers_inputs:
             return False
+        if (await scheduler.reach(options, clients)).not_here:
+            return True
         return not await scheduler.can_build_here(platform, features, options)
 
     async def subscribe_build(self, build_id: BuildId, client: ClientConn) -> bool:
