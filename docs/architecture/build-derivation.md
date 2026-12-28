@@ -206,6 +206,18 @@ The colours are the same as above.
 If the client leaves before the end, pynixd stops the build, unless somebody else
 waits for it.
 
+A client's `max-jobs` limits the builds of its own connection here, as Nix
+counts the builds of one worker (`worker.cc:261`). A `BuildDerivation` is the
+only build of its connection. So no client's `max-jobs` holds it, also when a
+`BuildPaths` of another client wants the same build. It still waits for the build
+limit, for memory, and for the other rules of a local start (`--max-jobs 0`, a
+memory kill, disk). A delegating client sends
+`max-jobs = 1` with each one (`build-remote.cc:97`). Counted against every
+local build, that held seven builds of GitHub runners behind one build of
+another client (nixidae/nixidae#2376). The wait ends at the next scheduling
+pass with room: a build that ends, a store that joins, or the client leaving,
+which cancels the build when nobody else waits for it.
+
 | | `BuildPaths`, `BuildPathsWithResults` | `BuildDerivation` |
 | --- | --- | --- |
 | The client sends | the names of what it wants | one derivation |

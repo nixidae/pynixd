@@ -119,8 +119,6 @@ def local_slot_is_full(
     queue: BuildQueue,
     local_id: StoreId,
     build: QueuedBuild,
-    running_builds: Mapping[StoreId, int],
-    assigned_this_pass: Mapping[StoreId, int],
 ) -> bool:
     """Answer whether ``max-jobs`` of the client leaves no local slot.
 
@@ -129,11 +127,9 @@ def local_slot_is_full(
     further local build until one ends. A build on a backend costs no
     slot, and this function reaches only the local store for that reason.
 
-    **The option set of the build decides, and not a setting of pynixd.**
-    :attr:`QueuedBuild.options` holds the set of the client that made the build,
-    which is the same rule that :meth:`store.build_conn` takes. A build with no
-    options is one that pynixd made itself, and it takes no limit: the
-    request behind it named none.
+    **The option set of the request decides, and not a setting of pynixd.**
+    A build that no request wants is one that pynixd made itself, or a
+    standalone ``BuildDerivation`` (below), and it takes no limit.
 
     ``main:build`` of the functional suite reads this. It builds four
     fixed-output derivations that give the wrong hash, with ``-j1``, and it
@@ -142,14 +138,6 @@ def local_slot_is_full(
     whole fan-out: a root goal realises the input derivations of its
     derivation at the same time, and each one is a separate build. Three
     builds ran together under ``-j1`` for that reason. Issue nixidae/nixidae#235.
-
-    *running_builds* counts builds, and not connections.
-    :attr:`DaemonStore.in_flight` answers :attr:`pool.active_connections`, which one
-    ``QueryPathInfo`` raises. This method read that number first, so a
-    single query filled the one slot of ``-j1``, every build waited, and no
-    build was running to end and trigger the next pass. The ``ca`` suite
-    went from about a minute to more than ten. :meth:`_filter_schedulable`
-    answers the build count beside it.
 
     **Each request counts its own builds.** ``getNrLocalBuilds()`` is the
     count of one worker, and Nix runs a worker per connection, so the
@@ -160,26 +148,20 @@ def local_slot_is_full(
     hung test builds of other clients for 58 hours. Issue #89.
 
     A session runs one request at a time, so the goal request is the
-    connection here. A build with no goal request -- a standalone
-    ``BuildDerivation`` -- keeps the shared count below.
+    connection here. A standalone ``BuildDerivation`` is the only build of
+    its connection, so it has its slot: a build that one wants
+    (``QueuedBuild.standalone``) takes no client's limit, also when a
+    goal request wants it too. A delegating client sends ``max-jobs = 1``
+    with each one (``build-remote.cc:97``, :func:`~pynixd.execution.builder_options`):
+    counted against every local build, one build of another client held
+    seven runner builds on dynhetz. nixidae/nixidae#2376. A build that no
+    live request wants (pynixd's own, a REAPI action, a nested build whose
+    requests let go) takes no client's limit either; the build limit bounds it.
     """
+    if build.standalone:
+        return False
     wanters = queue.live_wanters(build)
-    if wanters:
-        return not any(request_has_a_local_slot(queue, local_id, request_id) for request_id in wanters)
-    options = build.options
-    if options is None:
-        return False
-    slots = max(1, int(options.max_build_jobs))
-    running = running_builds.get(local_id, 0) + assigned_this_pass.get(local_id, 0)
-    if running < slots:
-        return False
-    log.debug(
-        "build_waits_for_a_local_slot",
-        build_id=build.build_id,
-        running=running,
-        max_build_jobs=slots,
-    )
-    return True
+    return bool(wanters) and not any(request_has_a_local_slot(queue, local_id, request_id) for request_id in wanters)
 
 
 def client_forbids_local(queue: BuildQueue, build: QueuedBuild) -> bool:
@@ -941,9 +923,7 @@ class Placer[S: PlacedStore]:
             )
             roomy = fit.stores
             notes.short_of_memory = fit.short
-            notes.local_slot_full = local_slot_is_full(
-                self.queue, self.local_id, build, running_builds, assigned_this_pass
-            )
+            notes.local_slot_full = local_slot_is_full(self.queue, self.local_id, build)
             rs = pick_store(
                 roomy,
                 self.local_id,

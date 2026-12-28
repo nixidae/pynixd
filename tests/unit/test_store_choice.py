@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast, overload
 import anyio
 import pytest
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, BuildId, StoreId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, BuildId, RequestId, StoreId
 from nix_daemon_protocol.query_substitutable_paths import (
     QuerySubstitutablePathsRequest,
     QuerySubstitutablePathsResponse,
@@ -772,9 +772,10 @@ class RoundTripOnly:
 
 
 async def _assign_prefer_local(*, measured: bool, from_this_machine: bool = False) -> Spawned:
-    """The local slot of `-j1` is held by a build expected to end in 100 s."""
+    """The local slot of the client's `-j1` is held by its own build, expected to end in 100 s."""
     queue = BuildQueue()
-    running_id, _ = await queue.enqueue(_request(2))
+    request = RequestId(1)
+    running_id, _ = await queue.enqueue(_request(2), from_goal_path=True, goal_request_id=request, options=options(1))
     running = queue.by_id[running_id]
     running.assigned_store_id = LOCAL_STORE_ID
     running.worker = anyio.CancelScope()
@@ -782,7 +783,13 @@ async def _assign_prefer_local(*, measured: bool, from_this_machine: bool = Fals
     running.expected_duration = 100_000
     client = ClientConn(w=cast("NixWriter", None))
     client.on_this_machine = from_this_machine
-    build_id, _ = await queue.enqueue(_request(1, {"preferLocalBuild": "1"}), options=options(1), askers=[client])
+    build_id, _ = await queue.enqueue(
+        _request(1, {"preferLocalBuild": "1"}),
+        from_goal_path=True,
+        goal_request_id=request,
+        options=options(1),
+        askers=[client],
+    )
     spawned = Spawned()
     placer = fake_placer(queue, _remote_alone(), spawned, estimator=RoundTripOnly(measured=measured))
 

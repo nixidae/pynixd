@@ -1274,8 +1274,7 @@ class BuildQueue:
         :meth:`trigger`, so this runs before the scheduling pass that would give the
         freed slot to the next build. Issue nixidae/nixidae#325.
 
-        The option set is the one of the client that made the build, which is
-        the same set :func:`~pynixd.placement.local_slot_is_full` reads. A build with no options is
+        The option set is the one of the client that made the build. A build with no options is
         one that pynixd made itself, and it ends no request.
         """
         if BuildResultStatus(status).is_success:

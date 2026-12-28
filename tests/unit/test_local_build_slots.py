@@ -77,59 +77,78 @@ def _pending_build() -> FakeBuild:
     return FakeBuild(None)
 
 
-def _is_full(
-    options: SetOptionsRequest | None,
-    running: dict[StoreId, int],
-    this_pass: dict[StoreId, int],
-) -> bool:
-    build = QueuedBuild(BuildId(1), _request("1"), Answer(), options=options)
-    return local_slot_is_full(BuildQueue(), LOCAL_STORE_ID, build, running, this_pass)
+@pytest.mark.anyio
+async def test_a_standalone_build_takes_no_slot_of_another_connection() -> None:
+    """**nixidae/nixidae#2376.** A `BuildDerivation` with no goal request is the only build of its connection.
+
+    A delegating client sends `max-jobs = 1` with each one (`build-remote.cc:97`). Nix's worker for that
+    connection runs no other build, so it starts. Counted against every local build, one build of another
+    client held seven runner builds on dynhetz, and they ran one at a time.
+    """
+    queue = BuildQueue()
+    await _local_build(queue, "1", RequestId(1), 1, running=True)
+    await _local_build(queue, "2", RequestId(2), 4, running=True)
+    standalone, _ = await queue.enqueue(_request("3"), options=_options(1), delegated=True)
+
+    assert local_slot_is_full(queue, LOCAL_STORE_ID, queue.by_id[standalone]) is False
 
 
-async def test_one_job_leaves_no_slot_for_a_second_build() -> None:
-    assert _is_full(_options(1), {LOCAL_STORE_ID: 1}, {}) is True
+@pytest.mark.anyio
+async def test_a_standalone_build_keeps_its_slot_when_a_goal_request_wants_it_too() -> None:
+    """Deduplicated with a goal request whose one slot is taken, the build waited for that request's other build.
+    Nix's worker for the standalone connection runs no other build, so it starts. nixidae/nixidae#2376."""
+    queue = BuildQueue()
+    await _local_build(queue, "1", RequestId(1), 1, running=True)
+    shared = await _local_build(queue, "2", RequestId(1), 1, running=False)
+    assert _waits(queue, shared) is True
+
+    await queue.enqueue(_request("2"), options=_options(1), delegated=True)
+
+    assert shared.standalone == 1
+    assert _waits(queue, shared) is False
 
 
-async def test_one_job_leaves_the_first_slot_free() -> None:
-    assert _is_full(_options(1), {}, {}) is False
+@pytest.mark.anyio
+async def test_a_runner_build_starts_beside_the_build_of_another_client() -> None:
+    """The pass of dynhetz on 2026-12-28 15:28: one local build of another client, room in the build limit."""
+    queue = BuildQueue()
+    await _local_build(queue, "1", RequestId(1), 64, running=True)
+    standalone, _ = await queue.enqueue(_request("2"), options=_options(1), delegated=True)
+    local = PlacedStore(LOCAL_STORE_ID)
+    spawned = Spawned()
 
+    await fake_placer(queue, FixedRanking.of(local), spawned, local=local).assign(
+        [queue.by_id[standalone]], {LOCAL_STORE_ID: 1}
+    )
 
-async def test_a_build_assigned_in_this_pass_takes_the_slot() -> None:
-    """Two builds of one pass must not both take the single slot."""
-    assert _is_full(_options(1), {}, {LOCAL_STORE_ID: 1}) is True
-
-
-async def test_four_jobs_leave_a_slot_while_three_run() -> None:
-    assert _is_full(_options(4), {LOCAL_STORE_ID: 2}, {LOCAL_STORE_ID: 1}) is False
-    assert _is_full(_options(4), {LOCAL_STORE_ID: 3}, {LOCAL_STORE_ID: 1}) is True
-
-
-async def test_zero_jobs_still_leaves_one_slot() -> None:
-    """`max-jobs = 0` of Nix means "run no build here", and pynixd has no
-    other place to run one. One at a time is the nearest answer, and
-    `_build_slots` of `goals/requests.py` takes the same one."""
-    assert _is_full(_options(0), {}, {}) is False
-    assert _is_full(_options(0), {LOCAL_STORE_ID: 1}, {}) is True
+    assert spawned.stores == [LOCAL_STORE_ID]
 
 
 async def test_a_build_of_pynixd_itself_takes_no_limit() -> None:
     """No client asked for it, so no client named `max-jobs`."""
-    assert _is_full(None, {LOCAL_STORE_ID: 99}, {}) is False
+    build = QueuedBuild(BuildId(1), _request("1"), Answer(), options=None)
+    assert local_slot_is_full(BuildQueue(), LOCAL_STORE_ID, build) is False
 
 
+@pytest.mark.anyio
 async def test_a_build_on_a_backend_costs_no_local_slot() -> None:
-    """The count of the backend does not reach the local limit."""
-    assert _is_full(_options(1), {_BUILDER: 5}, {_BUILDER: 5}) is False
+    """A build of the same request on a backend does not reach the local limit."""
+    queue = BuildQueue()
+    elsewhere = await _local_build(queue, "1", RequestId(1), 1, running=True)
+    elsewhere.assigned_store_id = _BUILDER
+    mine = await _local_build(queue, "2", RequestId(1), 1, running=False)
+
+    assert _waits(queue, mine) is False
 
 
 async def test_the_count_that_reaches_the_limit_is_the_count_of_builds() -> None:
     """`_filter_schedulable` counts builds, not the connections of `DaemonStore.in_flight`.
 
     One `QueryPathInfo` raises the connection count. Read as builds, a single
-    query fills the one slot of `-j1`, every build waits for a slot, and no
-    build runs to end and trigger the next pass: the `ca` suite took more
-    than ten minutes instead of one. The ranker reads the same count
-    (nixidae/nixidae#1125).
+    query filled the one slot of `-j1`, every build waited for a slot, and no
+    build ran to end and triggered the next pass: the `ca` suite took more
+    than ten minutes instead of one. The build limit and the ranker read this
+    count (nixidae/nixidae#1125).
     """
     pending = [
         _running_build(LOCAL_STORE_ID),
@@ -147,8 +166,6 @@ async def test_the_count_that_reaches_the_limit_is_the_count_of_builds() -> None
 
     # The fake stores report 9 connections each; only the builds count.
     assert running_builds == {LOCAL_STORE_ID: 1, _BUILDER: 1}
-    assert _is_full(_options(1), running_builds, {}) is True
-    assert _is_full(_options(2), running_builds, {}) is False
 
 
 # ── Each client counts its own builds. Issue #89 ──────────────────────────
@@ -166,9 +183,7 @@ async def _local_build(queue: BuildQueue, name: str, request: RequestId, jobs: i
 
 
 def _waits(queue: BuildQueue, build: QueuedBuild) -> bool:
-    return local_slot_is_full(
-        queue, LOCAL_STORE_ID, build, {LOCAL_STORE_ID: sum(1 for b in queue.by_id.values() if b.is_building)}, {}
-    )
+    return local_slot_is_full(queue, LOCAL_STORE_ID, build)
 
 
 @pytest.mark.anyio
@@ -196,6 +211,20 @@ async def test_my_own_running_build_still_fills_my_one_slot() -> None:
     await _local_build(queue, "1", RequestId(1), 1, running=True)
     second = await _local_build(queue, "2", RequestId(1), 1, running=False)
 
+    assert _waits(queue, second) is True
+
+
+@pytest.mark.anyio
+async def test_zero_jobs_still_leaves_one_slot() -> None:
+    """`max-jobs = 0` sends every build to a builder in Nix; pynixd places it, so the request keeps one local slot,
+    and only one: its second build waits for the first."""
+    queue = BuildQueue()
+    first = await _local_build(queue, "1", RequestId(1), 0, running=False)
+    assert _waits(queue, first) is False
+
+    first.assigned_store_id = LOCAL_STORE_ID
+    first.worker = anyio.CancelScope()
+    second = await _local_build(queue, "2", RequestId(1), 0, running=False)
     assert _waits(queue, second) is True
 
 

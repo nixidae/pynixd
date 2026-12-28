@@ -693,7 +693,7 @@ builder slot to the first of them in the order of `Worker::awake`, which
 their own speed, so the derivation that reaches the build queue first takes
 the slot, and that is x2 or x3 as often as x1. A `DEBUG` run measured the
 three `build_enqueued` lines at 12 ms from the first to the last, and
-`build_waits_for_a_local_slot` came 0.4 ms after the second one: the scheduler
+`request_waits_for_a_local_slot` came 0.4 ms after the second one: the scheduler
 gives the slot away before the other candidates exist.
 
 The count of `error:` lines has the same cause. x1 has no goal that waits for
