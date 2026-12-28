@@ -48,7 +48,7 @@ def test_the_builds_get_the_least_cpu_and_io(base: Path) -> None:
     assert {name: (made.parent / name).read_text() for name, _ in cgroup.LOWEST} == {
         "cpu.weight": "1",
         "cpu.idle": "1",
-        "io.weight": "default 1",
+        "io.weight": "default 10",
     }
 
 

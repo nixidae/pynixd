@@ -41,7 +41,9 @@ BUILDS = "builds"
 """The cgroup of every build of the delegation, beside :data:`LEAF`: one limit there holds all of them."""
 CONTROLLERS = ("cpu", "memory", "io")
 #: ``cpu.idle`` (Linux 5.15) makes the group SCHED_IDLE; ``cpu.weight`` 1 is the floor where it is absent.
-LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 1"))
+#: ``io.weight`` is 10, not 1: under ``io.cost``, builds at 1 held the disk so long that the 99th percentile of another
+#: program's fsync was 67-84 ms, against 1.6 ms at 10, and the builds were no faster.
+LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 10"))
 REMOVE_TRIES = 100
 REMOVE_PAUSE = 0.01
 """Seconds between two tries of ``rmdir``: the kernel keeps a cgroup busy until each killed process is gone."""
