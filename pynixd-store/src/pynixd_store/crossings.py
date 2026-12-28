@@ -3,7 +3,7 @@
 Every statement on a pooled connection runs in that connection's thread. The caller waits for the thread to start, for
 SQLite, and for its turn in the event loop; a writer waits for the write lock too. From outside these look the same. On dynhetz a registration took 26 ms,
 and none of the load, the write lock and the disk explained it (nixidae/nixidae#2364). So once a minute one line says,
-for each kind of use of a connection, how long each part took.
+for each kind of use of a connection, how long each part took. :func:`pynixd_store.parts.tell` hears of every single use.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import structlog
+
+from .parts import Kind, Part, tell
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,6 +50,8 @@ class Spent:
 class Use(NamedTuple):
     """One use of a pooled connection, in seconds."""
 
+    queue: float
+    """The wait for the turn among this process's writers."""
     slot: float
     """The wait for a connection."""
     to_thread: float
@@ -59,6 +63,12 @@ class Use(NamedTuple):
     """How long it held the write lock, the ways to and from the thread in that time included."""
     held: float
     """From the connection until it went back. What the parts before *locked* do not add up to is the caller's own work."""
+
+    @classmethod
+    def of(cls, spent: Spent, *, queue_s: float, slot_s: float, held_s: float) -> Use:
+        return cls(
+            queue_s, slot_s, spent.to_thread_s, spent.sqlite_s, spent.back_s, spent.lock_s, spent.locked_s, held_s
+        )
 
 
 @dataclass(slots=True)
@@ -78,21 +88,37 @@ class Crossings:
         self._since = time.monotonic()
         self._kinds: dict[str, _Kind] = {}
 
-    def add(self, kind: str, slot_s: float, spent: Spent, held_s: float) -> None:
+    def add(
+        self, kind: str, use: Use, calls: int = 0, *, behind: str | None = None, error: BaseException | None = None
+    ) -> None:
+        """One use is over. One that ended with an *error* is not in the line, which says how long good ones take."""
+        tell(self._part(kind, use, behind, error))
+        if error is not None:
+            return
         of = self._kinds.get(kind)
         if of is None:
             of = self._kinds[kind] = _Kind()
         of.uses += 1
-        of.calls += spent.calls
-        of.held_s += held_s
-        of.locked_s += spent.locked_s
+        of.calls += calls
+        of.held_s += use.held
+        of.locked_s += use.locked
         if len(of.samples) < _SAMPLES_PER_KIND:
-            of.samples.append(
-                Use(slot_s, spent.to_thread_s, spent.sqlite_s, spent.back_s, spent.lock_s, spent.locked_s, held_s)
-            )
+            of.samples.append(use)
         now = time.monotonic()
         if now - self._since >= REPORT_EVERY_S:
             self._report(now)
+
+    def _part(self, kind: str, use: Use, behind: str | None, error: BaseException | None) -> Part:
+        spent = {
+            Kind.WRITE_QUEUE: use.queue,
+            Kind.CONNECTION: use.slot,
+            Kind.WRITE_LOCK: use.lock,
+            Kind.SQLITE: use.sqlite,
+            Kind.LOOP: use.to_thread + use.back,
+        }
+        spent[Kind.CALLER] = max(use.held - use.lock - use.sqlite - use.to_thread - use.back, 0.0)
+        failed = None if error is None else type(error).__name__
+        return Part(kind, use.queue + use.slot + use.held, spent, self._db_path.name, behind, failed)
 
     def _report(self, now: float) -> None:
         kinds, seconds = self._kinds, now - self._since

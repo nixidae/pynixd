@@ -28,6 +28,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from .operation_parts import Parts, opened
 from .tracing import BuildTrace, Ending, OpTrace, Phase, Tracing
 
 if TYPE_CHECKING:
@@ -56,6 +57,17 @@ def _context(traceparent: str) -> Context | None:
     return _PROPAGATOR.extract({"traceparent": traceparent}) if traceparent else None
 
 
+def _show(tracer: Tracer, span: Span, context: Context, parts: Parts) -> None:
+    """*span* ends: the sums of its *parts* as attributes, the longest as children."""
+    longest = parts.end()
+    span.set_attributes(parts.sums())
+    for name, started_ns, ended_ns, attributes, error in longest:
+        child = tracer.start_span(name, context, attributes=attributes, start_time=started_ns)
+        if error is not None:
+            child.set_status(Status(StatusCode.ERROR, error))
+        child.end(end_time=ended_ns)
+
+
 def _traceparent(context: Context) -> str:
     carrier: dict[str, str] = {}
     _PROPAGATOR.inject(carrier, context=context)
@@ -70,9 +82,13 @@ class OtelOpTrace(OpTrace):
         self._span = tracer.start_span(name, _context(parent), attributes=identity.attributes())
         self._context = trace.set_span_in_context(self._span)
         self._traceparent = _traceparent(self._context)
+        self._parts = Parts()
 
     def traceparent(self) -> str:
         return self._traceparent
+
+    def parts(self) -> contextlib.AbstractContextManager[object]:
+        return opened(self._parts)
 
     def annotate(self, key: str, value: int | float | str) -> None:
         self._span.set_attribute(key, value)
@@ -93,6 +109,7 @@ class OtelOpTrace(OpTrace):
         span.end(end_time=ended_ns)
 
     def ended(self, error: str | None = None) -> None:
+        _show(self._tracer, self._span, self._context, self._parts)
         if error is not None:
             self._span.set_status(Status(StatusCode.ERROR, error))
         self._span.end()
@@ -119,6 +136,7 @@ class SlowOpTrace(OpTrace):
         "_monotonic",
         "_name",
         "_parent",
+        "_parts",
         "_stages",
         "_started_ns",
         "_tracing",
@@ -133,6 +151,10 @@ class SlowOpTrace(OpTrace):
         self._monotonic = time.monotonic()
         self._annotations: dict[str, int | float | str] = {}
         self._stages: list[_Stage] = []
+        self._parts = Parts()
+
+    def parts(self) -> contextlib.AbstractContextManager[object]:
+        return opened(self._parts)
 
     def annotate(self, key: str, value: int | float | str) -> None:
         self._annotations[key] = value
@@ -154,6 +176,7 @@ class SlowOpTrace(OpTrace):
 
     def ended(self, error: str | None = None) -> None:
         if error is None and time.monotonic() - self._monotonic < self._tracing.slow_op_seconds:
+            self._parts.end()
             return
         tracer = self._tracing.tracer
         span = tracer.start_span(
@@ -173,6 +196,7 @@ class SlowOpTrace(OpTrace):
             if stage.error is not None:
                 child.set_status(Status(StatusCode.ERROR, stage.error))
             child.end(end_time=stage.ended_ns)
+        _show(tracer, span, context, self._parts)
         if error is not None:
             span.set_status(Status(StatusCode.ERROR, error))
         span.end()
@@ -229,14 +253,17 @@ class OtelBuildTrace(BuildTrace):
     @contextlib.contextmanager
     def phase(self, phase: Phase) -> Iterator[None]:
         span = self._tracer.start_span(str(phase), self._attempt_context)
-        self._phase_context = trace.set_span_in_context(span)
+        context = self._phase_context = trace.set_span_in_context(span)
+        parts = Parts()
         try:
-            yield
+            with opened(parts):
+                yield
         except BaseException as e:
             span.set_status(Status(StatusCode.ERROR, type(e).__name__))
             raise
         finally:
             self._phase_context = None
+            _show(self._tracer, span, context, parts)
             span.end()
 
     def event(self, name: str, attributes: Mapping[str, AttributeValue]) -> None:

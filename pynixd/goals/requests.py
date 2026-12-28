@@ -13,6 +13,7 @@ from nix_daemon_protocol.derived_path import DerivedPath
 
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
+from ..operation_parts import Parts, current as current_parts, opened
 from ..serde import (
     BuildPathsWithResultsRequest,
     BuildPathsWithResultsResponse,
@@ -172,8 +173,8 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
             ]
         )
 
-    def _trace_a_slow_goal(self, goal: EnsureDerivedPathGoal, started_ns: int, ended_ns: int) -> None:
-        """A root goal slower than :data:`SLOW_ROOT_GOAL_SECONDS` becomes a span of the request, with its branch and steps.
+    def _trace_a_slow_goal(self, goal: EnsureDerivedPathGoal, started_ns: int, ended_ns: int, parts: Parts) -> None:
+        """A root goal slower than :data:`SLOW_ROOT_GOAL_SECONDS` becomes a span of the request, with its branch, steps and waits.
 
         Every goal as a span would cost a request of thousands of paths thousands of spans. nixidae/nixidae#1713.
         """
@@ -184,7 +185,7 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
             attributes["pynixd.outcome"] = str(goal.outcome)
         for step, seconds in goal.steps.items():
             attributes[f"pynixd.step.{step}"] = round(seconds, 6)
-        self.client.op_trace.child("root goal", started_ns, ended_ns, attributes)
+        self.client.op_trace.child("root goal", started_ns, ended_ns, attributes | parts.sums())
 
     async def _run_the_root_goals(self, goals: Sequence[EnsureDerivedPathGoal]) -> list[GoalResult | None]:
         """Run the goals of this request the way ``Worker::run`` of Nix runs them.
@@ -233,8 +234,14 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
                 next_position += 1
                 log.debug("root_goal_taken", index=index, derived_path=str(goals[index].derived_path))
                 started_ns = time.time_ns()
-                result = await _the_result_unless_it_stops(goals[index], stop)
-                self._trace_a_slow_goal(goals[index], started_ns, time.time_ns())
+                parts = Parts(parent=current_parts())
+                try:
+                    with opened(parts):
+                        result = await _the_result_unless_it_stops(goals[index], stop)
+                finally:
+                    # An import that others share runs on in this context after a client that left.
+                    parts.end()
+                self._trace_a_slow_goal(goals[index], started_ns, time.time_ns(), parts)
                 if result is None:
                     log.debug("root_goal_abandoned", index=index, derived_path=str(goals[index].derived_path))
                     # **A goal the request left behind must go quiet.** It

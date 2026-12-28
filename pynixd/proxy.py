@@ -739,15 +739,16 @@ class DaemonProxy:
             error: str | None = None
             responding = False
             try:
-                with entered(self.session):
+                with entered(self.session), op_trace.parts():
                     response = await self.dispatch(op_num)
 
                 if response is not None:
                     await self.client.flush()
                     t_encoded = time.monotonic()
                     responding = True
-                    await response.to_writer(self.write_context)
-                    await self.w.drain()
+                    with op_trace.parts():
+                        await response.to_writer(self.write_context)
+                        await self.w.drain()
                     self._note_encode_time(op_num, t_encoded)
                 # else: already handled (streaming, error, etc.)
 

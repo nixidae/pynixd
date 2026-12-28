@@ -16,12 +16,14 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.content_address import content_addressed_path, is_content_addressed, store_path_name
+from pynixd_store.parts import Kind, Part, tell
 from pynixd_store.source import Pieces
 from pynixd_store.url import display_url
 
 from . import metrics
 from .answer import Answer
 from .exceptions import CacheFault, NarGone, OpNotImplementedError, UpstreamsUnanswered, leaves
+from .operation_parts import TimedLimiter
 from .serde import StorePath
 from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
@@ -416,7 +418,17 @@ class SubstitutionQueue:
             answer = Answer()
             self._probes.spawn(self._answer_the_import, path, chosen, key, answer, ca, session=NO_SESSION)
             self._active_imports[key] = answer
-        return await answer.wait()
+            return await answer.wait()
+        asked = time.monotonic()
+        error: str | None = None
+        try:
+            return await answer.wait()
+        except BaseException as e:
+            error = type(e).__name__
+            raise
+        finally:
+            waited = time.monotonic() - asked
+            tell(Part("shared import", waited, {Kind.SHARED_IMPORT: waited}, error=error))
 
     async def _answer_the_import(
         self,
@@ -791,7 +803,7 @@ class SubstitutionQueue:
     def import_limit(self) -> anyio.CapacityLimiter:
         """The NAR imports that may stream at once, ``max-substitution-jobs`` of them."""
         if self._import_limit is None:
-            self._import_limit = anyio.CapacityLimiter(self._import_slots)
+            self._import_limit = TimedLimiter(self._import_slots, Kind.IMPORT_SLOT)
         return self._import_limit
 
     def set_import_slots(self, jobs: int) -> None:

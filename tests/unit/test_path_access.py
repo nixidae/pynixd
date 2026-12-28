@@ -26,7 +26,7 @@ import sqlite3
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 import pytest
@@ -406,7 +406,7 @@ class TestFlushingUnderContention:
             real = SqliteBackend.acquire_conn
 
             @asynccontextmanager
-            async def flaky(self: SqliteBackend, *wait: float | None) -> AsyncIterator[aiosqlite.Connection]:
+            async def flaky(self: SqliteBackend, *wait: Any) -> AsyncIterator[aiosqlite.Connection]:
                 nonlocal calls
                 calls += 1
                 if calls <= 2:

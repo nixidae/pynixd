@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.memo import MemoStats
+    from pynixd_store.parts import Part
 
     from .build_queue import BuildQueue
     from .store.pool import ConnectionPool
@@ -250,6 +251,40 @@ WORKER_THREAD_WAIT_SECONDS = Counter(
     "Seconds that calls waited for a worker thread, from samples",
     ["limiter"],
 )
+
+# --- The store database ---
+#
+# Counters and no histograms: about 100 functions use the database, and each bucket is a series for each of them. The log
+# line `db_crossings` has the spread.
+
+DB_USE_SECONDS = Counter(
+    "pynixd_db_use_seconds_total",
+    "Where the time of the uses of a store database went",
+    ["db", "use", "kind"],
+)
+
+DB_USES = Counter(
+    "pynixd_db_uses_total",
+    "Uses of a store database: ok, failed or cancelled",
+    ["db", "use", "result"],
+)
+
+
+_DB_USE_SERIES: Final[dict[tuple[str, str, str], Counter]] = {}
+"""By database, function and kind: `labels` takes a lock at each call."""
+
+
+def count_db_use(part: Part, db: str) -> None:
+    for kind, seconds in part.spent.items():
+        if seconds:
+            key = (db, part.name, kind)
+            series = _DB_USE_SERIES.get(key)
+            if series is None:
+                series = _DB_USE_SERIES[key] = DB_USE_SECONDS.labels(db=db, use=part.name, kind=kind)
+            series.inc(seconds)
+    result = "ok" if part.error is None else "cancelled" if part.error == "CancelledError" else "failed"
+    DB_USES.labels(db=db, use=part.name, result=result).inc()
+
 
 # --- Daemon protocol ---
 #

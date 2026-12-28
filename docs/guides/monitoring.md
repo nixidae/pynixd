@@ -63,6 +63,8 @@ Start with these:
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
 | `pynixd_worker_thread_wait_seconds_total` | if file work waits because all worker threads are taken |
 | `pynixd_worker_thread_seconds_total` | what the worker threads do, by `use`. The database has its own threads |
+| `pynixd_db_use_seconds_total` | where the time of the store database goes, by `use` and `kind`. [Slow operations](#why-an-operation-was-slow) explains the kinds |
+| `pynixd_db_uses_total` | how many uses of the database were `ok`, `failed` or `cancelled` |
 | `pynixd_python_gc_duration_seconds` | how long Python's memory collector stopped pynixd |
 
 `/healthz` on the same port answers 200 while pynixd works, and names the part that
@@ -95,6 +97,35 @@ alert for `kept`: each read of such a path fails until you repair it. The log ev
 `tracing.endpoint` takes the address of an OpenTelemetry collector that speaks
 OTLP over HTTP. Each build becomes a trace, with a span for the wait, the inputs,
 the build and the outputs. `tracing.bearer_token_file` holds a token.
+
+(why-an-operation-was-slow)=
+### Why an operation was slow
+
+An operation that is not a build or a transfer gets a trace when it takes
+`tracing.slow_op_seconds` (1 second) or fails. Its span, each build phase and each slow
+`root goal` have attributes that say what the time went to:
+
+| attribute | is high when |
+| --- | --- |
+| `pynixd.parts.write_queue_ms` | other writes of pynixd were in front |
+| `pynixd.parts.write_lock_ms` | another process, such as a Nix command, had the database locked |
+| `pynixd.parts.connection_ms` | all connections to the database were taken |
+| `pynixd.parts.sqlite_ms` | SQLite itself was slow, or the disk |
+| `pynixd.parts.loop_ms` | the event loop was busy |
+| `pynixd.parts.caller_ms` | pynixd did other work while it had a connection |
+| `pynixd.parts.shared_read_ms` | another request did the same read, and this one waited for it |
+| `pynixd.parts.worker_thread_ms` | all worker threads were taken |
+| `pynixd.parts.in_thread_ms` | the files, the hashes or a lock of a path took the time |
+| `pynixd.parts.import_slot_ms` | too many downloads ran at once |
+| `pynixd.parts.shared_import_ms` | another request downloaded the same path |
+| `pynixd.parts.store_connection_ms` | all connections to a builder or a cache were taken |
+
+`pynixd.parts.db_uses` counts the uses of the database. Work runs in parallel, so a sum can
+be longer than the operation. The 20 longest parts of 25 ms or more are child spans.
+`pynixd.parts.behind` on one names the write that was in front. A slow part of no operation, such
+as one of a background task, is a trace of its own.
+
+### Python's memory collector
 
 Python's memory collector stops the whole process while it runs. Each full collection,
 and each other one of 10 ms or more, is a trace of its own: `python memory collection`.

@@ -41,6 +41,7 @@ from pynixd_store.gc import LivenessWatch, over_target
 from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError, unmigrated_schema
+from pynixd_store.parts import observe as observe_parts
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, builder_platforms, metrics, store as store_package, wire
@@ -64,6 +65,7 @@ from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .liveness_watch import DirtyFlag, StableRootsWatch
+from .operation_parts import PartsObserver, time_the_worker_threads
 from .placement import StartFailure, hands_off
 from .plugins import load_route_plugin
 from .recursive import RecursiveNix
@@ -1784,6 +1786,8 @@ class Server:
             self.ctx.tracing = self._tracing
             if self.ctx.scheduler:
                 self.ctx.scheduler.queue.tracing = self._tracing
+        time_the_worker_threads()
+        observe_parts(PartsObserver(self._tracing, s.tracing.slow_op_seconds))
         developer.trace(s.developer.subsystems)
         if self.ctx.scheduler and Subsystem.BUILDS in s.developer.subsystems:
             self.ctx.scheduler.queue.tracing = LoggedTracing(self._tracing)

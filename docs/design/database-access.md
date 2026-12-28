@@ -303,7 +303,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 | one write holds the slot | log `db_slots_waited_for`, every 10 s: which write, since when. `pynixd state` | only when somebody waits |
 | another process holds the lock | log `db_write_lock_timeout` after 30 s, with pid and command; the error of the client has them too | the log only |
 | a write held the lock for over 1 s | log `db_write_lock_held` | the same |
-| where the time goes | log `db_crossings`, every minute; for a write, `slot` is the queue, and `commit` is new | no `commit` |
+| where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, and `commit` is new. For one operation: [Slow operations](slow-operations.md) | no `commit` |
 | the checkpoint loop fails | log `db_checkpoint_loop_failed` | — |
 
 ## Upgrade

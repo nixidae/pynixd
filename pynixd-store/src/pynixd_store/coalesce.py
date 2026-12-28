@@ -6,10 +6,14 @@ them queued for eight connections, and a client's own read behind them took 6.5 
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import anyio
+
+from .background import task_name
+from .parts import Kind, Part, tell
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -39,6 +43,7 @@ class CoalescedReads[K, V]:
 
     def __init__(self, read: Callable[[list[K]], Awaitable[Mapping[K, V]]]) -> None:
         self._read = read
+        self._name = task_name(read)
         self._waiting: list[_Ask[K, V]] = []
         self._reading = False
 
@@ -47,20 +52,27 @@ class CoalescedReads[K, V]:
         ask = _Ask[K, V](key)
         self._waiting.append(ask)
         if self._reading:
+            asked = time.monotonic()
             try:
                 await ask.turn.wait()
-            except BaseException:
+            except BaseException as error:
                 ask.left = True
                 if ask in self._waiting:
                     self._waiting.remove(ask)
                     if ask.turn.is_set():
                         self._hand_on()
+                self._tell(asked, type(error).__name__)
                 raise
+            self._tell(asked)
         if not ask.answered:
             await self._read_for_all(ask)
         if ask.error is not None:
             raise ask.error
         return ask.answer
+
+    def _tell(self, asked: float, error: str | None = None) -> None:
+        waited = time.monotonic() - asked
+        tell(Part(self._name, waited, {Kind.SHARED_READ: waited}, error=error))
 
     async def _read_for_all(self, reader: _Ask[K, V]) -> None:
         self._reading = True

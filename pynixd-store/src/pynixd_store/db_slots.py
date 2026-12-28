@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["LONG_WAITS_S", "LONG_WAIT_S", "REPORT_EVERY_S", "Checkout", "DatabaseSlots"]
+__all__ = ["LONG_WAITS_S", "LONG_WAIT_S", "REPORT_EVERY_S", "Checkout", "DatabaseSlots", "running_query"]
 
 LONG_WAIT_S: Final = 1.0
 """An episode in which a caller waited for longer gets a warning."""
@@ -130,6 +130,11 @@ def _running_codes() -> Iterator[CodeType]:
     while frame is not None:
         yield frame.f_code
         frame = frame.f_back
+
+
+def running_query() -> str:
+    """The function that reads or writes now."""
+    return _asker_of(_running_codes()).query
 
 
 def _suspended_codes(task: asyncio.Task[Any]) -> list[CodeType]:

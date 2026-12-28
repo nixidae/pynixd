@@ -98,6 +98,10 @@ class OpTrace:
         """A finished part of the operation that its caller timed: one of many parts, kept only when slow."""
         del name, started_ns, ended_ns, attributes
 
+    def parts(self) -> contextlib.AbstractContextManager[object]:
+        """What the body waits for is a part of the operation (:mod:`pynixd.operation_parts`). Can open more than once."""
+        return contextlib.nullcontext()
+
     def ended(self, error: str | None = None) -> None:
         """The operation answered, with *error* when it failed."""
 

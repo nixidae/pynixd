@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import structlog
 
+from pynixd_store.parts import Kind, Part, tell
+
 from .. import metrics
 
 if TYPE_CHECKING:
@@ -448,11 +450,17 @@ class ConnectionPool:
     async def _take_slot(self) -> None:
         since = time.monotonic()
         self.slot_waiters.append(since)
+        error: str | None = None
         try:
             await self._slots.acquire()
+        except BaseException as e:
+            error = type(e).__name__
+            raise
         finally:
             self.slot_waiters.remove(since)
-            metrics.POOL_SLOT_WAIT.labels(store_id=self.store_id, lane=self.lane).inc(time.monotonic() - since)
+            waited = time.monotonic() - since
+            metrics.POOL_SLOT_WAIT.labels(store_id=self.store_id, lane=self.lane).inc(waited)
+            tell(Part("store connection", waited, {Kind.STORE_CONNECTION: waited}, error=error))
 
     def build_conn(self) -> AbstractAsyncContextManager[Connection]:
         """Acquire a connection for build operations."""

@@ -98,6 +98,7 @@ design/builder-version
 design/derivation-hash-table
 design/liveness
 design/plugins
+design/slow-operations
 design/unsynced-paths
 design/waits
 design/builder-jobs-to-node-builders

@@ -15,17 +15,17 @@ import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiosqlite
 import anyio
 import anyio.to_thread
 import structlog
 
-from .crossings import Crossings, Spent
+from .crossings import Crossings, Spent, Use
 from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
-from .db_slots import DatabaseSlots
+from .db_slots import DatabaseSlots, running_query
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
 from .uncut import until_done
@@ -109,11 +109,18 @@ class TimedConnection(aiosqlite.Connection):
         self.spent = Spent()
         self.kind = None
 
-    def locked(self, before_s: float) -> None:
-        """The last call took the write lock; the calls before it had spent *before_s* in SQLite."""
-        self.spent.lock_s += self.spent.sqlite_s - before_s
-        self.spent.sqlite_s = before_s
-        self._locked_at = self._ended
+    @contextmanager
+    def taking_lock(self) -> Iterator[None]:
+        """The calls of the block ask for the write lock: their time in SQLite, and between them, is the wait for it."""
+        spent, asked = self.spent, time.perf_counter()
+        sqlite_s, ways_s = spent.sqlite_s, spent.to_thread_s + spent.back_s
+        try:
+            yield
+            self._locked_at = self._ended
+        finally:
+            # Between two tries nothing runs in SQLite, so the wait is what the ways leave of the whole time.
+            spent.sqlite_s = sqlite_s
+            spent.lock_s += time.perf_counter() - asked - (spent.to_thread_s + spent.back_s - ways_s)
 
     def freed(self) -> None:
         """The last call ended the transaction."""
@@ -134,13 +141,21 @@ class TimedConnection(aiosqlite.Connection):
         try:
             return await super()._execute(timed)
         finally:
-            # A cancelled caller can be here before the thread is.
-            if ended:
-                self._ended = ended
-                spent.calls += 1
-                spent.to_thread_s += started - asked
-                spent.sqlite_s += ended - started
-                spent.back_s += time.perf_counter() - ended
+            # The thread of a cancelled call can write both at any time: the clock is read after them.
+            done, began = ended, started
+            now = time.perf_counter()
+            spent.calls += 1
+            if done:
+                self._ended = done
+                spent.to_thread_s += began - asked
+                spent.sqlite_s += done - began
+                spent.back_s += now - done
+            elif began:
+                # A cancelled caller is here before the thread is.
+                spent.to_thread_s += began - asked
+                spent.sqlite_s += now - began
+            else:
+                spent.to_thread_s += now - asked
 
     async def in_thread(self, call: Callable[[sqlite3.Connection], None]) -> None:
         """*call* on the thread of this connection, in one crossing."""
@@ -257,7 +272,8 @@ class SqliteSession:
         if not isinstance(conn, TimedConnection):
             raise TypeError("only a connection of the pool writes")
         conn.kind = name
-        await self._begin(conn, name, until)
+        with conn.taking_lock():
+            await self._begin(conn, name, until)
         with holding(self._db_path, name) as hold:
             try:
                 yield
@@ -286,7 +302,6 @@ class SqliteSession:
         relies on their cascade.
         """
         asked = reported = time.monotonic()
-        before_s = conn.spent.sqlite_s
         while True:
             left = max(until - time.monotonic(), 0.0)
             begin = functools.partial(_begin_immediate, busy_ms=int(min(left, _BEGIN_BUSY_S) * 1000))
@@ -305,7 +320,6 @@ class SqliteSession:
                         )
                         raise DatabaseBusy(text) from refused
             else:
-                conn.locked(before_s)
                 return
             await anyio.sleep(_BEGIN_PAUSE_S)
 
@@ -556,6 +570,15 @@ def _sync_file(path: Path) -> None:
         os.close(fd)
 
 
+class _Turn(NamedTuple):
+    """What a write did before it asks for a connection."""
+
+    write: str | None = None
+    waited_s: float = 0.0
+    behind: str | None = None
+    """Who had the turn when it asked."""
+
+
 class SqliteBackend:
     """The engine half of :class:`LocalStoreDB` for one ``db.sqlite``: its connection pool and everything that knows the file."""
 
@@ -588,7 +611,7 @@ class SqliteBackend:
 
     @asynccontextmanager
     async def acquire_conn(
-        self, until: float | None = None, asked: float | None = None
+        self, until: float | None = None, turn: _Turn | None = None
     ) -> AsyncIterator[TimedConnection]:
         """Acquire a connection from the pool, or raise :exc:`DatabaseBusy` at *until* (:meth:`DatabaseSlots.acquire`).
 
@@ -597,24 +620,41 @@ class SqliteBackend:
         this file is Nix's own database, and a pooled connection that kept a
         transaction held its lock for four hours on 2026-10-06 (#697).
 
-        *asked* is when the caller began to wait, for the report.
+        A write has waited for its *turn* before.
         """
-        asked = time.monotonic() if asked is None else asked
-        checkout = await self.slots.acquire(until)
+        turn = turn or _Turn()
+        asked = time.monotonic()
+        try:
+            checkout = await self.slots.acquire(until)
+        except BaseException as error:
+            use = Use.of(Spent(), queue_s=turn.waited_s, slot_s=time.monotonic() - asked, held_s=0.0)
+            self._crossings.add(turn.write or running_query(), use, behind=turn.behind, error=error)
+            raise
         got = time.monotonic()
         conn: TimedConnection | None = None
         clean = False
+        failed: BaseException | None = None
+        until_failed_s = 0.0
+
+        def over(held_s: float, error: BaseException | None = None) -> None:
+            spent = Spent() if conn is None else conn.spent
+            use = Use.of(spent, queue_s=turn.waited_s, slot_s=got - asked, held_s=held_s)
+            kind = turn.write or (conn and conn.kind) or checkout.asked_by().query
+            self._crossings.add(kind, use, spent.calls, behind=turn.behind, error=error)
+
         try:
             self._refuse_when_closed()
             conn = self._idle_conns.pop() if self._idle_conns else await self._connect()
+            conn.begin()
             self._refuse_when_closed()
             await self._apply_writer_pragmas(conn)
 
-            conn.begin()
             yield conn
             clean = True
-            kind = conn.kind or checkout.asked_by().query
-            self._crossings.add(kind, got - asked, conn.spent, time.monotonic() - got)
+            over(time.monotonic() - got)
+        except BaseException as error:
+            failed, until_failed_s = error, time.monotonic() - got
+            raise
         finally:
             cancelled = None
             try:
@@ -622,6 +662,8 @@ class SqliteBackend:
                     cancelled = await self._checkin(conn, clean=clean)
             finally:
                 self.slots.release(checkout)
+                if failed is not None and not clean:
+                    over(until_failed_s, failed)
             if cancelled is not None:
                 raise cancelled
 
@@ -690,20 +732,25 @@ class SqliteBackend:
             raise DatabaseError(
                 f"{name} begins a write inside another use of {self.db_path}, and would wait for itself"
             )
+        behind = next((who for who, _ in self.writers.holders()), None)
         try:
             # Before the connection: writers that wait keep none from the readers.
-            turn = await self.writers.acquire(until)
-        except DatabaseBusy:
+            place = await self.writers.acquire(until)
+        except BaseException as error:
+            use = Use.of(Spent(), queue_s=time.monotonic() - asked, slot_s=0.0, held_s=0.0)
+            self._crossings.add(name, use, behind=behind, error=error)
+            if not isinstance(error, DatabaseBusy):
+                raise
             await anyio.to_thread.run_sync(report_timeout, self.db_path, name, time.monotonic() - asked)
             raise
         try:
             with translated():
-                async with self.acquire_conn(until, asked) as conn:
+                async with self.acquire_conn(until, _Turn(name, time.monotonic() - asked, behind)) as conn:
                     session = SqliteSession(conn, self.sql, self.db_path)
                     async with session.write(name, until):
                         yield session
         finally:
-            self.writers.release(turn)
+            self.writers.release(place)
 
     def database(self) -> SqliteDatabase:
         return SqliteDatabase(

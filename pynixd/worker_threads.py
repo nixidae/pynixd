@@ -28,6 +28,7 @@ import structlog
 
 from . import metrics
 from .health import await_chain
+from .operation_parts import ANYIO_CALL
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,8 +46,6 @@ SAMPLE_SECONDS: Final = 0.25
 LONGEST_SAMPLE_SECONDS: Final = 2 * SAMPLE_SECONDS
 SAMPLES_TO_REPORT: Final = 4
 """How many samples in a row find calls waiting before a log line says so."""
-
-_ANYIO_CALL: Final = "run_sync_in_worker_thread"
 
 _BY_NAME: Final[dict[str, Use]] = {
     "PathLock.acquire": "lock",
@@ -119,7 +118,7 @@ def _use_of_task(task: object) -> Use:
         return "other"
     caller = ""
     for frame in await_chain(task.get_coro()):
-        if frame.f_code.co_name == _ANYIO_CALL:
+        if frame.f_code.co_name == ANYIO_CALL:
             return use_of(frame.f_locals.get("func"), caller)
         module = frame.f_globals.get("__name__", "")
         if module.startswith("pynixd"):
