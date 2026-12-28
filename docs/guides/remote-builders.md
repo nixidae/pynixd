@@ -160,6 +160,21 @@ $ sudo pynixd state --section builds --json
 For most of these waits, the client also reads the reason in the build log, in a line that
 starts with `pynixd:`.
 
+What to do about each one:
+
+- `scheduling`, `unwanted`: nothing. They end by themselves.
+- `pressure`: look at `limit` of each store in `pynixd state --section stores`. Its
+  `reason` says what sets the limit now, for example `memory_pressure` or `load`. The
+  build starts when another build ends or the limit rises. To start it sooner, stop
+  other work on the machine, or add a builder.
+- `local_slot`: give the client a higher `max-jobs`, or add a builder. A build on a
+  builder takes no local slot.
+- `memory`: look at the rows with the state `building` and the store `local`. The build
+  starts when enough of them end.
+- `no_store`: look at `healthy` and at `disk_free_mb` in `limit` of each store. Then
+  look at `ranking.min_schedule_score`, and at `kubectl get nodes` for a store on
+  Kubernetes.
+
 When the only store for a build does not answer, the build waits for it. pynixd logs
 in again and again, and the build fails after `unreachable_wait` seconds, 600 by
 default. Set it in the entry of the store. So a builder can restart without a failed
