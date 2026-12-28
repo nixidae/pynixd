@@ -12,21 +12,20 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import structlog
 
-from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.logs import LogNext
 
-from ..config import LocalSocketStoreSpec, PynixdSettings
+from ..config import PynixdSettings
+from ..connection import Connection
 from ..exceptions import PynixdError
 from ..plugins import import_plugin
-from ..store import LocalStore as LocalSocketStore
+from ..unix_socket import open_unix_connection
+from ..wire import UnixNixReader, UnixNixWriter
 
 if TYPE_CHECKING:
     import argparse
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from nix_daemon_protocol.logs import LogMessage
-
-    from ..connection import Connection
 
 PYNIXD_SOCKET = Path("/run/pynixd/pynixd.sock")
 NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
@@ -88,6 +87,13 @@ def run_client(main: Callable[[argparse.Namespace], Awaitable[None]], args: argp
         raise SystemExit(str(exc)) from exc
 
 
+async def _dial(path: Path) -> Connection:
+    link = await open_unix_connection(path)
+    conn = Connection(UnixNixReader(link, identifier="cli"), UnixNixWriter(link, identifier="cli"), "cli")
+    await conn.connect()
+    return conn
+
+
 @contextlib.asynccontextmanager
 async def open_pynixd(settings: PynixdSettings, explicit: Path | None, operation: str) -> AsyncIterator[Connection]:
     """A connection to the first candidate socket whose daemon serves *operation*.
@@ -105,11 +111,8 @@ async def open_pynixd(settings: PynixdSettings, explicit: Path | None, operation
         if not await anyio.Path(path).exists():
             tried.append(f"{path}: no such socket")
             continue
-        dialer = LocalSocketStore(
-            LocalSocketStoreSpec(store_id=StoreId("cli"), managed=False, socket_path=path, probe=False, monitor=False),
-        )
         try:
-            conn = await dialer.create_conn()
+            conn = await _dial(path)
         except Exception as ex:  # noqa: BLE001 -- reported below, with every other candidate
             tried.append(f"{path}: {type(ex).__name__}: {ex}")
             continue

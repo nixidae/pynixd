@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..daemon_extensions.pynixd_state import PynixdStateRequest
-from ..state import KNOWN_SECTIONS
-from ..state_models import StateReport
+from ..state_models import KNOWN_SECTIONS, StateReport
 from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
+from .render import render_state
 
 if TYPE_CHECKING:
     import argparse
@@ -63,9 +63,4 @@ async def _state_main(args: argparse.Namespace) -> None:
     if args.json or not sys.stdout.isatty():
         print(report.model_dump_json(indent=2, exclude_none=True))  # noqa: T201
         return
-    # Lazy, against CLAUDE.md's rule, by the user's decision on 2026-10-12:
-    # `__main__` imports every CLI module at daemon start, and Rich costs
-    # 25-30 ms of import there for a view only this command shows.
-    from .render import render_state  # noqa: PLC0415
-
     render_state(report)

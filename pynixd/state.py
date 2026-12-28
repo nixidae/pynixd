@@ -23,6 +23,7 @@ from . import metrics
 from .daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from .daemon_extensions.pynixd_state import PynixdStateRequest
 from .state_models import (
+    KNOWN_SECTIONS,
     Allocation,
     Benchmark,
     BuildRow,
@@ -56,23 +57,6 @@ if TYPE_CHECKING:
     from .store.base import Store
     from .store.pool import ConnectionPool
     from .store.scheduled import ScheduledStore
-
-KNOWN_SECTIONS: tuple[str, ...] = (
-    "queue",
-    "builds",
-    "stores",
-    "experiments",
-    "sessions",
-    "clients",
-    "upstream",
-    "transfers",
-    "totals",
-    "benchmark",
-    "provisioning",
-    "gc",
-    "loop",
-)
-"""Section names :func:`collect` answers. New sections extend this tuple."""
 
 
 def collect(ctx: PynixdContext, wants: list[str] | None = None) -> StateReport:

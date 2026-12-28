@@ -28,6 +28,7 @@ from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.sessions import ClientSessions
 from pynixd.state_models import (
+    KNOWN_SECTIONS,
     DeferredOptimiseRow,
     FederatedError,
     LoopRow,
@@ -177,7 +178,7 @@ def test_the_loop_section_shows_the_largest_stall_and_when() -> None:
 def test_collect_empty_wants_answers_everything() -> None:
     report = state_collector.collect(cast("PynixdContext", _ctx()), [])
     answered = {name for name in StateReport.model_fields if getattr(report, name) is not None}
-    assert answered == set(state_collector.KNOWN_SECTIONS)
+    assert answered == set(KNOWN_SECTIONS)
 
 
 def test_the_gc_section_shows_a_pass_and_the_marks_it_collects_by() -> None:

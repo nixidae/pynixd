@@ -299,7 +299,7 @@ def _standby(conninfo: str) -> tuple[Server, EngineStore]:
 
 @pytest.mark.parametrize("when", ["before", "during"])
 async def test_a_stop_ends_a_standby_s_wait(postgres_conninfo: str, when: str) -> None:
-    """A SIGTERM ends the wait for the lease, whether it comes before the wait starts or in it (``__main__``).
+    """A SIGTERM ends the wait for the lease, whether it comes before the wait starts or in it (``cli/daemon.py``).
 
     The control is ``test_without_a_stop_a_standby_waits``.
     """

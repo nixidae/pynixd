@@ -11,6 +11,23 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+KNOWN_SECTIONS: tuple[str, ...] = (
+    "queue",
+    "builds",
+    "stores",
+    "experiments",
+    "sessions",
+    "clients",
+    "upstream",
+    "transfers",
+    "totals",
+    "benchmark",
+    "provisioning",
+    "gc",
+    "loop",
+)
+"""Section names :func:`pynixd.state.collect` answers. New sections extend this tuple."""
+
 WaitReason = Literal["unwanted", "local_slot", "pressure", "memory", "no_store", "scheduling"]
 """What a pending build waits for. :data:`WAITS_FOR` words each one."""
 

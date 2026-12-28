@@ -1554,6 +1554,9 @@ class Server:
                 sandbox.register_labels(registration.system_features)
         if isinstance(local_store, EngineStore):
             local_store.predecessor_runs = inherited is not None
+            if local_store.postgres is not None:
+                # psycopg takes 0.14 s to load, which the event loop would wait for.
+                await anyio.to_thread.run_sync(store_package.load, "open_postgres_db")
             await self._take_lease(local_store)
         await self._background.start(self._host_store, local_store, False, None, True)
 

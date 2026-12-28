@@ -38,7 +38,7 @@ known-first-party = [
 
 # The repository writes concurrency in one vocabulary, and that vocabulary is
 # anyio: the banned-api table of `nix/shared/ruff-anyio.toml`. This project
-# starts with `anyio.run(backend="asyncio", ...)` in `__main__.py`, so an anyio
+# starts with `anyio.run(backend="asyncio", ...)` in `startup.py`, so an anyio
 # primitive works anywhere in it. nixidae/nixidae#1143.
 
 # WireModel.from_reader / _wire_fields / _find_reader all resolve type

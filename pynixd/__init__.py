@@ -1,8 +1,24 @@
-"""pynixd - Python Nix daemon protocol proxy."""
+"""pynixd - Python Nix daemon protocol proxy.
 
+Every ``pynixd`` command imports this module first, so it loads nothing of the
+daemon: :class:`Server` arrives on the first read (nixidae/nixidae#2322).
+"""
+
+import importlib as _importlib
 import json as _json
+from typing import TYPE_CHECKING
 
-from .instance import Server
+if TYPE_CHECKING:
+    from .instance import Server as Server
+else:
+    # Out of the checker's sight: it would give `pynixd.__file__` this function's type.
+    def __getattr__(name: str) -> object:
+        if name != "Server":
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        server: object = _importlib.import_module(".instance", __name__).Server
+        globals()[name] = server
+        return server
+
 
 __all__ = ["Server"]
 
