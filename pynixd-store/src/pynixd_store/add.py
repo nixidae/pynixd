@@ -12,6 +12,7 @@ holds a path, which the GC skips (``gc.cc:551``).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import errno
 import fcntl
@@ -40,6 +41,7 @@ from nix_daemon_protocol.wire_time import Time
 from . import native, optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
+from .database import DatabaseError
 from .hintfmt import magenta
 from .manifest import ManifestError, move_pending, write_misses
 from .nar_check import (
@@ -56,6 +58,7 @@ from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
+from .uncut import until_done
 from .utils import MTIME_STORE
 
 if TYPE_CHECKING:
@@ -925,15 +928,28 @@ async def one_unit(engine: StoreEngine, real: Mapping[str, Path]) -> AsyncIterat
 
     The caller holds each path's lock and shields the commit, so a row either committed or did not. A path whose
     row committed keeps its files whatever failed after: deleting them would make the damage of nixidae/nixidae#1699.
+    So do all files when the database does not answer. The caller frees the locks only when the removal is over: it would
+    take the files of the next add.
     """
     try:
         yield
-    except BaseException:
+    except BaseException as failed:
+        cancelled = None
         with anyio.CancelScope(shield=True):
-            valid = {str(path) for path in await engine.query_valid_paths(real)}
-            orphans = [files for path, files in real.items() if path not in valid]
-            if orphans:
-                await anyio.to_thread.run_sync(_remove_orphans, orphans)
+            try:
+                valid = {str(path) for path in await engine.query_valid_paths(real)}
+            except DatabaseError:
+                log.warning("add_files_kept", paths=sorted(real), exc_info=True)
+            else:
+                orphans = [files for path, files in real.items() if path not in valid]
+                if orphans:
+                    # Not a thread of `anyio`: its wait ends at `Task.cancel()`, and does not say when the thread is done.
+                    removal = asyncio.get_running_loop().run_in_executor(None, _remove_orphans, orphans)
+                    cancelled = await until_done(removal)
+                    if cancelled is None:
+                        removal.result()
+        if cancelled is not None:
+            raise cancelled from failed
         raise
 
 
