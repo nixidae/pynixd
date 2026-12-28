@@ -93,6 +93,7 @@ Designs that no code follows yet.
 
 design/database-access
 design/builder-version
+design/derivation-hash-table
 design/liveness
 design/plugins
 design/waits
