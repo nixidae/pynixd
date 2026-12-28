@@ -52,6 +52,9 @@ but only the blue ones get rows.
 | `DerivationOutputs` | an output that a `.drv` file names | one or more per `.drv` |
 | `BuildTraceV3` | the path that a content-addressed derivation really made | one per such output |
 
+A row of `ValidPaths` takes about 430 bytes, one of `Refs` 60, one of `DerivationOutputs` 220 and one of
+`BuildTraceV3` 250.
+
 On SQLite, these tables stay exactly as Nix makes them. pynixd adds no column, index or trigger. So
 Nix can open the store at any time, and `nix-daemon` can take it back. pynixd writes the same rows
 that Nix writes. `ValidPaths` has an index that Nix makes itself, on the path. It has none on the hash.
@@ -73,8 +76,7 @@ When a path was last used.
   time. Nix knows only when a path came in.
 - **Why this shape:** one small row per path, because it changes again and again while the row in
   `ValidPaths` does not. On PostgreSQL the key is the id of the path, so the row goes with the path.
-  On SQLite the key is the text of the path. No reason for that is on record. The index on the time has no
-  reader either.
+  On SQLite the key is the text of the path. No reason for that is on record.
 - **Written** every few seconds, for the paths that clients and builds used, and for all that these
   paths need. A path that was written less than 5 minutes ago is left out. Without that, busy clients
   wrote the same rows again and again, and that was most of what pynixd wrote.
@@ -83,7 +85,7 @@ When a path was last used.
 - **A lost row:** the path counts as last used when it came in. The collector can delete it too early,
   but never while something needs it.
 - **Pruned** each hour on SQLite: the rows of paths that are gone.
-- **Size:** at most one row per path, 200 bytes each with both indexes.
+- **Size:** at most one row per path, about 200 bytes each.
 
 ### `PynixdGCRoot`
 
@@ -115,7 +117,8 @@ names.
 - **Read** by the collector, and by the uploader to find what still has to go up.
 - **A lost row** costs one question over the network.
 - **Pruned** when the other store turns out not to have the path any more. Else rows stay.
-- **Size:** one row per path and store, 290 bytes each with a short address.
+- **Size:** one row per path and store, about 350 bytes each. Much of that is the address of the other
+  store, which is in the row and again in the index: a short address makes it 290.
 
 The rows of the store `unvouched` have another meaning. They name the paths that a
 [build outside the sandbox](../guides/cloud-builders.md#run-tests-that-cannot-run-in-the-sandbox) made.
@@ -162,7 +165,7 @@ how much processor, memory and disk it used.
 - **A lost row:** the estimate is worse. With no row at all, the cost of the build is unknown.
 - **Pruned** at each write: the newest 20 per package, shape and machine stay, and the newest one that
   succeeded. Time does not remove rows, so a rebuild after months still has its estimate.
-- **Size:** 280 bytes per row, at most 21 rows per package, shape and machine.
+- **Size:** about 280 bytes per row, at most 21 rows per package, shape and machine.
 
 ### `PynixdBuildObservationSample`
 
@@ -174,7 +177,7 @@ The use of processor, memory and disk during one build, step by step.
   always wants one whole build.
 - **Written and pruned** with the row of its build.
 - **A lost row** leaves a gap in the picture of one build.
-- **Size:** 40 bytes per row. A long build has many.
+- **Size:** 45 bytes per row. A long build has many.
 
 ### `PynixdDerivationShape`
 
@@ -186,7 +189,7 @@ Which attribute names and features one "shape" stands for.
 - **Written** when a build ends, if the shape is new.
 - **A lost row:** you cannot say any more what the hash means. No estimate changes.
 - **Pruned:** never.
-- **Size:** one row per shape, some hundred bytes each.
+- **Size:** one row per shape, about 770 bytes each.
 
 ### `PynixdPlacementDecision`
 
@@ -201,7 +204,8 @@ Why the scheduler sent a build to a machine, or why the build waited.
 - **Read** by a person, or by a load test. pynixd itself does not read it.
 - **A lost row** costs one answer.
 - **Pruned** after 7 days.
-- **Size:** it grows with the builds, and with the time that they wait.
+- **Size:** about 870 bytes per row, and most of that is the text of the weights. It grows with the
+  builds, and with the time that they wait.
 
 ### `PynixdPlacementCandidate`
 
@@ -211,7 +215,7 @@ One machine that such a decision looked at, with each part of its score.
 - **Why this shape:** one row per decision and machine, stored together with the other machines of the
   same decision. Each part of the score has a column, so that you can sort by it.
 - **Written, read and pruned** with its decision.
-- **Size:** the number of decisions, times the number of machines.
+- **Size:** about 140 bytes per row: the number of decisions, times the number of machines.
 
 ### `PynixdBuilderPlatform`
 
@@ -294,7 +298,7 @@ Which entry of `/nix/store/.links` a file belongs to.
 - **Read** by the collector. Nix changes `.links` without this table, so each reader looks at the disk too.
 - **A lost row** costs one listing of `.links`.
 - **Pruned** when the entry is deleted.
-- **Size:** one row per entry, about 50 bytes each: 170 MB for 3.5 million entries.
+- **Size:** one row per entry, about 50 bytes each: 180 MB for 3.5 million entries.
 
 ### `PynixdSchema`
 
@@ -376,6 +380,7 @@ $ sudo sqlite3 -readonly /nix/var/nix/db/db.sqlite \
 
 Reading is safe while pynixd runs. Do not write to the tables by hand.
 
-The sizes on this page are from a new SQLite database with 40,000 made-up rows per table, indexes included.
+The sizes on this page are from the SQLite database of a store in daily use, indexes included. Only the size
+of `PynixdBucketNar` is from made-up rows.
 The tables are in `pynixd-store/src/pynixd_store/db_migrations.py`, and for PostgreSQL in
 `postgres_schema.py` beside it. `tests/unit/test_store_database_doc.py` fails when a table is missing here.
