@@ -7,7 +7,8 @@ import threading
 import time
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import IO, Any
 
 import anyio
 import pytest
@@ -15,9 +16,6 @@ import pytest
 from pynixd_store.builder import cgroup
 from pynixd_store.builder.memory_floor import AFTER_SECONDS
 from pynixd_store.builder.swap_hold import LEAST_DIRTY, SwapHold, keep, works
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 OWN = (60, 7)
 HELD = (1, 0)
@@ -152,6 +150,35 @@ def test_the_next_pynixd_starts_whatever_the_file_holds(node: Node, left: bytes)
     hold.lift()
     assert node.values() == OWN
     assert not node.saved.read_text()
+
+
+class _Killed(Exception):
+    pass
+
+
+def test_a_pynixd_that_is_killed_while_it_saves_leaves_the_machines_values(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settings are held then, so without them the next one takes 1 and 0 for the machine's own. nixidae/nixidae#2369."""
+    node.builds_run(running=True)
+    hold = node.hold()
+    hold.step()
+    node.swappiness.write_text("30\n")
+    opens = Path.open
+
+    def killed(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> IO[Any]:
+        file = opens(path, mode, *args, **kwargs)
+        if path == node.saved and ("w" in mode or "+" in mode):
+            file.close()
+            raise _Killed
+        return file
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", killed)
+        with pytest.raises(_Killed):
+            hold.step()
+    node.hold().lift()
+    assert node.values() == (30, 7)
 
 
 def test_a_good_value_beside_a_bad_one_comes_back(node: Node) -> None:

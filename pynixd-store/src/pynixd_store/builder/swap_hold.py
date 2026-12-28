@@ -151,8 +151,13 @@ class SwapHold:
         self._save()
 
     def _save(self) -> None:
-        if self._saved is not None:
-            self._saved.write_text(json.dumps(self._own) if self._own else "")
+        """In one write over the old text. Emptied first, a pynixd that is killed between the two loses the machine's values."""
+        if self._saved is None:
+            return
+        text = json.dumps(self._own).encode() if self._own else b""
+        with self._saved.open("r+b", buffering=0) as file:
+            file.write(text.ljust(self._saved.stat().st_size) if text else text)
+            file.truncate(len(text))
 
 
 async def keep(swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
