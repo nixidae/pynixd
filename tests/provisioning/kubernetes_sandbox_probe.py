@@ -30,6 +30,9 @@ ARMS = (REFERENCE, "pynixd", "pod", "pod-userns")
 # Not under /tmp: Nix refuses a build directory below a world-writable one.
 NIX_ROOT = "/var/lib/nix-arm"
 NIX_STORE = f"local?root={NIX_ROOT}"
+CORES = "--option cores 1"
+"""The client's word, the same in every arm. Without it a pod's build gets its store's ``pod_cores``, whatever the node
+has, and the other builds get the node's."""
 
 type Probe = dict[str, Any]
 """One arm's JSON: nested facts, each a string, a number or a list."""
@@ -53,7 +56,11 @@ EVERY_POD = {
 }
 # Measured 2026-11-22: UML guest, containerd, Kubernetes 1.37.
 KNOWN: dict[str, dict[str, str]] = {
-    "pynixd": EVERY_ARM,
+    "pynixd": {
+        **EVERY_ARM,
+        # `NIX-DEFECT` in `builder/local.py`, nixidae/nixidae#2294.
+        "mounts": "Nix binds the store path of its /bin/sh, which is not valid in the arm's store; pynixd does not",
+    },
     "pod": {
         **EVERY_POD,
         "mounts": "the container's masked /proc and tmpfs /dev nodes; /bin/sh without its store path",
@@ -100,10 +107,10 @@ async def built(cp: Machine, settings: Mapping[str, str], arm: str, nonce: str) 
         await cp.succeed(
             f"nix --extra-experimental-features nix-command copy --no-check-sigs --to {shlex.quote(NIX_STORE)} {drv}"
         )
-        await cp.succeed(f"nix-store --store {shlex.quote(NIX_STORE)} --realise {drv}", timeout=600)
+        await cp.succeed(f"nix-store --store {shlex.quote(NIX_STORE)} {CORES} --realise {drv}", timeout=600)
         text = (await cp.files.read_text(f"{NIX_ROOT}{out}")).rstrip("\n")
     else:
-        await as_tester(cp, f"nix-store --realise {drv}", timeout=600)
+        await as_tester(cp, f"nix-store {CORES} --realise {drv}", timeout=600)
         text = (await cp.files.read_text(out)).rstrip("\n")
     probe: Probe = json.loads(text)
     return probe
