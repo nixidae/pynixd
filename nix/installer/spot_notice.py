@@ -5,7 +5,7 @@ EC2 gives a spot instance two minutes' notice, then stops it. A builder whose
 then loses the writes in flight, and its next start hashes every recent path
 again (``pynixd_store/unclean.py``). The build on it is lost either way: the
 controller drains the builder at the same notice. So this watcher powers the
-machine off at once. systemd stops pynixd, which removes its unclean marker,
+machine off at once. systemd stops pynixd, which syncs its last paths,
 and then unmounts ``/nix`` (``RequiresMountsFor`` on the units).
 """
 

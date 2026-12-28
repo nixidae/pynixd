@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 
 HELLO = "/nix/store/00000000000000000000000000000000-hello"
 LIBC = "/nix/store/11111111111111111111111111111111-libc"
+OTHER = "/nix/store/22222222222222222222222222222222-other"
 
 
 def _registration(path: str, *references: str) -> Registration:
@@ -95,6 +97,14 @@ async def test_the_newest_path_comes_first_and_once(store_db: LocalStoreDB) -> N
     await store_db.nix.register_valid_paths([_registration(HELLO, LIBC)], unsynced=[HELLO])
     await store_db.nix.register_valid_paths([_registration(LIBC)], unsynced=[LIBC])
     assert await store_db.unsynced.paths() == [HELLO, LIBC]
+
+
+async def test_a_time_adds_the_paths_registered_since(store_db: LocalStoreDB) -> None:
+    """What a marker of an older pynixd asks for: its paths have no row."""
+    await store_db.nix.register_valid_paths([replace(_registration(LIBC), registration_time=50)])
+    await store_db.nix.register_valid_paths([_registration(HELLO)], unsynced=[HELLO])
+    await store_db.nix.register_valid_paths([replace(_registration(OTHER), registration_time=10)])
+    assert await store_db.unsynced.paths(since=50) == [HELLO, LIBC]
 
 
 async def test_a_step_deletes_in_small_transactions(store_db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch) -> None:

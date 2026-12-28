@@ -1,32 +1,34 @@
-"""The ``background`` sync of a store's new paths: register at once, ``syncfs`` in steps (nixidae/nixidae#1080).
+"""The steps that sync a store's new paths and empty ``PynixdUnsynced``: docs/design/unsynced-paths.md.
 
-docs/design/background-sync.md. A step reads the largest ``ValidPaths.id``, runs ``syncfs`` on the store's file
-system, and then calls every row up to that id durable: one ``syncfs`` covers the writes of every process on the file
-system, and each path's files are written before the statement that gives its row an id. Until the first step has
-ended, each path still syncs on its own, so no row of an earlier run is taken as covered.
-
-The start check by id, and a mark that outlives the process, come next. Until then the start after a crash checks by
-time: the heartbeat says when the last step that ended began, which misses a copied path with an old
-``registrationTime``.
+A registration writes a row for each path whose files may not be on the disk yet. A step reads the newest row, runs
+``syncfs`` on the store's file system, and deletes the rows up to that one: each path's files are written before its row,
+so the ``syncfs`` covers them, whichever process wrote them. The mode ``background`` lets each new path skip its own sync.
+The mode ``path`` has steps too, for the files that another program put in the store.
 """
 
 from __future__ import annotations
 
+import os
+import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
+import anyio
 import anyio.to_thread
 import structlog
 
-from .gc import sync_filesystem
+from .database import DatabaseError
+from .gc import sync_filesystem_of
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .nix_tables import NixTables
+    from .unsynced_tables import UnsyncedTables
 
 log = structlog.get_logger(__name__)
+
+STEP_SECONDS: Final = 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,21 +36,42 @@ class SyncState:
     """How a store syncs its new paths now, for ``pynixd state``."""
 
     configured: Literal["path", "background"]
-    failed: bool = False
-    """A ``syncfs`` failed: each path syncs on its own until the next start checks the store."""
     steps: BackgroundSync | None = None
 
 
-class BackgroundSync:
-    """The steps of one process, and how far they reached."""
+class _ClosedError(Exception):
+    """The store closed between the begin of a step and its ``syncfs``: nothing was synced, and nothing is lost."""
 
-    def __init__(self, nix: NixTables, store_dir: Path) -> None:
-        self._nix = nix
+
+class BackgroundSync:
+    """The steps of one process.
+
+    A failed ``syncfs`` ends them for the life of the process, and the barrier in the table ends those of each other
+    process: Linux marks the pages of a failed write back clean, so the next ``syncfs`` succeeds with the data lost.
+    """
+
+    def __init__(self, unsynced: UnsyncedTables, store_dir: Path, *, background: bool) -> None:
+        """Open the store directory. It blocks, and comes before the first write of the process.
+
+        Linux tells of a failed write once to each descriptor that is open, and only once to all that open later. The
+        collector's ``syncfs`` would take the error of a descriptor that each step opens anew.
+        """
+        self._unsynced = unsynced
         self._store_dir = store_dir
-        self.mark: int | None = None
-        """The largest id a step covered; ``None`` before the first step ended."""
+        self._background = background
+        self._fd = os.open(store_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self._stepping = anyio.Lock()
+        # Of the thread, which a cancelled step leaves behind: its error must still reach the next step.
+        self._syncing = threading.Lock()
+        self._error: OSError | None = None
+        self._closed = False
+        self._barrier_due = False
+        self.failed = False
+        """A ``syncfs`` failed, or the store directory is not mounted: each path syncs on its own until a start checks."""
+        self.waiting: int | None = None
+        """The rows after the last step; ``None`` before the first."""
         self.finished: float | None = None
-        """When the last step that ended had started, before it read the largest id."""
+        """When the last step that ended had started."""
         self.synced: float | None = None
         """When the last ``syncfs`` that ended had started."""
         self.sync_seconds: float | None = None
@@ -56,33 +79,94 @@ class BackgroundSync:
 
     @property
     def covers(self) -> bool:
-        """Whether a new path may skip its own sync: a step has ended, so the next ones take it."""
-        return self.mark is not None
+        """Whether a new path may skip its own sync."""
+        return self._background and not self.failed and self._unsynced.usable
 
-    async def step(self) -> None:
-        """Read the largest id, ``syncfs``, and move the mark there. A failure raises and leaves the mark as it was."""
-        started = time.time()
-        newest = await self._nix.newest_valid_path_id()
-        if self.mark is not None and newest <= self.mark:
-            self.finished = started
-            return
-        began = time.monotonic()
-        # A hung `syncfs` keeps its thread; a caller's deadline still ends the step, and the mark stays.
-        await anyio.to_thread.run_sync(sync_filesystem, self._store_dir, abandon_on_cancel=True)
-        self.synced = started
-        self.sync_seconds = time.monotonic() - began
-        self.mark = newest if self.mark is None else max(self.mark, newest)
-        self.finished = started
-        log.debug("background_sync_step", mark=self.mark, seconds=round(self.sync_seconds, 3))
+    async def step(self, *, always: bool = False) -> bool:
+        """Sync the files of each row that is there now, and delete those rows. Whether that went well.
 
-    async def flush(self) -> None:
-        """``syncfs`` with no read of the database, for a stop: the server closes the store's database first.
-
-        The mark does not move: nothing read the largest id before this ``syncfs``.
+        Nothing raises: the rows stay instead. With *always* it syncs without a row too, for the paths of an older
+        pynixd, which writes none.
         """
-        started = time.time()
+        async with self._stepping:
+            if self._closed:
+                # It waited behind the last step.
+                return False
+            started = time.time()
+            try:
+                done = await self._step(started, always=always)
+                if self._unsynced.usable:
+                    self.waiting = await self._unsynced.count()
+            except DatabaseError:
+                log.warning("background_sync_step_skipped", store_dir=str(self._store_dir), exc_info=True)
+                return False
+            self.finished = started
+            return done
+
+    async def _step(self, started: float, *, always: bool) -> bool:
+        if not self._unsynced.usable:
+            return not always or await self._sync(started)
+        if self.failed:
+            if self._barrier_due:
+                await self._block()
+            return False
+        if await self._unsynced.blocked():
+            self.failed = True
+            log.error("background_sync_blocked", store_dir=str(self._store_dir))
+            return False
+        newest = await self._unsynced.newest()
+        if newest is None and not always:
+            return True
+        if not await self._sync(started):
+            return False
+        if newest is not None:
+            await self._unsynced.synced(newest)
+        log.debug("background_sync_step", newest=newest, seconds=self.sync_seconds)
+        return True
+
+    async def _sync(self, started: float) -> bool:
         began = time.monotonic()
-        await anyio.to_thread.run_sync(sync_filesystem, self._store_dir, abandon_on_cancel=True)
+        try:
+            # A hung `syncfs` keeps its thread; a caller's deadline still ends the step, and the rows stay.
+            await anyio.to_thread.run_sync(self._syncfs, abandon_on_cancel=True)
+        except OSError:
+            log.exception("background_sync_failed", store_dir=str(self._store_dir))
+            await self.fail()
+            return False
+        except _ClosedError:
+            return False
         self.synced = started
         self.sync_seconds = time.monotonic() - began
-        self.finished = started
+        return True
+
+    async def fail(self) -> None:
+        """No more steps here, and the barrier for those of other processes. A step tries again when the write fails."""
+        self.failed = True
+        self._barrier_due = True
+        await self._block()
+
+    async def _block(self) -> None:
+        if self._unsynced.usable:
+            await self._unsynced.block()
+        self._barrier_due = False
+
+    def _syncfs(self) -> None:
+        with self._syncing:
+            if self._closed:
+                raise _ClosedError
+            if self._error is None:
+                try:
+                    sync_filesystem_of(self._fd, self._store_dir)
+                except OSError as error:
+                    self._error = error
+            if self._error is not None:
+                raise OSError(self._error.errno, self._error.strerror, str(self._store_dir))
+
+    def close(self) -> None:
+        """No more steps. A ``syncfs`` that still runs keeps the directory open: the number would go to another file."""
+        self._closed = True
+        if self._syncing.acquire(blocking=False):
+            try:
+                os.close(self._fd)
+            finally:
+                self._syncing.release()

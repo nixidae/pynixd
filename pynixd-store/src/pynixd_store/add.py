@@ -794,7 +794,7 @@ async def add_dump(
                         ),
                     )
                     with anyio.CancelScope(shield=True):
-                        await engine.register_valid_paths([info], report)
+                        await engine.register_valid_paths([info], report, synced=placement.fsync)
             delete_lock = True
         finally:
             await release_locks([lock], delete=delete_lock)
@@ -877,9 +877,12 @@ def flat(name: str, file: FlatFile, store_dir: str) -> PlacedFile:
 async def add_placed(
     engine: StoreEngine,
     files: Iterable[PlacedFile],
-    register: Callable[[list[Registration]], Awaitable[None]],
+    register: Callable[[list[Registration], bool], Awaitable[None]],
 ) -> None:
-    """Many files whose paths are known before: one thread call and one transaction. A valid path stays as it is."""
+    """Many files whose paths are known before: one thread call and one transaction. A valid path stays as it is.
+
+    *register* takes the registrations, and whether their files are on the disk.
+    """
     by_path = {file.registration.path: file for file in files}
     valid = {str(path) for path in await engine.query_valid_paths(by_path)}
     # Every caller takes the locks in one order.
@@ -910,7 +913,7 @@ async def add_placed(
             await engine.db.links.record(await anyio.to_thread.run_sync(place))
             if placing:
                 with anyio.CancelScope(shield=True):
-                    await register([by_path[path].registration for path in placing])
+                    await register([by_path[path].registration for path in placing], placement.fsync)
         delete_locks = True
     finally:
         await release_locks(locks, delete=delete_locks)
@@ -976,7 +979,7 @@ async def placement_for(
 
     A store with ``fsync-metadata`` on syncs every path, whatever a session asks: a durable row over files a crash
     can lose is a valid path with wrong contents (nixidae/nixidae#1699). In the ``background`` mode its steps do that
-    instead, once the first has ended (:mod:`background_sync`).
+    instead (:mod:`background_sync`). The caller hands :attr:`Placement.fsync` on to the registration.
 
     The caller moves *paths* into place next (:meth:`NixTables.sync_deletes
     <pynixd_store.nix_tables.NixTables.sync_deletes>`).

@@ -34,7 +34,7 @@ store database's backend makes (`Backend.shared_locks`), and `EngineStore` sets 
   and the object. A delete holds the path for the narinfo, the row and the object. So add and delete exclude each
   other across the row and the object, as one process does today.
 - A successor never cleans up its predecessor's running uploads at start: `check_after_unclean_stop` stays skipped
-  when `predecessor_runs`.
+  while the predecessor holds its `unclean.RunLock`.
 
 One mechanism per database engine, because the database is the one thing both processes share:
 

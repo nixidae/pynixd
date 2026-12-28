@@ -28,8 +28,10 @@ from .asked import AskedPaths
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
+from .database import DatabaseError
 from .errors import BucketObjectDamaged, BucketObjectGone, CollectedElsewhere, NoFiles
 from .framed_dump import add_framed_dump
+from .gc import sync_filesystem
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
 from .local_store_db import LocalStoreDB
@@ -121,7 +123,7 @@ class StoreEngine:
         self.hashes_self_reference_positions = True
         #: The pass that links a built output after its build answers; ``None`` links it before (:mod:`deferred_optimise`).
         self.optimiser: DeferredOptimiser | None = None
-        #: The ``background`` sync of new paths; ``None`` syncs each path before its row (:mod:`background_sync`).
+        #: The steps that sync new paths; with ``None`` each path syncs before its row (:mod:`background_sync`).
         self.background_sync: BackgroundSync | None = None
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
@@ -317,7 +319,7 @@ class StoreEngine:
         closure = await self.lower.engine.query_closure_with_info(sorted(held))
         upper = await self.db.nix.valid_paths(str(info.path) for info in closure)
         if missing := [info for info in closure if info.path not in upper]:
-            await self._register(await self.prepare_registrations(missing))
+            await self._register(await self.prepare_registrations(missing), synced=True)
         return held
 
     async def _split(self, paths: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -560,7 +562,7 @@ class StoreEngine:
             registrations = await self.prepare_registrations([placed.info], report, placed.read)
             await self.content.publish(placed.info)
             with anyio.CancelScope(shield=True):
-                await self._register(registrations)
+                await self._register(registrations, synced=placed.synced)
 
     async def import_nar(
         self,
@@ -657,6 +659,7 @@ class StoreEngine:
         read: register.DrvReader | None = None,
         *,
         optimise: Sequence[str] = (),
+        synced: bool = False,
     ) -> None:
         """Make *infos* valid in Nix's own tables, as ``LocalStore::registerValidPaths`` does.
 
@@ -668,10 +671,13 @@ class StoreEngine:
         takes the lower info first, so the request updates that row.
 
         *optimise* names the paths that :attr:`optimiser` links later, queued in the same transaction.
+
+        *synced* says that the caller has the files on the disk. It decided that before it moved them: a step of
+        :attr:`background_sync` can fail in between, which changes the answer for the next path.
         """
         infos = list(infos)
         await self._register_lower_first(infos)
-        await self._register(await self.prepare_registrations(infos, report, read), optimise)
+        await self._register(await self.prepare_registrations(infos, report, read), optimise, synced=synced)
 
     async def _register_lower_first(self, infos: list[ValidPathInfo]) -> None:
         """Copy up the lower store's info of each of *infos* it holds and this store does not, shielded."""
@@ -681,7 +687,8 @@ class StoreEngine:
         held = sorted(str(path) for path in await self.lower.engine.query_valid_paths(rest))
         if held:
             with anyio.CancelScope(shield=True):
-                await self._register(await self.prepare_registrations(await self.lower.engine.query_path_infos(held)))
+                infos = await self.lower.engine.query_path_infos(held)
+                await self._register(await self.prepare_registrations(infos), synced=True)
 
     async def prepare_registrations(
         self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
@@ -709,13 +716,39 @@ class StoreEngine:
         """Make the staged *files* valid, in one registration. The caller roots them."""
         if not self.keeps_files:
             raise NoFiles(f"store {self._name} keeps no files on this machine, so it takes no placed files: only a NAR")
-        await add.add_placed(self, files, self._register)
+        await add.add_placed(self, files, lambda registrations, synced: self._register(registrations, synced=synced))
 
-    async def _register(self, registrations: list[register.Registration], optimise: Sequence[str] = ()) -> None:
-        if (await self.settings()).sync_before_registering:
+    async def sync_files(self) -> None:
+        """``syncfs`` on the store's file system. An :exc:`OSError` also ends :attr:`background_sync`.
+
+        Linux tells of the lost write only here: a pynixd that opens the store directory later does not hear of it.
+        """
+        try:
+            await anyio.to_thread.run_sync(sync_filesystem, self.layout.real_store_dir)
+        except OSError:
+            if self.background_sync is not None:
+                try:
+                    await self.background_sync.fail()
+                except DatabaseError:
+                    # The next step tries again.
+                    log.warning("background_sync_not_blocked", store=self._name, exc_info=True)
+            raise
+
+    async def _register(
+        self, registrations: list[register.Registration], optimise: Sequence[str] = (), *, synced: bool
+    ) -> None:
+        settings = await self.settings()
+        # With `fsync-metadata = false` a crash can damage the database itself, so no row in it proves anything.
+        rows = not synced and self.keeps_files and settings.fsync_metadata
+        unsynced = [registration.path for registration in registrations] if rows else []
+        if unsynced and not self.db.unsynced.usable:
+            # Nothing would remember them, so they are on the disk before their row.
+            await self.sync_files()
+            unsynced = []
+        if settings.sync_before_registering:
             # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
             await anyio.to_thread.run_sync(os.sync)
-        await self.db.nix.register_valid_paths(registrations, optimise)
+        await self.db.nix.register_valid_paths(registrations, optimise, unsynced)
         register.remember_hashes(registrations)
         for registration in registrations:
             self._on_change(StorePath(path=registration.path))
@@ -808,7 +841,7 @@ class StoreEngine:
         return await self.content.contents_good(path, parse_any_sha256(str(info.info.nar_hash)))
 
     async def check_after_unclean_stop(
-        self, since: int, progress: Progress = lambda _done, _total: None
+        self, since: int | None = None, progress: Progress = lambda _done, _total: None
     ) -> tuple[list[str], list[str]] | None:
         """Repair what a stop part way through a write left (:meth:`Content.recover`): the removed and the kept paths."""
         return await self.content.recover(since, progress)

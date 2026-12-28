@@ -129,6 +129,17 @@ remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When a start checks fewer paths
+
+From 29 December 2026, pynixd remembers in the store database which paths are not on the disk yet. After a
+power loss, a start checks only these. The upgrade needs no restart: a hand-over keeps the builds.
+
+- If an older pynixd was killed or lost its power, the first full start of the new one still checks by time, once. That can
+  take minutes.
+- **Before you go back** to an older pynixd, stop the new one cleanly, or switch, which hands over. If the machine lost
+  its power under the new one, start the new one first. If you cannot, run
+  `sudo nix-store --verify --check-contents`: the older pynixd does not know which paths to check.
+
 ## When a pool has a feature named `unsandboxed`
 
 From 28 December 2026, the feature `unsandboxed` belongs to pynixd: it marks a

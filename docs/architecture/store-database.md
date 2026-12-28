@@ -139,6 +139,22 @@ The paths whose equal files pynixd still has to link together.
 - **Pruned** when the path is linked, or gone.
 - **Size:** nearly empty on a store that has time between builds.
 
+### `PynixdUnsynced`
+
+The paths whose files may not be on the disk yet.
+
+- **Why:** Linux keeps new files in memory for a while. After a power loss a valid path can have empty
+  files. So pynixd checks the hash of the paths that had no sync yet, and only of these.
+- **Why this shape:** the row is written together with the path in `ValidPaths`, so a power loss that keeps the
+  path keeps the row too. The key is a number that never comes back, and not the path: a path that is repaired while
+  a sync runs gets a new row, and that sync does not remove it. The row with the number 0 is no path. It says that
+  a sync failed, and it keeps all rows until a start has checked them.
+- **Written** when a path is registered, unless pynixd synced its files before.
+- **Read** each minute, and at the start.
+- **A lost row:** a damaged path stays valid.
+- **Pruned** after the sync of the file system each minute, and at a clean stop: at most 500 rows at a time.
+- **Size:** the new paths of one minute, a few bytes each.
+
 ### `PynixdLive`
 
 Nothing reads or writes it. The collector keeps the set of needed paths in memory. To write that set held the

@@ -26,7 +26,7 @@ from .liveness import RootsTracker, walk_volatile
 from .local_store_db import LocalStoreDB
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from .asked import AskedPaths
     from .builder.plugin import Reclaimable
@@ -45,17 +45,22 @@ def sync_filesystem(directory: str | Path) -> None:
     30 s after by default, and ZFS at the next transaction group. ``syncfs``
     commits one file system; ``sync`` (macOS has no ``syncfs``) commits all.
     """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        sync_filesystem_of(fd, directory)
+    finally:
+        os.close(fd)
+
+
+def sync_filesystem_of(fd: int, directory: str | Path) -> None:
+    """:func:`sync_filesystem` of *directory*, which *fd* has open."""
     syncfs = getattr(_LIBC, "syncfs", None)
     if syncfs is None:
         os.sync()
         return
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        if syncfs(fd) != 0:
-            errno = ctypes.get_errno()
-            raise OSError(errno, os.strerror(errno), str(directory))
-    finally:
-        os.close(fd)
+    if syncfs(fd) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno), str(directory))
 
 
 def pressure_usage(directory: str | Path) -> tuple[int, int]:
@@ -271,10 +276,20 @@ class GarbagePlanner:
     as unknown. *db* is a :class:`LocalStoreDB` or anything with the same queries.
     """
 
-    def __init__(self, layout: StoreLayout | None, db: Any, *, asked: AskedPaths | None = None) -> None:
+    def __init__(
+        self,
+        layout: StoreLayout | None,
+        db: Any,
+        *,
+        asked: AskedPaths | None = None,
+        sync_files: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        """*sync_files* is :meth:`StoreEngine.sync_files <pynixd_store.engine.StoreEngine.sync_files>`; without one
+        :meth:`settled_usage` syncs nothing."""
         self.layout = layout
         self.db = db
         self.asked = asked
+        self._sync_files = sync_files
 
     #: Whether :meth:`usage` is a reading of this machine's disk, which builds here share.
     on_disk = True
@@ -290,11 +305,8 @@ class GarbagePlanner:
     async def settled_usage(self) -> tuple[int, int] | None:
         """:meth:`usage` once what earlier deletes freed is counted as free."""
 
-        def settle() -> tuple[int, int] | None:
-            self.sync()
-            return self.disk_usage()
-
-        return await run_sync(settle)
+        await self.sync()
+        return await self.usage()
 
     async def take_to_free(
         self, ordered: Sequence[str], need: int, seconds: float = math.inf
@@ -367,13 +379,12 @@ class GarbagePlanner:
             log.warning("gc_mirror_refresh_failed", exc_info=True)
             return None
 
-    def sync(self) -> None:
-        """:func:`sync_filesystem` on the store's file system; a failure only leaves the next reading stale."""
-        directory = getattr(self.layout, "real_store_dir", None)
-        if directory is None:
+    async def sync(self) -> None:
+        """Bring the deletes to the disk; a failure only leaves the next reading stale."""
+        if self._sync_files is None:
             return
         try:
-            sync_filesystem(directory)
+            await self._sync_files()
         except OSError:
             log.warning("gc_sync_failed", exc_info=True)
 

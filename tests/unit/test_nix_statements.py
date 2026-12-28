@@ -35,7 +35,6 @@ SIG_B = Signature("cache-b:ZGVm")
 READ_THE_WHOLE_STORE: Final = {
     "any_valid_path",
     "all_valid_paths",
-    "paths_registered_since",
     "path_from_nar_hash",
     "dead_drv_traces",
 }

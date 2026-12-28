@@ -1,7 +1,7 @@
-"""A store in the ``background`` sync mode hands over to a new process: docs/design/background-sync.md, #1080.
+"""A store in the ``background`` sync mode hands over to a new process: docs/design/unsynced-paths.md.
 
 Both processes run here, as in ``test_two_on_one_store.py``: the new one starts beside the old one, and the old one
-stops. Its paths skipped their own sync, so it runs one more step before it removes its marker.
+stops. Its paths skipped their own sync, so each has a row in ``PynixdUnsynced`` until a step of either one.
 """
 
 from __future__ import annotations
@@ -56,28 +56,24 @@ async def _add(url: str, tmp_path: Path, name: str) -> str:
     return out.strip()
 
 
-def _newest(tmp_path: Path) -> int:
+def _unsynced(tmp_path: Path) -> set[str]:
     with closing(sqlite3.connect(tmp_path / "store/nix/var/nix/db/db.sqlite")) as db:
-        (row,) = db.execute("SELECT coalesce(max(id), 0) FROM ValidPaths").fetchall()
-        return int(row[0])
+        rows = db.execute("SELECT v.path FROM PynixdUnsynced u LEFT JOIN ValidPaths v ON v.id = u.id")
+        return {str(path) for (path,) in rows}
 
 
-def _id(tmp_path: Path, path: str) -> int:
-    with closing(sqlite3.connect(tmp_path / "store/nix/var/nix/db/db.sqlite")) as db:
-        (row,) = db.execute("SELECT id FROM ValidPaths WHERE path = ?", (path,)).fetchall()
-        return int(row[0])
-
-
-async def test_the_old_process_steps_once_more_before_it_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    syncs: list[int] = []  # the largest id in the database at each `syncfs`
+async def test_the_old_process_leaves_no_path_that_nobody_synced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_syncfs: list[set[str]] = []
     own_syncs: list[Path] = []
-    real = gc.sync_filesystem
+    real = gc.sync_filesystem_of
 
-    def recorded(directory: Path) -> None:
-        syncs.append(_newest(tmp_path))
-        real(directory)
+    def recorded(fd: int, directory: Path) -> None:
+        at_syncfs.append(_unsynced(tmp_path))
+        real(fd, directory)
 
-    monkeypatch.setattr(background_sync, "sync_filesystem", recorded)
+    monkeypatch.setattr(background_sync, "sync_filesystem_of", recorded)
     monkeypatch.setattr(add, "sync_store_path", own_syncs.append)
 
     stop, stopped = anyio.Event(), anyio.Event()
@@ -91,18 +87,20 @@ async def test_the_old_process_steps_once_more_before_it_goes(tmp_path: Path, mo
     with capture_logs() as logs:
         async with anyio.create_task_group() as tasks:
             url = await tasks.start(old)
-            assert syncs == [0], "the first step of the old process"
-            path = await _add(url, tmp_path, "from-old")
+            assert at_syncfs == [], "a store with no new path ran a syncfs"
+            first = await _add(url, tmp_path, "first")
             async with _serve(tmp_path, "new") as new:
+                assert at_syncfs == [{first}], "the new process synced what the old one wrote"
+                second = await _add(url, tmp_path, "second")
                 stop.set()
                 await stopped.wait()
-                # The new process's first step, then the old one's at its stop. The server closes the store's
-                # database before the store, so the stop must not need it.
-                assert len(syncs) == 3, syncs
-                assert syncs[-1] >= _id(tmp_path, path), "the old process left before a syncfs covered its path"
-                assert await _add(new, tmp_path, "from-new")
-    assert own_syncs == [], "a path synced on its own after the first step"
-    assert unclean.find(tmp_path / "store/nix/var/nix").last is None, "a clean stop left its marker"
+                assert at_syncfs == [{first}, {second}], "the old process left before a syncfs covered its path"
+                assert _unsynced(tmp_path) == set()
+                third = await _add(new, tmp_path, "third")
+    assert at_syncfs[2:] == [{third}]
+    assert _unsynced(tmp_path) == set(), "a clean stop left rows"
+    assert own_syncs == [], "a path synced on its own"
+    assert not unclean.find(tmp_path / "store/nix/var/nix").dead, "a clean stop left its lock file"
     assert "unclean_stop_checked" not in {entry["event"] for entry in logs}
 
 

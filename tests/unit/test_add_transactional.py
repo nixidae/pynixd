@@ -14,9 +14,12 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import pytest
 
-from pynixd_store import native, nix_tables
+from pynixd_store import engine as engine_module, native, nix_tables
 from pynixd_store.add import add_dump, delete_path
+from pynixd_store.background_sync import BackgroundSync
 from pynixd_store.content_address import Method
+from pynixd_store.db_migrations import SchemaState
+from pynixd_store.gc import GarbagePlanner
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from tests.unit.test_import_off_loop import CONFIG, PATH, _engine, _info, _pieces, _tree
@@ -253,3 +256,62 @@ async def test_the_deletes_in_memory_are_bounded(tmp_path: Path, monkeypatch: py
         assert set(nix._deleted) == {"/nix/store/a", "/nix/store/b"}
         await nix.invalidate_path("/nix/store/c")
         assert not nix._deleted
+
+
+async def test_a_step_that_fails_during_an_add_leaves_the_path_its_row(tmp_path: Path) -> None:
+    """The add decided before the failure that a step would sync its files. Asked again, it would say it synced them."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        steps = SimpleNamespace(covers=True)
+        engine.background_sync = cast("Any", steps)
+
+        async def fails() -> None:
+            steps.covers = False
+
+        _wrap_commit(engine, fails)
+        prepare = engine.prepare_registrations
+
+        async def prepared(*args: Any) -> Any:  # noqa: ANN401 -- as the method it wraps
+            await fails()
+            return await prepare(*args)
+
+        engine.prepare_registrations = prepared  # type: ignore[assignment]
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert await engine.db.unsynced.paths() == [str(PATH)]
+
+
+async def test_a_failed_syncfs_of_the_collector_stops_the_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux tells of the lost write once to a descriptor that opens later, and the collector's was the one."""
+
+    def broken(_directory: Path) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(engine_module, "sync_filesystem", broken)
+    async with _engine(tmp_path / "root") as engine:
+        engine.background_sync = BackgroundSync(engine.db.unsynced, tmp_path, background=True)
+        planner = GarbagePlanner(engine.layout, engine.db, sync_files=engine.sync_files)
+        assert await planner.settled_usage() is not None
+        assert engine.background_sync.failed
+        assert await engine.db.unsynced.blocked()
+
+
+async def test_a_path_that_nothing_would_remember_is_synced_before_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the table, the files that another program placed have no other cover."""
+    nar = _tree(tmp_path / "src")
+    events: list[str] = []
+    monkeypatch.setattr(engine_module, "sync_filesystem", lambda _directory: events.append("syncfs"))
+    async with _engine(tmp_path / "root") as engine:
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert events == []
+        engine.db.schema = SchemaState(version=0, usable=False)
+
+        async def mark() -> None:
+            events.append("commit")
+
+        _wrap_commit(engine, mark)
+        await engine.register_valid_paths([_info(nar)])
+    assert events == ["syncfs", "commit"]

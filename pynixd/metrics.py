@@ -95,6 +95,12 @@ BUILDS_WAITING = Gauge(
     ["reason"],
 )
 
+UNSYNCED_PATHS = Gauge(
+    "pynixd_unsynced_paths",
+    "Paths whose files may not be on the disk yet, after the last sync step: the next start checks them",
+    ["store_id"],
+)
+
 CLIENT_OPS = Gauge(
     "pynixd_client_ops_in_progress",
     "Client operations pynixd is answering now",

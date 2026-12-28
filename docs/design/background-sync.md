@@ -1,12 +1,9 @@
 # Background sync of new paths
 
-Status: the first step is built, nixidae/nixidae#1080: the setting `sync`, the
-steps with `syncfs`, and the `sync` row of `pynixd state`. The mark is in
-memory only, so the start after a crash checks by time, and can miss a copied
-path. The durable mark, the check by id and the repair of a damaged path are
-not built. Decided: the mark is a row in the store database; two modes; the
-bounds below. Open: what the check does with a damaged path that something
-rooted reaches (last section).
+Status: the setting `sync` and the steps with `syncfs` are built, nixidae/nixidae#1080. The mark, the check by id, and
+the times of the heartbeat on this page are **replaced**: [a table of the paths that are not synced
+yet](unsynced-paths.md) says which paths a start checks. The page stays for the measurements, and for the last section: what
+the check does with a damaged path that something rooted reaches is still open.
 
 ## Problem
 

@@ -42,7 +42,7 @@ from pynixd.state_models import (
 from pynixd.wire import BytesReader, BytesWriter
 from pynixd_store.background_sync import BackgroundSync, SyncState
 from pynixd_store.deferred_optimise import OptimiseProgress
-from pynixd_store.nix_tables import NixTables
+from pynixd_store.unsynced_tables import UnsyncedTables
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import (
     _options as _slot_options,
@@ -218,9 +218,9 @@ def test_a_store_row_shows_its_deferred_optimise_pass() -> None:
     )
 
 
-def test_a_store_row_shows_how_it_syncs_new_paths() -> None:
-    steps = BackgroundSync(cast(NixTables, None), Path("/nix/store"))
-    steps.mark, steps.finished, steps.synced, steps.sync_seconds = 42, 200.0, 190.0, 0.12345
+def test_a_store_row_shows_how_it_syncs_new_paths(tmp_path: Path) -> None:
+    steps = BackgroundSync(cast(UnsyncedTables, SimpleNamespace(usable=True)), tmp_path, background=True)
+    steps.waiting, steps.finished, steps.synced, steps.sync_seconds = 42, 200.0, 190.0, 0.12345
     rows: dict[object, object] = {
         name: SimpleNamespace(
             is_healthy=True,
@@ -240,7 +240,7 @@ def test_a_store_row_shows_how_it_syncs_new_paths() -> None:
     assert report.stores is not None
     assert report.stores["starting"].sync == SyncRow(configured="background")
     assert report.stores["running"].sync == SyncRow(
-        configured="background", covering=True, mark=42, step_at=200.0, synced_at=190.0, sync_seconds=0.123
+        configured="background", covering=True, unsynced=42, step_at=200.0, synced_at=190.0, sync_seconds=0.123
     )
     assert report.stores["relay"].sync is None
 

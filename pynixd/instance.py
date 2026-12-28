@@ -1707,7 +1707,6 @@ class Server:
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)
         if isinstance(local_store, EngineStore):
-            local_store.predecessor_runs = inherited is not None
             if local_store.postgres is not None:
                 # psycopg takes 0.14 s to load, which the event loop would wait for.
                 await anyio.to_thread.run_sync(store_package.load, "open_postgres_db")
@@ -2030,6 +2029,9 @@ class Server:
         # Then GC, the cold tier and liveness, which read the database and the stores.
         await self._singleton_loops.aclose()
 
+        # Nothing writes the store from here on, and its last sync step needs the database.
+        if isinstance(local_store := self.ctx.local_store, EngineStore):
+            await local_store.finish_sync()
         if self.ctx.db:
             await self.ctx.db.close()
             self.ctx.db = None

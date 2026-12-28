@@ -26,6 +26,7 @@ from pynixd.worker_threads import (
 )
 from pynixd_store import add, collect, gc, verify
 from pynixd_store.add import PathLock, delete_path
+from pynixd_store.background_sync import BackgroundSync
 from pynixd_store.builder import containerfile, impure_cache, local, refscan
 from pynixd_store.builder.local import _optimise
 from pynixd_store.optimise import optimise_path
@@ -66,7 +67,9 @@ def test_the_function_names_the_use(function: Callable[..., object], caller: str
 def test_each_name_is_a_function() -> None:
     """A function that is renamed would count for its module, and nobody would see it."""
     modules = (add, collect, containerfile, gc, impure_cache, local, os, verify)
-    known = {"PathLock.acquire"} | {name for module in modules for name in vars(module)}
+    known = {"PathLock.acquire", BackgroundSync._syncfs.__qualname__} | {
+        name for module in modules for name in vars(module)
+    }
     assert set(_BY_NAME) | _SHARED <= known | {"scan_for_references"}
     assert callable(refscan.scan_for_references)
 

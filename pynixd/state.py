@@ -309,12 +309,12 @@ def _sync_of(state: SyncState | None) -> SyncRow | None:
         return None
     steps = state.steps
     if steps is None:
-        return SyncRow(configured=state.configured, failed=state.failed)
+        return SyncRow(configured=state.configured)
     return SyncRow(
         configured=state.configured,
         covering=steps.covers,
-        failed=state.failed,
-        mark=steps.mark,
+        failed=steps.failed,
+        unsynced=steps.waiting,
         step_at=steps.finished,
         synced_at=steps.synced,
         sync_seconds=None if steps.sync_seconds is None else round(steps.sync_seconds, 3),

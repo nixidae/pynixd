@@ -167,11 +167,11 @@ class SyncRow(_Model):
     configured: str
     """The store's ``sync`` setting: ``path`` or ``background``."""
     covering: bool = False
-    """A step ended, so new paths skip their own sync."""
+    """New paths skip their own sync: a step does it."""
     failed: bool = False
     """A ``syncfs`` failed: each path syncs on its own until the next start checks the store."""
-    mark: int | None = None
-    """The largest ``ValidPaths`` id the last ``syncfs`` covered."""
+    unsynced: int | None = None
+    """How many paths may not be on the disk yet, after the last step. The next start checks them."""
     step_at: float | None = None
     """Wall clock: when the last step that ended began."""
     synced_at: float | None = None

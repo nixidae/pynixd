@@ -19,6 +19,8 @@ class UnsyncedSql:
     """The largest ``seq``, ``NULL`` for an empty table."""
     paths: str
     """Each valid path with a row, the newest first. A row of a path that is gone, or the barrier, names nothing."""
+    paths_since: str
+    """``since``: as ``paths``, and each path with that ``registrationTime`` or a later one. It reads all of them."""
     count: str
     blocked: str
     """One row while the barrier is there."""
@@ -31,6 +33,9 @@ class UnsyncedSql:
 
 _NEWEST = f"SELECT max(seq) FROM {T} WHERE seq <> {BARRIER}"
 _PATHS = f"SELECT v.path FROM {T} t JOIN ValidPaths v ON v.id = t.id GROUP BY v.id, v.path ORDER BY v.id DESC"
+_PATHS_SINCE = (
+    f"SELECT path FROM ValidPaths WHERE id IN (SELECT id FROM {T}) OR registrationTime >= {{since}} ORDER BY id DESC"
+)
 _COUNT = f"SELECT count(*) FROM {T} WHERE seq <> {BARRIER}"
 _BLOCKED = f"SELECT 1 FROM {T} WHERE seq = {BARRIER}"
 _BLOCK = f"INSERT INTO {T} (seq, id) VALUES ({BARRIER}, {BARRIER}) ON CONFLICT (seq) DO NOTHING"
@@ -40,6 +45,7 @@ SQLITE = UnsyncedSql(
     add=f"INSERT INTO {T} (id) SELECT id FROM ValidPaths WHERE path = :path",
     newest=_NEWEST,
     paths=_PATHS,
+    paths_since=_PATHS_SINCE.format(since=":since"),
     count=_COUNT,
     blocked=_BLOCKED,
     synced=(
@@ -54,6 +60,7 @@ POSTGRES = UnsyncedSql(
     add=f"INSERT INTO {T} (id) SELECT id FROM ValidPaths WHERE path = %(path)s",
     newest=_NEWEST,
     paths=_PATHS,
+    paths_since=_PATHS_SINCE.format(since="%(since)s"),
     count=_COUNT,
     blocked=_BLOCKED,
     synced=(

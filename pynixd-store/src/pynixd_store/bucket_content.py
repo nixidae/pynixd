@@ -602,7 +602,7 @@ class BucketContent(Attached):
         build_log.check_drv_base_name(drv)
         await self.bucket.put_log(drv, log if isinstance(log, bytes) else b"".join(log))
 
-    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]]:
+    async def recover(self, since: int | None, progress: Progress) -> tuple[list[str], list[str]]:
         """Finish each add and delete that stopped part way, before the store serves.
 
         No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only

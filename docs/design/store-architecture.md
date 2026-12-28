@@ -197,7 +197,7 @@ a tree on this machine; only it has `tree` and `optimise`.
 | `contents_good(path)` | hash the tree | hash | hash the object |
 | `remove(path)` | delete the tree | whiteout; `remount` after the collection | narinfo; NAR when no row shares it; the row |
 | `entries()` | the store directory | the upper | the catalog rows |
-| `recover(since)` | the unclean check, after a listing that drops each valid path with no files | as disk | sweep rows whose path is not valid |
+| `recover(since)` | drop each valid path with no files, then hash the paths of `PynixdUnsynced` | as disk | sweep rows whose path is not valid |
 | `put_dump(path, dump)` (a fast path) | write the tree, copy offload | as disk | none: the engine frames a NAR |
 | `put_log(drv, log)` | the log directory | as disk | `log/` in the bucket† |
 | `tree(path)`, `optimise()` (`LocalContent`) | the path; hard links | the path; the upper | — |
@@ -561,7 +561,7 @@ keeps its records.
 
 | destination | methods |
 | --- | --- |
-| the engine family (implementation base) | `read_derivation`, `add_text_to_store`, `root_writer`, `db`, `query_closure_sizes`, `register_valid_paths`, `nar_pieces`, `read_nar`, `add_to_store`, `add_multiple_to_store`, `import_settings`, `contents_good`, `start`, `close`, `_run`, `_check_unclean_stop` (`Content.recover`), `_heartbeat`, and every `own_*` read and write the engine answers (`own_is_valid_path` to `own_query_path_from_hash_part`, `own_find_roots`, `own_query_realisation`, `own_register_drv_output`, `own_query_derivation_output_map`, the `op_query_*` closures and batches) |
+| the engine family (implementation base) | `read_derivation`, `add_text_to_store`, `root_writer`, `db`, `query_closure_sizes`, `register_valid_paths`, `nar_pieces`, `read_nar`, `add_to_store`, `add_multiple_to_store`, `import_settings`, `contents_good`, `start`, `close`, `_run`, `_start_sync` (`Content.recover`), `finish_sync`, and every `own_*` read and write the engine answers (`own_is_valid_path` to `own_query_path_from_hash_part`, `own_find_roots`, `own_query_realisation`, `own_register_drv_output`, `own_query_derivation_output_map`, the `op_query_*` closures and batches) |
 | `RoutedStore` | `execute`, `_own_answer`, `_shadow`, `_refuse_routes_without_a_database`, `_refuses_a_database`, `nar_route`, the `op_*` delegations, `own_ensure_path`, `own_nar_from_path` |
 | `DaemonStore` (the daemon half) | `daemon_client`, `create_conn`, `transfer_conn`, `call`, `retire_idle_connections`, `daemon_header`, `read_nix_config`, `version` |
 | `SandboxBuilder` | `own_build_derivation`, `build_here`, `_vm_for`, `local_build_settings`, `external_builder_systems`, `_session_build_settings`, `_left_to_the_daemon`, `sandbox`, `_recursive_unsupported`, `_check_unsupported`, `_known_paths`, `_ca_derivations`, `_realisations_unsupported`, `_realisation_keys`, `_realised`, `_register_realisations`, `post_build_hook_after`, `_post_build_hook`, `probe_own_builder`, `_send_probe`, `builds_here`, `local_builder`, `features`, `feature_matrix`, `proven_feature_matrix`, `is_healthy`, `in_flight`, `probe`, `output_source` |

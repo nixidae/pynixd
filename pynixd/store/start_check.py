@@ -30,6 +30,8 @@ class StartCheck:
         self._began = time.monotonic()
         self._extended = -math.inf
         self._logged = self._began
+        self.paths = 0
+        """How many paths the check hashes."""
 
     def waits(self) -> None:
         """Another process checks. Ask for time as in :meth:`goes_on`, but for :data:`EXTEND_SECONDS` in all."""
@@ -48,6 +50,7 @@ class StartCheck:
             log.warning("start_not_extended", store_id=self._store_id, exc_info=True)
 
     def progress(self, done: int, total: int) -> None:
+        self.paths = total
         self.goes_on()
         now = time.monotonic()
         if now - self._logged >= _LOG_EVERY:

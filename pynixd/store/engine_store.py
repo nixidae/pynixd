@@ -25,7 +25,7 @@ from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
 from pynixd_store.add import rooted_text
-from pynixd_store.background_sync import BackgroundSync, SyncState
+from pynixd_store.background_sync import STEP_SECONDS, BackgroundSync, SyncState
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
 from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
@@ -101,7 +101,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 SYNC_STOP_SECONDS: Final = 60.0
-"""The bound of the last ``background`` step at a clean stop. Past it the marker stays, and the next start checks."""
+"""The bound of the last sync step at a clean stop. Past it the rows stay, and the next start checks their paths."""
 
 _MAX_FREED = 2**63 - 1
 
@@ -146,8 +146,6 @@ class EngineStore(Store):
         self.gc_allow_execute = spec.gc_allow_execute
         self._deferred_optimise = spec.deferred_optimise
         self._sync = spec.sync
-        #: A step of the ``background`` sync failed: paths sync one at a time again, and a stop keeps the marker.
-        self._sync_failed = False
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
@@ -202,13 +200,8 @@ class EngineStore(Store):
         self.substitution_queue: SubstitutionQueue | None = None
         #: Each layer's big lock (:func:`open_local_store`), held shared while a store with no daemon is open.
         self._big_locks: list[int] = []
-        #: What tells the next start that this process did not stop cleanly; ``None`` while this store keeps none.
-        self._marker: unclean.Marker | None = None
-        #: Held for each write of :attr:`_marker`.
-        self._marker_lock = anyio.Lock()
-        #: This process is a hand-over's successor. A predecessor older than nixidae/nixidae#2311 holds no lock on its
-        #: marker, which then reads as a crash.
-        self.predecessor_runs = False
+        #: What tells another start that this process runs; ``None`` while this store writes nothing.
+        self._run_lock: unclean.RunLock | None = None
         #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
         self._optimises = False
         #: ``False`` while a probe of the sandbox has no answer.
@@ -247,7 +240,7 @@ class EngineStore(Store):
     def sync_state(self) -> SyncState | None:
         if not self.engine.keeps_files:
             return None
-        return SyncState(configured=self._sync, failed=self._sync_failed, steps=self.engine.background_sync)
+        return SyncState(configured=self._sync, steps=self.engine.background_sync)
 
     @property
     def local_builder(self) -> NoDaemonStore | None:
@@ -408,7 +401,7 @@ class EngineStore(Store):
         return await self.engine.query_valid_derivers(str(path))
 
     def garbage_planner(self) -> GarbagePlanner:
-        return GarbagePlanner(self.layout, self.db, asked=self.engine.asked)
+        return GarbagePlanner(self.layout, self.db, asked=self.engine.asked, sync_files=self.engine.sync_files)
 
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """From the database alone: a placement asks once per build, and needs no info but the size."""
@@ -1196,9 +1189,9 @@ class EngineStore(Store):
         self._optimises = (await self.engine.settings()).auto_optimise_store
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
             self._share_bucket_locks()
-            await self._check_unclean_stop()
-            await self._start_background_sync()
-            self._background.spawn(self._heartbeat)
+            await self._start_sync()
+            if self.engine.keeps_files:
+                self._background.spawn(self._sync_loop)
             if (
                 self._deferred_optimise
                 and self._optimises
@@ -1268,119 +1261,112 @@ class EngineStore(Store):
         shared.start(self._background)
         content.share_locks(shared)
 
-    async def _check_unclean_stop(self) -> None:
-        """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
+    async def _start_sync(self) -> None:
+        """Check the paths that a stop of the machine may have damaged, and start the steps that sync new ones.
+
+        docs/design/unsynced-paths.md. Beside another pynixd it checks nothing: the machine has not stopped since
+        that one started.
+        """
+        keeps_files = self.engine.keeps_files
+        if self._sync == "background":
+            if not (await self.engine.settings()).fsync_metadata:
+                # `fsync-metadata = false` sets SQLite's `synchronous = OFF`: a crash can damage the database, and no
+                # row in it proves anything.
+                raise PynixdError(f"store {self.store_id}: sync = background needs fsync-metadata")
+            if not keeps_files:
+                log.info("background_sync_ignored", store_id=str(self.store_id), reason="the store keeps no files here")
+        steps = None
+        if keeps_files:
+            steps = await anyio.to_thread.run_sync(
+                functools.partial(
+                    BackgroundSync,
+                    self.engine.db.unsynced,
+                    self.layout.real_store_dir,
+                    background=self._sync == "background",
+                )
+            )
         state_dir = self.layout.state_dir
         check = StartCheck(str(self.store_id))
         async with unclean.checking(state_dir, check.waits):
             found = await anyio.to_thread.run_sync(unclean.find, state_dir)
-            checked = found.last is None
-            if found.last is not None and not found.live and not self.predecessor_runs:
-                check.goes_on()
-                checked = await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN), check)
-            self._marker = await anyio.to_thread.run_sync(unclean.Marker, state_dir)
-            await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
-            # Last: a machine that stops during the check leaves them for the next start. So does a start that checked
-            # nothing: the store directory is not mounted, or the pynixd that runs beside this one may have found it so.
-            if checked:
+            checked = not found.live and await self._check_store(found.last, check, steps)
+            # Not before the check: a start that ends during it closes the store, and the last step of
+            # :meth:`finish_sync` would delete the rows of paths that nobody checked.
+            self.engine.background_sync = steps
+            # The paths of an older pynixd have no row, and the check may have read them from memory.
+            covered = await self._sync_step(always=found.last is not None)
+            # The files of the dead runs go last: a machine that stops before that leaves them to the next start.
+            if checked and covered:
                 await anyio.to_thread.run_sync(unclean.remove, found.dead)
+            self._run_lock = await anyio.to_thread.run_sync(unclean.RunLock, state_dir)
 
-    async def _start_background_sync(self) -> None:
-        """Run the first step of the ``background`` sync; until it ends, each new path syncs on its own."""
-        if self._sync != "background":
-            return
-        if not (await self.engine.settings()).fsync_metadata:
-            # `fsync-metadata = false` sets SQLite's `synchronous = OFF`: a crash can damage the database, and no mark
-            # in it proves anything.
-            raise PynixdError(f"store {self.store_id}: sync = background needs fsync-metadata")
-        if not self.engine.keeps_files:
-            log.info("background_sync_ignored", store_id=str(self.store_id), reason="the store keeps no files here")
-            return
-        background = BackgroundSync(self.engine.db.nix, self.layout.real_store_dir)
-        await background.step()
-        self.engine.background_sync = background
-        log.info("background_sync_started", store_id=str(self.store_id), mark=background.mark)
-
-    async def _sync_step(self) -> int:
-        """A step of the ``background`` sync: the time the marker may say, when the step began. Else the present."""
-        background = self.engine.background_sync
-        if background is not None:
-            try:
-                await background.step()
-            except OSError:
-                # Linux marks the pages of a failed write back clean and reports the error once: the next `syncfs`
-                # can succeed with the data lost. So the mark stops here until a start of the next boot checks.
-                log.exception("background_sync_failed", store_id=str(self.store_id))
-                self.engine.background_sync = None
-                self._sync_failed = True
-            except DatabaseError:
-                # No largest id, so no `syncfs`: the marker keeps the time of the last step that ended.
-                log.warning("background_sync_step_skipped", store_id=str(self.store_id), exc_info=True)
-                if background.finished is not None:
-                    return int(background.finished)
-            else:
-                if background.finished is not None:
-                    return int(background.finished)
-        return int(time.time())
-
-    async def _check_paths_since(self, since: int, check: StartCheck) -> bool:
-        """Whether the store could be checked."""
+    async def _check_store(self, marker: int | None, check: StartCheck, steps: BackgroundSync | None) -> bool:
+        """Whether the store could be checked. *marker* is the last heartbeat of an older pynixd that did not stop."""
         started = time.monotonic()
+        check.goes_on()
+        since = None if marker is None else max(0, marker - unclean.WRITEBACK_MARGIN)
         repaired = await self.engine.check_after_unclean_stop(since, check.progress)
         if repaired is None:
+            # The store directory is not mounted. Another pynixd would find this one running, and check nothing.
+            if steps is not None:
+                await steps.fail()
             return False
+        if steps is not None and self.engine.db.unsynced.usable:
+            await self.engine.db.unsynced.unblock()
         removed, kept = repaired
-        log.warning(
-            "unclean_stop_checked",
-            store_id=str(self.store_id),
-            since=since,
-            removed=removed,
-            kept=kept,
-            seconds=round(time.monotonic() - started, 2),
-        )
+        if check.paths or removed or kept:
+            log.warning(
+                "unclean_stop_checked",
+                store_id=str(self.store_id),
+                paths=check.paths,
+                since=since,
+                removed=removed,
+                kept=kept,
+                seconds=round(time.monotonic() - started, 2),
+            )
         for path in kept:
             log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
         return True
 
-    async def _last_sync_step(self) -> bool:
-        """Whether this run's paths are on the disk at a clean stop: in the ``background`` mode, after a ``syncfs``.
-
-        Not a step: :meth:`Server.close <pynixd.instance.Server.close>` closes the store's database before the store,
-        and a step that reads no largest id runs no ``syncfs``.
-        """
-        background = self.engine.background_sync
-        if self._sync_failed:
-            return False
-        if background is None:
+    async def _sync_step(self, *, always: bool = False) -> bool:
+        """:meth:`BackgroundSync.step <pynixd_store.background_sync.BackgroundSync.step>`, and the metric."""
+        steps = self.engine.background_sync
+        if steps is None:
             return True
-        with anyio.move_on_after(SYNC_STOP_SECONDS):
-            try:
-                await background.flush()
-            except OSError:
-                log.exception("background_sync_failed", store_id=str(self.store_id))
-                return False
-            return True
-        log.warning("background_sync_stop_step_late", store_id=str(self.store_id), seconds=SYNC_STOP_SECONDS)
-        return False
+        done = await steps.step(always=always)
+        if steps.waiting is not None:
+            metrics.UNSYNCED_PATHS.labels(store_id=str(self.store_id)).set(steps.waiting)
+        return done
 
-    async def _heartbeat(self) -> None:
+    async def _sync_loop(self) -> None:
         while True:
-            await anyio.sleep(unclean.HEARTBEAT_SECONDS)
-            async with self._marker_lock:
-                if self._marker is None:
-                    return
-                try:
-                    await anyio.to_thread.run_sync(self._marker.beat, await self._sync_step())
-                except OSError:
-                    log.exception("unclean_marker_not_written", store_id=str(self.store_id))
+            await anyio.sleep(STEP_SECONDS)
+            await self._sync_step()
+
+    async def finish_sync(self) -> None:
+        """The last step, at a clean stop. A second call does nothing.
+
+        :meth:`Server.close <pynixd.instance.Server.close>` calls it once nothing writes the store, and before it closes
+        the store's database, which a step reads.
+        """
+        steps = self.engine.background_sync
+        if steps is None:
+            return
+        with anyio.CancelScope(shield=True):
+            with anyio.move_on_after(SYNC_STOP_SECONDS) as bound:
+                await self._sync_step()
+            if bound.cancelled_caught:
+                log.warning("background_sync_stop_step_late", store_id=str(self.store_id), seconds=SYNC_STOP_SECONDS)
+            self.engine.background_sync = None
+            await anyio.to_thread.run_sync(steps.close)
 
     async def close(self) -> None:
-        """Close the SQLite databases, and let go of the big lock. A clean stop: this process's marker goes."""
-        with anyio.CancelScope(shield=True):
-            async with self._marker_lock:
-                marker, self._marker = self._marker, None
-                if marker is not None and await self._last_sync_step():
-                    await anyio.to_thread.run_sync(marker.clear)
+        """Sync the last paths, close the SQLite databases, and let go of the locks."""
+        await self.finish_sync()
+        run_lock, self._run_lock = self._run_lock, None
+        if run_lock is not None:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(run_lock.release)
         await self.db.close()
         if self.engine.lower is not None:
             await self.engine.lower.close()

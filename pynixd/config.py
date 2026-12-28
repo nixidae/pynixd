@@ -1095,19 +1095,18 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/unit/test_background_sync.py",),
         ),
     ] = "path"
-    """How a store with ``fsync-metadata`` makes a new path's files durable (docs/design/background-sync.md).
+    """How a store with ``fsync-metadata`` makes a new path's files durable (docs/design/unsynced-paths.md).
 
     ``path`` syncs each path before its row. ``background`` registers it at once and runs ``syncfs`` on the store's
-    file system each heartbeat, every 60 s (:mod:`pynixd_store.background_sync`). That is opt-in, and no weaker than
+    file system every 60 s (:mod:`pynixd_store.background_sync`). That is opt-in, and no weaker than
     ``nix-daemon`` with its default ``fsync-store-paths = false``, which never syncs a path's files. It helps most on
     a disk where a sync is slow; on dynhetz the database, not the sync, is most of the cost of an add
     (nixidae/nixidae#2364).
 
-    A power cut or a kernel crash can leave a path of the last minute with empty or short files. The start after it
-    hashes again each path registered from 120 s before the last step that ended, and drops a damaged one that nothing
-    refers to. A copied path keeps the registration time of its source, so that check can miss it. By hand, after an
-    unclean stop: ``nix-store --verify --check-contents`` names each damaged path, and ``nix-store --repair-path PATH``
-    fetches it again from a substituter, or ``nix-store --delete PATH`` removes it if nothing refers to it.
+    A power cut or a kernel crash can leave a path of the last minute with empty or short files. The table
+    ``PynixdUnsynced`` names each path that no ``syncfs`` covered yet, so the start after it hashes those again, and
+    drops a damaged one that nothing refers to. The log names a damaged path that stays, and
+    ``nix-store --repair-path PATH`` fetches it again from a substituter.
 
     Refused with ``fsync-metadata = false``; a store of a bucket ignores it. A node builder needs its cluster's
     nixkube pin at d62dff9a or later, where NixOSRollout syncs before it switches.

@@ -16,6 +16,7 @@ import pytest
 
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from nix_daemon_protocol.wire_time import Time
 from pynixd_store import add, unclean, verify
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
@@ -75,6 +76,21 @@ async def test_a_good_path_and_an_older_damaged_one_stay(tmp_path: Path) -> None
         # Registered before the window: the check does not look at it.
         assert await engine.check_after_unclean_stop(2**40) == ([], [])
         assert await engine.is_valid_path_uncached(str(PATH))
+
+
+async def test_a_path_with_a_row_is_checked_whatever_its_time(tmp_path: Path) -> None:
+    """A copied path keeps the ``registrationTime`` of its source, so no time finds it."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        info = _info(nar)
+        info.info.registration_time = Time(ts=1)
+        await _add(engine, info, nar)
+        _empty(engine.layout.real_path(PATH) / "data")
+        assert await engine.check_after_unclean_stop() == ([], [])
+
+        await engine.register_valid_paths([info])  # As a caller that did not sync the files.
+
+        assert await engine.check_after_unclean_stop() == ([str(PATH)], [])
 
 
 async def test_a_damaged_path_with_a_valid_referrer_stays(tmp_path: Path) -> None:
@@ -228,17 +244,20 @@ _OTHER_PROCESS: Final = """
 import sys, time
 from pathlib import Path
 from pynixd_store import unclean
-marker = unclean.Marker(Path(sys.argv[1]))
-marker.beat(int(sys.argv[2]))
+lock = unclean.RunLock(Path(sys.argv[1]))
+if len(sys.argv) > 2:
+    # The marker of a pynixd from before `PynixdUnsynced`, beside its lock.
+    lock._path.with_suffix("").write_text(sys.argv[2])
 print("ready", flush=True)
 time.sleep(600)
 """
 
 
 @asynccontextmanager
-async def _other_pynixd(state_dir: Path, beat: int) -> AsyncIterator[None]:
-    """Another process that keeps a marker. It dies with SIGKILL at the end: no clean stop."""
-    process = await anyio.open_process([sys.executable, "-c", _OTHER_PROCESS, str(state_dir), str(beat)])
+async def _other_pynixd(state_dir: Path, beat: int | None = None) -> AsyncIterator[None]:
+    """Another process that runs on the store, an older one with *beat*. It dies with SIGKILL: no clean stop."""
+    beats = [] if beat is None else [str(beat)]
+    process = await anyio.open_process([sys.executable, "-c", _OTHER_PROCESS, str(state_dir), *beats])
     try:
         assert process.stdout is not None
         with anyio.fail_after(30):
@@ -250,28 +269,25 @@ async def _other_pynixd(state_dir: Path, beat: int) -> AsyncIterator[None]:
             await process.aclose()
 
 
-def test_a_clean_stop_leaves_no_marker(tmp_path: Path) -> None:
-    assert unclean.find(tmp_path).last is None
-    marker = unclean.Marker(tmp_path)
-    marker.beat(100)
-    marker.clear()
+def test_a_clean_stop_leaves_nothing(tmp_path: Path) -> None:
+    unclean.RunLock(tmp_path).release()
     assert unclean.find(tmp_path) == unclean.Found(live=False, last=None, dead=())
 
 
-async def test_a_live_process_is_no_crash_and_a_killed_one_is(tmp_path: Path) -> None:
-    async with _other_pynixd(tmp_path, 100):
+@pytest.mark.parametrize("beat", [None, 100])
+async def test_a_live_process_is_no_crash_and_a_killed_one_is(tmp_path: Path, beat: int | None) -> None:
+    async with _other_pynixd(tmp_path, beat):
         assert unclean.find(tmp_path) == unclean.Found(live=True, last=None, dead=())
     found = unclean.find(tmp_path)
-    assert (found.live, found.last) == (False, 100)
+    assert (found.live, found.last, len(found.dead)) == (False, beat, 1 if beat is None else 2)
     unclean.remove(found.dead)
     assert unclean.find(tmp_path) == unclean.Found(live=False, last=None, dead=())
 
 
-async def test_a_clean_stop_leaves_the_marker_of_another_process(tmp_path: Path) -> None:
+async def test_a_clean_stop_leaves_the_files_of_another_process(tmp_path: Path) -> None:
     async with _other_pynixd(tmp_path, 100):
-        marker = unclean.Marker(tmp_path)
-        marker.beat(200)
-        marker.clear()
+        unclean.RunLock(tmp_path).release()
+        assert unclean.find(tmp_path).live
     assert unclean.find(tmp_path).last == 100
 
 
@@ -286,9 +302,7 @@ def test_the_single_marker_of_an_older_pynixd_counts_and_goes_at_a_clean_stop(tm
     single = tmp_path / unclean.SINGLE_MARKER
     single.write_text("100\n")
     assert unclean.find(tmp_path).last == 100
-    marker = unclean.Marker(tmp_path)
-    marker.beat(200)
-    marker.clear()
+    unclean.RunLock(tmp_path).release()
     assert not single.exists()
 
 

@@ -430,7 +430,11 @@ def _readings(monkeypatch: pytest.MonkeyPatch, *usages: tuple[int, int]) -> list
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
     monkeypatch.setattr(GarbagePlanner, "disk_usage", reading)
-    monkeypatch.setattr(GarbagePlanner, "sync", lambda _self: syncs.append("sync"))
+
+    async def sync(_self: GarbagePlanner) -> None:
+        syncs.append("sync")
+
+    monkeypatch.setattr(GarbagePlanner, "sync", sync)
     return syncs
 
 

@@ -572,7 +572,8 @@ async def test_an_add_that_stops_leaves_nothing_after_the_sweep(tmp_path: Path, 
         # A row is left only when the object may be in the bucket.
         left = await engine.db.bucket_nar.unfinished()
         assert bool(left) == bool(_objects(cache))
-        repaired = await engine.check_after_unclean_stop(0)
+        # With no marker of an older pynixd.
+        repaired = await engine.check_after_unclean_stop()
         assert repaired == ([HELLO] if left else [], [])
         assert _objects(cache) == []
         assert await engine.db.bucket_nar.find(HELLO) is None

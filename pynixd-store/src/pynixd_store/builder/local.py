@@ -1412,13 +1412,11 @@ async def build(
                     times.optimise_backend = native.backend()
                 started = time.monotonic()
                 import_settings = await engine.settings()
-                unsynced = list(fresh)
-                if syncs_repair(import_settings, repair=repair):
-                    # The valid ones too: the repair replaced them. A file that is synced already costs microseconds.
-                    unsynced = [info.path.name for info in collected.infos.values()]
-                elif not (settings.fsync_store_paths or syncs_each_path(engine, import_settings)):
-                    unsynced = []
-                if unsynced:
+                repaired = syncs_repair(import_settings, repair=repair)
+                synced = repaired or settings.fsync_store_paths or syncs_each_path(engine, import_settings)
+                # With a repair the valid ones too: it replaced them. A file that is synced already costs microseconds.
+                unsynced = [info.path.name for info in collected.infos.values()] if repaired else fresh
+                if synced and unsynced:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
                     # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`
@@ -1440,14 +1438,14 @@ async def build(
                 times.check_ms = ms_since(started)
                 if failure is not None:
                     with anyio.CancelScope(shield=True):
-                        await engine.register_valid_paths(collected.early)
+                        await engine.register_valid_paths(collected.early, synced=synced)
                     return LocalBuildResult(failure.status, failure.message, start, stop, output_times=times)
                 started = time.monotonic()
                 with anyio.CancelScope(shield=True):
                     if optimiser is None:
-                        await engine.register_valid_paths(collected.infos.values())
+                        await engine.register_valid_paths(collected.infos.values(), synced=synced)
                     else:
-                        await engine.register_valid_paths(collected.infos.values(), optimise=deferred)
+                        await engine.register_valid_paths(collected.infos.values(), optimise=deferred, synced=synced)
                         optimiser.wake()
                 times.register_ms = ms_since(started)
         finally:
@@ -1642,7 +1640,8 @@ async def _compare(
         await on_lines(await hooks.diff_hook(settings.diff_hook, user, *kept, drv_path, tmp))
     if verified:
         await anyio.to_thread.run_sync(_sign, verified, settings.secret_key_files)
-        await engine.register_valid_paths(verified)
+        # The files of a valid output stay as they were.
+        await engine.register_valid_paths(verified, synced=True)
     failure = (
         failure
         or collected.failure

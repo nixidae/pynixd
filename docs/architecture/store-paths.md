@@ -147,8 +147,10 @@ with `gc_allow_execute`.
 | pynixd cannot read a file while it sends the NAR | The answer has already begun, so the error text lands in the NAR, and the connection closes. The client reports a damaged NAR or a lost connection, not the reason. nixidae/nixidae#2124 | the path stays; `sudo nix store verify` can find the damage |
 | The machine or pynixd stops without a clean stop, on a managed store | `unclean_stop_checked` in the log of the next start, with the lists `removed` and `kept` | see below |
 
-**After an unclean stop, pynixd checks a managed store before it opens it.** It looks for
-the files of every valid path, and hashes the paths that came in last. A path with
+**Before pynixd opens a managed store, it checks what a power loss can have damaged.** It looks for
+the files of every valid path, and hashes the paths that had no sync to the disk yet: the
+[table `PynixdUnsynced`](store-database.md#pynixdunsynced) names them. After a clean stop there are none. When
+another pynixd runs on the store, as in a hand-over, the machine did not stop, and pynixd checks nothing. A path with
 missing or damaged files stops being valid, so Nix can build or download it again. If a
 good path refers to it, it stays valid, and the log names it in
 `unclean_stop_damaged_path_kept`. Repair that one with `sudo nix store repair <path>`.
@@ -159,9 +161,13 @@ The check can take minutes. It then logs its progress every 30 seconds in
 `unclean_stop_check_progress`, and pynixd asks systemd for more time: systemd ends the start
 when 30 minutes pass with no path done.
 
-With [`sync = "background"`](../settings.md), a copied path of the last minutes can escape
-this check. After a power cut, run `sudo nix-store --verify --check-contents`. It reads
+Paths that nix-daemon or another Nix program registered have no row in that table. If one of them
+wrote the store before a power cut, run `sudo nix-store --verify --check-contents`. It reads
 the whole store, and names each damaged path.
+
+**If a sync fails**, the log says `background_sync_failed`. The disk refused data that Linux had promised to
+write. pynixd then syncs each new path by itself, and the next full start checks the paths of that time.
+Look at the disk, and then restart pynixd.
 
 If the store directory has none of the valid paths, pynixd removes nothing and logs
 `unclean_stop_store_directory_empty`. The usual cause is a file system that is not
@@ -181,6 +187,8 @@ mounted. Mount it, and restart pynixd: it then does the check.
 | In 4 | `pynixd-store/src/pynixd_store/engine.py` | `StoreEngine.add_to_store` |
 | In 5 and 6 | `pynixd-store/src/pynixd_store/add.py` | `stage_into_place` |
 | In 7 | `pynixd-store/src/pynixd_store/register.py` | `register_valid_paths` |
+| The sync each minute | `pynixd-store/src/pynixd_store/background_sync.py` | `BackgroundSync` |
+| The check at the start | `pynixd/store/engine_store.py` | `EngineStore._start_sync` |
 | Read the path info | `pynixd/store/engine_store.py` | `EngineStore.own_query_path_info` |
 | Read the files | `pynixd/handlers/nar_from_path.py` | `NarFromPathHandler` |
 | Read over HTTP | `pynixd/http_server.py` | `PynixdHttpServer.handle_narinfo`, `PynixdHttpServer.handle_nar` |

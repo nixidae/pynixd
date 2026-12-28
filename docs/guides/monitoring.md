@@ -55,6 +55,7 @@ Start with these:
 | --- | --- |
 | `pynixd_build_queue_size` | how many builds wait and run |
 | `pynixd_builds_waiting` | why builds wait |
+| `pynixd_unsynced_paths` | the new paths that are not on the disk yet. It falls each minute. If it only rises, the disk is too slow. If it stays at one number above 0, a sync failed: look for `background_sync_failed` in the log |
 | `pynixd_builds_completed_total` | builds that worked and failed |
 | `pynixd_store_healthy` | 0 for a store that pynixd cannot use |
 | `pynixd_store_build_limit` | the build limit of each store |

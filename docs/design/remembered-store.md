@@ -92,15 +92,15 @@ needs no credentials.
 
 - **Spot interruption mid-build.** The machine stops with writes in flight.
   XFS replays its journal, and the store database is SQLite in WAL mode.
-  pynixd's unclean-stop check covers the store: its marker in the state
-  directory, which is on the volume, makes the next start hash again every
-  path registered since the last heartbeat (`pynixd_store/unclean.py`,
+  pynixd's check at the start covers the store: the database, which is on the
+  volume, names each path that was not on the disk yet, and the next start
+  hashes these again ([unsynced paths](unsynced-paths.md),
   nixidae/nixidae#1699). A cache tree may hold a half-run ninja state, which
   ninja rebuilds by its log. The notice comes two minutes before the stop,
   and the controller drains the builder at it, so the build is lost either
   way. `pynixd-spot-notice` reads the metadata service each 5 s and powers
-  the machine off at the notice. systemd stops pynixd, which removes its
-  marker, then unmounts `/nix` (`RequiresMountsFor` on the units). A builder
+  the machine off at the notice. systemd stops pynixd, which syncs its
+  last paths, then unmounts `/nix` (`RequiresMountsFor` on the units). A builder
   without a store volume has no watcher: its builds run until 10 seconds
   before the stop, and one that does not finish goes back to the queue.
 - **Second launch.** The installer then meets a store whose schema pynixd

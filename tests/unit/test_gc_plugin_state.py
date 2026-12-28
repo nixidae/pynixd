@@ -145,7 +145,11 @@ def _pass(
     """A collector over a disk of 100 bytes with *used* in use, which only the plugin frees."""
     disk = [used]
     monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (disk[0], 100))
-    monkeypatch.setattr(GarbagePlanner, "sync", lambda _self: None)
+
+    async def sync(_self: GarbagePlanner) -> None:
+        pass
+
+    monkeypatch.setattr(GarbagePlanner, "sync", sync)
     monkeypatch.setattr(GarbagePlanner, "device", lambda _self: STORE_DEVICE)
     state_dir = tmp_path / "state"
     (state_dir / "temproots").mkdir(parents=True)

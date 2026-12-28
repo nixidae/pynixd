@@ -60,6 +60,7 @@ _BY_NAME: Final[dict[str, Use]] = {
     "sync": "sync",
     "_sync": "sync",
     "sync_filesystem": "sync",
+    "BackgroundSync._syncfs": "sync",
     "_optimise": "optimise",
 }
 """By the function that the thread runs, where its module says something else."""

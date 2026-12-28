@@ -29,7 +29,7 @@ from session_move import collect, root_configurations, sessions_move, sessions_s
 from vivarium_runner import Machine, Machines
 
 MARKERS = "/nix/var/nix/pynixd-running.d"
-"""One marker for each pynixd on the store, named after its pid (``pynixd_store.unclean``)."""
+"""One lock file for each pynixd on the store, named after its pid (``pynixd_store.unclean``)."""
 
 
 async def on_disk(vm: Machine, path: str) -> bool:
@@ -59,17 +59,16 @@ async def build_cgroups(vm: Machine, job: str) -> list[str]:
 
 
 async def marker_problems(vm: Machine, main: str) -> list[str]:
-    """The running *main* keeps its marker and the lock on it, and no other process left one."""
+    """The running *main* holds its lock, and no other process left a file."""
     names = (await vm.succeed(f"ls {MARKERS}")).stdout.split()
-    print(f"[test] unclean-stop markers with main {main}: {names}")
-    markers = [name for name in names if not name.endswith(".lock")]
-    if len(markers) != 1 or not markers[0].startswith(f"{main}-"):
-        return [f"after the old process's clean stop the markers are {names}, not the one of the successor {main}"]
-    inode = (await vm.succeed(f"stat --format %i {MARKERS}/{markers[0]}.lock")).stdout.strip()
+    print(f"[test] the lock files with main {main}: {names}")
+    if len(names) != 1 or not (names[0].startswith(f"{main}-") and names[0].endswith(".lock")):
+        return [f"after the old process's clean stop the files are {names}, not the lock of the successor {main}"]
+    inode = (await vm.succeed(f"stat --format %i {MARKERS}/{names[0]}")).stdout.strip()
     locks = [line.split() for line in (await vm.succeed("cat /proc/locks")).stdout.splitlines()]
     # `<n>: FLOCK ADVISORY WRITE <pid> <device>:<inode> 0 EOF`
     if not any(fields[1] == "FLOCK" and fields[5].endswith(f":{inode}") for fields in locks):
-        return [f"no process holds the lock of the successor's marker {markers[0]}"]
+        return [f"no process holds the successor's lock {names[0]}"]
     return []
 
 
@@ -107,7 +106,7 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
     if not await alive(vm, old):
         problems.append("the old main died at the switch")
     if "unclean_stop_checked" in await journal(vm):
-        problems.append("the successor took the old process's marker for an unclean stop")
+        problems.append("the successor took the old process for one that crashed")
     # The successor builds under the unit's delegation, as the first main did, not under `.control`, where
     # systemd ran the reload that started it.
     second, second_out = await long_drv(vm, settings, "owned-second", 10)

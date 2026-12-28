@@ -21,7 +21,6 @@ from nix_daemon_protocol.protocol import Verbosity
 
 from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
-from .gc import sync_filesystem
 from .source import on_a_thread
 
 if TYPE_CHECKING:
@@ -59,6 +58,8 @@ class Placed:
 
     info: ValidPathInfo
     read: DrvReader | None = None
+    synced: bool = False
+    """The files are on the disk already."""
 
 
 class Content(Protocol):
@@ -142,8 +143,10 @@ class Content(Protocol):
         """Keep *drv*'s build log (``LocalStore::addBuildLog``)."""
         ...
 
-    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]] | None:
+    async def recover(self, since: int | None, progress: Progress) -> tuple[list[str], list[str]] | None:
         """Repair what a stop part way through a write left, before the store serves: the removed and the kept.
+
+        It looks at each path in ``PynixdUnsynced``, and at each one registered at or after *since*.
 
         ``None`` where nothing could be checked. The next start has to try again. *progress* hears how many paths
         are done, of how many."""
@@ -226,7 +229,7 @@ class DiskContent(Attached):
                 fsync=options.fsync,
             )
             await add.stage_into_place(engine, info, real, stage, placement)
-            yield Placed(info)
+            yield Placed(info, synced=placement.fsync)
 
     async def publish(self, info: ValidPathInfo) -> None:
         del info
@@ -295,8 +298,8 @@ class DiskContent(Attached):
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 
-    async def recover(self, since: int, progress: Progress) -> tuple[list[str], list[str]] | None:
-        """Drop each valid path with no files, then hash again each path registered at or after *since*.
+    async def recover(self, since: int | None, progress: Progress) -> tuple[list[str], list[str]] | None:
+        """Drop each valid path with no files, then hash again the paths that may not be on the disk.
 
         A damaged one loses its row and its files. One that cannot be read stays: the disk may answer the next time.
 
@@ -309,7 +312,7 @@ class DiskContent(Attached):
         if lost is None:
             return None
         removed, kept = lost
-        paths = await self.engine.db.nix.paths_registered_since(since)
+        paths = await self.engine.db.unsynced.paths(since)
         progress(0, len(paths))
         for done, path in enumerate(paths, start=1):
             if path not in kept:
@@ -402,7 +405,7 @@ class DiskContent(Attached):
         shared: hard_links.SharedFiles | None = None
         if engine.db.synchronous != "OFF":
             # One `syncfs` for each entry and each path there is now, in place of 9 ms for each file that this pass links.
-            await anyio.to_thread.run_sync(sync_filesystem, real_store_dir)
+            await engine.sync_files()
             shared = hard_links.SharedFiles(inode_hash)
         for path in paths:
             await hold(path.path)

@@ -13,6 +13,7 @@ digraph store_database {
     held    [label = "HeldBy\nwho else has it", fillcolor = "#dcfce7"];
     nar     [label = "BucketNar\nits object in a bucket", fillcolor = "#dcfce7"];
     queue   [label = "OptimiseQueue\nstill to link", fillcolor = "#dcfce7"];
+    unsync  [label = "Unsynced\nmaybe not on the disk", fillcolor = "#dcfce7"];
     root    [label = "GCRoot\nwhat keeps it", fillcolor = "#dcfce7"];
     live    [label = "Live\n(not used)", fillcolor = "#e5e7eb"];
   }
@@ -30,6 +31,7 @@ digraph store_database {
   held   -> valid [style = dashed, label = "path"];
   nar    -> valid [style = dashed, label = "path"];
   queue  -> valid [style = dashed, label = "path"];
+  unsync -> valid [label = "id"];
   root   -> valid [style = dashed, label = "target"];
   live   -> valid [style = dashed, label = "path"];
   valid -> refs    [dir = back, label = "both ids"];

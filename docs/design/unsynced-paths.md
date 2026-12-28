@@ -1,6 +1,6 @@
 # The table of paths that are not synced yet
 
-Status: proposed, nixidae/nixidae#2404. The table exists, and no caller writes a row yet. pynixd writes each path that may not be on
+Status: built, nixidae/nixidae#2404. pynixd writes each path that may not be on
 the disk yet into a table of its own, in the transaction that registers the path. A background task syncs the disk and empties the
 table. A start checks exactly the paths in the table. The idea is the maintainer's (2026-12-28). It replaces the heartbeat, and the
 stored mark that [the background sync](background-sync.md) planned. Nothing is left for somebody else to decide.
@@ -71,8 +71,14 @@ A row with the `seq` 0, which no path gets, is the **barrier**: while it is ther
      removes the damaged ones. For a bucket it finishes the adds and deletes that stopped part way. Then it deletes the barrier and runs one step.
    - Somebody: it checks nothing.
    - Then it takes its own lock file, and leaves `.check`. A checker that dies frees `.check`, and the next start finds nobody and checks.
+   - A start that is stopped during its check closes the store with no last step: that step would delete rows that nobody checked.
+   - A marker of an older pynixd goes only after a `syncfs`, also when no path has a row: that process may have been killed while the machine
+     went on, and then the check read its paths from memory.
 4. **A failed `syncfs`, or a store directory that is not mounted.** The process writes the barrier, runs no more steps, and each new path syncs
-   on its own. Else a second pynixd, which knows nothing of the failure, would delete the rows.
+   on its own. Else a second pynixd, which knows nothing of the failure, would delete the rows. This holds for each `syncfs` of pynixd, the
+   collector's too (`StoreEngine.sync_files`): a process that starts just after it would hear of no error.
+5. **No table:** a schema step can fail, as on a full disk. The store still serves, so that somebody can free space. Each path then syncs on
+   its own, and one that a substituter placed waits for a `syncfs` before its row.
 
 **What goes:** the time in the marker files, the heartbeat, the margin of 120 s, `predecessor_runs`, `BackgroundSync.mark`, `finished` and `flush`, and
 `newest_valid_path_id`.
@@ -86,7 +92,7 @@ A row with the `seq` 0, which no path gets, is the **barrier**: while it is ther
 | the `DELETE` of a step | the start checks paths that are good |
 | the delete of a path by a collection, whose files are gone | the comparison at the start finds a valid path with no files. It takes 0.3 s for 355,977 paths (measured), so each start that is alone does it, also after a clean stop |
 | the registration of a repair | the old row stays, over the new files. So a repair always syncs its own files, in each mode |
-| the delete of a path, and its registration when it came back | the old row returns, over files that may be empty. So an add of a path that this process deleted since its last step syncs the log of the database first (`fdatasync`), before it moves files |
+| the delete of a path, and its registration when it came back | the old row returns, over files that may be empty. So an add of a path that this process deleted since its last sync of the log syncs the log of the database first (`fdatasync`), before it moves files |
 | the files of a recent path that an older path was linked to | the older path has no row. So the two passes that link paths registered earlier (`DeferredOptimiser`, `DiskContent.optimise`) sync the shared file before they link to it |
 
 A sync of the log takes 9 ms (p50; p99 29 to 37 ms, on the build machine), and no write lock is held meanwhile. After each delete it
@@ -116,7 +122,7 @@ SQLite admits one writer at a time, so a new write must be worth its turn ([data
 | a process's lock file | each process at start | nobody | the kernel frees the lock when the process ends. The process, or the next start that is alone, removes the file |
 | the descriptor for `syncfs` | `EngineStore`, at start | nobody | its close |
 | the step | one task of `EngineStore` in each process | | the stop, after one last step |
-| the paths deleted since the last step | the collector, in memory | | the end of a step |
+| the paths deleted since the last sync of the log | each delete, in memory | | a sync of the log |
 
 Two processes may run steps at once: each deletes only rows that its own `syncfs` covered.
 
@@ -185,9 +191,11 @@ The large schema step of nixidae/nixidae#2374 makes `ValidPaths.id` the key ever
 | A path is deleted and added again: the log is synced before its files move | it is not |
 | A pass links an older path to a file of a recent one: the file is synced first | it is not |
 | A QEMU guest whose disk loses its cache, killed in the middle: each valid path is good after the start | a valid path with empty files |
+| A start is stopped during its check: the rows stay | the stop runs a last step, and deletes them unchecked |
+| A step is cancelled, and its `syncfs` fails later: the next step fails | it succeeds, and the rows go |
 | Upgrade with a marker, way back, and up again | a path stays unchecked |
 
-The tests of the heartbeat go with it. `test_background_sync_handover.py` changes.
+The tests of the heartbeat went with it.
 
 ## Findings
 
@@ -207,6 +215,10 @@ One fresh review, 2026-12-28. Each finding was read again in the code before it 
 | the mark and its reads are not needed | accepted: they go |
 | the maintainer: a large statement blocks all other writers | accepted: batches of 500 rows, and one barrier row in place of a mark on each row |
 | found by the author: a repair during a `syncfs`, and a number that SQLite gives again | `seq` with `AUTOINCREMENT` |
+
+One fresh review of the code, 2026-12-28. Accepted, and each has a test: a step that waited behind the last one hung the process at a stop; the
+marker of a killed older pynixd went before any `syncfs`; a schema step that failed stopped each add; a failed `syncfs` of the collector reached
+the other processes too late. Found by the tests before it: a start that was stopped during its check ran a last step, and emptied the table.
 
 ## Open
 

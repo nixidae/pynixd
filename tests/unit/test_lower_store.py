@@ -168,7 +168,7 @@ async def test_a_farm_path_is_not_lost(tmp_path: Path) -> None:
     async with _pod_store(tmp_path) as engine:
         engine.layout.real_store_dir.joinpath(OWN_INPUT.name).write_text("own")
         assert await engine.is_valid_path(str(FARM_INPUT))
-        await engine.register_valid_paths([_info(OWN_INPUT, {FARM_INPUT}), _info(GONE, set())])
+        await engine.register_valid_paths([_info(OWN_INPUT, {FARM_INPUT}), _info(GONE, set())], synced=True)
 
         assert await engine.check_after_unclean_stop(2**40) == ([str(GONE)], [])
         assert not await engine.verify_store(check_contents=False, report=report)
