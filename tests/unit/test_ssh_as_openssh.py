@@ -18,6 +18,7 @@ from pynixd import store_url
 from pynixd.config import PynixdSettings, SSHSubprocessStoreSpec
 from pynixd.machines import Machine
 from pynixd.session_builders import builder_spec
+from pynixd.ssh_options import SSHOptions, parse
 from pynixd.store.ssh import SSHSubprocessStore
 from pynixd.store_url import SSH_NG_BUILDER_CONNECT_TIMEOUT, SSH_NG_CONNECT_TIMEOUT, spec_for
 
@@ -132,3 +133,59 @@ def test_a_builder_has_longer_to_connect_than_a_cache(tmp_path: Path) -> None:
     assert _timeout(spec_for("ssh-ng://nix@builder")) == (None, SSH_NG_CONNECT_TIMEOUT)
     assert _timeout(builder_spec(machine, settings, "nix")) == (None, SSH_NG_BUILDER_CONNECT_TIMEOUT)
     assert SSH_NG_BUILDER_CONNECT_TIMEOUT > SSH_NG_CONNECT_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    ("words", "lines"),
+    [
+        ("", ()),
+        ("-p 2222 -i /key", ("Port 2222", "IdentityFile /key")),
+        ("-p2222 -4C", ("Port 2222", "AddressFamily inet", "Compression yes")),
+        ("-o Port=2222 -oUser=nix -o 'ConnectTimeout 5'", ("Port 2222", "User nix", "ConnectTimeout 5")),
+        ("-o 'ProxyCommand=nc -x p=1 %h %p' -J hop", ("ProxyCommand nc -x p=1 %h %p", "ProxyJump hop")),
+        ("-i '/a key' -o StrictHostKeyChecking=yes", ('IdentityFile "/a key"', "StrictHostKeyChecking yes")),
+        ("-q -T -vv", ()),
+    ],
+)
+def test_nix_sshopts_reads_as_ssh_reads_its_command_line(words: str, lines: tuple[str, ...]) -> None:
+    assert parse(words) == SSHOptions(lines)
+
+
+def test_nix_sshopts_names_what_has_no_effect() -> None:
+    options = parse("-c aes256-ctr -o ControlMaster=auto -o Match=all -o Ciphers=x host")
+    assert options.lines == ()
+    assert set(options.without_effect) == {
+        "-c aes256-ctr",
+        "-o ControlMaster=auto",
+        "-o Match=all",
+        "-o Ciphers=x",
+        "host",
+    }
+
+
+@pytest.mark.parametrize(
+    ("words", "reason"),
+    [
+        ("-Z", "option -Z not recognized"),
+        ("-p", "option -p requires argument"),
+        ("-i 'open", "No closing quotation"),
+        ("-p 1\n-p 2", "a line break"),
+    ],
+)
+def test_nix_sshopts_that_ssh_refuses_is_an_error(words: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        parse(words)
+
+
+async def test_a_store_url_follows_nix_sshopts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The port, the user and the key are in the variable alone, and it wins over the config file."""
+    key, authorized = _key_file(tmp_path, "key")
+    _config(monkeypatch, tmp_path, "Port 1", "User nobody")
+    async with _server(authorized) as port:
+        monkeypatch.setenv("NIX_SSHOPTS", f"-p {port} -l nix -i {key}")
+        await _login(spec_for("ssh-ng://127.0.0.1"))
+        # `-F` names the config file in place of the user's.
+        other = tmp_path / "other_config"
+        other.write_text(f"Port {port}\nUser nix\nIdentityFile {key}\n")
+        monkeypatch.setenv("NIX_SSHOPTS", f"-F {other}")
+        await _login(spec_for("ssh-ng://127.0.0.1"))

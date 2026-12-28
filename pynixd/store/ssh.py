@@ -135,6 +135,19 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
     )
 
 
+@contextlib.asynccontextmanager
+async def _options_file(lines: Sequence[str]) -> AsyncIterator[tuple[str, ...]]:
+    """*lines* as a config file for one connect: :mod:`asyncssh` reads its settings from files alone."""
+    if not lines:
+        yield ()
+        return
+    # Made with mode 0600. For one connect and not for the store's life: something else may clean the directory.
+    async with anyio.NamedTemporaryFile("w", prefix="pynixd-ssh-") as file:
+        await file.write("".join(f"{line}\n" for line in lines))
+        await file.flush()
+        yield (str(file.name),)
+
+
 class RemoteStderr:
     """The last words a remote command wrote to its stderr, which ``ssh`` would print for Nix.
 
@@ -203,6 +216,7 @@ class SSHStore(DaemonStore):
         compress: bool = False,
         connect_timeout: float | None = None,
         default_connect_timeout: float | None = None,
+        ssh_options: list[str] | None = None,
         ssh_config: list[str] | None = None,
     ) -> None:
         """Initialise SSH connection state, backoff, and resource monitor settings."""
@@ -214,6 +228,7 @@ class SSHStore(DaemonStore):
         self.compress = compress
         self.connect_timeout = connect_timeout
         self.default_connect_timeout = default_connect_timeout
+        self.ssh_options = ssh_options or []
         if not persistent_connection and monitor_enabled:
             # The monitor polls over this store's own SSH connection, so it
             # would hold the builder awake by itself and undo the whole point
@@ -250,6 +265,7 @@ class SSHStore(DaemonStore):
             compress=spec.compress,
             connect_timeout=spec.connect_timeout,
             default_connect_timeout=spec.default_connect_timeout,
+            ssh_options=spec.ssh_options,
             ssh_config=spec.ssh_config,
         )
 
@@ -454,43 +470,7 @@ class SSHStore(DaemonStore):
                     host=self.host,
                     port=self.port,
                 )
-                openssh = await self._openssh_config()
-                known_hosts = await self._known_hosts(openssh)
-                connect_kwargs: dict[str, Any] = {
-                    "host": self.host,
-                    "known_hosts": known_hosts,
-                    "encryption_algs": SSH_ENCRYPTION_ALGS,
-                    "keepalive_interval": SSH_KEEPALIVE_INTERVAL,
-                    "keepalive_count_max": SSH_KEEPALIVE_COUNT_MAX,
-                }
-                if openssh is not None:
-                    connect_kwargs["config"] = list(openssh.files)
-                if self.port is not None:
-                    connect_kwargs["port"] = self.port
-                if self.username is not None:
-                    connect_kwargs["username"] = self.username
-                identity_files = None if openssh is None else openssh.identity_files
-                if self.client_keys is not None or identity_files is not None:
-                    # `None` offers no key: each file `IdentityFile` names is missing.
-                    connect_kwargs["client_keys"] = [*(self.client_keys or ()), *(identity_files or ())] or None
-                    # `ssh` goes on to the next key when nobody can type a passphrase.
-                    connect_kwargs["ignore_encrypted"] = bool(identity_files)
-                if self.compress:
-                    connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib", "none"]
-                if self.connect_timeout is not None:
-                    connect_kwargs["connect_timeout"] = self.connect_timeout
-                elif self.default_connect_timeout is not None and not (openssh is not None and openssh.connect_timeout):
-                    connect_kwargs["connect_timeout"] = self.default_connect_timeout
-                if isinstance(known_hosts, KnownHosts):
-                    config = openssh or await self._read_config([_USER_CONFIG])
-                    path, strict = self.known_hosts_file, config.strict
-                    if not known_hosts.authorities and not config.host_key_algorithms:
-                        # No entry can prove a host certificate, and asyncssh asks an unknown host for one first and
-                        # refuses it. `ssh` takes the plain key (nixidae/nixidae#2296).
-                        connect_kwargs["server_host_key_algs"] = "-*-cert-*"
-                    connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path, strict=strict)
-                conn = await asyncssh.connect(**connect_kwargs)
-                await settle(conn)
+                conn = await self._dial()
                 self.conn = conn
                 # Reset backoff on success
                 self.backoff = self.INITIAL_BACKOFF
@@ -514,11 +494,53 @@ class SSHStore(DaemonStore):
             else:
                 return self.conn
 
-    async def _openssh_config(self) -> OpenSSHConfig | None:
+    async def _dial(self) -> asyncssh.SSHClientConnection:
+        """One connection, by this store's own settings and OpenSSH's config files."""
+        async with _options_file(self.ssh_options) as options:
+            openssh = await self._openssh_config(options)
+            known_hosts = await self._known_hosts(openssh)
+            connect_kwargs: dict[str, Any] = {
+                "host": self.host,
+                "known_hosts": known_hosts,
+                "encryption_algs": SSH_ENCRYPTION_ALGS,
+                "keepalive_interval": SSH_KEEPALIVE_INTERVAL,
+                "keepalive_count_max": SSH_KEEPALIVE_COUNT_MAX,
+            }
+            if openssh is not None:
+                connect_kwargs["config"] = list(openssh.files)
+            if self.port is not None:
+                connect_kwargs["port"] = self.port
+            if self.username is not None:
+                connect_kwargs["username"] = self.username
+            identity_files = None if openssh is None else openssh.identity_files
+            if self.client_keys is not None or identity_files is not None:
+                # `None` offers no key: each file `IdentityFile` names is missing.
+                connect_kwargs["client_keys"] = [*(self.client_keys or ()), *(identity_files or ())] or None
+                # `ssh` goes on to the next key when nobody can type a passphrase.
+                connect_kwargs["ignore_encrypted"] = bool(identity_files)
+            if self.compress:
+                connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib", "none"]
+            if self.connect_timeout is not None:
+                connect_kwargs["connect_timeout"] = self.connect_timeout
+            elif self.default_connect_timeout is not None and not (openssh is not None and openssh.connect_timeout):
+                connect_kwargs["connect_timeout"] = self.default_connect_timeout
+            if isinstance(known_hosts, KnownHosts):
+                config = openssh or await self._read_config([_USER_CONFIG])
+                path, strict = self.known_hosts_file, config.strict
+                if not known_hosts.authorities and not config.host_key_algorithms:
+                    # No entry can prove a host certificate, and asyncssh asks an unknown host for one first and
+                    # refuses it. `ssh` takes the plain key (nixidae/nixidae#2296).
+                    connect_kwargs["server_host_key_algs"] = "-*-cert-*"
+                connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path, strict=strict)
+            conn = await asyncssh.connect(**connect_kwargs)
+        await settle(conn)
+        return conn
+
+    async def _openssh_config(self, options: Sequence[str] = ()) -> OpenSSHConfig | None:
         """What :attr:`ssh_config` sets for this host; ``None`` without one."""
-        if not self.ssh_config:
+        if not self.ssh_config and not options:
             return None
-        return await self._read_config(self.ssh_config)
+        return await self._read_config([*options, *self.ssh_config])
 
     async def _read_config(self, files: Sequence[str]) -> OpenSSHConfig:
         host, port, username = self.host, self.port, self.username

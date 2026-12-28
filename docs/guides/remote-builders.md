@@ -218,6 +218,12 @@ A client that Nix trusts can name its own machines with the Nix setting
 `builders`. pynixd then places the builds of that client on those machines and
 the local store only.
 
+pynixd connects to such a machine as `ssh` does for Nix. It reads the SSH
+configuration of its own user (`~/.ssh/config`) and of the host
+(`/etc/ssh/ssh_config`), and the variable `NIX_SSHOPTS` of its service. It logs
+`nix_sshopts_without_effect` for an option that it cannot follow. A machine has
+60 seconds to answer; set `ConnectTimeout` for one that needs longer.
+
 ## Machines that pynixd starts
 
 pynixd can also start machines when builds wait, and end them when they are idle:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import ipaddress
 import os
@@ -36,6 +37,7 @@ from pynixd_store.url import (
     without_password,
 )
 
+from . import ssh_options
 from .config import (
     ExternalUnixStoreSpec,
     HTTPBinaryCacheSpec,
@@ -46,6 +48,7 @@ from .config import (
     SSHSubprocessStoreSpec,
 )
 from .constants import OPENSSH_CONFIG_FILES
+from .ssh_options import SSHOptions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -293,6 +296,19 @@ have ``ConnectTimeout``, to reverse it.
 """
 
 
+@functools.lru_cache(maxsize=1)
+def _nix_sshopts(words: str) -> SSHOptions:
+    """``NIX_SSHOPTS``, read once: a service has one value, and one warning for it is enough."""
+    try:
+        options = ssh_options.parse(words)
+    except ValueError as error:
+        log.error("nix_sshopts_ignored", error=str(error), hint="write the options in ssh_config")
+        return SSHOptions()
+    if options.without_effect:
+        log.warning("nix_sshopts_without_effect", options=list(options.without_effect))
+    return options
+
+
 def _host_public_key(encoded: str | None) -> str | None:
     """``base64-ssh-public-host-key`` as an OpenSSH key line; :exc:`ValueError` when it has not that shape.
 
@@ -354,6 +370,7 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
     if authority is None:
         return None
     settings.setdefault("priority", 0.0)
+    options = _nix_sshopts(os.environ.get("NIX_SSHOPTS", ""))
     store = ref.params.get("remote-store")
     command = [*program, "--stdio", *(["--store", store] if store else [])]
     spec = SSHSubprocessStoreSpec.model_validate(
@@ -370,7 +387,8 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
             # is a first dial a machine in the middle can answer. Measure how many such builders a deployment
             # has before it pins them, to reverse it.
             "known_hosts": [],
-            "ssh_config": list(SSH_NG_CONFIG_FILES),
+            "ssh_config": list(SSH_NG_CONFIG_FILES if options.files is None else options.files),
+            "ssh_options": list(options.lines),
             "host_public_key": host_public_key,
             "client_keys": [key] if key is not None else [],
             "remote_command": command,

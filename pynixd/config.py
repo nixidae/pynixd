@@ -2359,9 +2359,14 @@ class SSHStoreSpecBase(StoreSpecBase):
     """SSH compression, as Nix's ``compress`` (``ssh.cc:107``)."""
     connect_timeout: float | None = None
     """Seconds to reach the host and log in; ``None`` takes ``ConnectTimeout`` of :attr:`ssh_config`, else waits on TCP."""
-    internal_fields: ClassVar[frozenset[str]] = StoreSpecBase.internal_fields | {"default_connect_timeout"}
+    internal_fields: ClassVar[frozenset[str]] = StoreSpecBase.internal_fields | {
+        "default_connect_timeout",
+        "ssh_options",
+    }
     default_connect_timeout: float | None = None
     """The limit of a store from an ``ssh-ng://`` URL, when neither this spec nor :attr:`ssh_config` has one."""
+    ssh_options: list[str] = Field(default_factory=list)
+    """Config lines that win over :attr:`ssh_config`: ``NIX_SSHOPTS``, for a store from an ``ssh-ng://`` URL."""
     ssh_config: list[str] = Field(default_factory=list)
     """OpenSSH client config files, read at each connect as Nix's ``ssh`` reads them; a missing one is skipped.
 
