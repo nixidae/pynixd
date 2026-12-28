@@ -83,7 +83,9 @@ let
       {
         name = "Collect the tarball";
         # `.tar.zst` on Linux, `.tar.xz` on darwin (`nix/installer/default.nix`).
-        run = "mkdir -p upload && cp -L tarball/pynixd-*.tar.* out-path upload/";
+        # `publish-named` downloads each system's artifact into one directory, so it needs a path file per system.
+        env.SYSTEM = "\${{ matrix.system }}";
+        run = ''mkdir -p upload && cp -L tarball/pynixd-*.tar.* out-path upload/ && cp out-path "upload/out-path-$SYSTEM"'';
       }
       (steps.uploadArtifact {
         inherit artifactName;
@@ -191,6 +193,52 @@ let
     ];
   };
 
+  /*
+    The same tarballs under names whose content never changes (`ci/publish_installers.py`), in a release of
+    their own. Not a step of `publishJob`: a fault here must not hold back the tarballs there.
+  */
+  publishNamedJob = needs: pattern: {
+    inherit needs;
+    "if" = "github.ref == 'refs/heads/main'";
+    runs-on = "ubuntu-latest";
+    timeout-minutes = 15;
+    permissions.contents = "write";
+    # A later run waits: each run deletes old tarballs from what it read.
+    concurrency = {
+      group = "pynixd-installers-publish";
+      cancel-in-progress = false;
+    };
+    ghanix = {
+      checkout.enable = true;
+      freeDiskSpace.enable = false;
+    };
+    steps = [
+      {
+        name = "Download the tarballs";
+        uses = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"; # main
+        timeout-minutes = 10;
+        "with" = {
+          inherit pattern;
+          path = "\${{ runner.temp }}/release";
+          merge-multiple = true;
+        };
+      }
+      {
+        name = "Publish what has no name yet";
+        timeout-minutes = 10;
+        env = {
+          GH_TOKEN = "\${{ github.token }}";
+          GH_REPO = "\${{ github.repository }}";
+          TAG = "pynixd-installers";
+        };
+        run = lib.concatStringsSep " && " [
+          ''(gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "pynixd installers by name" --notes "Each file has the hash of its store path in its name, and its content never changes: nixidae/nixidae#2347. A file is deleted after 90 days, unless it is the newest of its system.")''
+          ''python3 ci/publish_installers.py "$TAG" "$RUNNER_TEMP/release"''
+        ];
+      }
+    ];
+  };
+
   # A path no cache holds before this run: its build is this run's alone.
   probe = ''nix build --impure --print-out-paths --no-link --expr '(import ./. { }).internal.pkgs.runCommand "pynixd-gha-cache-probe" { run = builtins.getEnv "RUN"; } "echo $run > $out"' '';
   cacheJob = needs: steps: {
@@ -249,5 +297,7 @@ in
 
     publish = publishJob "runner" "pynixd-tarball-*-linux";
     publish-darwin = publishJob "runner-darwin" "pynixd-tarball-*-darwin";
+    publish-named = publishNamedJob "runner" "pynixd-tarball-*-linux";
+    publish-named-darwin = publishNamedJob "runner-darwin" "pynixd-tarball-*-darwin";
   };
 }
