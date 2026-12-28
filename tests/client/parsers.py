@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+import pytest
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import HealthCheck, settings, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
@@ -139,6 +140,10 @@ _VERSION = re.match(r"(\d+)\.(\d+)", huggorm.nix_version())
 EMPTY_PATH_ABORTS = _VERSION is not None and (int(_VERSION[1]), int(_VERSION[2])) < (2, 35)
 """Whether this lane's `canonPath` asserts a non-empty path (Nix 2.34, `file-system.cc:99`), so an empty store path
 ends the process instead of raising. Not probed: the probe would end the test run."""
+
+
+every_lane = pytest.mark.parametrize("run", ["standard", pytest.param("extended", marks=pytest.mark.extended)])
+"""A lane runs the extended set alone, and the standard run has the default lane alone: a known case runs in both."""
 
 
 def _database() -> DirectoryBasedExampleDatabase | None:
@@ -273,11 +278,19 @@ _BASE_NAME = re.compile(r"store path basename|illegal base-32 character|can't na
 
 
 _BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
+_NOT_IN_STORE = re.compile(r'path "(.*)" is not in the Nix store', re.DOTALL)
 
 
 def as_nix_words(ours: str, theirs: str) -> str:
     """*ours* as this lane's Nix words it. The NIX-DEFECT of `decode_base64` (Lillecarl/nix#441): Nix names the
-    colour code's first byte, and not the character it refuses."""
+    colour code's first byte, and not the character it refuses.
+
+    Determinate 2.35 names a path outside the store as the client spelled it, a relative one too. Every other lane
+    names what `canonPath` makes of it, or says that it is not absolute, as pynixd does. So the words are equal when
+    they are pynixd's about the path Determinate names."""
+    named = None if MASTER_WORDS else _NOT_IN_STORE.fullmatch(theirs)
+    if named is not None and ("refused", ours) == _wire_verdict(lambda: StorePath.in_store(named[1], STORE)):
+        return theirs
     return _BASE64_CHAR.sub("\\1\x1b", ours) if "Base64 string: '\x1b'" in theirs else ours
 
 

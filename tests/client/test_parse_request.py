@@ -83,6 +83,7 @@ from tests.client.parsers import (
     as_nix_words,
     base_skips_the_dash,
     enc,
+    every_lane,
     frame,
     master_only_wire_refusal,
     skips_the_dash,
@@ -314,13 +315,20 @@ def compare(
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
         if words_compare(theirs.why):
-            assert ours.why == theirs.why
+            assert as_nix_words(ours.why, theirs.why) == theirs.why
         return
     assert ours == theirs
 
 
 def _request(*paths: str, mode: int = 0) -> bytes:
     return b"".join(map(frame, [len(paths), *map(enc, paths), mode]))
+
+
+@every_lane
+@pytest.mark.parametrize("path", ["x", "\0", "\0/nix", "/nix/store/", "/nix/store/..", f"/other//{'a' * 32}-x"])
+def test_a_path_outside_the_store_is_refused_the_same(path: str, run: str) -> None:
+    """The extended set drew a NUL and `/nix/store/` on the Determinate lane, whose words differ (`as_nix_words`)."""
+    compare(Case(_request(path), V38, frozenset()))
 
 
 NESTED = frozenset(XP)
@@ -759,8 +767,6 @@ KEYS_BY_HASH = hasattr(huggorm, "parse_drv_output")
 set of signatures, both only with `realisation-with-path-not-hash` negotiated (`worker-protocol.cc:543`, `:571`)."""
 
 by_path = pytest.mark.skipif(KEYS_BY_HASH, reason="this Nix keys a realisation by a hash")
-every_lane = pytest.mark.parametrize("run", ["standard", pytest.param("extended", marks=pytest.mark.extended)])
-"""A lane runs the extended set alone, and the standard run has the default lane alone: a known case runs in both."""
 WITH_PATH = frozenset({FEATURE_REALISATION_WITH_PATH})
 SIG = "k:" + base64.b64encode(bytes(64)).decode()
 OUTPUTS = ["out", "", "a!b", "a b", "\udcff"]
