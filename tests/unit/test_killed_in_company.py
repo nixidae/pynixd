@@ -131,8 +131,9 @@ async def test_a_build_that_is_always_killed_ends(had_company: bool, kills: int)
 
 async def test_after_the_wait_any_store_may_take_the_build() -> None:
     build = await _killed(BuildQueue(), had_company=True)
-    since = build.room_wanted_since
-    assert since is not None
+    assert build.room_wanted_since is not None
+    # (since + ROOM_WAIT) - since is less than ROOM_WAIT here, as for one clock value in seven of a host just booted.
+    since = build.room_wanted_since = 992.031381458
 
     for store in (_node(GIB), FakeStore(PODS, own_pods=True)):
         assert not takes_after_kill(store, build, 1, 0, now=since + ROOM_WAIT - 1)

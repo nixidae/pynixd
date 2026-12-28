@@ -474,7 +474,7 @@ def takes_after_kill(
     outgrew its machine, which no wait helps. After :data:`ROOM_WAIT` any store may, so no build waits for ever.
     """
     since = build.room_wanted_since
-    if since is None or (time.monotonic() if now is None else now) - since >= ROOM_WAIT:
+    if since is None or (time.monotonic() if now is None else now) >= since + ROOM_WAIT:
         return True
     if store.own_pods:
         return build.leaves_machine
