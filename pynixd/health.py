@@ -159,11 +159,12 @@ class StallWatchdog:
             signal.setitimer(signal.ITIMER_REAL, self.threshold)
 
     def _on_gc(self, phase: str, info: dict[str, int]) -> None:
-        """Write a line for a collection that took as long as a stall."""
+        """Count how long each collection took, and write a line for one that took as long as a stall."""
         if phase == "start":
             self._gc_started = time.perf_counter()
             return
         took = time.perf_counter() - self._gc_started
+        metrics.MEMORY_COLLECTIONS.record(info["generation"], took)
         if took < self.threshold:
             return
         self.long_collections += 1

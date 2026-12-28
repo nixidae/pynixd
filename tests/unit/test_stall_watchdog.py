@@ -15,6 +15,7 @@ running it proves that.
 
 from __future__ import annotations
 
+import gc
 import io
 import signal
 import sys
@@ -23,7 +24,9 @@ import time
 from pathlib import Path
 
 import anyio
+from prometheus_client import REGISTRY
 
+from pynixd import metrics
 from pynixd.health import LoopLagMonitor, StallWatchdog
 
 
@@ -300,3 +303,31 @@ def test_the_signal_dump_goes_to_the_sink(tmp_path: Path) -> None:
         dog.stop()
         thread.join(timeout=5)
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def _full_collections(sample: str, **labels: str) -> float:
+    name = f"pynixd_python_gc_duration_seconds_{sample}"
+    return REGISTRY.get_sample_value(name, {"generation": "2", **labels}) or 0.0
+
+
+def test_a_full_collection_counts_its_time() -> None:
+    dog = StallWatchdog(threshold=60.0, interval=3600, stream=io.StringIO())
+    thread = dog.start()
+    try:
+        before, seconds = _full_collections("count"), _full_collections("sum")
+        gc.collect()
+        assert _full_collections("count") - before >= 1
+        assert _full_collections("sum") > seconds
+    finally:
+        dog.stop()
+        thread.join(timeout=5)
+
+
+def test_the_buckets_of_a_collection_time_add_up() -> None:
+    """Prometheus reads a bucket as "this long or shorter", so each holds the ones below it."""
+    times = metrics.MemoryCollectionTimes()
+    for seconds in (0.0005, 0.2, 0.25, 99.0):
+        times.record(2, seconds)
+    (family,) = times.collect()
+    buckets = {s.labels["le"]: s.value for s in family.samples if s.name.endswith("_bucket")}
+    assert (buckets["0.001"], buckets["0.1"], buckets["0.25"], buckets["10.0"], buckets["+Inf"]) == (1, 1, 3, 3, 4)

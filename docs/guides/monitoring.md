@@ -62,6 +62,7 @@ Start with these:
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
 | `pynixd_worker_thread_wait_seconds_total` | if file work waits because all worker threads are taken |
 | `pynixd_worker_thread_seconds_total` | what the worker threads do, by `use`. The database has its own threads |
+| `pynixd_python_gc_duration_seconds` | how long Python's memory collector stopped pynixd |
 
 `/healthz` on the same port answers 200 while pynixd works, and names the part that
 fails. `/readyz` says if pynixd can take clients. It gives the same answer, except while

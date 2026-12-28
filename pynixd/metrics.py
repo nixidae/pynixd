@@ -15,10 +15,13 @@ already served. Do not add a gauge for any of them.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 from weakref import WeakKeyDictionary, WeakSet
@@ -32,7 +35,7 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
-from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
+from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, HistogramMetricFamily
 
 from nix_daemon_protocol.store_dir import real_store_dir
 from pynixd_store import drv_hash, drv_parser
@@ -787,6 +790,47 @@ _MEMO_GAUGES: Final[tuple[_MemoSeries, ...]] = (
 )
 
 REGISTRY.register(DrvHashMemoCollector())
+
+
+class MemoryCollectionTimes:
+    """How long each run of Python's memory collector took. Meanwhile no other thread runs, the event loop's neither,
+    unless a finalizer that it calls releases the interpreter lock.
+
+    :class:`StallWatchdog <pynixd.health.StallWatchdog>` times them. Plain numbers and not a :class:`Histogram`: a
+    collection starts in whatever code allocates, also in code that holds a metric's lock, and that lock is not
+    reentrant. ``python_gc_collections_total`` has the counts without the time. nixidae/nixidae#2169.
+    """
+
+    BOUNDS: Final = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 10.0, math.inf)
+
+    def __init__(self) -> None:
+        self._counts: dict[int, list[int]] = {}
+        self._seconds: dict[int, float] = {}
+
+    def record(self, generation: int, seconds: float) -> None:
+        """Count one collection of *generation*."""
+        # The sum first: a scrape on another thread reads it for each generation that has counts.
+        self._seconds[generation] = self._seconds.get(generation, 0.0) + seconds
+        counts = self._counts.setdefault(generation, [0] * len(self.BOUNDS))
+        counts[bisect_left(self.BOUNDS, seconds)] += 1
+
+    def collect(self) -> Iterable[Metric]:
+        """Yield one histogram per generation, and no samples while nothing times the collections."""
+        family = HistogramMetricFamily(
+            "pynixd_python_gc_duration_seconds",
+            "Time one run of Python's memory collector took; the process does nothing else meanwhile",
+            labels=["generation"],
+        )
+        for generation, counts in sorted(self._counts.items()):
+            bounds = ("+Inf" if bound == math.inf else str(bound) for bound in self.BOUNDS)
+            family.add_metric(
+                [str(generation)], list(zip(bounds, accumulate(counts), strict=True)), self._seconds[generation]
+            )
+        yield family
+
+
+MEMORY_COLLECTIONS: Final = MemoryCollectionTimes()
+REGISTRY.register(MEMORY_COLLECTIONS)
 
 # --- HTTP binary cache ---
 
