@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+import pytest
+
 from pynixd_store import register
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from tests._conftest.engines import access_times
@@ -80,6 +82,30 @@ async def test_a_second_flush_moves_the_time_forward(store_db: LocalStoreDB) -> 
     await store_db.flush_references()
     times = await access_times(store_db)
     assert all(stamp >= int(time.time()) - 60 for stamp in times.values()), times
+
+
+@pytest.mark.parametrize(
+    ("age", "resolution", "moves"),
+    [(100, 300, False), (400, 300, True), (2, 0, True), (-3600, 300, True)],
+    ids=["recent", "old", "short-gc-max-age", "in-the-future"],
+)
+async def test_a_flush_writes_a_time_only_when_it_is_old(
+    store_db: LocalStoreDB, age: int, resolution: int, moves: bool
+) -> None:
+    """A client that builds names one closure in every flush, and each write of it cost dynhetz the whole WAL."""
+    await _store(store_db)
+    store_db.touch_resolution_s = resolution
+    store_db.mark_path(HELLO)
+    await store_db.flush_references()
+    stamp = int(time.time()) - age
+    async with store_db.transaction() as session:
+        await session.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = {stamp}")
+    store_db.mark_path(HELLO)
+    await store_db.flush_references()
+    times = await access_times(store_db)
+    assert times.keys() == {LIBC, HELLO}
+    assert {seen != stamp for seen in times.values()} == {moves}
+    assert not store_db.pending_references
 
 
 async def test_the_age_is_the_access_else_the_registration(store_db: LocalStoreDB) -> None:

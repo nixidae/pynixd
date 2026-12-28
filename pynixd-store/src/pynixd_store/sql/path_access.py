@@ -18,9 +18,12 @@ POSTGRES_SEEN = "GREATEST(a.lastReferencedAt, v.registrationTime)"
 
 @dataclass(frozen=True, slots=True)
 class PathAccessSql:
-    read_touched: str
-    """Read the pages that :attr:`touch` changes, before it takes the write lock: a read under the lock keeps every
-    other writer out. 1000 paths that were not in memory held it for 5.8 s on dynhetz's disk, and 1.5 s after this."""
+    outdated: str
+    """The valid paths among these with no access time in the last given seconds: those :attr:`touch` has to write.
+
+    It also reads the pages that :attr:`touch` changes, before that takes the write lock: a read under the lock keeps
+    every other writer out. 1000 paths that were not in memory held it for 5.8 s on dynhetz's disk, and 1.5 s after
+    this. A time in the future, from a clock that was wrong, is outdated too."""
     touch: str
     """The touched paths, and only them: the flush expands each queued seed
     over its closure first, so this writes the union. Unmarked paths
@@ -66,10 +69,11 @@ _SQLITE_REFERRERS_OF_SEEDS = """
 """
 
 SQLITE = PathAccessSql(
-    read_touched=f"""
-SELECT count(v.id), count(a.lastReferencedAt) FROM ValidPaths v
+    outdated=f"""
+SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
 WHERE v.path IN (SELECT value FROM json_each(?))
+AND COALESCE(a.lastReferencedAt NOT BETWEEN unixepoch() - ? AND unixepoch(), 1)
 """,
     touch=f"""
 INSERT INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt)
@@ -132,10 +136,14 @@ _POSTGRES_REFERRERS_OF_SEEDS = """
 """
 
 POSTGRES = PathAccessSql(
-    read_touched=f"""
-SELECT count(v.id), count(a.lastReferencedAt) FROM ValidPaths v
+    outdated=f"""
+SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
 WHERE v.path = ANY(%s)
+AND COALESCE(
+    a.lastReferencedAt NOT BETWEEN extract(epoch FROM now())::bigint - %s::bigint AND extract(epoch FROM now())::bigint,
+    true
+)
 """,
     # `ORDER BY`: the upsert locks its rows in this order, so two instances that touch one chunk do not deadlock.
     touch=f"""

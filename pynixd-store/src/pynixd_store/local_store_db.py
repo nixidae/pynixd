@@ -69,6 +69,11 @@ log = structlog.get_logger(__name__)
 
 _TOUCH_CHUNK: Final = 200
 """The paths :meth:`LocalStoreDB.flush_references` touches in one transaction."""
+TOUCH_RESOLUTION_S: Final = 300
+"""How old the access time of a used path may get before a flush writes it again (:attr:`LocalStoreDB.touch_resolution_s`).
+
+A client that builds names the same closure in every flush. With a write per flush, dynhetz wrote each page of the table
+32 times in 25 s: 70 to 90 % of all it wrote to the database."""
 _PRUNE_CHUNK: Final = 100
 """The rows :meth:`LocalStoreDB.prune_path_access` deletes in one transaction. 500 held the lock for up to 2 s on
 dynhetz's disk, and 100 for up to 0.14 s."""
@@ -168,6 +173,8 @@ class LocalStoreDB:
         )
         self._synchronous: str | None = None
         self.reference_flush_interval = reference_flush_interval
+        self.touch_resolution_s = TOUCH_RESOLUTION_S
+        """The flush leaves an access time that is at most this old. The store lowers it for a short ``gc_max_age``."""
         self.flush_retry_seconds = 1.0
         """The first backoff of a flush the database refused; it doubles.
 
@@ -728,6 +735,7 @@ class LocalStoreDB:
                 t0 = time.monotonic()
                 async with self.connection() as db:
                     touched: set[str] = set()
+                    written = 0
                     # The walks read; only the chunks below write, one
                     # transaction each: a failed chunk rolls back to the
                     # last commit instead of leaking into the pool, and a
@@ -743,9 +751,15 @@ class LocalStoreDB:
                                 await self._expand_closure(db, self.sql.path_access.build_closure, build_seeds)
                             )
                         for chunk in batched(sorted(touched), _TOUCH_CHUNK, strict=False):
-                            paths = self.sql.codec.path_set(chunk)
+                            rows = await db.fetchall(
+                                self.sql.path_access.outdated,
+                                (self.sql.codec.path_set(chunk), self.touch_resolution_s),
+                            )
+                            if not rows:
+                                continue
+                            written += len(rows)
+                            paths = self.sql.codec.path_set(sorted(str(row[0]) for row in rows))
                             try:
-                                await db.fetchall(self.sql.path_access.read_touched, (paths,))
                                 async with db.transaction():
                                     await db.execute(self.sql.path_access.touch, (paths,))
                             except DatabaseError:
@@ -761,6 +775,7 @@ class LocalStoreDB:
                     runtime_seeds=len(runtime_seeds),
                     build_seeds=len(build_seeds),
                     touched=len(touched),
+                    written=written,
                     path_access=self.schema.usable,
                     elapsed_ms=elapsed * 1000,
                 )

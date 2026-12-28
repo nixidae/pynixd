@@ -51,6 +51,8 @@ holds the lock.
 - `gc_max_age` is the age in seconds. Without it, the collector deletes only what
   a store with `gc_defer = true`, or the [cold tier](s3.md#a-cold-tier), also
   holds.
+  pynixd records a use at most every 5 minutes, or every 20th of a shorter age. So a
+  path can go that much sooner.
 - `gc_min_life` protects what you used a short time ago. Without it, a large path can go
   minutes after its last use, because size counts as much as age. With it, a path that
   is younger counts for less, and the youngest count for least. It is not a promise: when

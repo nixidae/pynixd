@@ -33,7 +33,7 @@ from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lo
 from pynixd_store.errors import PynixdError
 from pynixd_store.gc import GarbagePlanner
 from pynixd_store.hintfmt import magenta, missing_feature
-from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.local_store_db import TOUCH_RESOLUTION_S, LocalStoreDB
 from pynixd_store.lower import LowerKind, LowerPathNeedsSync
 from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay import OverlayContent, check_mount
@@ -1121,6 +1121,9 @@ class EngineStore(Store):
                     self.engine.content.lease = self.lease
             else:
                 self.engine.db = await LocalStoreDB.open(self.layout, migrate=self.migrates)
+            if self.gc_max_age is not None:
+                # An access time that is 5 % of the age too old is close enough for the age rule.
+                self.engine.db.touch_resolution_s = min(TOUCH_RESOLUTION_S, self.gc_max_age // 20)
             metrics.STORE_DATABASES.register(self.store_id, self.engine.db)
             schema = self.engine.db.schema
             if schema.newer and not self.storage.read_only:
