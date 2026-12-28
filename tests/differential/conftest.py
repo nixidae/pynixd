@@ -103,16 +103,16 @@ def _unmet_requirement() -> str | None:
     return None
 
 
+@pytest.fixture(scope="session", autouse=False)
+def pynixd_server() -> None:
+    """Override: a differential test starts the engines it compares, over stores of its own."""
+    return
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Mark every test in this directory, and skip the lot on a host that cannot run it.
 
-    The skip is added here, and not raised from a fixture, because a fixture is
-    too late. `pynixd_server` in the conftest above is session-scoped and
-    autouse, so pytest sets it up before any fixture of this directory, and on
-    darwin it fails rather than skips -- it wants a chroot-store daemon, which
-    is the very thing this platform cannot do. A test that carries a skip
-    marker never reaches fixture setup at all, so the outer fixture is never
-    built.
+    The skip is added here, and not raised from a fixture: a test that carries a skip marker sets up no fixture.
     """
     reason = _unmet_requirement() or _mixed_trees()
     for item in items:
