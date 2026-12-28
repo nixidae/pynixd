@@ -72,7 +72,8 @@ args = []
 # write.
 [root]
 path = "tests/root"
-args = ["--async-test-timeout=600"]
+# Each worker has a directory, a build group and uids of its own (`tests/root/_own.py`).
+args = ["--async-test-timeout=600", "--numprocesses=4", "--dist=worksteal"]
 user = "root"
 # The overlay file's reference arms and the recursive build-user VM build: past the budget.
 extended = true

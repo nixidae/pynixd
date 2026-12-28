@@ -25,12 +25,12 @@ from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import GROUP, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-GROUP = "nixbld"
-HERE = Path("/var/lib/pynixd-root-tests/without-sandbox")
+HERE = ROOT / "without-sandbox"
 SLEEP = Path("/run/current-system/sw/bin/sleep")
 
 pytestmark = [

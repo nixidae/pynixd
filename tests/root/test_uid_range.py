@@ -24,14 +24,12 @@ from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import IDS_PER_BUILD, RANGE_START_ID, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-HERE = Path("/var/lib/pynixd-root-tests/uid-range")
-IDS_PER_BUILD = 1 << 16
-START_ID = 1
-"""The lowest `start-id` Nix allows (`user-lock.cc:177`), so the slot fits a guest of 65537 ids too."""
+HERE = ROOT / "uid-range"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 
@@ -55,7 +53,7 @@ async def _serve(tmp_path: Path, side: Side) -> AsyncIterator[str]:
     socket = tmp_path / f"{side.name}.sock"
     nix_config = for_test_store(substituters=(), experimental_features=("auto-allocate-uids", "cgroups"))
     nix_config.auto_allocate_uids = True
-    nix_config.start_id = START_ID
+    nix_config.start_id = RANGE_START_ID
     nix_config.id_count = IDS_PER_BUILD
     # The guest's `nix.conf` names its features, and `uid-range` is not one (`getDefaultSystemFeatures`).
     nix_config.system_features = ["uid-range"]
@@ -102,8 +100,8 @@ async def test_a_uid_range_build_is_root_over_a_whole_slot(tmp_path: Path) -> No
     maps, output, written = await _build_who(tmp_path, Side.pynixd)
 
     assert fallthroughs("BuildDerivation") == before, "the daemon built the pynixd side's build"
-    assert maps == f"0 {START_ID} {IDS_PER_BUILD} / 0 {START_ID} {IDS_PER_BUILD} / sys / etc"
-    assert (written.st_uid, written.st_gid) == (START_ID, START_ID), "the slot's first uid did not write"
+    assert maps == f"0 {RANGE_START_ID} {IDS_PER_BUILD} / 0 {RANGE_START_ID} {IDS_PER_BUILD} / sys / etc"
+    assert (written.st_uid, written.st_gid) == (RANGE_START_ID, RANGE_START_ID), "the slot's first uid did not write"
     assert output.st_uid == 0, "a registered output belongs to root"
 
 

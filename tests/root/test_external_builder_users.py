@@ -16,7 +16,6 @@ import json
 import os
 import pwd
 import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,13 +24,11 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.reference_daemon import Side
 from tests.conftest import run_subproc
 from tests.functional.test_build_without_sandbox import ALONE, _keep_store_dirs, _serve
+from tests.root._own import GROUP, ROOT
 
 __all__ = ["_keep_store_dirs"]
 
-GROUP = "nixbld"
-# Not under /tmp: with build users, Nix refuses a build directory with a world-writable parent
-# (`checkNotWorldWritable`, `derivation-builder.cc:356`).
-HERE = Path("/var/lib/pynixd-root-tests/external-builder")
+HERE = ROOT / "external-builder"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 

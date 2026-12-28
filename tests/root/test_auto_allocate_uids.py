@@ -19,15 +19,12 @@ from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import IDS_PER_BUILD, ROOT, START_ID
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-HERE = Path("/var/lib/pynixd-root-tests/auto-allocate-uids")
-IDS_PER_BUILD = 1 << 16
-START_ID = 40000
-"""Inside a container guest's 65536 ids: `start-id`'s default (`0x34000000`, `local-settings.hh:145`)
-maps to no uid there, so a `chown` to it fails with `EINVAL`."""
+HERE = ROOT / "auto-allocate-uids"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 
@@ -116,6 +113,8 @@ async def test_an_allocated_uid_build_writes_what_the_daemons_writes(tmp_path: P
         (0, IDS_PER_BUILD, "setting 'start-id' must be greater than 0, not 0"),
         (START_ID, IDS_PER_BUILD + 1, "setting 'id-count' must be a multiple of 65536, not 65537"),
     ],
+    # `START_ID` is the worker's own, and xdist wants one name for a case in every worker.
+    ids=["start-id", "id-count"],
 )
 async def test_a_start_id_or_id_count_nix_asserts_on_fails_the_build_with_no_daemon(
     tmp_path: Path, start_id: int, id_count: int, words: str

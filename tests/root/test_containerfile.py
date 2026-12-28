@@ -28,13 +28,12 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import IDS_PER_BUILD, RANGE_START_ID, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-HERE = Path("/var/lib/pynixd-root-tests/containerfile")
-IDS_PER_BUILD = 1 << 16
-START_ID = 1
+HERE = ROOT / "containerfile"
 CASES_FILE = os.environ.get("PYNIXD_CONTAINERFILE_CASES")
 EXPRESSION = Path(__file__).with_name("containerfile.nix")
 
@@ -59,7 +58,7 @@ async def _serve(tmp_path: Path, plugins: list[dict[str, Any]]) -> AsyncIterator
     socket = tmp_path / "pynixd.sock"
     nix_config = for_test_store(substituters=(), experimental_features=("auto-allocate-uids", "cgroups"))
     nix_config.auto_allocate_uids = True
-    nix_config.start_id = START_ID
+    nix_config.start_id = RANGE_START_ID
     nix_config.id_count = IDS_PER_BUILD
     nix_config.system_features = ["uid-range"]
     spec = make_test_spec(
@@ -117,7 +116,7 @@ async def _build(tmp_path: Path, case: str) -> tuple[dict[str, bytes], Path]:
         out = (await _nix(*_build_args(url, case)[1:])).strip()
     files = await anyio.to_thread.run_sync(_image_files, root / out.lstrip("/"))
     engine = _cases()[case]["attrs"]["engine"]
-    return files, root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / engine
+    return files, root / "nix/var/nix/plugins/containerfile" / f"uid-{RANGE_START_ID}" / engine
 
 
 def _image_files(layout: Path) -> dict[str, bytes]:
@@ -183,7 +182,7 @@ async def test_an_engine_prunes_its_cache_to_the_cap_after_the_build(tmp_path: P
     files = await anyio.to_thread.run_sync(_image_files, root / out.lstrip("/"))
 
     assert files["ran"] == f"hi from the context\nhello from {engine}\n".encode()
-    cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / engine
+    cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{RANGE_START_ID}" / engine
     if engine == "buildkit":
         assert await anyio.to_thread.run_sync(_snapshots, cache) == []
     else:
@@ -204,7 +203,7 @@ async def test_buildah_stamps_each_image_a_second_build_reuses(tmp_path: Path) -
     async with _serve(tmp_path, [{"kind": "containerfile"}]) as (url, root):
         await _copy_inputs(url, "buildah")
         first = (await _nix(*_build_args(url, "buildah")[1:])).strip()
-        cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / "buildah"
+        cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{RANGE_START_ID}" / "buildah"
         stamped = await _ledger(cache)
         await _nix("store", "delete", "--store", url, first)
         await _nix(*_build_args(url, "buildah")[1:])

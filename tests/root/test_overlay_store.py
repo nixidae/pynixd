@@ -24,11 +24,12 @@ from pynixd import Server
 from pynixd.config import OverlaySpec
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-HERE = Path("/var/lib/pynixd-root-tests/overlay")
+HERE = ROOT / "overlay"
 NIX_STORE_BIN = NIX_BIN.with_name("nix-store")
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="an OverlayFS mount needs root")

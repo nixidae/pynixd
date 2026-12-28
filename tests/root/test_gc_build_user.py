@@ -20,9 +20,9 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 from tests.functional.test_gc_concurrent_writes import _add, _collect, _held, _valid
-from tests.root.test_auto_allocate_uids import IDS_PER_BUILD, START_ID
+from tests.root._own import IDS_PER_BUILD, ROOT, START_ID
 
-HERE = Path("/var/lib/pynixd-root-tests/gc-build-user")
+HERE = ROOT / "gc-build-user"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 

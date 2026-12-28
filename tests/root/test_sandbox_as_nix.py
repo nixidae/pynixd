@@ -20,12 +20,12 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import GROUP, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-# Not under /tmp: with build users, Nix refuses a build directory with a world-writable parent.
-HERE = Path("/var/lib/pynixd-root-tests/sandbox")
+HERE = ROOT / "sandbox"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 
@@ -76,7 +76,7 @@ async def _serve(tmp_path: Path, side: Side) -> AsyncIterator[str]:
     root = HERE / side.name / "store"
     socket = tmp_path / f"{side.name}.sock"
     nix_config = for_test_store(substituters=())
-    nix_config.build_users_group = "nixbld"
+    nix_config.build_users_group = GROUP
     spec = make_test_spec(store_id="local", store_path=root, no_probe=True, nix_config=nix_config)
     async with serve(side, spec, socket):
         yield f"unix://{socket}?root={root}"

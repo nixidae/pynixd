@@ -346,6 +346,18 @@ vivariumLib.mkTest (
         "z /home/tester/.ssh/id_ed25519.pub 0644 tester users -"
       ];
 
+      # A build group per xdist worker of the root suite, no user in two of them (`tests/root/_own.py`).
+      users.groups = lib.mkIf (name == "root") (
+        lib.listToAttrs (
+          lib.genList (
+            worker:
+            lib.nameValuePair "nixbld-gw${toString worker}" {
+              members = lib.genList (user: "nixbld${toString (worker * 4 + user + 1)}") 4;
+            }
+          ) 8
+        )
+      );
+
       nix.settings = {
         # What `tests/_conftest/constants.py` asks for through NIX_CONFIG.
         # Named here too, because a test that runs `nix` without that

@@ -22,13 +22,14 @@ from pynixd import Server
 from pynixd.config import OverlaySpec
 from tests.conftest import make_test_spec, run_subproc
 from tests.functional._nixft import Arm, ArmStore
+from tests.root._own import ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from pynixd.nix_config import NixConfig
 
-HERE = Path("/var/lib/pynixd-root-tests/overlay")
+HERE = ROOT / "overlay"
 FEATURE = "local-overlay-store"
 
 

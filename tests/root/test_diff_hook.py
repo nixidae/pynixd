@@ -20,14 +20,12 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import IDS_PER_BUILD, ROOT, START_ID
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-HERE = Path("/var/lib/pynixd-root-tests/diff-hook")
-IDS_PER_BUILD = 1 << 16
-START_ID = 40000
-"""Inside a container guest's 65536 ids, as `test_auto_allocate_uids.py`."""
+HERE = ROOT / "diff-hook"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 

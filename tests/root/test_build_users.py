@@ -18,14 +18,12 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import GROUP, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-GROUP = "nixbld"
-# Not under /tmp: with build users, Nix refuses a build directory with a world-writable parent
-# (`checkNotWorldWritable`, `derivation-builder.cc:356`).
-HERE = Path("/var/lib/pynixd-root-tests/build-users")
+HERE = ROOT / "build-users"
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="build users need root")
 

@@ -23,13 +23,12 @@ from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.root._own import GROUP, ROOT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-GROUP = "nixbld"
-# Not under /tmp: with build users, Nix refuses a build directory with a world-writable parent.
-HERE = Path("/var/lib/pynixd-root-tests/build-vm-users")
+HERE = ROOT / "build-vm-users"
 
 pytestmark = pytest.mark.skipif(
     os.geteuid() != 0 or not os.access("/dev/kvm", os.R_OK | os.W_OK) or "PYNIXD_KRUN" not in os.environ,
