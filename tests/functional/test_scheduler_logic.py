@@ -651,3 +651,28 @@ async def test_a_build_waits_for_a_builder_whose_link_was_lost_before_its_store_
 
     await _one_pass(scheduler)
     assert not build.is_done, "the build failed while its builder may come back"
+
+
+async def test_a_build_does_not_wait_for_a_builder_that_answered_it_with_a_fault_and_left() -> None:
+    """The unit that holds a node builder's builds stopped: the builder answered "no cgroup for the build" and its link
+    went 70 ms later. It may not come back, and the build already failed on it, so the build fails with its error
+    (nixidae/nixidae#2343). :meth:`Executor.retry_elsewhere` records the fault, as below."""
+    local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={StoreId("local"): local_store})
+    scheduler = Scheduler(ctx)
+    gone = _LinkLost("node-a", feature_matrix={"aarch64-linux": set()})
+    ctx._stores[gone.store_id] = gone
+    scheduler.on_store_added(gone, dynamic=True)
+    request = BuildDerivationRequest(
+        drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000001-test.drv")),
+        derivation=BasicDerivation(platform="aarch64-linux", builder=""),
+        build_mode=BuildMode.NORMAL,
+    )
+    build_id, _ = await scheduler.build_derivation(request)
+    build = scheduler.queue.by_id[build_id]
+    build.reset_for_retry(gone.store_id, "no cgroup for the build", elsewhere=True)
+    build.machine_faults.add(gone.store_id)
+
+    await _one_pass(scheduler)
+    assert build.is_done
+    assert "no cgroup for the build" in str(build.answer.result().result.error_msg)

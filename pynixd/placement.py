@@ -596,7 +596,7 @@ class Placer[S: PlacedStore]:
         trace: PlacementTrace,
         estimator: Estimates,
         rng: random.Random,
-        dynamic: Callable[[], Sequence[Mapping[str, Set[str]]]],
+        dynamic: Callable[[Set[StoreId]], Sequence[Mapping[str, Set[str]]]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
         pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: (),
@@ -1215,17 +1215,16 @@ class Placer[S: PlacedStore]:
         local_id = self.local_id
         return [s for s in self.stores().values() if s.store_id == local_id or outside_the_session(s, build) is None]
 
-    def _dynamic_supports(self, system: str, features: set[str] | None = None) -> bool:
-        """Whether one builder that may still register supports *system* with each of *features*."""
-        return any(matrix_supports(matrix, system, features or set()) for matrix in self.dynamic())
+    def _dynamic_supports(self, build: QueuedBuild, features: set[str]) -> bool:
+        """Whether one builder that may still register for *build* supports its system with each of *features*."""
+        system = build.request.derivation.platform
+        return any(matrix_supports(matrix, system, features) for matrix in self.dynamic(build.machine_faults))
 
     def builder_may_come(self, build: QueuedBuild, build_features: set[str]) -> bool:
         """Whether a builder may still come for *build*: a pool may launch one, or a builder that is not connected now
         may register. A client's builders and pools register none of the second kind."""
         return self.launchable(build) or (
-            build.builders is None
-            and not build.pools
-            and self._dynamic_supports(build.request.derivation.platform, build_features)
+            build.builders is None and not build.pools and self._dynamic_supports(build, build_features)
         )
 
     def _compatible_and_used_up(self, build: QueuedBuild, build_features: set[str]) -> list[S] | None:

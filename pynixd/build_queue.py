@@ -238,6 +238,10 @@ class QueuedBuild:
         self.store_failures: dict[StoreId, int] = {}
         self.store_errors: dict[StoreId, str] = {}
         """The last failure of each store, which the final error names."""
+        self.machine_faults: set[StoreId] = set()
+        """The builders that answered this build with a fault of their machine. Such a builder that leaves is no
+        builder that may come for it: :meth:`ComingBuilders.coming <pynixd.coming_builders.ComingBuilders.coming>`.
+        One that lost its link is not here; the build waits for it to come back."""
         self.unreachable_since: dict[StoreId, float] = {}
         """When each store that no attempt of this build could connect to became unreachable, as
         :func:`time.monotonic`. A store this build reached again since is absent."""

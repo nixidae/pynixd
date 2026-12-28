@@ -1486,4 +1486,5 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             LogNext(text=f"pynixd: build failed on {store.store_id} ({fault}), retrying elsewhere{why}\n")
         )
         build.reset_for_retry(store.store_id, error or fault, elsewhere=True)
+        build.machine_faults.add(store.store_id)
         self.trigger()

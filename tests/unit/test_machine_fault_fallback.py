@@ -139,6 +139,7 @@ async def test_the_store_that_failed_is_not_tried_again() -> None:
 
     assert build.is_blacklisted(SG1)
     assert not build.is_blacklisted(StoreId("sg1-n2"))
+    assert build.machine_faults == {SG1}, "a builder that answered with a fault is no builder that may come"
 
 
 SANDBOX = "error: setting up the sandbox: [Errno 1] Operation not permitted"

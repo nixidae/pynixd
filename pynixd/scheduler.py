@@ -240,7 +240,7 @@ class Scheduler:
             trace=self.trace,
             estimator=self.estimator,
             rng=random.Random(),  # noqa: S311 -- placement, not cryptography
-            dynamic=lambda: self.coming.coming(self.connected()),
+            dynamic=lambda failed: self.coming.coming(self.connected(), failed),
             launchable=lambda build: self.launchable(build),
             pool_refusals=lambda build: self.pool_refusals(build),
             claim=lambda build, expected, taken, free: self.claim(build, expected, taken, free),

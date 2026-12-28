@@ -98,3 +98,20 @@ def test_a_registration_with_no_node_forgets_the_node() -> None:
     coming.remember(B, {"x86_64-linux": set()}, "node-1")
     coming.remember(A, {"x86_64-linux": set()})
     assert coming.coming({B}) == [{"x86_64-linux": set()}]
+
+
+def test_a_builder_that_answered_the_build_with_a_fault_may_not_come_for_it() -> None:
+    """A stopped unit took the node builder away 70 ms after its fault; the build waited for it (nixidae/nixidae#2343)."""
+    coming = ComingBuilders()
+    coming.remember(A, {"x86_64-linux": set()})
+    coming.remember(OLD, {"aarch64-linux": set()}, "node-1")
+    assert coming.coming(set(), {A, OLD}) == []
+    assert coming.coming(set(), {B}) == [{"x86_64-linux": set()}, {"aarch64-linux": set()}]
+
+
+def test_a_node_whose_newest_pod_did_not_fail_may_come() -> None:
+    coming = ComingBuilders()
+    coming.remember(OLD, {"x86_64-linux": set()}, "node-1")
+    coming.remember(NEW, {"x86_64-linux": set()}, "node-1")
+    assert coming.coming(set(), {OLD}) == [{"x86_64-linux": set()}]
+    assert coming.coming(set(), {NEW}) == []

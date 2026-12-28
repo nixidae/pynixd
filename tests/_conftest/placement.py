@@ -335,7 +335,7 @@ def fake_placer(
         trace=PlacementTrace(None, PlacementTraceSettings()),
         estimator=estimator or NoEstimates(),
         rng=rng or FixedRng(0.5),
-        dynamic=lambda: coming,
+        dynamic=lambda _failed: coming,
         spawn=spawned,
         handoff=lambda: handoff,
     )

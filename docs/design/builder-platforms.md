@@ -66,6 +66,11 @@ pynixd has `NULL`, and no start seeds it: it may be a pod that a new one replace
 `remember_platforms` passes, seven days by default. The cost: a builder with no node, such as a Mac, is not remembered
 across the first start of this version until it dials again.
 
+A builder that answered a build with a fault of its machine (`retry_elsewhere`) is no builder that may come for that
+build, also once it leaves. A stopped unit took a node builder away 70 ms after it answered "no cgroup for the build",
+and the build waited for it. A new pod of its node registers under a new id, so the build still tries that one. A
+builder that lost its link mid-build did nothing wrong: the build waits for it to come back (`node-drain.md`).
+
 **Wait bound.** A build that waits only for a builder that may come waits until one comes, or the client leaves; the
 queue's per-build timeouts apply. A build that each connected builder failed, with none away, fails at once with their
 errors.

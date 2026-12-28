@@ -75,25 +75,29 @@ class ComingBuilders:
                 union.setdefault(system, set()).update(features)
         return union
 
-    def coming(self, connected: Set[StoreId]) -> list[Mapping[str, Set[str]]]:
-        """The matrices of builders that may still come: the declared one, and each remembered builder that is away,
-        each matrix once.
+    def coming(self, connected: Set[StoreId], failed: Set[StoreId] = frozenset()) -> list[Mapping[str, Set[str]]]:
+        """The matrices of builders that may still come for a build: the declared one, and each remembered builder that
+        is away, each matrix once.
 
         A builder with a node is one of the builders of that node with the same systems. A pod of a DaemonSet registers
         under a new ``store_id`` in each process, and the new pod runs beside the old one while the old one finishes
         its builds. So such a group may come only while none of its builders is connected, and then as the one that
         registered last. A builder with no node may come while it is not in *connected*.
+
+        *failed* are the builders that answered the build with a fault of their machine. Such a builder that leaves
+        may not come back, and the build already failed on it: a stopped unit took its node builder away 70 ms after
+        the fault (nixidae/nixidae#2343). A new pod of its node registers under a new id, so it is a builder to try.
         """
         unique: dict[frozenset[tuple[str, frozenset[str]]], Mapping[str, Set[str]]] = {}
         groups: dict[tuple[str, frozenset[str]], list[StoreId]] = {}
         for store_id, builder in self._remembered.items():
             if builder.node is None:
-                if store_id not in connected:
+                if store_id not in connected and store_id not in failed:
                     unique.setdefault(_key(builder.matrix), builder.matrix)
             else:
                 groups.setdefault((builder.node, frozenset(builder.matrix)), []).append(store_id)
         for members in groups.values():
-            if connected.isdisjoint(members):
+            if connected.isdisjoint(members) and members[-1] not in failed:
                 matrix = self._remembered[members[-1]].matrix
                 unique.setdefault(_key(matrix), matrix)
         absent = list(unique.values())
