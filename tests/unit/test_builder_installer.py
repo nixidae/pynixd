@@ -95,6 +95,28 @@ def test_a_ticket_s_only_no_chroot_reaches_the_store() -> None:
         assert _local(conf).only_no_chroot is only
 
 
+def test_builds_outside_the_sandbox_have_a_build_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It alone lets a build write to the store, and it is how the daemon knows a build that connects to it."""
+    bundle = install.Bundle(*[Path("/nix/store/x")] * len(dataclasses.fields(install.Bundle)))
+    text = install.nix_conf(bundle, [], "", darwin=False, case_sensitive=True, build_group=install.BUILD_GROUP)
+    assert "build-users-group = nixbld" in text.splitlines()
+    assert "build-users-group =" in install.nix_conf(bundle, [], "", darwin=False, case_sensitive=True).splitlines()
+
+    ran: list[list[str]] = []
+    monkeypatch.setattr(install, "_run", ran.append)
+    monkeypatch.setattr(install, "BUILD_GROUP", "root")
+    install.linux_build_group()
+    monkeypatch.setattr(install, "BUILD_GROUP", "no-such-group")
+    install.linux_build_group()
+    assert ran == [["groupadd", "--system", "no-such-group"]]
+
+
+def test_an_install_that_publishes_its_builds_is_not_outside_the_sandbox() -> None:
+    bundle = install.Bundle(*[Path("/nix/store/x")] * len(dataclasses.fields(install.Bundle)))
+    with pytest.raises(SystemExit, match="--record-built excludes a pool with allow_no_chroot"):
+        install.install(bundle, [], "", only_no_chroot=True, record_built=True)
+
+
 def test_the_installer_reads_the_ticket_the_initiator_names(tmp_path: Path) -> None:
     """A provider's bootstrap writes the ticket before the installer runs, so its store settings need no flag."""
     path = tmp_path / "join-ticket.json"

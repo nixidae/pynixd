@@ -121,11 +121,13 @@ def nix_conf(
     case_sensitive: bool,
     builder: bool = False,
     enforce_sandbox: bool = False,
+    build_group: str = "",
 ) -> str:
     """The machine's `nix.conf`.
 
     On Linux, builds run as auto-allocated users, so the installer adds no
-    account. On darwin `auto-allocate-uids` alone gives no build user
+    account. Outside the sandbox they need *build_group*: it may write to the
+    store, and the daemon refuses a client that has it. On darwin `auto-allocate-uids` alone gives no build user
     (`user-lock.cc:242`), so builds run as the `nixbld` group's users.
 
     `use-case-hack` follows the store's file system. Nix turns it on for all
@@ -153,7 +155,7 @@ def nix_conf(
         [f"build-users-group = {BUILD_GROUP}", f"use-case-hack = {'false' if case_sensitive else 'true'}"]
         if darwin
         else [
-            "build-users-group =",
+            f"build-users-group = {build_group}".rstrip(),
             "auto-allocate-uids = true",
             "use-cgroups = true",
             "extra-experimental-features = auto-allocate-uids cgroups",
@@ -328,6 +330,13 @@ def _dscl(*args: str) -> None:
     _run(["/usr/bin/dscl", ".", *args])
 
 
+def linux_build_group() -> None:
+    try:
+        grp.getgrnam(BUILD_GROUP)
+    except KeyError:
+        _run(["groupadd", "--system", BUILD_GROUP])
+
+
 def darwin_build_users() -> None:
     """The `nixbld` group and its `_nixbld<N>` users, as Nix's darwin installer makes them.
 
@@ -451,6 +460,8 @@ def install(
     # in each command below when the group does not exist.
     if DARWIN:
         darwin_build_users()
+    elif only_no_chroot:
+        linux_build_group()
     _run([str(bundle.nix / "bin" / "nix-store"), "--load-db"], stdin=ROOT / "reginfo")
     _run([str(bundle.nix / "bin" / "nix-env"), "--profile", str(PROFILE), "--set", str(bundle.profile)])
     _write(
@@ -463,6 +474,7 @@ def install(
             case_sensitive=case_sensitive(ROOT),
             builder=reverse_initiator is not None,
             enforce_sandbox=enforce_sandbox,
+            build_group=BUILD_GROUP if only_no_chroot else "",
         ),
     )
     if record_built:

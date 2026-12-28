@@ -204,6 +204,7 @@ vivariumLib.mkTest {
         pkgs.zstd
         pkgs.gnutar
         pkgs.systemd
+        pkgs.shadow # `groupadd`, for a pool with `allow_no_chroot`
       ];
       serviceConfig = {
         Type = "oneshot";
