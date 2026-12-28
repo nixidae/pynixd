@@ -44,8 +44,10 @@ from .db_migrations import (
     PLACEMENT_CANDIDATE_TABLE,
     PLACEMENT_DECISION_TABLE,
     PROVISIONED_INSTANCE_TABLE,
+    REQUIRED_VERSION,
     SCHEMA_TABLE,
     SchemaState,
+    pending_steps,
 )
 
 if TYPE_CHECKING:
@@ -339,7 +341,7 @@ _CREATE_SCHEMA_TABLE = (
 
 
 async def migrate(session: Session) -> SchemaState:
-    """Create the tables of a new store database, or bring one from :data:`BASE_VERSION` or a later step to :data:`TARGET_VERSION`.
+    """Create the tables of a new store database, or run the steps up to :data:`TARGET_VERSION` that one lacks.
 
     One transaction, under an advisory lock: a second pynixd waits, then reads the version the first wrote. A
     database at a version outside that range is unusable, and nothing is written to it. A refusal of the server
@@ -360,11 +362,11 @@ async def migrate(session: Session) -> SchemaState:
                     f" {BASE_VERSION} to {TARGET_VERSION}",
                     newer=version > TARGET_VERSION,
                 )
-            applied = await _steps(session, version)
+            recorded, applied = await _steps(session, version)
             await _fence_every_table(session)
             if applied:
-                log.info("pynixd_schema_migrated", engine="postgresql", version=TARGET_VERSION, applied=list(applied))
-            return SchemaState(version=TARGET_VERSION, usable=True, applied=applied)
+                log.info("pynixd_schema_migrated", engine="postgresql", version=recorded, applied=list(applied))
+            return SchemaState(version=recorded, usable=True, applied=applied)
         for statement in (*NIX_TABLES, *PYNIXD_TABLES):
             await session.execute(statement)
         await session.execute(
@@ -372,10 +374,10 @@ async def migrate(session: Session) -> SchemaState:
             "VALUES (1, %s, CAST(EXTRACT(EPOCH FROM now()) AS BIGINT))",
             (BASE_VERSION,),
         )
-        applied = ("base", *await _steps(session, BASE_VERSION))
+        recorded, applied = await _steps(session, BASE_VERSION)
         await _fence_every_table(session)
-    log.info("pynixd_schema_created", engine="postgresql", version=TARGET_VERSION)
-    return SchemaState(version=TARGET_VERSION, usable=True, applied=applied)
+    log.info("pynixd_schema_created", engine="postgresql", version=recorded)
+    return SchemaState(version=recorded, usable=True, applied=("base", *applied))
 
 
 FENCE_FUNCTION = f"""
@@ -414,18 +416,30 @@ async def _fence_every_table(session: Session) -> None:
         )
 
 
-async def _steps(session: Session, version: int) -> tuple[str, ...]:
-    """Run each step after *version* in the open transaction, and record the last; the versions it ran."""
+async def _shape(session: Session) -> dict[str, frozenset[str]]:
+    shape: dict[str, set[str]] = {}
+    for table, column in await session.fetchall(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()"
+    ):
+        shape.setdefault(str(table), set()).add(str(column))
+    return {table: frozenset(columns) for table, columns in shape.items()}
+
+
+async def _steps(session: Session, version: int) -> tuple[int, tuple[str, ...]]:
+    """Run each step after *version* that the database lacks, in the open transaction.
+
+    The version it then records, and the steps it ran. An additive step runs without a new version, as in SQLite.
+    """
+    twins = dict(STEPS)
     applied: list[str] = []
-    for step, statements in STEPS:
-        if step <= version:
-            continue
-        for statement in statements:
+    for step in pending_steps(version, await _shape(session)):
+        for statement in twins[step.version]:
             await session.execute(statement)
-        applied.append(str(step))
-    if applied:
+        applied.append(str(step.version))
+    recorded = max(version, REQUIRED_VERSION)
+    if recorded != version:
         await session.execute(
             f"UPDATE {SCHEMA_TABLE} SET version = %s, updatedAt = CAST(EXTRACT(EPOCH FROM now()) AS BIGINT) WHERE id = 1",
-            (TARGET_VERSION,),
+            (recorded,),
         )
-    return tuple(applied)
+    return recorded, tuple(applied)

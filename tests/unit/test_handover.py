@@ -32,13 +32,13 @@ from pynixd.handover import (
 )
 from pynixd.instance import Server
 from pynixd.tcp_listen import adopt_tcp, bind_tcp
-from pynixd_store.db_migrations import TARGET_VERSION
+from pynixd_store.db_migrations import REQUIRED_VERSION
 
 
 async def test_a_schema_change_refuses_the_overlap() -> None:
     server = Server()
     assert await server.handover_refusal(Offer.of(server.settings)) is None
-    refusal = await server.handover_refusal(Offer(schema_version=TARGET_VERSION + 1))
+    refusal = await server.handover_refusal(Offer(schema_version=REQUIRED_VERSION + 1))
     assert refusal is not None
     assert "schema" in refusal
 
@@ -60,7 +60,7 @@ async def test_a_changed_local_store_refuses_the_overlap() -> None:
 
 
 async def test_an_offer_from_an_older_handover_checks_the_schema_only() -> None:
-    assert await Server().handover_refusal(Offer(schema_version=TARGET_VERSION)) is None
+    assert await Server().handover_refusal(Offer(schema_version=REQUIRED_VERSION)) is None
 
 
 async def test_a_store_pynixd_manages_overlaps(tmp_path: Path) -> None:
@@ -367,7 +367,7 @@ async def test_a_bucket_store_restarts_when_the_old_main_locks_in_its_process_on
 
     async with anyio.create_task_group() as tg, listener:
         tg.start_soon(serve)
-        status = await hand_over(path, ["false"], Offer(schema_version=TARGET_VERSION), unit=None, bucket=True)
+        status = await hand_over(path, ["false"], Offer(schema_version=REQUIRED_VERSION), unit=None, bucket=True)
         await answered.wait()
         tg.cancel_scope.cancel()
     assert status == 1

@@ -29,7 +29,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
-from pynixd_store.db_migrations import TARGET_VERSION
+from pynixd_store.db_migrations import REQUIRED_VERSION
 
 from .config import LocalSocketStoreSpec
 
@@ -79,13 +79,14 @@ class Offer(_Message):
     """From ``pynixd handover``: what the new binary and its settings are. ``None`` is a field an older one lacks."""
 
     schema_version: int
+    """The version the database records after the successor's start: an additive step leaves it, and refuses nothing."""
     unix_path: str | None = None
     local_store: str | None = None
 
     @classmethod
     def of(cls, settings: PynixdSettings) -> Offer:
         return cls(
-            schema_version=TARGET_VERSION,
+            schema_version=REQUIRED_VERSION,
             unix_path=str(settings.unix_path) if settings.unix_path else "",
             local_store=local_store_key(settings),
         )

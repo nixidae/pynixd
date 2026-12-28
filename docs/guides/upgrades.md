@@ -46,7 +46,7 @@ builds stop:
   locks do not reach another process. This happens once;
 - the store database has a [lease](postgres.md#two-pynixd-on-one-store), so that two
   pynixd can share the store;
-- the new version has another database schema.
+- the new version changes the tables of pynixd in a way that the old one cannot use.
 
 Every other setting takes effect in the new process.
 
@@ -102,10 +102,14 @@ settings. So make sure before the update that the settings name the right one.
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has
-the event `pynixd_schema_migrated`, with the new version of the tables.
+the event `pynixd_schema_migrated`, with the version of the tables.
 
-When pynixd manages the store, an older pynixd then does not start, and its error names
-both versions. A pynixd from before 25 December 2026 does start, but its collector
+An older pynixd starts if it knows that version. A change that only adds something keeps the
+version, so you can go back without a further step. When you update again, pynixd finds the
+added tables as they were.
+
+Any other change raises the version. When pynixd manages the store, an older pynixd then does
+not start, and its error names both versions. A pynixd from before 25 December 2026 does start, but its collector
 deletes nothing, and it logs `pynixd_tables_unavailable`.
 
 Do not restore an old backup of the database to go back. It does not know the paths that

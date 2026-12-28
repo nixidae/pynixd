@@ -23,6 +23,7 @@ from pynixd_store import db_migrations
 from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 from pynixd_store.db_migrations import (
     BUILD_OBSERVATION_TABLE,
+    REQUIRED_VERSION,
     SCHEMA_TABLE,
     TABLE_PREFIX,
     TARGET_VERSION,
@@ -113,7 +114,7 @@ class TestMigratingAStoreDatabase:
         state = await apply_migrations(db_path, read_only=False)
 
         assert state.usable
-        assert state.version == TARGET_VERSION
+        assert state.version == REQUIRED_VERSION
         assert state.applied == tuple(m.name for m in db_migrations.MIGRATIONS)
         assert expected_tables(TARGET_VERSION) <= await _tables(db_path)
 
@@ -219,7 +220,7 @@ class TestAStoreDatabasePynixdMayNotWrite:
         state = await apply_migrations(db_path, read_only=True)
 
         assert state.usable
-        assert state.version == TARGET_VERSION
+        assert state.version == REQUIRED_VERSION
 
     async def test_an_old_read_only_database_is_not(self, tmp_path: Path) -> None:
         """There is no way to migrate it, so the tables are off for this run."""
@@ -268,6 +269,7 @@ class TestAMigrationThatFails:
         )
         monkeypatch.setattr(db_migrations, "MIGRATIONS", migrations)
         monkeypatch.setattr(db_migrations, "TARGET_VERSION", TARGET_VERSION + 1)
+        monkeypatch.setattr(db_migrations, "REQUIRED_VERSION", TARGET_VERSION + 1)
 
     async def test_the_recorded_version_does_not_move(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         db_path = _nix_database(tmp_path)
@@ -277,7 +279,7 @@ class TestAMigrationThatFails:
         state = await apply_migrations(db_path, read_only=False)
 
         assert not state.usable
-        assert await _recorded_version(db_path) == TARGET_VERSION
+        assert await _recorded_version(db_path) == REQUIRED_VERSION
 
     async def test_the_half_of_the_step_that_ran_is_rolled_back(
         self,

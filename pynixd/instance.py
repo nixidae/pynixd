@@ -31,7 +31,7 @@ from pynixd_store.bucket_content import BucketContent
 from pynixd_store.bucket_gc import footprint
 from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.database import DatabaseBusy
-from pynixd_store.db_migrations import TARGET_VERSION
+from pynixd_store.db_migrations import REQUIRED_VERSION
 from pynixd_store.developer import Subsystem
 from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.errors import BucketFault
@@ -767,8 +767,8 @@ class Server:
             return "the local store's settings change"
         if self.settings.reverse_initiators:
             return "a reverse initiator would register this builder twice"
-        if offer.schema_version != TARGET_VERSION:
-            return f"the database schema moves from version {TARGET_VERSION} to {offer.schema_version}"
+        if offer.schema_version != REQUIRED_VERSION:
+            return f"the database schema moves from version {REQUIRED_VERSION} to {offer.schema_version}"
         if _has_lease(self.settings):
             # The successor says ready only once it holds the lease, and this process gives the lease up only
             # when it exits, after the drain that the ready starts. A restart releases it at once.

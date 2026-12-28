@@ -21,18 +21,23 @@ migration that answers every version question with "delete the data". It also
 made the build statistics useless for the thing that reads them: the
 scheduler asks :meth:`expected_build_ms` how long a derivation took before, and
 the answer was always "no record" after a restart.
+
+**Two pynixd of different age can share one store**, and a rollback starts an older one on a newer database. An
+older pynixd refuses a version it does not know. So a step that it can ignore is :attr:`Migration.additive`: the
+database keeps its version, and the step's tables and columns are the record that it ran.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import aiosqlite
 import structlog
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 log = structlog.get_logger(__name__)
@@ -70,6 +75,13 @@ class Column:
     type: str
 
 
+_ADDITIVE_STATEMENT: Final = re.compile(
+    r"CREATE TABLE IF NOT EXISTS (?P<table>\w+) |CREATE INDEX IF NOT EXISTS \w+ ON (?P<indexed>\w+) ?\("
+)
+_ADDITIVE_COLUMN_TYPES: Final = frozenset({"TEXT", "INTEGER", "REAL", "BLOB"})
+"""A plain type takes ``NULL``: an older pynixd inserts rows without the column."""
+
+
 @dataclass(frozen=True)
 class Migration:
     """One step from schema version ``version - 1`` to *version*.
@@ -81,6 +93,11 @@ class Migration:
 
     Each statement can run twice. ``ALTER TABLE ADD COLUMN`` cannot, so a new column goes into *columns*, and a run
     adds only the ones the file lacks.
+
+    *additive* says that a pynixd without this step can still read and write the store. The database then keeps its
+    version (:data:`REQUIRED_VERSION`), so that pynixd starts on it, beside a newer one or after a rollback. It is a
+    promise about the rows too: the older pynixd builds, adds and deletes paths and writes none of them. Each reader
+    must take a missing row as "nothing is known", and a row of a path that is gone, or that came back, as stale.
     """
 
     version: int
@@ -89,6 +106,27 @@ class Migration:
     creates: tuple[str, ...] = ()
     drops: tuple[str, ...] = ()
     columns: tuple[Column, ...] = ()
+    additive: bool = False
+
+    def __post_init__(self) -> None:
+        if self.additive and (fault := self._not_additive()) is not None:
+            raise ValueError(f"migration {self.name} is not additive: {fault}")
+
+    def _not_additive(self) -> str | None:
+        if self.drops:
+            return "it drops a table"
+        if not self.creates and not self.columns:
+            return "it creates no table and no column, so nothing records that it ran"
+        for statement in self.statements:
+            match = _ADDITIVE_STATEMENT.match(statement)
+            if match is None or (match["table"] or match["indexed"]) not in self.creates:
+                return f"it can only create its own tables and their indexes, not {statement!r}"
+            if "REFERENCES" in statement.upper():
+                return "a foreign key can refuse a write of the older pynixd"
+        for column in self.columns:
+            if column.type not in _ADDITIVE_COLUMN_TYPES:
+                return f"column {column.name} must have a plain type, not {column.type!r}"
+        return None
 
 
 DERIVATION_STATS_TABLE = f"{TABLE_PREFIX}DerivationStats"
@@ -536,6 +574,16 @@ MIGRATIONS: tuple[Migration, ...] = (
 )
 
 TARGET_VERSION = MIGRATIONS[-1].version if MIGRATIONS else 0
+"""The newest step this pynixd knows. It refuses a database that records a higher version."""
+
+
+def required_version(migrations: Sequence[Migration]) -> int:
+    """The newest step that a pynixd without it cannot ignore."""
+    return max((step.version for step in migrations if not step.additive), default=0)
+
+
+REQUIRED_VERSION = required_version(MIGRATIONS)
+"""The version a database records once this pynixd migrated it. The steps after it are all additive."""
 
 
 def expected_tables(version: int) -> frozenset[str]:
@@ -566,12 +614,31 @@ def _unusable(version: int, reason: str) -> SchemaState:
     return SchemaState(version=version, usable=False, reason=reason, newer=version > TARGET_VERSION)
 
 
-async def _table_names(conn: aiosqlite.Connection) -> frozenset[str]:
+type Shape = Mapping[str, frozenset[str]]
+"""The columns of each table, all in lower case: SQLite ignores the case of a name, and PostgreSQL folds it."""
+
+
+def pending_steps(version: int, shape: Shape) -> tuple[Migration, ...]:
+    """The steps that a database at *version* with the tables of *shape* still needs, in order."""
+
+    def ran(step: Migration) -> bool:
+        return all(table.lower() in shape for table in step.creates) and all(
+            column.name.lower() in shape.get(column.table.lower(), frozenset()) for column in step.columns
+        )
+
+    return tuple(step for step in MIGRATIONS if step.version > version and not (step.additive and ran(step)))
+
+
+async def _shape(conn: aiosqlite.Connection) -> Shape:
     async with conn.execute(
-        f"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '{TABLE_PREFIX}%'",
+        "SELECT lower(t.name), lower(c.name) FROM sqlite_master t JOIN pragma_table_info(t.name) c"
+        f" WHERE t.type = 'table' AND t.name LIKE '{TABLE_PREFIX}%'",
     ) as cursor:
         rows = await cursor.fetchall()
-    return frozenset(str(row[0]) for row in rows)
+    shape: dict[str, set[str]] = {}
+    for table, column in rows:
+        shape.setdefault(str(table), set()).add(str(column))
+    return {table: frozenset(columns) for table, columns in shape.items()}
 
 
 async def _column_names(conn: aiosqlite.Connection, table: str) -> frozenset[str]:
@@ -579,16 +646,16 @@ async def _column_names(conn: aiosqlite.Connection, table: str) -> frozenset[str
         return frozenset(str(row[0]) for row in await cursor.fetchall())
 
 
-async def _current_version(conn: aiosqlite.Connection, tables: frozenset[str]) -> int:
+async def _current_version(conn: aiosqlite.Connection, shape: Shape) -> int:
     """The recorded version, or 0 when this database has no pynixd tables yet."""
-    if SCHEMA_TABLE not in tables:
+    if SCHEMA_TABLE.lower() not in shape:
         return 0
     async with conn.execute(f"SELECT version FROM {SCHEMA_TABLE} WHERE id = 1") as cursor:
         row = await cursor.fetchone()
     return int(row[0]) if row is not None else 0
 
 
-def _repair_reason(version: int, tables: frozenset[str]) -> str | None:
+def _repair_reason(version: int, shape: Shape) -> str | None:
     """Why the recorded version does not describe the file, or ``None``.
 
     A version of pynixd that predates this module drops and recreates its
@@ -599,14 +666,16 @@ def _repair_reason(version: int, tables: frozenset[str]) -> str | None:
 
     Every migration can run twice, so the answer is to migrate again from zero.
     """
-    missing = expected_tables(version) - tables
+    missing = [table for table in expected_tables(version) if table.lower() not in shape]
     if not missing:
         return None
     return f"the database records schema version {version}, but {', '.join(sorted(missing))} is missing"
 
 
 async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = False) -> SchemaState:
-    """Bring the pynixd tables of *db_path* up to :data:`TARGET_VERSION`.
+    """Run each step up to :data:`TARGET_VERSION` that the pynixd tables of *db_path* lack.
+
+    The database then records :data:`REQUIRED_VERSION`, or keeps a higher version that this pynixd knows.
 
     This never raises. Every failure gives a :class:`SchemaState` with :attr:`SchemaState.usable`
     false, and the caller answers each query that needs a pynixd table with
@@ -644,24 +713,28 @@ async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = 
 
 async def _inspect_read_only(conn: aiosqlite.Connection) -> SchemaState:
     """Report whether tables pynixd cannot write are already current."""
-    tables = await _table_names(conn)
-    version = await _current_version(conn, tables)
-    if version != TARGET_VERSION:
+    shape = await _shape(conn)
+    version = await _current_version(conn, shape)
+    if not REQUIRED_VERSION <= version <= TARGET_VERSION:
         return _unusable(
             version,
-            f"the store database is read-only at schema version {version}, and pynixd needs version {TARGET_VERSION}",
+            f"the store database is read-only at schema version {version}, and pynixd needs version {REQUIRED_VERSION}",
         )
-    repair = _repair_reason(version, tables)
+    repair = _repair_reason(version, shape)
     if repair is not None:
         return _unusable(version, f"{repair}, and the store database is read-only")
+    if pending := pending_steps(version, shape):
+        names = ", ".join(step.name for step in pending)
+        return _unusable(version, f"the store database is read-only, and lacks the tables of {names}")
     return SchemaState(version=version, usable=True)
 
 
 async def _migrate(conn: aiosqlite.Connection) -> SchemaState:
     await conn.execute("BEGIN IMMEDIATE")
     try:
-        tables = await _table_names(conn)
-        version = await _current_version(conn, tables)
+        shape = await _shape(conn)
+        version = await _current_version(conn, shape)
+        recorded = max(version, REQUIRED_VERSION)
 
         if version > TARGET_VERSION:
             await conn.execute("ROLLBACK")
@@ -671,17 +744,17 @@ async def _migrate(conn: aiosqlite.Connection) -> SchemaState:
                 f"pynixd knows version {TARGET_VERSION}. A newer pynixd wrote it.",
             )
 
-        repair = _repair_reason(version, tables)
+        repair = _repair_reason(version, shape)
         if repair is not None:
             log.warning("pynixd_schema_repair", version=version, reason=repair)
             version = 0
 
         await conn.execute(_CREATE_SCHEMA_TABLE)
-        applied = await _run_steps(conn, version)
+        applied = await _run_steps(conn, pending_steps(version, shape))
         await conn.execute(
             f"INSERT INTO {SCHEMA_TABLE} (id, version, updatedAt) VALUES (1, ?, unixepoch()) "
             f"ON CONFLICT (id) DO UPDATE SET version = excluded.version, updatedAt = excluded.updatedAt",
-            (TARGET_VERSION,),
+            (recorded,),
         )
         await conn.execute("COMMIT")
     except aiosqlite.Error as exc:
@@ -695,15 +768,13 @@ async def _migrate(conn: aiosqlite.Connection) -> SchemaState:
         return _unusable(0, f"a pynixd schema migration failed: {exc}")
 
     if applied:
-        log.info("pynixd_schema_migrated", version=TARGET_VERSION, applied=list(applied))
-    return SchemaState(version=TARGET_VERSION, usable=True, applied=applied)
+        log.info("pynixd_schema_migrated", version=recorded, applied=list(applied))
+    return SchemaState(version=recorded, usable=True, applied=applied)
 
 
-async def _run_steps(conn: aiosqlite.Connection, from_version: int) -> tuple[str, ...]:
+async def _run_steps(conn: aiosqlite.Connection, steps: Sequence[Migration]) -> tuple[str, ...]:
     applied: list[str] = []
-    for migration in MIGRATIONS:
-        if migration.version <= from_version:
-            continue
+    for migration in steps:
         for statement in migration.statements:
             await conn.execute(statement)
         for column in migration.columns:

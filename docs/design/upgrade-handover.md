@@ -337,7 +337,7 @@ What assumes the previous instance is dead, and the rule for each:
 | reverse initiator: the builder would register twice with its controller | refuse (step 1) |
 | GC, cold-tier and liveness loops | stop between passes (above) |
 | `http_server.cleanup()` cuts NAR transfers | stop accepting, then wait for the transfers |
-| a schema migration under a running old process | refuse the overlap |
+| a schema migration under a running old process | refuse the overlap, unless the step is additive (`db_migrations.Migration`): the old process can ignore it |
 | per-build cgroups (`build-<pid>-<n>`, shared leaf) | safe as is |
 
 ### Two processes on a store pynixd manages
@@ -437,7 +437,7 @@ Done when `tests.upgrade` shows each of these on a switch from configuration A t
 6. Control: without the handover, the build fails with `server is shutting down`.
 7. A successor that fails to start: the reload fails and the old main keeps serving.
 8. A second switch while the first drains.
-9. An upgrade with a schema migration refuses the overlap.
+9. An upgrade with a schema migration that is not additive refuses the overlap.
 
 Where each stands, 2026-11-18: `tests.upgrade` phases `handover` (1, 3, 5), `remote` (2), `idle` (4), `again`
 (8), `broken` (7) and `control` (6). Item 9 is `tests/unit/test_handover.py`; the `refused` phase shows what any
