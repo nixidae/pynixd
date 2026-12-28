@@ -140,12 +140,13 @@ async def server(
         async with nix_daemon(spec, socket):
             yield
         return
+    modes: dict[str, Any] = {"postgres": None} if keep_sqlite else {}  # spec fields, typed by `LocalSocketStoreSpec`
     spec = make_test_spec(
         store_id="local",
         store_path=root,
         no_probe=True,
         nix_config=for_test_store(substituters=(), **config),
-        **({"postgres": None} if keep_sqlite else {}),
+        **modes,
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
