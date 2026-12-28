@@ -259,3 +259,32 @@ async def test_the_worker_links_a_path_once_woken(tmp_path: Path) -> None:
 
         assert (root / "a").stat().st_nlink == 3
         assert await engine.db.optimise_queue.pending() == []
+
+
+async def test_a_wake_during_a_drain_holds_the_settle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path queued after a drain read the queue empty, before it settled: :meth:`settled` waits for it."""
+    async with _engine(tmp_path / "root") as engine, engine.roots:
+        optimiser = DeferredOptimiser(engine)
+        queue = engine.db.optimise_queue
+        read = queue.pending
+        root = _place(engine)
+        queued = False
+
+        async def pending(limit: int = 1000) -> list[str]:
+            nonlocal queued
+            rows = await read(limit)
+            if not rows and not queued and optimiser.progress.busy:
+                queued = True
+                await _register(engine, root)
+                optimiser.wake()
+            return rows
+
+        monkeypatch.setattr(queue, "pending", pending)
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(optimiser.run)
+            with anyio.fail_after(10):
+                await optimiser.settled()
+            tg.cancel_scope.cancel()
+
+        assert queued
+        assert (root / "a").stat().st_nlink == 3

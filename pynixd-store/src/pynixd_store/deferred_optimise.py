@@ -121,11 +121,13 @@ class DeferredOptimiser:
         self.progress = OptimiseProgress()
         self._woken = anyio.Event()
         self._settled = anyio.Event()
+        self._wakes = 0
         self._lock = anyio.Lock()
         self._recovered: set[str] = set()
 
     def wake(self) -> None:
         """New rows are queued: the worker drains them."""
+        self._wakes += 1
         if self._settled.is_set():
             self._settled = anyio.Event()
         self._woken.set()
@@ -159,10 +161,15 @@ class DeferredOptimiser:
             progress.busy = True
             progress.drain_started_at = time.time()
             try:
-                while paths := await queue.pending(_BATCH):
-                    for path in paths:
-                        await self._one(path)
-                        await queue.done([path])
+                # A wake after a read found the queue empty may name a row that read missed: read again.
+                while True:
+                    wakes = self._wakes
+                    while paths := await queue.pending(_BATCH):
+                        for path in paths:
+                            await self._one(path)
+                            await queue.done([path])
+                    if self._wakes == wakes:
+                        break
             finally:
                 progress.busy = False
                 progress.drain_finished_at = time.time()
