@@ -27,8 +27,8 @@ Python, with no nix-daemon.
   builds in pynixd's sandbox, shaped by Python: network, bind mounts, state.
   The built-in `containerfile` plugin builds a Dockerfile with buildah.
 - **Upgrades that keep builds alive.** On a NixOS switch, `pynixd handover`
-  gives the listening sockets to the new process, and the old one finishes its
-  builds.
+  gives the listening sockets and the waiting builds to the new process, and the
+  old one finishes the builds that run.
 - **Experiments, each a switch.** A store on an S3 bucket, builds in libkrun
   microVMs or Kubernetes pods, a store database on PostgreSQL, builders started
   on demand. `pynixd state` lists the ones that are on.

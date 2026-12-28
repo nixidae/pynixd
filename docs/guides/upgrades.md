@@ -5,7 +5,9 @@ unit, and the reload runs `pynixd handover`:
 
 1. The new pynixd starts beside the old one and takes its sockets.
 2. New clients reach the new process.
-3. The old process finishes its builds and its open connections. Then it ends.
+3. A build that waits in the old process starts in the new one, and its client gets the
+   result as usual. When the new one cannot take the build, the old one builds it.
+4. The old process finishes the builds that run and its open connections. Then it ends.
 
 This also works when pynixd [manages the store](no-daemon.md). The two processes
 then share the store, and Nix's lock files keep them apart. For a

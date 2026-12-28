@@ -1,6 +1,8 @@
 # A hand-over passes unstarted builds to the successor
 
-Proposal for nixidae/nixidae#2253. Not built.
+Status: option A is implemented, steps 1 to 3 below (nixidae/nixidae#2253). Step 4 and the options B and C are not.
+"The problem", and "today" everywhere on this page, are pynixd before that. `tests.upgrade` checks the hand-off in the
+phase `owned-queued`. Unit tests check the fallback of step 3 (`tests/unit/test_handover_queue.py`), and no phase does.
 
 ## The problem
 

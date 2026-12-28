@@ -303,8 +303,8 @@ Mechanics, as measured above:
   `MAINPID=` and `READY=1` itself (`NotifyAccess=all`) and binds the control socket in turn. On failure the old
   main keeps everything and the reload fails.
 - The old main then drains. It closes its listeners without unlinking a path, and stops its singleton loops: GC,
-  the cold tier and liveness. It serves its live sessions in full, new operations included, and runs its queued
-  builds. It closes when no session and no build is left, or at the drain limit. It gives each idle Unix client
+  the cold tier and liveness. It serves its live sessions in full, new operations included. A build that has not
+  started runs in the successor, when it can take it ([](handover-queue.md)). The old main closes when no session and no build is left, or at the drain limit. It gives each idle Unix client
   to the successor ("Idle sessions" below), so an idle client (`nix repl`) does not keep it: a stock client does
   not reconnect.
 - A running pynixd that cannot overlap (the rules below, or one that predates the control socket) refuses. Then
@@ -423,8 +423,8 @@ Owner's answers, 2026-11-18:
 
 - Drain limit: a setting, default 24 h. At the limit the old process closes as today, and what it still holds dies.
 - Build limit: accepted for now. **Shortcoming:** during a drain each process counts only its own builds against a
-  store's limit, so a builder can get up to twice its jobs. The old process takes no new client, so its queue only
-  empties. Shared counting in the database comes with HA (nixidae/nixidae#1407).
+  store's limit, so a builder can get up to twice its jobs. The old process takes no new client, and the
+  successor counts the builds that it takes from it, so only the builds that ran at the switch are extra. Shared counting in the database comes with HA (nixidae/nixidae#1407).
 - Every config change hands over; no setting forces a restart.
 
 Done when `tests.upgrade` shows each of these on a switch from configuration A to B:

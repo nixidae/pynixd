@@ -71,6 +71,7 @@ design/build-pod-isolation
 design/kubernetes-builds
 design/delta-transfer
 design/upgrade-handover
+design/handover-queue
 design/database-move
 design/bucket-path-locks
 design/kubernetes-ha-routing
@@ -91,7 +92,6 @@ Designs that no code follows yet.
 
 design/liveness
 design/plugins
-design/handover-queue
 ```
 
 What was tried and measured, kept for contributors. Newer pages replace parts
