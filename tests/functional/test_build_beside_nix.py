@@ -27,8 +27,12 @@ if TYPE_CHECKING:
 FEATURES = ("nix-command", "ca-derivations", "impure-derivations")
 FLOATING = '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
 IMPURE = '__impure = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
-# Each run makes another output, and takes long enough that a second one overlaps it.
-RANDOM = "read u < /proc/sys/kernel/random/uuid; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo $u > $out"
+# Each run makes another output, and takes 3 seconds of the clock, so that a second one overlaps it. Not a counted
+# loop: on a busy runner one took half a minute. The sandbox's shell has no `sleep`.
+RANDOM = (
+    "read u < /proc/sys/kernel/random/uuid; read t rest < /proc/uptime; end=$((${t%%.*} + 3)); "
+    "while [ ${t%%.*} -lt $end ]; do read t rest < /proc/uptime; done; echo $u > $out"
+)
 
 
 def _drv(name: str, kind: str, body: str) -> str:
