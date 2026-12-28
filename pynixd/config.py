@@ -226,6 +226,12 @@ class StoreRankingSettings(BaseModel):
     disk_full_hold_seconds: float = 600.0
     """How long a store that reports no disk figure is held back after "No space left on device"."""
 
+    keep_failed_on_builders: bool = True
+    """Send a client's ``--keep-failed`` to the builders.
+
+    ``False`` where no client can read a builder's disk, such as a pod: the build directory goes, and the client
+    hears that. Each kept one would fill the builder until the pod ends. nixidae/nixidae#2310."""
+
     no_local_jobs: NoLocalJobs = NoLocalJobs.remote_only
     """What a client's ``--max-jobs 0`` means; :class:`NoLocalJobs` has the three answers."""
 

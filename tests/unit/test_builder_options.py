@@ -23,6 +23,16 @@ def test_a_builder_gets_one_job_whatever_the_client_set() -> None:
         assert sent.overrides == {"keep-outputs": "true"}
 
 
+def test_a_builder_that_no_client_reads_hears_nothing_of_keep_failed() -> None:
+    asked = set_options(overrides={"keep-failed": "true", "cores": "2"}).model_copy(update={"keep_failed": 1})
+    sent = builder_options(asked, builds_here=False, keep_failed=False)
+    assert sent is not None
+    assert (sent.keep_failed, sent.overrides) == (0, {"cores": "2"})
+    forwarded = builder_options(asked, builds_here=False)
+    assert forwarded is not None
+    assert (forwarded.keep_failed, forwarded.overrides) == (1, asked.overrides)
+
+
 def test_a_builder_into_the_served_store_gets_the_clients_options_unchanged() -> None:
     sent = builder_options(_options(0), builds_here=True)
     assert sent is not None

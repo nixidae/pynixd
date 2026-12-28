@@ -126,7 +126,9 @@ What stays on the machine after a failure:
 - **The log.** Read it with `nix log`. When pynixd refuses a build before
   step 6, there is no log.
 - **The work directory, with `--keep-failed`.** `nix` prints a line with its place.
-  `nix log` does not show that line.
+  `nix log` does not show that line. When another machine builds, the directory is on
+  that machine. Where no client can read it, such as in a pod, set
+  `ranking.keep_failed_on_builders = false`: the directory goes, and pynixd tells the client.
 - **A download with the wrong hash**, under the name that fits its real content.
   When you correct the hash, pynixd has the file already.
 - **Perhaps the files of an output that broke a rule.** They are valid only when

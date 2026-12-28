@@ -109,6 +109,14 @@ async def test_a_foreign_platform_gets_no_hint() -> None:
     assert "--builders" not in warning
 
 
+async def test_a_directory_that_no_builder_keeps_is_not_promised() -> None:
+    build = await _build(platform=get_current_system(), keep_failed=True)
+    warning = kept_on_the_builder(build, kept=False)
+    assert warning is not None
+    assert "was kept" not in warning
+    assert "ignores `--keep-failed`" in warning
+
+
 async def test_no_warning_without_keep_failed() -> None:
     assert kept_on_the_builder(await _build(platform=get_current_system())) is None
 

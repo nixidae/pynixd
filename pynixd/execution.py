@@ -410,13 +410,17 @@ def log_file_line(message: LogMessage) -> bytes | None:
     return None
 
 
-def kept_on_the_builder(build: QueuedBuild) -> str | None:
+def kept_on_the_builder(build: QueuedBuild, *, kept: bool = True) -> str | None:
     """The hook's warning for a failed build under ``--keep-failed`` (``build-remote.cc:328``), or None.
+
+    Without *kept*, a warning of pynixd's own: :attr:`~pynixd.config.StoreRankingSettings.keep_failed_on_builders`.
 
     ``build-remote.sh:87`` asserts it.
     """
     if build.options is None or not build.options.keep_failed:
         return None
+    if not kept:
+        return warning_text("The failed build directory is gone: this pynixd ignores `--keep-failed` on its builders.")
     hint = (
         " You can re-run the command with `--builders ''` to disable remote building for this invocation."
         if build.request.derivation.platform == get_current_system()
@@ -516,13 +520,14 @@ def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
 
 
 def builder_options(
-    options: SetOptionsRequest | None, builds_here: bool, cores_cap: int | None = None
+    options: SetOptionsRequest | None, builds_here: bool, cores_cap: int | None = None, *, keep_failed: bool = True
 ) -> SetOptionsRequest | None:
     """The client's options, with ``max-jobs = 1`` for a builder, as the hook sends them (``build-remote.cc:97``).
 
     The client's ``--max-jobs 0`` means "not here"; forwarded, it makes the builder refuse the build. A builder
     that *builds_here* gets the client's own value: for it "here" is where the client asked. *cores_cap*
     bounds ``cores`` after an OOM kill; without client options it sends Nix's client defaults with that cap.
+    Without *keep_failed* a builder hears nothing of ``--keep-failed``.
     """
     if cores_cap is not None:
         base = options or _client_defaults()
@@ -530,7 +535,12 @@ def builder_options(
         options = base.model_copy(update={"build_cores": cores})
     if options is None or builds_here:
         return options
-    return options.model_copy(update={"max_build_jobs": 1})
+    update: dict[str, object] = {"max_build_jobs": 1}
+    if not keep_failed:
+        # The overrides apply over the fixed field.
+        overrides = {name: value for name, value in options.overrides.items() if name != "keep-failed"}
+        update |= {"keep_failed": 0, "overrides": overrides}
+    return options.model_copy(update=update)
 
 
 def _client_defaults() -> SetOptionsRequest:
@@ -873,7 +883,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         content-addressed fails the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
-        options = builder_options(build.options, charged.builds_here, build.cores_cap)
+        options = builder_options(
+            build.options, charged.builds_here, build.cores_cap, keep_failed=self.settings.keep_failed_on_builders
+        )
         may_defer = await self._may_defer(build, charged, confined=confined)
         outcome = await self.remote.build(
             build,
@@ -897,7 +909,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 return None, False
         if not charged.builds_here:
             await self.keep_log(build, outcome.log_file)
-            if not succeeded and (warning := kept_on_the_builder(build)):
+            if not succeeded and (warning := kept_on_the_builder(build, kept=self.settings.keep_failed_on_builders)):
                 await build.post_log_and_fanout(LogNext(text=warning))
         if not succeeded:
             return resp, False
@@ -1049,7 +1061,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             return
         if store is not self.local_builder:
             await self.keep_log(build, None if log_file is None else bytes(log_file))
-            if not result_succeeded(resp.result) and (warning := kept_on_the_builder(build)):
+            if not result_succeeded(resp.result) and (
+                warning := kept_on_the_builder(build, kept=self.settings.keep_failed_on_builders)
+            ):
                 await build.post_log_and_fanout(LogNext(text=warning))
         await self.queue.complete(build.build_id, resp)
         self.trigger()
