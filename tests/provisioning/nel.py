@@ -1,0 +1,105 @@
+"""A rule in Nix sends one derivation of a request to the pool, and the rest builds here. nixidae/nixidae#2410.
+
+The controller runs `packages.pynixd-nel`. Both derivations need no feature, so the controller could build both. Each one
+writes the boot id of the kernel that built it, which tells the guests apart.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import time
+
+from cloud_helpers import pool_instances
+from vivarium_runner import Machine, Machines
+
+RULE = """{ drv, lib }:
+let pools = { ${drv.system} = "big"; };
+in lib.optionalAttrs (lib.hasPrefix "nel-heavy" drv.name) { pool = { name = pools.${drv.system}; timeout = 300; }; }"""
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
+
+
+async def build(vm: Machine, attr: str, rule: str | None, timeout: float) -> str:
+    option = "" if rule is None else f"--option pynixd-route {shlex.quote(rule)}"
+    built = await vm.succeed(
+        f"pynix build --store daemon --file /root/nel.nix --attr {attr} {option} 2>/root/nel.err", timeout=timeout
+    )
+    return str(json.loads(built.stdout)["outputs"]["out"])
+
+
+async def refused(vm: Machine, attr: str, rule: str) -> str:
+    started = time.monotonic()
+    _ = await vm.fail(
+        f"pynix build --store daemon --file /root/nel.nix --attr {attr} --option pynixd-route {shlex.quote(rule)}"
+        " 2>/root/nel.err",
+        timeout=60,
+    )
+    said = await vm.files.read_text("/root/nel.err")
+    print(f"[test] refused after {time.monotonic() - started:.1f} s: {said}")
+    return said
+
+
+async def test(vms: Machines) -> None:
+    cloud, controller = vms.cloud, vms.controller
+    assert cloud is not None
+    before = {one["id"] for one in await pool_instances(controller)}
+    busybox, system = vms.settings["busybox"], vms.settings["system"]
+    await controller.files.write_text(
+        "/root/nel.nix",
+        f"""
+        let
+          bb = builtins.storePath "{busybox}";
+          drv = name: script: derivation {{
+            inherit name;
+            system = "{system}";
+            builder = "${{bb}}/bin/sh";
+            args = [ "-c" script ];
+          }};
+        in rec {{
+          light = drv "nel-light" "read id < {BOOT_ID}; echo $id > $out";
+          heavy = drv "nel-heavy" "read id < {BOOT_ID}; echo $id > $out; echo ${{light}} >> $out";
+          other = drv "nel-other" "echo ${{heavy}} > $out";
+        }}
+        """,
+    )
+    here = (await controller.files.read_text(BOOT_ID)).strip()
+    planned = (await controller.succeed("nix-instantiate --eval --json --attr heavy.outPath /root/nel.nix")).stdout
+
+    said = await refused(controller, "heavy", "{ drv, lib }: { pool.name = drv.nme; }")
+    assert "attribute 'nme' missing" in said, said
+    said = await refused(controller, "heavy", '{ ... }: { pool.nmae = "big"; }')
+    assert "pool.nmae" in said, said
+    said = await refused(controller, "heavy", '{ ... }: { pool.name = "bgi"; }')
+    assert "bgi" in said, said
+    assert {one["id"] for one in await pool_instances(controller)} == before, "a wrong rule launched a machine"
+
+    await controller.succeed(
+        "pynix build --dry-run --store daemon --file /root/nel.nix --attr heavy"
+        f" --option pynixd-route {shlex.quote(RULE)} 2>/root/nel.err",
+        timeout=60,
+    )
+    said = await controller.files.read_text("/root/nel.err")
+    assert "'pynixd-route' sends 1 of 2 builds to pool 'big': nel-heavy" in said, said
+    assert {one["id"] for one in await pool_instances(controller)} == before, "a dry run launched a machine"
+
+    started = time.monotonic()
+    heavy = await build(controller, "heavy", RULE, 600)
+    took = time.monotonic() - started
+    assert heavy == json.loads(planned), "the rule moved the output path"
+    [launched] = [one for one in await pool_instances(controller) if one["id"] not in before]
+    builder = await cloud.wait_running(launched["id"])
+    there = (await builder.files.read_text(BOOT_ID)).strip()
+    built_on, light = (await controller.files.read_text(heavy)).split()
+    assert here != there
+    assert built_on == there, "the routed derivation did not run on the machine"
+    assert (await controller.files.read_text(light)).strip() == here, "its dependency did not run on the controller"
+    said = await controller.files.read_text("/root/nel.err")
+    assert "waits for a machine of pool 'big'" in said, said
+    print(f"[test] the rule launched {launched['id']} for one of two derivations, {took:.0f} s")
+    await cloud.wait_ended(launched["id"], timeout=180)
+
+    before = {one["id"] for one in await pool_instances(controller)}
+    assert await build(controller, "heavy", RULE, 60) == heavy
+    await build(controller, "other", RULE, 60)
+    assert {one["id"] for one in await pool_instances(controller)} == before, "a build with no match launched a machine"
+    print("[test] the same rule launches nothing for an output that is there, and for a derivation it does not name")

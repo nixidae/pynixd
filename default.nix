@@ -200,7 +200,17 @@ let
     lib.concatStrings (lib.mapAttrsToList (name: value: "export ${name}=${value}\n") darwinVmVariables)
   );
 
-  package =
+  package = wrapped {
+    name = "pynixd";
+    inherit venv;
+  };
+  # `variables`: more defaults for the wrapper.
+  wrapped =
+    {
+      name,
+      venv,
+      variables ? { },
+    }:
     let
       agents.${pkgs.stdenv.hostPlatform.system} = lib.getExe agent;
       wrapperArgs = lib.concatLists (
@@ -208,10 +218,10 @@ let
           "--set-default"
           name
           value
-        ]) ({ PYNIXD_AGENTS = builtins.toJSON agents; } // krunVariables // darwinVmVariables)
+        ]) ({ PYNIXD_AGENTS = builtins.toJSON agents; } // krunVariables // darwinVmVariables // variables)
       );
     in
-    pkgs.runCommand "pynixd-${library.version}"
+    pkgs.runCommand "${name}-${library.version}"
       {
         nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
         passthru = { inherit venv; };
@@ -223,6 +233,37 @@ let
       ''
         makeWrapper ${lib.getExe venv} $out/bin/pynixd ${lib.escapeShellArgs wrapperArgs}
       '';
+  /*
+    pynixd with NEL, the plugin that reads a client's rule in Nix (`pynixd-nel/`, nixidae/nixidae#2410).
+
+    The product's own packages and three more: huggorm is built for the same interpreter, and its generated half takes
+    this anyio, since a venv holds one. The build VM's helper stays the product's (`krunVariables`): it asks no rule.
+  */
+  nel = import ./nix/nel.nix {
+    inherit
+      lib
+      anyio
+      huggorm
+      library
+      ;
+    python = pkgs.python3;
+    nixpkgsLib = builtins.path {
+      path = pkgs.path + "/lib";
+      name = "nixpkgs-lib";
+    };
+  };
+  nelPackage = wrapped {
+    name = "pynixd-nel";
+    venv = nixvenv {
+      python = pkgs.python3;
+      packages = _: [
+        (library.override { inherit botocore; })
+        nel
+      ];
+      executables = [ "pynixd" ];
+    };
+    variables.PYNIXD_NEL_LIB = nel.nixpkgsLib;
+  };
   # The tarball a machine without Nix unpacks into /nix; nixidae/nixidae#1365.
   installerTarball = import ./nix/installer {
     inherit pkgs package;
@@ -421,6 +462,7 @@ let
     ./pynixd-fuse
     ./pynixd-native
     ./pynixd-containerfile
+    ./pynixd-nel
     ./loadtest
   ];
   filesOf =
@@ -767,7 +809,7 @@ let
   # errexit is off.
   typeCheck = ''
     failed=0
-    for project in . nix-daemon-protocol pynixd-store pynixd-fuse pynixd-containerfile; do
+    for project in . nix-daemon-protocol pynixd-store pynixd-fuse pynixd-containerfile pynixd-nel; do
       (cd "$project" && env -u PYTHONPATH zuban mypy --python-executable ${typeEnv}/lib/venv/bin/python) || failed=1
     done
     test "$failed" = 0
@@ -1229,6 +1271,8 @@ let
     format = mkCheck "format" [ pkgs.ruff ] "ruff format --check .";
     # The Containerfile builder's unit tests run in its build.
     containerfile = containerfileBuilder;
+    # NEL's tests run in its build, with the real evaluator. A gate of its own, as it needs huggorm's C++ closure.
+    nel = nelPackage;
     # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
     # pynixd-fuse's tests that need no /dev/fuse; the mount tests skip here. The
     # environment is editable from /build/src, where the build copies the tree.
@@ -1529,7 +1573,7 @@ let
     # A build no store takes launches a builder through vivarium's cloud API. nixidae/nixidae#1198.
     provisioning = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning {
-        inherit package;
+        inherit package nelPackage;
         inherit vivariumLib;
         inherit (pynix.packages) pynix;
       }
@@ -1696,6 +1740,7 @@ in
   packages = {
     default = package;
     pynixd = package;
+    pynixd-nel = nelPackage;
     pynixd-lib = library;
     pynixd-agent = agent;
     pynixd-launcher = launcher;

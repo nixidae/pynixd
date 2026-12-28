@@ -7,6 +7,8 @@
   pkgs,
   lib ? pkgs.lib,
   package,
+  # pynixd with the plugin that reads a client's rule, for the controller. A builder asks no rule.
+  nelPackage,
   vivariumLib,
   # A client on huggorm's Nix, which sends `SetOptions` over ssh-ng (`set-options-by-name`).
   pynix,
@@ -21,7 +23,7 @@ let
 
   # Both guests: pynixd in front of the guest's nix-daemon, with no network
   # to substitute from.
-  pynixdNode = settings: {
+  pynixdNode = package: settings: {
     imports = [ ../../../nix/nixos/default.nix ];
     vivarium.memory = "1024M";
     services.pynixd = {
@@ -69,7 +71,7 @@ vivariumLib.mkTest {
 
   nodes.controller = {
     imports = [
-      (pynixdNode {
+      (pynixdNode nelPackage {
         # The `ssh-options` phase writes both files; the listener reads them at each login.
         # `nix/common.nix` turns the listener off by default.
         ssh_host = "127.0.0.1";
@@ -83,6 +85,7 @@ vivariumLib.mkTest {
           authorized_builder_keys = null;
         };
         provisioning = {
+          route_plugin.factory = "pynixd_nel:open_rules";
           acceptor_host = "10.9.0.1";
           acceptor_port = acceptorPort;
           heartbeat = 5.0;
@@ -126,7 +129,7 @@ vivariumLib.mkTest {
 
   templates.builder = {
     imports = [
-      (pynixdNode {
+      (pynixdNode package {
         reverse_initiator = {
           enabled = true;
           join_ticket = "/run/vivarium/user-data";
@@ -164,9 +167,13 @@ vivariumLib.mkTest {
     script = ../../provisioning/pool_only.py;
     after = [ "ssh-options" ];
   };
+  phases.nel = {
+    script = ../../provisioning/nel.py;
+    after = [ "pool-only" ];
+  };
   phases.interrupt = {
     script = ../../provisioning/interrupt.py;
-    after = [ "pool-only" ];
+    after = [ "nel" ];
   };
   phases.crash = {
     script = ../../provisioning/crash.py;

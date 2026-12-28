@@ -24,6 +24,7 @@
 !/pynixd-fuse/
 !/pynixd-native/
 !/pynixd-containerfile/
+!/pynixd-nel/
 !/pyproject.toml
 !/ruff-strict.toml
 !/ruff.toml

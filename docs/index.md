@@ -25,6 +25,7 @@ getting-started
 guides/remote-builders
 guides/reverse-builder
 guides/cloud-builders
+guides/build-routes
 guides/binary-cache
 guides/ssh-clients
 guides/no-daemon

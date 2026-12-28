@@ -1,6 +1,6 @@
 # A client's rule sends single builds to a pool
 
-Status: step 1 of the [steps](#steps) is built, steps 2 and 3 are not (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
+Status: steps 1 and 2 of the [steps](#steps) are built, step 3 is not (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
 its builds, but not for one of them, and pynixd still builds here when it can. This page adds a **route**: the client
 sends a small program with its request, pynixd asks it about each derivation that it must build, and a build with a route
 runs on that pool only. pynixd's core knows routes and no language. The language is a **plugin** in pynixd's process, and only
@@ -92,7 +92,7 @@ rule of one line in either.
 pynix build --file . --attr chromium --option pynixd-route '
   { drv, lib }:
   let arch = { x86_64-linux = "x86"; aarch64-linux = "arm"; }.${drv.system} or null;
-  in lib.optionalAttrs (drv.pname == "chromium" && arch != null) {
+  in lib.optionalAttrs (drv.pname == "chromium-unwrapped" && arch != null) {
     pool = { name = "aws-${arch}-big"; timeout = 300; };
   }'
 ```
@@ -113,6 +113,11 @@ only ten structured attributes, and 45 % of the sampled `.drv` files use structu
 `lib.elem "iAmBig" drv.attrs`. A marker is part of the derivation and rebuilds it once; a name needs none.
 
 Core gives facts and takes an answer. What is not in the table does nothing until core learns it.
+
+**A rule can be tried with no machine.** Before each build, and for a dry run, a Nix client asks for the plan
+(`QueryMissing`). pynixd asks the rule about each build of the plan, for 5 s at most, and the client reads which ones go to which pool, that
+none does, or why the rule fails. Without this, a rule that names `chromium`, the wrapper, builds `chromium-unwrapped`
+here for hours, and nobody hears of it. Price: each derivation is asked about twice, 0.13 ms each time.
 
 ### The plugin
 
@@ -138,25 +143,32 @@ The Nix plugin is called NEL, for Nix Expression Language. It is a project of it
 
 - **It is imported at the start of pynixd**, on the main thread: Nix's garbage collector needs a thread that never ends.
   This costs 150 ms and 68 MiB, and only a daemon that has the plugin pays it.
-- **Each rule has its own `AsyncEvalState`**, which evaluates on a thread of its own. With `lib` that takes about 30 ms.
-  Requests do not wait for each other. The first one starts the marker threads of the collector, and they stay.
-- **Pure evaluation**, no builds during evaluation, the store `dummy://`, and one directory mounted: nixpkgs' `lib`. (All
-  of it tried on 2026-12-28.) These settings of Nix count for the whole process. Nothing else in pynixd evaluates Nix.
+- **Each rule has its own `AsyncEvalState`**, which evaluates on a thread of its own. To open one takes about 10 ms, and an
+  answer 0.13 ms (2026-12-29). Requests do not wait for each other. The first one starts the marker threads of the collector,
+  and they stay.
+- **Pure and restricted evaluation**, no builds during evaluation, the store `dummy://`, and one directory mounted: nixpkgs'
+  `lib`. Pure evaluation alone still downloads a file that a rule names with its hash. These settings of Nix count for the
+  whole process. Nothing else in pynixd evaluates Nix.
+- **The rule names its arguments**, `{ drv, lib }` or fewer, and gets them as with Nix's `--arg`. A name that no rule gets is an
+  error when the rule opens.
 - **A cancel** acts at the next function call of Nix, but not inside a long builtin: 8 s in the worst case tried.
 - **`startup.prepare` runs before the first evaluator**: it needs a process with one thread.
 
 ### How it is installed
 
-pynixd and the plugin must be in one Python environment. huggorm brings compiled code, so that environment comes from one
-package set: huggorm's `pythonSetWith`, with pynixd's projects and pynixd's own versions of anyio, uvloop, aiohttp and
-botocore. The development shell and the test guests are made in this way already (`devPythonSetAt`), so the two work together.
+pynixd and the plugin must be in one Python environment. huggorm brings compiled code for one interpreter, and that is the
+one pynixd runs on. So the environment is pynixd's own (`nixvenv`), with the same packages, and the plugin and huggorm
+beside them. huggorm's generated half depends on anyio, and takes pynixd's fork of it (`nix/nel.nix`). huggorm's
+`pythonSetWith`, as for the development shell, would build every package of pynixd a second time.
 
 - **`packages.pynixd` does not change**: no huggorm, no larger closure.
 - **`packages.pynixd-nel` is a second pynixd**, with the plugin in its environment and the same wrapper (`PYNIXD_AGENTS`,
   `krunVariables`). A host takes it with `services.pynixd.package`, and sets
-  `provisioning.route_plugin.factory = "pynixd_nel:open_rules"`.
+  `provisioning.route_plugin.factory = "pynixd_nel:open_rules"`. With the ordinary package, that setting fails the build of
+  the host (`pynixd check-settings`), and not the start of pynixd.
 - **The machines of a pool keep the ordinary pynixd.** Only the controller asks rules.
-- `lib` is a store path in the options of the plugin. The Nix package sets it to the `lib` of its own nixpkgs.
+- `lib` is the `lib` of the nixpkgs that built the package (`PYNIXD_NEL_LIB`, which the wrapper sets). The option `lib` of the
+  plugin names another one.
 
 ### When pynixd asks
 
@@ -164,6 +176,9 @@ In `EnsureDerivedPathGoal`, just before `_hold_ahead`: valid outputs, caches and
 the inputs are not built yet. pynixd remembers the answer for the `.drv` path in the request, as two outputs of one
 derivation are two goals. It checks at once that the pool exists and has the system and the features. So a wrong rule or a
 wrong pool fails before hours of inputs, not after. pynixd checks the pool again when the build enters the queue.
+
+A `builtin` derivation, such as `builtin:fetchurl`, runs in the daemon that has it. No pool names that system, so pynixd asks
+nothing about it.
 
 A derivation with content-addressed inputs can still turn out to need no build, after its inputs are there. A rule that
 raises for it fails it all the same.
@@ -279,7 +294,7 @@ No table and no file.
 | --- | --- | --- | --- | --- | --- |
 | A goal, for the rule to open or to answer | the evaluation ends | the rule closes only after the goals of its request | the build fails with the evaluator's words, and the next goal asks as usual. A crash is a crash of pynixd | 5 s, then a cancel; this build and each later one of the request fail. A long builtin ends first: no hard limit, [accepted](#open) | the evaluation is cancelled in the same way |
 | A goal, for its turn on the rule's thread (huggorm's) | the goals before it have their answers | its question is dropped | the next one gets its turn | 5 s, once: after the first limit all fail at once | it leaves the line |
-| The request, for its rule to close | the evaluation has ended | a thread: it cannot be cancelled from outside | it is logged | 5 s, then log `route_rule_stuck`, and the request ends. The thread ends with its builtin | shielded for these 5 s. At the stop of pynixd the same 5 s count |
+| The request, for its rule to close | the evaluation has ended | a thread: it cannot be cancelled from outside | it is logged | 5 s, then a cancel, and log `route_rule_stuck`. Inside a long builtin the request waits until that ends: no hard limit, [accepted](#open) | shielded for these 5 s, and as long as a builtin runs. A stop of pynixd waits too, until systemd kills it |
 | A request with a route, for a machine | a machine of the pool joins with room | the launch fails: the provisioner tries again after 30 s, or later by its back-off, and the client reads why | the same. A machine that AWS takes back puts the build in the queue again; `pool.timeout` counts on | `pool.timeout`. Without it no limit: the client reads the reason, and a person ends it | its wish goes. The last one to leave takes the build out of the queue, and a machine on its way ends as idle |
 | The same, when its machine fails the build and stays up | the machine counts as no room for this build, so another one starts | a machine | the same | the build gives up on two machines of the pool (`QueuedBuild.worth_a_launch`), then it fails. A fault that the machine answers counts for each store, so it may fail after one | as above |
 | A build with a route, for a slot that a shared build has | the shared build ends | its slot is free at once | the same | the limits of the shared build, which may be none; `pool.timeout` of the one that waits | its wish goes, as above |
@@ -308,7 +323,8 @@ A restart of pynixd ends the request, as today. The client asks again and sends 
 | The rule fails, or gives a wrong answer | the build fails with the evaluator's words; log `route_failed` |
 | A rule takes too long | the build fails: `the rule in pynixd-route took longer than 5 s`; log `route_failed` |
 | A rule uses up the memory | pynixd dies, and systemd starts it again. The log line `route_rule_opened`, with the client, is the last one |
-| No machine comes | the client reads `waits for a machine of pool 'big': ...`, as today; `pynixd state` shows the pool, `not_here`, and how long each request still waits |
+| No machine comes | the client reads `waits for a machine of pool 'big': ...`, as today; `pynixd state` shows the pool, `not_here`, and how long each request still waits (`leaves_in_s`) |
+| A rule matches nothing | the client reads `'pynixd-route' sends none of 57 builds to a pool` before the build starts |
 | `pool.timeout` is over | the build fails with the last reason; log `route_timeout` |
 | A route rests, as another client wants the build | one line to the client; log `route_rests` |
 | A build ran here although a client had a route | the placement trace has the reason. Today the same trace says only that the local store won |
@@ -336,6 +352,7 @@ A counter `pynixd_routes_total` has the labels `none`, `pool`, `rests`, `timeout
 | A machine fails the build and stays up | unit, placement joined with `decide` | no second launch, and the first is never idle |
 | A rule hangs, raises, gives a wrong type, an unknown key or an unknown pool | unit, with a plugin made for the test; the inputs are not built | the goal never ends, or the build runs here |
 | Two outputs of one derivation | unit: one question | two |
+| The plan: where each build goes, none, or a wrong rule | unit, goal; `tests/provisioning/nel.py`, a dry run | silence |
 | Requests join, leave, reach their timeout, and the build comes back to the queue | unit, hypothesis with a seed: at each step the build is `not_here` exactly when all wish it; planted fault: no new look when it comes back | a client waits for a machine that it did not ask for |
 | Shared builds: no launch, give way to a route, none after the idle time, `share = false`, `unsandboxed` and `single_use` never | unit, placement joined with `decide` | no build shares, or one keeps the machine up |
 | `pool.timeout` against a machine that joins in the same moment | unit, both orders | the build fails while it runs |
@@ -381,7 +398,9 @@ Left out on purpose, as only trusted clients send rules (the maintainer, 2026-12
 
 - **No limit on memory.** One line of Nix reached 12 GiB. nixidae/nixidae#2412 looks for a limit in huggorm, for time too. If there
   is none, the plugin can move its evaluator to a process of its own.
-- **No hard limit on time**: the cancel after 5 s does not stop a long builtin. For CEL: 128 characters took 404 ms, each
+- **No hard limit on time**: the cancel after 5 s does not stop a long builtin, and neither does a client that leaves. Tried on
+  2026-12-29: `builtins.match "(a|aa|a)*b"` on 22 letters `a` held its request for 25 s after a cancel, and two letters more
+  for over a minute. The event loop went on. A way out is an evaluation that its request can leave behind, with its thread. For CEL: 128 characters took 404 ms, each
   nested loop more takes ten times that, and cel-python has no cost limit. A limit there belongs in that library.
 - **No limit on the length of a rule**, but Linux's 128 KiB for one argument, and no list of allowed functions.
 - **Rules for untrusted clients** need all three first.

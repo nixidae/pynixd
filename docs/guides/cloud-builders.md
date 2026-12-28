@@ -139,6 +139,8 @@ it. A check with `--rebuild` starts none.
   `--rebuild` still runs here. When another client wants the same build without this
   option, the build may run anywhere again, so nobody waits for a machine that they did
   not ask for. A pynixd before 2026-12-29 ignores the option with a warning.
+- To send *one* build of a command to a pool, and its dependencies nowhere special, give
+  a rule: [Send one build to a rented machine](build-routes.md).
 
 ## When a machine ends
 
@@ -147,7 +149,7 @@ it. A check with `--rebuild` starts none.
   output for a request that still runs is not idle. A pool with `min_instances` keeps
   that many machines up with no build.
 - **pynixd stops or restarts.** It ends all its machines, and the builds on them stop.
-  While a machine runs, or a build waits for one with `pynixd-pool-only`, an
+  While a machine runs, or a build waits for one with `pynixd-pool-only` or a rule, an
   [upgrade](upgrades.md) restarts pynixd too.
 - **AWS takes it back.** AWS says so two minutes before. pynixd sends no more builds
   there, and starts another machine if builds wait. A build that does not finish in

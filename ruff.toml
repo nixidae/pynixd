@@ -19,7 +19,7 @@ extend = "nix/shared/ruff-anyio.toml"
 #
 # - `nix_daemon_protocol` lives at `nix-daemon-protocol/src/nix_daemon_protocol`,
 #   so no directory of that name sits beside this file for ruff to find.
-#   `pynixd_store`, `pynixd_fuse` and `pynixd_containerfile` live under `src/` of their own projects for the
+#   `pynixd_store`, `pynixd_fuse`, `pynixd_containerfile` and `pynixd_nel` live under `src/` of their own projects for the
 #   same reason.
 # - `tests` is this project's suite. It has no `src/` layout either, and its
 #   modules import each other as `tests.something`.
@@ -32,6 +32,7 @@ known-first-party = [
     "pynixd",
     "pynixd_containerfile",
     "pynixd_fuse",
+    "pynixd_nel",
     "pynixd_store",
     "tests",
 ]
