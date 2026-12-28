@@ -15,6 +15,7 @@ from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
+from pynixd_store.builder.settings import no_chroot_refusal
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
@@ -209,7 +210,20 @@ class GoalEngine:
         return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients)
 
     def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
-        """Why this request may not build *derivation*: it requires a plugin's feature, and the client is untrusted."""
+        """Why this request may not build *derivation* on any machine, or ``None``."""
+        return self.role_refusal(drv_path, derivation) or self.sandbox_refusal(drv_path, derivation)
+
+    def sandbox_refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """Why the local store's ``enforce_sandbox`` refuses *derivation*, or ``None``.
+
+        The request answers for every builder, so the client hears it once, and no machine starts for the build. A
+        refusal by one builder counts as that machine's fault, and the build goes to the next one.
+        """
+        return no_chroot_refusal(drv_path, derivation.env) if self.ctx.local_store.enforce_sandbox else None
+
+    def role_refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """Why the client's role refuses *derivation*, or ``None``: it requires a plugin's feature, and the client is
+        untrusted."""
         sandbox = self.ctx.local_store.sandbox_builder
         features = sandbox.plugins.features if sandbox is not None else frozenset[str]()
         return plugin_refusal(drv_path, derivation.required_system_features, features, self.role)

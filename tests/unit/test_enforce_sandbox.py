@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from dataclasses import fields
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -17,6 +18,8 @@ from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec
+from pynixd.goals.engine import GoalEngine
+from pynixd.serde.auth import Role
 from pynixd.session_builders import SessionBuilderError
 from pynixd.store import local_store_for
 from pynixd.store.sandbox_builder import ENFORCED_MAY_SET, _differs, build_settings
@@ -222,3 +225,26 @@ async def test_the_rule_of_each_kind_of_store_reaches_the_other_machines(tmp_pat
     for provider in provisioner._providers.values():
         await provider.close()
     assert provisioner._enforce_sandbox
+
+
+@pytest.mark.parametrize("role", [Role.USER, Role.ADMIN])
+@pytest.mark.parametrize(
+    ("env", "leaves"),
+    [
+        ({"__noChroot": "1"}, True),
+        ({"__json": json.dumps({"__noChroot": True})}, True),
+        ({"__noChroot": ""}, False),
+        ({}, False),
+    ],
+    ids=["plain", "structured", "off", "unset"],
+)
+@pytest.mark.parametrize("enforce", [False, True], ids=["open", "enforced"])
+def test_a_request_is_refused_before_a_machine_is_chosen(
+    env: dict[str, str], role: Role, *, leaves: bool, enforce: bool
+) -> None:
+    """The store has no sandbox of its own, as a bucket store."""
+    ctx: Any = SimpleNamespace(local_store=SimpleNamespace(enforce_sandbox=enforce, sandbox_builder=None))
+    drv = BasicDerivation(outputs={}, input_srcs=set(), platform=SYSTEM, builder="/bin/sh", args=[], env=env)
+    refused = GoalEngine(ctx, role).refusal("/nix/store/x-a.drv", drv)
+    assert (refused is not None) is (leaves and enforce)
+    assert refused is None or "enforce_sandbox" in refused

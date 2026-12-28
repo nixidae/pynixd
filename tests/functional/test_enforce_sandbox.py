@@ -7,25 +7,38 @@ chroot store always sandboxes, so it would pass without the setting.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
+import asyncssh
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import local_store_for
+from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
+from pynixd.connection import Connection
+from pynixd.serde import BuildResultStatus
+from pynixd.store import SSHSubprocessStore, local_store_for
+from pynixd.store.base import get_current_system
+from pynixd.store.probe import probe_request
+from pynixd.unix_socket import open_unix_connection
+from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import Side
-from tests.conftest import make_test_spec, run_subproc
+from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 from tests.functional.test_build_without_sandbox import ALONE, PROBE, _drv, _keep_store_dirs, _serve
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
+
+    from pynixd.serde import BuildDerivationRequest, BuildDerivationResponse
+    from pynixd.store.served import ServedLocalStore
 
 __all__ = ["_keep_store_dirs"]
 
@@ -187,3 +200,126 @@ async def test_a_build_fails_when_the_kernel_makes_no_sandbox(tmp_path: Path) ->
     assert "built on chroot" in before["output"]
     assert after["rc"] != 0
     assert "built on" not in after["output"], after["output"][-800:]
+
+
+@contextlib.asynccontextmanager
+async def _with_a_machine(
+    tmp_path: Path, *, enforce: bool, in_bucket: bool
+) -> AsyncIterator[tuple[Path, ServedLocalStore]]:
+    """A store with one builder that the administrator configured and that has no `enforce_sandbox`: the store's
+    socket, and the builder's store."""
+    ssh_key = asyncssh.generate_private_key("ssh-ed25519")
+    admin_keys = tmp_path / "admin_keys"
+    admin_keys.write_bytes(ssh_key.export_public_key())
+    relaxed = for_test_store(substituters=())
+    relaxed.sandbox = "relaxed"
+    machine = local_store_for(
+        make_test_spec(store_id="m-local", store_path=tmp_path / "machine", no_probe=True, nix_config=relaxed)
+    )
+    bucket = None
+    if in_bucket:
+        secret = tmp_path / "bucket.sec"
+        _rc, key, _err, _both = await run_subproc([NIX_BIN, "key", "generate-secret", "--key-name", "enforced"])
+        secret.write_text(key.strip())
+        bucket = LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=secret)
+    own = local_store_for(
+        make_test_spec(
+            store_id="local",
+            store_path=tmp_path / "own",
+            no_probe=True,
+            managed=True,
+            nix_config=for_test_store(substituters=()),
+            bucket=bucket,
+            enforce_sandbox=enforce,
+        )
+    )
+    async with Server(
+        stores={StoreId("local"): machine}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+    ) as far:
+        builder = SSHSubprocessStore(
+            SSHSubprocessStoreSpec(
+                store_id=StoreId("machine"),
+                host="127.0.0.1",
+                port=far.port,
+                username=far.username,
+                client_keys=[ssh_key],
+                known_hosts="accept-any",
+                nix_bin=str(NIX_BIN),
+                monitor=False,
+            )
+        )
+        # Not `tmp_path`: a unix socket path holds at most 107 bytes.
+        with tempfile.TemporaryDirectory(prefix="pynixd-enforced-") as directory:
+            sock = Path(directory) / "sock"
+            async with Server(
+                stores={StoreId("local"): own, StoreId("machine"): builder},
+                unix_path=sock,
+                ssh_port=None,
+                http_port=None,
+            ):
+                yield sock, machine
+
+
+async def _build_derivation(sock: Path, request: BuildDerivationRequest) -> BuildDerivationResponse:
+    """Op 36, as another pynixd or Nix's build hook sends it."""
+    link = await open_unix_connection(sock)
+    conn = Connection(UnixNixReader(link, identifier="test"), UnixNixWriter(link, identifier="test"), "test")
+    await conn.connect()
+    try:
+        response: BuildDerivationResponse = await conn.call(request, raise_on_error=True)
+    finally:
+        await conn.close()
+    return response
+
+
+@pytest.mark.parametrize("in_bucket", [False, True], ids=["disk", "bucket"])
+@pytest.mark.parametrize("enforce", [False, True], ids=["open", "enforced"])
+async def test_no_other_machine_gets_a_build_that_leaves_the_sandbox(
+    tmp_path: Path, *, enforce: bool, in_bucket: bool
+) -> None:
+    """The store refuses it itself: the client hears it once, and no builder has to refuse it.
+
+    `max-jobs = 0` sends the goal's build to the machine, where the store on a disk would build it itself.
+    """
+    direct = probe_request("direct", get_current_system(), "", ["-c", "echo > $out"], {"__noChroot": "1"})
+    expr = _drv("enforced-far", "echo > $out", "__noChroot = true;")
+    async with _with_a_machine(tmp_path, enforce=enforce, in_bucket=in_bucket) as (sock, machine):
+        rc, _out, _err, here = await run_subproc(
+            [NIX_BIN, "build", "--store", f"unix://{sock}", "--impure", "--no-link", "--max-jobs", "0", "--expr", expr],
+            expected_retcode=None,
+            nix_config=ALONE,
+        )
+        response = await _build_derivation(sock, direct)
+        built = {path.name.split("-", 1)[1] for path in await machine.engine.query_all_valid_paths()}
+    reason = "set, and this store builds only in the sandbox"
+    if not enforce:
+        assert rc == 0, here
+        assert response.result.status == BuildResultStatus.BUILT, response.result.error_msg
+        assert {"enforced-far", "direct"} <= built
+        return
+    assert rc != 0
+    assert not built & {"enforced-far", "direct"}
+    assert reason in here, here
+    assert "retrying elsewhere" not in here
+    assert reason in response.result.error_msg
+    # Of this machine, not of the derivation: the pynixd that asked may have a builder without the rule.
+    assert response.result.status == BuildResultStatus.MISC_FAILURE
+
+
+@pytest.mark.parametrize("in_bucket", [False, True], ids=["disk", "bucket"])
+async def test_an_output_that_is_there_needs_no_sandbox(tmp_path: Path, *, in_bucket: bool) -> None:
+    """Nix looks for the outputs first and refuses a build only then. The machine does not hear of it: it would
+    build the output again."""
+    there = tmp_path / "enforced-there"
+    there.write_text("there\n")
+    request = probe_request("there", get_current_system(), "", ["-c", "echo > $out"], {"__noChroot": "1"})
+    async with _with_a_machine(tmp_path, enforce=True, in_bucket=in_bucket) as (sock, machine):
+        _rc, added, _err, _both = await run_subproc(
+            [NIX_BIN, "store", "add", "--store", f"unix://{sock}", there], nix_config=ALONE
+        )
+        request.derivation.outputs["out"] = request.derivation.outputs["out"].model_copy(update={"path": added.strip()})
+        response = await _build_derivation(sock, request)
+        built = await machine.engine.query_path_info(added.strip())
+    assert response.result.status == BuildResultStatus.ALREADY_VALID, response.result.error_msg
+    assert {name: str(r.out_path) for name, r in response.result.realised_outputs().items()} == {"out": added.strip()}
+    assert built is None

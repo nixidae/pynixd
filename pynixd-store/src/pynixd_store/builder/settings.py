@@ -6,10 +6,13 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 import structlog
 
+from nix_daemon_protocol.basic_derivation import bool_attr
+
+from ..hintfmt import magenta
 from ..signing import key_settings
 from .capabilities import granted
 from .cgroup import default_cores
@@ -339,6 +342,16 @@ def enforcement_error(config: Mapping[str, Any]) -> str | None:
     if _own(config, "external-builders", ()):
         return "enforce_sandbox takes no external-builders: such a program builds outside pynixd's sandbox"
     return None
+
+
+ENFORCED_RULE: Final = f"this store builds only in the sandbox ('{magenta('enforce_sandbox')}')"
+
+
+def no_chroot_refusal(drv_path: object, env: Mapping[str, str]) -> str | None:
+    """Why a store with ``enforce_sandbox`` refuses a derivation with the environment *env*, or ``None``."""
+    if not bool_attr(env, "__noChroot", default=False):
+        return None
+    return f"derivation '{magenta(drv_path)}' has '__noChroot' set, and {ENFORCED_RULE}"
 
 
 def _own(config: Mapping[str, Any], name: str, default: Any) -> Any:

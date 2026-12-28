@@ -79,7 +79,7 @@ from .outputs import (
 from .plugin import PluginBuild, SandboxShape
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
-from .settings import SandboxPath
+from .settings import ENFORCED_RULE, SandboxPath, no_chroot_refusal
 from .sibling import SiblingSandbox
 from .site import KVM_DEVICE, BuilderFailed, BuildPaths, BuildSite, HostSite, builder_ended, choose_site, listen
 from .spec import REAPI_PORT, AwsCredentials, BuildenvSpec, ChildSpec, DarwinSpec, FetchSpec
@@ -209,13 +209,12 @@ def _enforcement_refusal(
     """
     if not settings.enforce_sandbox:
         return None
-    rule = f"this store builds only in the sandbox ('{magenta('enforce_sandbox')}')"
     if external:
-        return f"derivation '{magenta(drv_path)}' has an external builder, and {rule}"
-    if bool_attr(drv.env, "__noChroot", default=False):
-        return f"derivation '{magenta(drv_path)}' has '__noChroot' set, and {rule}"
+        return f"derivation '{magenta(drv_path)}' has an external builder, and {ENFORCED_RULE}"
+    if (refused := no_chroot_refusal(drv_path, drv.env)) is not None:
+        return refused
     if not use_sandbox:
-        return f"derivation '{magenta(drv_path)}' would build outside the sandbox, and {rule}"
+        return f"derivation '{magenta(drv_path)}' would build outside the sandbox, and {ENFORCED_RULE}"
     return None
 
 

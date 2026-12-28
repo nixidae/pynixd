@@ -8,11 +8,13 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.derivation_env import off_loop, text_size
+from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.store_path import StorePath
 
+from ..build_result import failure, success
 from ..exceptions import DelegationLoopError
 from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basic_derivation
-from ..serde import BuildDerivationRequest, BuildDerivationResponse
+from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode
 from ..serde.auth import Role
 from ..serde.context import ReadContext
 from ..store.sandbox_builder import input_rejected
@@ -21,6 +23,7 @@ from ._base import Handler, read_request
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireResponse
 
+    from ..serde import BuildResult
     from ..serde.context import RequestContext
 
 logger = structlog.get_logger(__name__)
@@ -30,6 +33,18 @@ async def _hold_realised(ctx: RequestContext, response: BuildDerivationResponse)
     """Hold the outputs whose paths only the build's end names."""
     realised = (response.result.realised_outputs() or {}).values()
     await ctx.proxy.hold({str(StorePath(str(r.out_path)).with_store_prefix()) for r in realised if r.out_path})
+
+
+async def _already_valid(ctx: RequestContext, request: BuildDerivationRequest) -> BuildResult | None:
+    """The answer to *request* when the local store has each output, or ``None`` when it needs a build."""
+    outputs = request.derivation.output_paths()
+    paths = set(outputs.values())
+    if request.build_mode != BuildMode.NORMAL or not paths or StorePath("") in paths:
+        return None
+    if not paths <= await ctx.proxy.local_store.query_valid_paths(paths):
+        return None
+    by_name = {name: UnkeyedRealisation(out_path=path) for name, path in outputs.items()}
+    return success().model_copy(update={"built_outputs": None, "built_outputs_by_name": by_name})
 
 
 class BuildDerivationHandler(Handler):
@@ -45,7 +60,7 @@ class BuildDerivationHandler(Handler):
         if ctx.role < Role.ADMIN:
             # Before Nix's own checks, so a refused derivation is never written. The path is the client's word,
             # and only names the derivation in the refusal.
-            refused = ctx.proxy.goal_engine.refusal(str(self_req.drv_path), self_req.derivation)
+            refused = ctx.proxy.goal_engine.role_refusal(str(self_req.drv_path), self_req.derivation)
             if refused is not None:
                 rejected = input_rejected(refused)
                 return rejected.model_copy(
@@ -75,6 +90,13 @@ class BuildDerivationHandler(Handler):
         derivation = self_req.derivation
         outputs_known = {str(path) for path in derivation.output_paths().values() if path != StorePath("")}
         await ctx.proxy.hold({str(self_req.drv_path), *map(str, derivation.input_srcs), *outputs_known})
+
+        refused = ctx.proxy.goal_engine.sandbox_refusal(str(self_req.drv_path), derivation)
+        if refused is not None:
+            # Both answers from here: no builder gets the derivation. Nix looks for the outputs before it refuses. The
+            # refusal is not `INPUT_REJECTED`, which is final: the pynixd that asks may have no such setting.
+            answer_here = await _already_valid(ctx, self_req) or failure(refused)
+            return BuildDerivationResponse(result=answer_here.for_the_wire(ctx.proxy.standard_features))
 
         if not ctx.proxy.use_scheduler_for_builds:
             logger.debug("handle_local_mode_fallback")

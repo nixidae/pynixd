@@ -161,7 +161,10 @@ much, set `enforce_sandbox` on the store. Then the rule holds for every client:
   one that would change the build, such as `sandbox`, `sandbox-paths` or
   `post-build-hook`.
 - **pynixd refuses a build that would leave the sandbox**: a derivation with
-  `__noChroot`, or an external builder.
+  `__noChroot`, or an external builder. It refuses `__noChroot` before it chooses a
+  machine, so no builder gets the derivation, not even one that you configured
+  without the setting. An output that is already in the store needs no build, and
+  stays available.
 - **pynixd refuses each machine that a client names in `builders`.** An address can
   lead back to this machine, and the client chooses the program that runs there.
   A client can still name your provisioning pools, or say that no other machine
@@ -209,5 +212,6 @@ The `builder` directory is `pynixd-store/src/pynixd_store/builder`.
 | The network files of a download | `builder/local.py` | `_network_files` |
 | Other places | `builder/site.py` | `choose_site` |
 | Only in the sandbox: a client's settings | `pynixd/store/sandbox_builder.py` | `build_settings` |
-| Only in the sandbox: the refusals | `builder/local.py` | `_enforcement_refusal` |
+| Only in the sandbox: the refusal before a machine is chosen | `pynixd/goals/engine.py` | `GoalEngine.sandbox_refusal` |
+| Only in the sandbox: the refusals of a build here | `builder/local.py` | `_enforcement_refusal` |
 | macOS | `builder/darwin.py` | `profile` |
