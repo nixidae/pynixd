@@ -111,6 +111,25 @@ async def test_a_sandboxed_build_builds_checks_and_refuses_etc(tmp_path: Path, a
         assert (rc, "/etc/test: Permission denied" in err) == (_rc(arm, 100), True), f"linux-sandbox.sh:46: {err}"
 
 
+@pytest.mark.parametrize("arm", list(Arm))
+async def test_a_check_of_a_path_in_sandbox_paths_builds_it_anew(tmp_path: Path, arm: Arm) -> None:
+    """`chroot-derivation-builder.cc:57`: the build does not find its own valid output in the sandbox.
+
+    No Nix test has the case. A bound output makes `mkdir` fail; nixidae/nixidae#2289.
+    """
+    src = _sources(tmp_path)
+    expr = f"""with import {src}/config.nix; mkDerivation {{
+      name = "in-sandbox-paths";
+      buildCommand = "mkdir $out; echo made > $out/file";
+    }}"""
+    async with arm_store(tmp_path, arm, _config(), server_lines=NO_CA) as store:
+        rc, out, err = await _build(store, "-E", expr)
+        assert rc == 0, err
+        paths = f"/nix/store {out.strip()}"
+        rc, _out, err = await _run(store, "nix-build", "--no-out-link", "--sandbox-paths", paths, "-E", expr, "--check")
+        assert rc == 0, err
+
+
 # (`linux-sandbox.sh` line, expectation, mode, cert file name)
 CERTS = (
     (72, "missing", "normal", "cert"),

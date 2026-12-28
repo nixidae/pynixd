@@ -582,9 +582,10 @@ def _binds(
     settings: BuildSettings,
     sandboxed: bool,
     required_features: Collection[str],
+    outputs: Iterable[StorePath],
 ) -> list[tuple[str, str, bool]]:
     """``pathsInChroot``: ``sandbox-paths`` and the closure of its store paths, the build directory, the input
-    closure and ``/dev`` (``enterChroot``).
+    closure and ``/dev`` (``enterChroot``), without *outputs*, the paths this build writes.
 
     NIX-DEFECT (#23): ``build/derivation-building-goal.cc:957`` binds each path of
     the ``sandbox-paths`` closure from its store path, and the chroot builder
@@ -608,6 +609,9 @@ def _binds(
     binds[SANDBOX_BUILD_DIR] = (str(paths.tmp), False)
     for path in inputs:
         binds[str(path)] = (str(engine.files_of(path)), False)
+    # `chroot-derivation-builder.cc:62`: a rebuild of a path that `sandbox-paths` needs, such as `/bin/sh`'s.
+    for path in outputs:
+        binds.pop(str(path), None)
     if "/dev" not in binds:
         for name in DEV_FILES:
             binds.setdefault(name, (name, False))
@@ -997,6 +1001,7 @@ async def build(
                     settings,
                     not networked,
                     drv.required_system_features,
+                    scratch.values(),
                 )
                 if chroot
                 else []

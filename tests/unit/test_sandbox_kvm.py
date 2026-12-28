@@ -40,7 +40,14 @@ def _bound(
     paths = BuildPaths(tmp_path, tmp_path / "build", tmp_path, root)
     # No input and no sandbox-paths closure: the engine is never asked for a path.
     binds = local._binds(
-        cast("StoreEngine", None), paths, set(), set(), settings, sandboxed=True, required_features=requires
+        cast("StoreEngine", None),
+        paths,
+        set(),
+        set(),
+        settings,
+        sandboxed=True,
+        required_features=requires,
+        outputs=(),
     )
     return {target for target, _, _ in binds}
 
