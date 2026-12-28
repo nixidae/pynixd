@@ -282,7 +282,15 @@ _SSH_NG_PARAMS: Final = frozenset(
 SSH_NG_CONFIG_FILES: tuple[str, ...] = OPENSSH_CONFIG_FILES
 """The OpenSSH config files an ``ssh-ng://`` substituter reads, as Nix's ``ssh`` does; a test points it elsewhere."""
 SSH_NG_CONNECT_TIMEOUT: Final = 10.0
-"""A dead host fails a substituter's start in this many seconds, not TCP's two minutes."""
+"""A dead host fails a substituter's start in this many seconds, not TCP's two minutes. ``ConnectTimeout`` of the
+config files wins, as Nix's ``ssh`` follows it."""
+SSH_NG_BUILDER_CONNECT_TIMEOUT: Final = 60.0
+"""The same for a builder, which may start on demand or be behind a slow jump host.
+
+NIX-DEVIATION (#27): Nix sets no limit (``SSHMaster::startCommand``, ``ssh.cc:155``), so a host that takes the
+connection and says nothing holds a build for as long as it likes. Measure a builder that needs longer and cannot
+have ``ConnectTimeout``, to reverse it.
+"""
 
 
 def _host_public_key(encoded: str | None) -> str | None:
@@ -368,7 +376,7 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
             "remote_command": command,
             "expand_program": True,
             "compress": compress,
-            "connect_timeout": SSH_NG_CONNECT_TIMEOUT,
+            "default_connect_timeout": SSH_NG_CONNECT_TIMEOUT,
             "monitor": False,
             "probe": False,
             "no_schedule": True,

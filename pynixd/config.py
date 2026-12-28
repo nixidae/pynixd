@@ -2327,7 +2327,8 @@ class SSHStoreSpecBase(StoreSpecBase):
     monitor: bool = True
     """Read the CPU, the pressure and the disk of the machine. The ranking uses them."""
     client_keys: list[Any] = Field(default_factory=list)
-    """Private key files to log in with. Empty takes what ``ssh`` finds."""
+    """Private key files to log in with. Empty takes what ``ssh`` finds. With :attr:`ssh_config`, each
+    ``IdentityFile`` there is tried after these, as with ``ssh -i``."""
     persistent_connection: bool = True
     """Whether to hold one SSH connection open for the life of the store.
 
@@ -2357,7 +2358,10 @@ class SSHStoreSpecBase(StoreSpecBase):
     compress: bool = False
     """SSH compression, as Nix's ``compress`` (``ssh.cc:107``)."""
     connect_timeout: float | None = None
-    """Seconds to reach the host and log in; ``None`` waits on TCP."""
+    """Seconds to reach the host and log in; ``None`` takes ``ConnectTimeout`` of :attr:`ssh_config`, else waits on TCP."""
+    internal_fields: ClassVar[frozenset[str]] = StoreSpecBase.internal_fields | {"default_connect_timeout"}
+    default_connect_timeout: float | None = None
+    """The limit of a store from an ``ssh-ng://`` URL, when neither this spec nor :attr:`ssh_config` has one."""
     ssh_config: list[str] = Field(default_factory=list)
     """OpenSSH client config files, read at each connect as Nix's ``ssh`` reads them; a missing one is skipped.
 

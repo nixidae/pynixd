@@ -32,7 +32,7 @@ from nix_daemon_protocol.ids import StoreId
 from .config import LocalSocketStoreSpec, SSHSubprocessStoreSpec
 from .machines import Machine, MachinesError, parse_config
 from .store.base import get_current_system
-from .store_url import StoreReference, spec_for
+from .store_url import SSH_NG_BUILDER_CONNECT_TIMEOUT, StoreReference, spec_for
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -140,6 +140,7 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
             update={
                 **common,
                 "known_hosts": spec.known_hosts,
+                "default_connect_timeout": SSH_NG_BUILDER_CONNECT_TIMEOUT,
                 "no_schedule": False,
                 "priority": 1.0,
             }

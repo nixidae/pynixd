@@ -75,6 +75,8 @@ class OpenSSHConfig:
     """Whether a file sets ``HostKeyAlgorithms``, which :mod:`asyncssh` applies."""
     strict: bool = False
     """``StrictHostKeyChecking yes``: a host no known-hosts entry names is refused, not trusted on first use."""
+    connect_timeout: bool = False
+    """Whether a file sets ``ConnectTimeout``, which :mod:`asyncssh` applies."""
 
 
 class _ClientConfig(SSHClientConfig):
@@ -129,6 +131,7 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
         host_key_algorithms=config.get("HostKeyAlgorithms") is not None,
         # Any other value keeps first use, which never takes a changed key: stricter than `no`.
         strict=str(config.get("StrictHostKeyChecking")).lower() in ("yes", "true"),
+        connect_timeout=config.get("ConnectTimeout") is not None,
     )
 
 
@@ -199,6 +202,7 @@ class SSHStore(DaemonStore):
         host_public_key: str | None = None,
         compress: bool = False,
         connect_timeout: float | None = None,
+        default_connect_timeout: float | None = None,
         ssh_config: list[str] | None = None,
     ) -> None:
         """Initialise SSH connection state, backoff, and resource monitor settings."""
@@ -209,6 +213,7 @@ class SSHStore(DaemonStore):
         self.host_public_key = host_public_key
         self.compress = compress
         self.connect_timeout = connect_timeout
+        self.default_connect_timeout = default_connect_timeout
         if not persistent_connection and monitor_enabled:
             # The monitor polls over this store's own SSH connection, so it
             # would hold the builder awake by itself and undo the whole point
@@ -244,6 +249,7 @@ class SSHStore(DaemonStore):
             host_public_key=spec.host_public_key,
             compress=spec.compress,
             connect_timeout=spec.connect_timeout,
+            default_connect_timeout=spec.default_connect_timeout,
             ssh_config=spec.ssh_config,
         )
 
@@ -463,15 +469,18 @@ class SSHStore(DaemonStore):
                     connect_kwargs["port"] = self.port
                 if self.username is not None:
                     connect_kwargs["username"] = self.username
-                if self.client_keys is not None:
-                    connect_kwargs["client_keys"] = self.client_keys
-                elif openssh is not None and openssh.identity_files is not None:
+                identity_files = None if openssh is None else openssh.identity_files
+                if self.client_keys is not None or identity_files is not None:
                     # `None` offers no key: each file `IdentityFile` names is missing.
-                    connect_kwargs["client_keys"] = list(openssh.identity_files) or None
+                    connect_kwargs["client_keys"] = [*(self.client_keys or ()), *(identity_files or ())] or None
+                    # `ssh` goes on to the next key when nobody can type a passphrase.
+                    connect_kwargs["ignore_encrypted"] = bool(identity_files)
                 if self.compress:
                     connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib", "none"]
                 if self.connect_timeout is not None:
                     connect_kwargs["connect_timeout"] = self.connect_timeout
+                elif self.default_connect_timeout is not None and not (openssh is not None and openssh.connect_timeout):
+                    connect_kwargs["connect_timeout"] = self.default_connect_timeout
                 if isinstance(known_hosts, KnownHosts):
                     config = openssh or await self._read_config([_USER_CONFIG])
                     path, strict = self.known_hosts_file, config.strict
