@@ -609,6 +609,7 @@ class StoreEngine:
         auto_optimise: bool | None = None,
         fsync: bool | None = None,
         report: Report | None = None,
+        reader: SyncReader | None = None,
     ) -> str:
         """``LocalStore::addToStoreFromDump`` (``local-store.cc:1151``); *scan* is ``filterReferences``.
 
@@ -643,6 +644,7 @@ class StoreEngine:
             auto_optimise=auto_optimise,
             fsync=fsync,
             report=report,
+            session_reader=reader,
         )
 
     async def register_valid_paths(

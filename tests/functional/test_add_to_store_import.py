@@ -26,6 +26,7 @@ from pynixd_store.content_address import text_needs_sha256
 from pynixd_store.engine import StoreEngine
 from pynixd_store.hintfmt import magenta, missing_feature
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.nix_tables import NixTables
 from tests._conftest.import_lab import (
     EXPR,
     OUTPUTS,
@@ -171,6 +172,31 @@ async def test_each_mode_of_a_raw_client_adds_as_the_daemon_does(tmp_path: Path,
         assert rows(b, query) == rows(c, query)
     for path, *_ in rows(b, VALID_PATHS):
         assert files(b, path) == files(c, path), path
+
+
+async def test_a_second_add_reads_through_the_sessions_own_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An evaluation adds each of its derivations again, and most are valid. The two reads of such an add took 3.6 of
+    its 5.3 ms through the pool (nixidae/nixidae#1080)."""
+    pooled: list[str] = []
+    for method in ("is_valid_path", "path_info"):
+        read = getattr(NixTables, method)
+
+        async def counted(tables: NixTables, path: str, read: Any = read) -> Any:
+            pooled.append(path)
+            return await read(tables, path)
+
+        monkeypatch.setattr(NixTables, method, counted)
+    b, socket = tmp_path / "b", tmp_path / "b.sock"
+    async with server(b, socket, "pynixd"), client(socket) as conn:
+        first = await _send(conn, "note", "text:sha256", b"a note\n")
+        path = str(first.info.path)
+        assert path in pooled, "the first add checks again under the path's lock"
+        pooled.clear()
+        second = await _send(conn, "note", "text:sha256", b"a note\n")
+    assert second.info == first.info
+    assert path not in pooled
 
 
 def _corrupt(root: Path, path: str) -> None:

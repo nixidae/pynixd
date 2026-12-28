@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.protocol import Verbosity
 
     from .engine import StoreEngine
+    from .local_store_db import SyncReader
     from .open_delta import OpenDelta
     from .payload import Payload
     from .source import Source
@@ -693,6 +694,7 @@ async def add_dump(
     auto_optimise: bool | None = None,
     fsync: bool | None = None,
     report: Report | None = None,
+    session_reader: SyncReader | None = None,
 ) -> str:
     """``LocalStore::addToStoreFromDump`` (``local-store.cc:1151``) for a flat, text, NAR or Git dump.
 
@@ -703,7 +705,8 @@ async def add_dump(
     ``nar-buffer-size`` whose hash needs no files is hashed in memory, and a path
     already valid then writes nothing, as in Nix: a read-only store answers it
     (``read-only-store.sh:21``). Any other dump goes to a temporary directory
-    first. *root* temp-roots the path before the validity check.
+    first. *root* temp-roots the path before the validity check. *session_reader* answers that check
+    when it can: an evaluation adds each of its derivations again, one at a time, and most are valid.
     """
     prefix, whole = b"", False
     if not scan and method is not Method.GIT:
@@ -713,7 +716,7 @@ async def add_dump(
         hasher.update(prefix)
         path = _dump_path(ContentAddress(method, algo, hasher.digest()), name, references, engine)
         await root(path)
-        if not repair and await engine.is_valid_path_uncached(path):
+        if not repair and await engine.is_valid_path(path, reader=session_reader):
             return path
     temp = await anyio.to_thread.run_sync(TempDir.create, engine.layout.real_store_dir)
     try:

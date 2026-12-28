@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from pynixd_store.add import ImportSettings
     from pynixd_store.collect import OnDelete
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.local_store_db import LocalStoreDB, SyncReader
     from pynixd_store.manifest import Manifest
     from pynixd_store.open_delta import OpenDelta
     from pynixd_store.payload import Payload
@@ -197,6 +198,18 @@ class WriteClient:
     #: Holds a path for the session (``local-store.cc:1052``). nixidae/nixidae#1007.
     root: Callable[[str], Awaitable[None]] = _no_root
     metered: bool = False
+
+
+def session_reader(db: LocalStoreDB) -> SyncReader | None:
+    """The session's synchronous reader when it reads *db*, else ``None``.
+
+    A session opens its reader on the local store. A backend that answers for that session, a path
+    :attr:`PynixdContext.output_locations <pynixd.context.PynixdContext.output_locations>` maps to it, reads its own
+    database through the pool (nixidae/nixidae#1358).
+    """
+    client = current().client
+    reader = client.sync_reader if client is not None else None
+    return reader if reader is not None and reader.db_path == db.db_path else None
 
 
 def _add_meter(client: WriteClient) -> metrics.TransferMeter:
@@ -371,6 +384,7 @@ class EngineWrites:
         settings = await self.engine.settings()
         method, algo = parse_dump_header(dump, settings.experimental_features)
         await self._before_import()
+        reader = session_reader(self.engine.db)
         path = await self.engine.add_to_store_from_dump(
             dump.name,
             method,
@@ -384,11 +398,12 @@ class EngineWrites:
             auto_optimise=_override("auto-optimise-store"),
             fsync=_override("fsync-store-paths"),
             report=partial(_client_log, current().client),
+            reader=reader,
         )
         meter.finish()
         # `invalidatePathInfoCacheFor`: a path valid before this op may hold a negative entry.
         self.engine.invalidate_path_info_cache_for(path)
-        added = await self.engine.query_path_info(path)
+        added = await self.engine.query_path_info(path, reader=reader)
         if added is None:
             raise RuntimeError(f"pynixd added '{path}', and the store database does not hold it")
         added = await sign(added, None)

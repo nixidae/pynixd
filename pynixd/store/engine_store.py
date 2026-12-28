@@ -42,8 +42,8 @@ from pynixd_store.source import Pieces
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
 from ..serde import DrvOutput, StorePath
-from ..session import current, detached
-from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient
+from ..session import detached
+from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient, session_reader
 from .abilities import DeadDeleted
 from .base import Store, answered_client, marking
 from .daemon_writes import DaemonWrites
@@ -74,7 +74,6 @@ if TYPE_CHECKING:
     from pynixd_store.deferred_optimise import OptimiseProgress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.lease import Lease
-    from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
     from pynixd_store.temp_roots import RootWriter
 
@@ -335,16 +334,6 @@ class EngineStore(Store):
 
     # ── Nix's store methods, over the engine ─────────────────────────
 
-    def _session_reader(self) -> SyncReader | None:
-        """The session's synchronous reader when it reads this store's database, else ``None``.
-
-        A session opens its reader on the local store. A backend that answers for that session, a path
-        :attr:`ctx.output_locations` maps to it, reads its own database through the pool (nixidae/nixidae#1358).
-        """
-        client = current().client
-        reader = client.sync_reader if client is not None else None
-        return reader if reader is not None and reader.db_path == self.db.db_path else None
-
     async def query_path_infos(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         """The info of each of *paths* the store holds: the database, never the path-info cache."""
         names = [str(path) for path in paths]
@@ -588,7 +577,7 @@ class EngineStore(Store):
         from pynixd.serde import IsValidPathResponse
 
         path = str(request.path)
-        valid = await self.engine.is_valid_path(path, reader=self._session_reader())
+        valid = await self.engine.is_valid_path(path, reader=session_reader(self.db))
         return IsValidPathResponse.fast(valid=valid or path in await self._from_seed([path]))
 
     async def own_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
@@ -604,7 +593,7 @@ class EngineStore(Store):
         from pynixd.serde import QueryPathInfoResponse
 
         path = str(request.path)
-        info = await self.engine.query_path_info(path, reader=self._session_reader())
+        info = await self.engine.query_path_info(path, reader=session_reader(self.db))
         if info is None and await self._from_seed([path]):
             info = await self.engine.query_path_info(path)
         if info is None:
