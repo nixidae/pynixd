@@ -44,8 +44,10 @@ async def _enqueue(scheduler: Scheduler, name: str, platform: str, **env: str) -
 
 
 def _waiting(scheduler: Scheduler) -> list[Want]:
-    held = scheduler.no_candidate | scheduler.held_by_pressure
-    return wants(build for build in scheduler.queue.queue if build.build_id in held)
+    """As :meth:`Provisioner.step` asks."""
+    busy = scheduler.held_by_pressure - scheduler.no_candidate
+    held = scheduler.no_candidate | busy
+    return wants((build for build in scheduler.queue.queue if build.build_id in held), busy)
 
 
 async def test_a_build_for_a_platform_no_store_has_waits_for_a_store() -> None:
@@ -66,10 +68,13 @@ async def test_a_build_at_the_build_limit_counts_too() -> None:
     store.build_limit.limit = 0
     await _enqueue(scheduler, "1", "x86_64-linux")
 
+    await _enqueue(scheduler, "2", "x86_64-linux", preferLocalBuild="1")
+
     await scheduler.schedule()
 
     assert scheduler.no_candidate == set()
-    assert _waiting(scheduler) == [Want("x86_64-linux")]
+    [want] = _waiting(scheduler)
+    assert (want.system, want.held_for is None) == ("x86_64-linux", False), "the second waits for the local slot"
 
 
 async def test_a_build_a_new_machine_would_not_take_counts_nowhere() -> None:
@@ -78,7 +83,6 @@ async def test_a_build_a_new_machine_would_not_take_counts_nowhere() -> None:
     await _enqueue(scheduler, "1", "aarch64-linux")
     named = await _enqueue(scheduler, "2", "aarch64-linux")
     named.builders = frozenset({StoreId("named")})
-    await _enqueue(scheduler, "3", "aarch64-linux", preferLocalBuild="1")
 
     await scheduler.schedule()
 
@@ -220,17 +224,17 @@ async def test_an_empty_builders_still_takes_a_named_pool() -> None:
     assert (build.builders, build.pools) == (frozenset(), frozenset({"spot"}))
 
 
-async def test_a_build_that_launches_nothing_still_waits_for_a_pool() -> None:
-    """`preferLocalBuild` with no local platform: no reason to launch, but a machine another build launched takes
-    it, so it waits instead of failing."""
+async def test_a_build_that_prefers_a_local_store_there_is_not_waits_for_a_launch() -> None:
+    """`preferLocalBuild` with no local store for it: no other build may ever launch the machine it needs, and
+    `fetchurl` sets it. nixidae/nixidae#2149."""
     scheduler, _ = _scheduler()
-    scheduler.launchable = functools.partial(launchable, (Pool("arm", frozenset({"aarch64-linux"})),))
-    build = await _enqueue(scheduler, "1", "aarch64-linux", preferLocalBuild="1")
+    scheduler.launchable = functools.partial(launchable, (SPOT,))
+    build = await _enqueue(scheduler, "1", "aarch64-linux", preferLocalBuild="1", requiredSystemFeatures="aws")
 
     await scheduler.schedule()
 
     assert not build.answer.done()
-    assert _waiting(scheduler) == []
+    assert _waiting(scheduler) == [Want("aarch64-linux", frozenset({"aws"}))]
 
 
 async def test_a_build_no_pool_takes_fails_as_nix_fails_it() -> None:

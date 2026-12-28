@@ -184,6 +184,14 @@ async def test_a_machine_kept_for_plain_builds_does_not_hold_the_next_try(pool: 
     assert pool.launches == before + 1
 
 
+async def test_a_waiting_fetch_only_a_pool_takes_launches_its_machine(pool: _Pool) -> None:
+    """nixpkgs' `fetchurl` sets `preferLocalBuild`, and no local store here takes the build. nixidae/nixidae#2149."""
+    build = await pool.world.want("fetch", 600, {**KVM, "preferLocalBuild": "1"})
+    assert not build.answer.done()
+    await pool.turn()
+    assert pool.launches == 1
+
+
 async def test_a_bad_machine_no_waiting_build_minds_keeps_its_builds(pool: _Pool) -> None:
     """A pool that names one feature too many still builds: replacing its machines would gain nothing."""
     build = await pool.plain("p")

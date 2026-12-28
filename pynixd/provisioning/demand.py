@@ -2,10 +2,11 @@
 
 A build counts when the last scheduling pass left it with no store
 (:attr:`Placer.no_candidate`) or with every candidate at its build limit
-(:attr:`Placer.held_by_pressure`). A build that waits for a local slot, for
-``preferLocalBuild``, or for machines its client named, does not: a new
-machine would not take it. A build whose client named a pool does: that
-pool's new machine takes it.
+(:attr:`Placer.held_by_pressure`). A build that waits for a local slot, or for
+machines its client named, does not: a new machine would not take it. A
+build whose client named a pool does: that pool's new machine takes it. A
+``preferLocalBuild`` build counts only with no store: nixpkgs sets it on every
+``fetchurl``, and one that needs a pool's feature has no local store to prefer.
 
 A pool's backlog (:func:`backlogs`) counts by the same rule, over every queued
 build and every build a goal will run once its inputs exist
@@ -47,6 +48,11 @@ def counts(build: QueuedBuild) -> bool:
     return counting(build.builders, build.pools, build.request.build_mode, build.request.derivation.build_local)
 
 
+def counts_without_store(build: QueuedBuild) -> bool:
+    """:func:`counts` for a build no store takes, the local one included. nixidae/nixidae#2149."""
+    return counting(build.builders, build.pools, build.request.build_mode, build_local=False)
+
+
 def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
     return Want(
         build.request.derivation.platform,
@@ -61,7 +67,7 @@ def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: 
     return [
         want_of(build, now - build.enqueued_at if build.build_id in held else None)
         for build in builds
-        if build.is_pending and counts(build)
+        if build.is_pending and (counts(build) if build.build_id in held else counts_without_store(build))
     ]
 
 
@@ -101,6 +107,6 @@ def backlogs(
 def launchable(pools: Iterable[Pool], build: QueuedBuild) -> bool:
     """Whether a pool's machine may take *build*: placement waits for one instead of failing the build.
 
-    Not :func:`counts`: a ``preferLocalBuild`` or check build launches no machine, but takes one another build launched.
+    Not :func:`counts`: a check build launches no machine, but takes one another build launched.
     """
     return reaches_pools(build) and any(pool.builds(want_of(build)) for pool in pools)

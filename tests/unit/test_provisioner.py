@@ -677,6 +677,18 @@ async def test_a_build_that_needs_no_mandatory_feature_launches_nothing(gated: _
     assert gated.provider.launches == 0
 
 
+async def test_a_fetch_that_needs_no_mandatory_feature_launches_nothing(gated: _World) -> None:
+    """`fetchurl` sets `preferLocalBuild`, and such a build counts when no store takes it (nixidae/nixidae#2149):
+    a paid machine starts only for one that needs the pool's feature."""
+    plain = await gated.want("1", 600, {"preferLocalBuild": "1"})
+    await gated.provisioner.step()
+    assert plain.build_id in gated.scheduler.no_candidate, "no store takes it"
+    assert gated.provider.launches == 0
+    await gated.want("2", 600, {"preferLocalBuild": "1", "requiredSystemFeatures": "aws"})
+    await gated.provisioner.step()
+    assert gated.provider.launches == 1
+
+
 async def test_a_build_that_needs_the_mandatory_feature_launches_a_builder_that_takes_only_such(
     gated: _World,
 ) -> None:
