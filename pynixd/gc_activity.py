@@ -94,6 +94,14 @@ class GCUsage:
     at: float
 
 
+@dataclass(frozen=True, slots=True)
+class GCRecent:
+    """The dead paths that kept the last run over its target: used too short a time ago (``gc_min_life``)."""
+
+    paths: int
+    bytes: int
+
+
 class GCActivity:
     """The runs in progress, the last one that ended, and the last usage reading."""
 
@@ -101,6 +109,8 @@ class GCActivity:
         self.running: list[GCRun] = []
         self.last: GCEnded | None = None
         self.usage: GCUsage | None = None
+        self.recent: GCRecent | None = None
+        """``None`` when the last run with a target reached it, or stopped for another reason."""
 
     def measured(self, usage: tuple[int, int] | None) -> None:
         """Keep a reading; an unknown one keeps the reading before it."""

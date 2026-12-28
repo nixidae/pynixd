@@ -210,6 +210,33 @@ async def test_a_minimum_life_lowers_the_score_of_the_young_and_what_they_need(
     }
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("pressed", [False, True])
+async def test_a_minimum_life_keeps_the_young_and_what_they_need(
+    tmp_path: Path, conninfo: str | None, seed: int, pressed: bool
+) -> None:
+    store = await _store(tmp_path, seed, conninfo)
+    min_life = MAX_AGE // 2
+    planned = _python_plan(store, None if pressed else NOW - MAX_AGE)
+    used = {path for path in planned - store.vetoed if NOW - store.seen[path] < min_life}
+    young = _down(store.refs, used) & planned
+    if pressed:
+        assert young, "nothing is young, so this proves nothing"
+
+    async with SqlPlan.open(store.database) as plan:
+        await plan.plan(live=store.live, vetoed=store.vetoed, cutoff=None if pressed else NOW - MAX_AGE)
+        await plan.keep_young(min_life, NOW)
+        rows = await plan.weighed(order=SPACE_TIME, now=NOW, bound=None, limit=None)
+
+    left = planned - young
+    assert {path for path, _, _ in rows} == left - store.vetoed
+    assert (plan.size, plan.spared) == (len(left), len(left & store.vetoed))
+    assert plan.young == (len(young - store.vetoed), sum(store.size[path] for path in young - store.vetoed))
+    # Nix refuses to delete a path while a referrer stays.
+    assert _up(store.refs, left) & (set(store.paths) - store.live) == left
+
+
 # (size, age) rows past what an int64 product holds, and pairs whose products differ as integers
 # but round to the same double: the order agrees only when every spelling multiplies in floats.
 EDGES = {

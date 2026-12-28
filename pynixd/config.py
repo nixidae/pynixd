@@ -623,12 +623,17 @@ class StoreSpecBase(SettingsNotes):
     applies to it (``docs/glossary.md``, Plugin State).
     """
     gc_min_life: int | None = Field(default=None, gt=0)
-    """Seconds since last reference during which a pass over :attr:`gc_target_usage` avoids a dead path.
+    """Seconds since last reference during which a pass keeps a dead path, even over :attr:`gc_target_usage`.
 
-    ``None`` orders a pass by bytes times idle time alone, which takes a large path minutes after its last use. With
-    a number, a younger path counts for a 4th of that, and for 4 times less each time its age halves, down to a
-    1024th. It is no promise: a full disk stops every build, so a young path still goes when the older ones free too
-    little. A path counts as young when a young path refers to it. It needs :attr:`gc_max_age`, and is not longer.
+    ``None`` takes a large path minutes after its last use, because a pass orders by bytes times idle time. A path
+    counts as young when a young path refers to it. A pass that then frees too little ends over its target and logs
+    ``gc_target_out_of_reach``. Only over :attr:`gc_full_usage` the young ones go too, the oldest and largest first.
+    It needs :attr:`gc_max_age`, and is not longer. nixidae/nixidae#2362.
+    """
+    gc_full_usage: float = Field(default=0.95, gt=0, le=1)
+    """Disk usage fraction over which :attr:`gc_min_life` protects no path, until the usage is at the fraction again.
+
+    A full disk stops every build, and to build a young path again costs less. A target over it takes its place.
     """
     gc_target_usage: float | None = Field(default=None, gt=0)
     """Disk usage fraction at which a collection pass stops early: the low watermark.

@@ -53,10 +53,13 @@ holds the lock.
   holds.
   pynixd records a use at most every 5 minutes, or every 20th of a shorter age. So a
   path can go that much sooner.
-- `gc_min_life` protects what you used a short time ago. Without it, a large path can go
-  minutes after its last use, because size counts as much as age. With it, a path that
-  is younger counts for less, and the youngest count for least. It is not a promise: when
-  the older paths free too little, young ones go too. It is not longer than `gc_max_age`.
+- `gc_min_life` keeps what you used a short time ago. Without it, a large path can go
+  minutes after its last use, because size counts as much as age. With it, a pass keeps
+  every path used within that time, and what these paths need. When the older paths free
+  too little, the pass ends above its target. It is not longer than `gc_max_age`.
+- `gc_full_usage` is the share of the disk above which `gc_min_life` protects nothing,
+  because a full disk stops every build. It is 0.95 by default. The young paths go only
+  until the disk is at this share again, the oldest and largest first.
 - `gc_target_usage` ends a pass. Below this share of the disk, a pass deletes
   nothing. Leave it out to delete every old path in each pass. A pass can also end
   above the target, when too few paths may go. When pynixd cannot read the usage, a
@@ -140,6 +143,8 @@ A pass that pynixd started writes the reason to the [log](monitoring.md#the-log)
 | `gc_no_disk_usage` | pynixd cannot read how full the store is, so a pass with a target deletes nothing. |
 | `gc_target_over_watermark` | `gc_target_usage` is not below `gc_high_watermark`, so the watermark frees nothing. pynixd says so when it starts. |
 | `gc_freed_nothing` | The disk usage did not fall while the run deleted twice what it needs, in two passes or more, so it ended over its target. A snapshot holds the deleted files, or other programs write as much as the passes delete. The next run tries again. |
+| `gc_target_out_of_reach` | Every dead path that is left was used within `gc_min_life`, so the run ended above its target. `recent_paths` and `recent_bytes` say how many these are, and `pynixd state --section gc --json` shows both. The next pass on pressure waits for a 24th of `gc_min_life`. When this comes often, the target is too low for what this store uses in that time. |
+| `gc_full_disk_takes_recent` | The disk was above `gc_full_usage` after that, so paths used within `gc_min_life` go too. |
 | `gc_stopped_short` | The store is over its target, but every other path is in use, or not in the cold tier yet. `in_use` counts the paths that a connected client, a build or a process uses and no root keeps. A later pass deletes a path after its use ends and its upload is done. |
 | `gc_pass_failed` | The pass stopped, and the error follows. One cause is a root on a mount that does not answer, such as a home on NFS. Repair the mount: until then, no pass deletes anything. |
 | `gc_leftover_kept` | An earlier pass could not delete the files of this path, and neither could this one. A later pass tries again. |

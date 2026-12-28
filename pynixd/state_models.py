@@ -301,6 +301,12 @@ class GCSection(_Model):
     """``gc_target_usage``: a pass stops there."""
     max_age_s: int | None = None
     """``gc_max_age``: the pass at ``gc_interval`` takes paths idle for longer."""
+    min_life_s: int | None = None
+    """``gc_min_life``: a pass keeps the paths used within it."""
+    recent_paths: int | None = None
+    """The dead paths that kept the last run over its target, because something used them within ``gc_min_life``.
+    ``None`` when the target was in reach."""
+    recent_bytes: int | None = None
     execute_permitted: bool = False
     """``gc_allow_execute``: without it, no pass deletes."""
     running: list[GCRunRow] = []

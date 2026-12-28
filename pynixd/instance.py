@@ -35,7 +35,7 @@ from pynixd_store.db_migrations import REQUIRED_VERSION
 from pynixd_store.developer import Subsystem
 from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.errors import BucketFault
-from pynixd_store.gc import LivenessWatch
+from pynixd_store.gc import LivenessWatch, over_target
 from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError, unmigrated_schema
@@ -143,6 +143,8 @@ SILENT_UPSTREAM_CHECK = 60.0
 DRAIN_POLL = 1.0
 _PATH_ACCESS_PRUNE_S: Final = 3600.0
 """Between two prunes of ``PynixdPathAccess`` (:meth:`LocalStoreDB.prune_path_access`)."""
+_AGE_STEPS: Final = 24
+"""A drive that ``gc_min_life`` ended over the target waits this part of it for paths to age: 15 minutes of 6 hours."""
 
 STORE_START_BACKOFF: Final = (1.0, 60.0)
 """Seconds before the first restart of a store whose start failed, and the most between two: :class:`SSHStore`'s
@@ -1061,8 +1063,9 @@ class Server:
         """Watch the disk on a short cadence, collect on pressure or schedule.
 
         Over the high watermark a drive starts at once, and the store's target ends it. A drive that ends
-        over the target starts no other until the store changes (:meth:`Collector.store_state`). The scheduled pass
-        collects below the watermark at :attr:`gc_interval`.
+        over the target starts no other until the store changes (:meth:`Collector.store_state`). One that
+        :attr:`gc_min_life` kept over it also waits a part of that time, because a plan reads the whole store and
+        few paths age out in a minute. The scheduled pass collects below the watermark at :attr:`gc_interval`.
         """
         settings = self.ctx.settings
         log.info(
@@ -1082,6 +1085,7 @@ class Server:
             )
         last_full = time.monotonic()
         idle_at: tuple[int, ...] | None = None
+        recent_until = 0.0
         # The store opens its database in `start`, after this loop begins, so
         # the first checkpoint retries each poll until it finds the database.
         checkpoint_due = True
@@ -1094,12 +1098,13 @@ class Server:
             if await self._over_watermark():
                 collector = Collector(self.ctx)
                 state = await collector.store_state()
-                if idle_at is None or state != idle_at:
+                if (idle_at is None or state != idle_at) and not self._waits_for_age(recent_until):
                     async with self._singleton_pass():
                         reached = await self._drive_to_target()
                     # The state after the drive: its own deletes change the count, and a stalled disk (a
                     # snapshot holds the blocks) must not start a drive per poll that deletes and frees nothing.
                     idle_at = None if reached else await collector.store_state()
+                    recent_until = time.monotonic() + (self.ctx.local_store.gc_min_life or 0) / _AGE_STEPS
                     continue
                 metrics.GC_TRIGGER_SKIPPED.labels(reason="unchanged").inc()
             else:
@@ -1109,6 +1114,17 @@ class Server:
                 last_full = time.monotonic()
                 async with self._singleton_pass():
                     await self._gc_pass("scheduled")
+
+    def _waits_for_age(self, until: float) -> bool:
+        """Whether the last drive ended because the paths left were used a short time ago, and *until* is not here yet.
+
+        Never on a full disk: there those paths go too.
+        """
+        activity = self.ctx.gc_activity
+        if activity.recent is None or time.monotonic() >= until:
+            return False
+        usage = activity.usage
+        return usage is None or not over_target((usage.used, usage.total), self.ctx.local_store.gc_full_usage)
 
     def _watch_bucket(self, store: BucketStore) -> None:
         """Start the listing of a bucket with a capacity; say so when a watermark is set and nothing bounds the bucket."""

@@ -14,7 +14,7 @@ dead path is planned, the way ``nix store gc --max-freed`` plans. Every
 pass deletes in a :class:`DeleteOrder`, by default bytes times idle seconds
 (:data:`SPACE_TIME`). :attr:`gc_target_usage` bounds a pass by pressure instead of
 emptying the plan at once: pressure decides how much goes, never the order.
-:attr:`gc_min_life` lowers the score of the paths used most recently.
+:attr:`gc_min_life` keeps the paths used most recently, unless the disk is over :attr:`gc_full_usage`.
 
 After the paths, the same rules delete the derivation plugins' state
 (:meth:`_reclaim_plugin_state`, nixidae/nixidae#1946).
@@ -59,7 +59,7 @@ from .daemon_extensions import (
     PynixdGCAction,
 )
 from .exceptions import CacheFault, GCNotPermittedError, NoDaemonError, PynixdError
-from .gc_activity import GCPhase
+from .gc_activity import GCPhase, GCRecent
 from .psi import ReclaimSample
 from .session import current
 from .store import is_s3_binary_cache
@@ -141,6 +141,7 @@ class _MemoryPlan:
         # Its rules count neither: the planners answer the final set alone.
         self.dead_bytes = 0
         self.uncovered = 0
+        self.young: tuple[int, int] = (0, 0)
 
     async def weighed(
         self, *, order: DeleteOrder, now: int, bound: Bound | None, limit: int | None
@@ -187,6 +188,10 @@ class _Job:
     """When :meth:`deleted` last said something."""
     spared: int = 0
     """Paths the last plan left out: a process, a build or a client uses them."""
+    keeps_recent: bool = True
+    """Whether ``gc_min_life`` protects: not in the passes that bring a full disk below ``gc_full_usage``."""
+    recent: GCRecent | None = None
+    """What it protected in the last plan."""
 
     async def say(self, text: str) -> None:
         """One line: to the session's client as it happens, or into the response when no client listens."""
@@ -300,6 +305,7 @@ class Collector:
             # planning first is all cost: on dynhetz, a 150k-path plan every
             # hour for no delete (#1133).
             log.info("gc_under_target", target=target, used=usage[0], total=usage[1])
+            self.ctx.gc_activity.recent = None
             await job.say(f"usage {usage[0] / usage[1]:.3f} is at or under the target {target}: nothing to delete")
             # Plugin state on another file system ages out even when this disk is under its target.
             empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
@@ -308,6 +314,11 @@ class Collector:
         response, before = await self._pass(action, limit, target, usage, job, tier)
         exhausted = not response.store_paths
         if action != PynixdGCAction.EXECUTE:
+            if job.recent is not None:
+                await job.say(
+                    f"{job.recent.paths} dead paths, up to {render_size(job.recent.bytes)}, stay: something used them in "
+                    f"the last {local.gc_min_life} s. They go only while the usage is over {local.gc_full_usage}"
+                )
             response.may_execute = local.gc_allow_execute
             if usage is not None:
                 response.used, response.capacity = usage
@@ -315,10 +326,17 @@ class Collector:
                 response.target_used = int(usage[1] * (target or 0.0))
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
             response, exhausted = await self._until_under_target(response, before, target, job, tier)
+        if action == PynixdGCAction.EXECUTE and target is not None and limit is None and job.recent is not None:
+            response, exhausted = await self._relieve_a_full_disk(response, target, exhausted, job, tier)
         if limit is None:
             # After the store paths and before the cold tier's verdict: what is left over target goes from the
             # plugins' state, which no build needs to substitute back.
             response = await self._reclaim_plugin_state(action, response, target, job)
+        if action == PynixdGCAction.EXECUTE and target is not None and limit is None:
+            self.ctx.gc_activity.recent = None
+            if exhausted and job.recent is not None and over_target(usage := await self._usage(local), target):
+                await self._out_of_reach(target, usage, job.recent, job)
+                return response
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
             return response
         if not exhausted:
@@ -338,6 +356,51 @@ class Collector:
             f"but {in_use}the cold tier holds no more of the dead paths: stopping short"
         )
         return response
+
+    async def _relieve_a_full_disk(
+        self,
+        response: PynixdCollectGarbageResponse,
+        target: float,
+        exhausted: bool,  # noqa: FBT001 -- handed on
+        job: _Job,
+        tier: ColdTier | None,
+    ) -> tuple[PynixdCollectGarbageResponse, bool]:
+        """Over ``gc_full_usage`` after the passes to *target*: pass on to that mark, with the recent paths too."""
+        full = max(target, self.ctx.local_store.gc_full_usage)
+        usage = await self.planner().settled_usage()
+        if usage is None or not over_target(usage, full):
+            return response, exhausted
+        log.warning("gc_full_disk_takes_recent", used=usage[0], total=usage[1], full=full)
+        await job.say(f"usage {usage[0] / usage[1]:.3f} is over {full}: the paths used a short time ago go too")
+        job.keeps_recent, job.recent = False, None
+        more, before = await self._pass(PynixdGCAction.EXECUTE, None, full, usage, job, tier)
+        exhausted = not more.store_paths
+        if before is not None:
+            more, exhausted = await self._until_under_target(more, before, full, job, tier)
+        return (
+            PynixdCollectGarbageResponse(
+                store_paths=response.store_paths | more.store_paths, bytes=response.bytes + more.bytes
+            ),
+            exhausted,
+        )
+
+    async def _out_of_reach(self, target: float, usage: tuple[int, int] | None, recent: GCRecent, job: _Job) -> None:
+        self.ctx.gc_activity.recent = recent
+        metrics.GC_STOPPED_SHORT.inc()
+        min_life = self.ctx.local_store.gc_min_life
+        log.warning(
+            "gc_target_out_of_reach",
+            target=target,
+            used=None if usage is None else usage[0],
+            total=None if usage is None else usage[1],
+            recent_paths=recent.paths,
+            recent_bytes=recent.bytes,
+            min_life=min_life,
+        )
+        await job.say(
+            f"the target {target} is out of reach: {recent.paths} dead paths, up to {render_size(recent.bytes)}, "
+            f"stay because something used them in the last {min_life} s"
+        )
 
     async def _until_under_target(
         self,
@@ -534,7 +597,10 @@ class Collector:
         )
         empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
         try:
-            async with self._open_plan(pressed=over_target(usage, target), vetoed=vetoed, tier=tier) as plan:
+            async with self._open_plan(
+                pressed=over_target(usage, target), vetoed=vetoed, tier=tier, keeps_recent=job.keeps_recent
+            ) as plan:
+                job.recent = GCRecent(*plan.young) if plan.young[0] else None
                 await job.say(
                     f"volatile veto: rechecked {len(volatile)} living roots, spared {plan.spared} planned paths"
                 )
@@ -718,8 +784,7 @@ class Collector:
         live = await self._live_paths(local)
         async with SqlPlan.open(db) as plan:
             await plan.plan(live=live, vetoed=vetoed, cutoff=None)
-            if local.gc_min_life:
-                await plan.favour_young(local.gc_min_life, int(time.time()))
+            await self._protect_recent(plan, keep=not over_target(await self._usage(local), local.gc_full_usage))
             rows = await plan.weighed(order=self.order, now=int(time.time()), bound=None, limit=None)
             window: list[str] = []
             total = 0
@@ -761,7 +826,7 @@ class Collector:
 
     @asynccontextmanager
     async def _open_plan(
-        self, *, pressed: bool, vetoed: set[str], tier: ColdTier | None = None
+        self, *, pressed: bool, vetoed: set[str], tier: ColdTier | None = None, keeps_recent: bool = True
     ) -> AsyncIterator[SqlPlan | _MemoryPlan]:
         """The pass's plan: in SQLite for the age rule on a store with pynixd's tables, else in memory.
 
@@ -797,9 +862,20 @@ class Collector:
             if tier is not None:
                 kept = await plan.cover(tier.keys)
                 log.info("gc_plan_cold", store_id=tier.cold.store_id, kept_uncovered=kept, droppable=plan.size)
-            if local.gc_min_life:
-                await plan.favour_young(local.gc_min_life, int(time.time()))
+            await self._protect_recent(plan, keep=keeps_recent)
             yield plan
+
+    async def _protect_recent(self, plan: SqlPlan, *, keep: bool) -> None:
+        """``gc_min_life`` on *plan*: it keeps the paths used within that time, or takes them last."""
+        min_life = self.ctx.local_store.gc_min_life
+        if not min_life:
+            return
+        now = int(time.time())
+        if not keep:
+            await plan.favour_young(min_life, now)
+            return
+        await plan.keep_young(min_life, now)
+        log.info("gc_plan_recent", kept=plan.young[0], bytes=plan.young[1], min_life=min_life, droppable=plan.size)
 
     async def _mirror_live(self) -> set[str] | None:
         """The mirror's live set over the edges the store's ``keep-outputs`` and ``keep-derivations`` keep, or ``None``.

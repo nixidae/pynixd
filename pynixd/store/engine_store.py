@@ -125,6 +125,7 @@ class EngineStore(Store):
         self.nix_config = spec.nix_config
         self.gc_max_age = spec.gc_max_age
         self.gc_min_life = spec.gc_min_life
+        self.gc_full_usage = spec.gc_full_usage
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
         self._deferred_optimise = spec.deferred_optimise

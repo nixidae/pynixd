@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import structlog.testing
 
 from pynixd.cold_queue import UploadQueue
 from pynixd.gc import ColdWindow, Collector, store_usage
+from pynixd.gc_activity import GCActivity, GCRecent
 from pynixd.instance import Server
 from pynixd.store.abilities import PolicyGcStore
 from pynixd_store.gc import GarbagePlanner, pressure_usage
@@ -213,7 +215,8 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(
                 settings=SimpleNamespace(
                     gc_interval=10**9, gc_poll_interval=0, gc_high_watermark=0.75, gc_drive_max_runs=20
                 ),
-                local_store=SimpleNamespace(gc_target_usage=target),
+                local_store=SimpleNamespace(gc_target_usage=target, gc_min_life=None),
+                gc_activity=GCActivity(),
             )
             self.polls = 5
             self.drives = 0
@@ -235,12 +238,38 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(
             self.drives += 1
             return False
 
+        def _waits_for_age(self, until: float) -> bool:
+            return Server._waits_for_age(cast(Server, self), until)
+
     watch = Watch()
     with pytest.raises(_Polled), structlog.testing.capture_logs() as logs:
         await Server._gc_tick(cast(Server, watch))
     assert sum(entry["event"] == "gc_target_over_watermark" for entry in logs) == int(target >= 0.75)
     # Polls 1 and 5 drive; 2-4 read the state drive 1 left. Poll 5 reads a new path.
     assert watch.drives == 2
+
+
+@pytest.mark.parametrize(
+    ("recent", "used", "until", "waits"),
+    [
+        (GCRecent(paths=3, bytes=30), 80, 60, True),
+        (GCRecent(paths=3, bytes=30), 80, -1, False),
+        (GCRecent(paths=3, bytes=30), 96, 60, False),
+        (None, 80, 60, False),
+    ],
+    ids=["young paths left", "they had time to age", "a full disk", "another reason"],
+)
+def test_a_drive_that_the_minimum_life_ended_waits_for_paths_to_age(
+    recent: GCRecent | None, used: int, until: float, waits: bool
+) -> None:
+    """The store changes all the time, and each drive plans it whole: on dynhetz a plan with its count took 6 minutes."""
+    activity = GCActivity()
+    activity.recent = recent
+    activity.measured((used, 100))
+    server = SimpleNamespace(
+        ctx=SimpleNamespace(gc_activity=activity, local_store=SimpleNamespace(gc_full_usage=0.95)),
+    )
+    assert Server._waits_for_age(cast(Server, server), time.monotonic() + until) is waits
 
 
 def test_pressure_counts_only_bavail_as_free(monkeypatch: pytest.MonkeyPatch) -> None:

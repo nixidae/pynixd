@@ -135,6 +135,8 @@ class SqlPlan:
         self.dead_bytes = 0
         #: Paths :meth:`cover` took out of the plan.
         self.uncovered = 0
+        #: Paths :meth:`keep_young` took out of the plan, and their bytes.
+        self.young: tuple[int, int] = (0, 0)
 
     @classmethod
     @asynccontextmanager
@@ -176,15 +178,33 @@ class SqlPlan:
         before = self.size
         await self._session.execute(self._sql.load_covered, (self._session.sql.codec.path_set(sorted(stores)),))
         await self._session.execute(self._sql.drop_uncovered)
+        await self._count()
+        self.uncovered = before - self.size
+        return self.uncovered
+
+    async def _count(self) -> None:
         row = await self._session.fetchone(self._sql.planned_counts)
         if row is None:
             raise RuntimeError("the plan counts returned no row")
         self.size, self.spared = int(row[0]), int(row[1])
-        self.uncovered = before - self.size
-        return self.uncovered
+
+    async def keep_young(self, min_life: int, now: int) -> None:
+        """Drop each path used in the last *min_life* seconds, and what it refers to. :attr:`young` counts them.
+
+        Call it after :meth:`cover`, and not with :meth:`favour_young`.
+        """
+        await self._session.execute(self._sql.load_young, {"since": now - min_life, "rank": 1})
+        row = await self._session.fetchone(self._sql.young_sizes)
+        if row is None:
+            raise RuntimeError("the counts of the young paths returned no row")
+        await self._session.execute(self._sql.drop_young)
+        await self._count()
+        self.young = int(row[0]), int(row[1])
 
     async def favour_young(self, min_life: int, now: int) -> None:
         """Lower the score of each path used in the last *min_life* seconds, by 4 for each time its age halves.
+
+        For a disk so full that these go too. With room left, :meth:`keep_young` keeps them.
 
         Not every older path first: on dynhetz (239,000 dead paths, a pass of 32 GB, a life of 6 hours) that takes
         122,000 mostly tiny paths, half an hour of deletes on a full disk. This takes 6,800, and 1.1 GB of what was

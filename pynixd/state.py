@@ -96,6 +96,9 @@ def _gc_section(ctx: PynixdContext) -> GCSection:
         high_watermark_percent=None if watermark is None else round(100 * watermark, 1),
         target_percent=None if target is None else round(100 * target, 1),
         max_age_s=None if local is None else local.gc_max_age,
+        min_life_s=None if local is None else local.gc_min_life,
+        recent_paths=None if activity.recent is None else activity.recent.paths,
+        recent_bytes=None if activity.recent is None else activity.recent.bytes,
         execute_permitted=local is not None and local.gc_allow_execute,
         running=[
             GCRunRow(

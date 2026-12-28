@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
@@ -40,7 +41,8 @@ COUNT = 4
 
 @pytest.fixture
 async def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Server, Path]]:
-    """A daemon over four dead paths of 4 MiB, on a disk that holds 60 of 100 MiB with them; its target is half."""
+    """A daemon over four dead paths of 4 MiB, unused for 7 hours, on a disk that holds 60 of 100 MiB with them; its
+    target is half."""
     store_path = tmp_path / "store"
     await anyio.Path(store_path).mkdir()
     for index in range(COUNT):
@@ -73,6 +75,10 @@ async def daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         async with Server(
             stores={StoreId("local"): local_store_for(spec)}, unix_path=path, ssh_port=None, http_port=None
         ) as server:
+            local = server.ctx.local_store
+            assert isinstance(local, EngineStore)
+            # Out of `gc_min_life`, which would keep each of them.
+            await backdate_in(local.db, {str(p) for p in await local.engine.query_all_valid_paths()}, 7 * 3600)
             yield server, path
 
 
@@ -199,6 +205,42 @@ async def test_a_draining_pynixd_roots_what_its_sessions_named(daemon: tuple[Ser
         handed = next(name for name in proxy.temp_roots_names if name != local.holds_file(proxy.session))
         held = (local.layout.state_dir / "temproots" / handed).read_text()
     assert path in held
+
+
+async def test_a_target_out_of_reach_keeps_what_was_used_a_short_time_ago(
+    daemon: tuple[Server, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dynhetz deleted 91,817 paths, the youngest used 41 s before, because all of them freed too little (#2362)."""
+    server, socket = daemon
+    local = server.ctx.local_store
+    assert isinstance(local, EngineStore)
+    local.engine.asked.hold_seconds = 0
+    _freeze_tracker(server)
+    paths = sorted(str(path) for path in await local.engine.query_all_valid_paths())
+    old, recent = set(paths[:1]), set(paths[1:])
+    await backdate_in(local.db, old, 7 * 3600)
+    await backdate_in(local.db, recent, 60)
+
+    with structlog.testing.capture_logs() as logs:
+        await _gc(socket, execute=True)
+
+    assert json.loads(capsys.readouterr().out)["paths"] == 1
+    assert {str(path) for path in await local.engine.query_all_valid_paths()} == recent
+    [event] = [entry for entry in logs if entry["event"] == "gc_target_out_of_reach"]
+    assert event["recent_paths"] == len(recent)
+    assert event["recent_bytes"] >= len(recent) * EACH
+    shown = server.ctx.gc_activity.recent
+    assert shown is not None
+    assert (shown.paths, shown.bytes) == (event["recent_paths"], event["recent_bytes"])
+
+    # The same store on a disk that counts as full at 54 %: the young ones go, down to that mark and not to the target.
+    monkeypatch.setattr(local, "gc_full_usage", 0.54)
+    await _gc(socket, execute=True)
+
+    left = {str(path) for path in await local.engine.query_all_valid_paths()}
+    assert left < recent
+    assert len(left) == len(recent) - 1
+    assert server.ctx.gc_activity.recent is None
 
 
 async def test_a_large_path_in_its_minimum_life_outlives_small_older_ones(

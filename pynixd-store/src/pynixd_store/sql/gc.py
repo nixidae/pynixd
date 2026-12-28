@@ -51,6 +51,10 @@ class GcSql:
     takes its referrers along, so it is as young as the youngest of them. The veto's paths are no such referrers.
     The ``+`` keeps SQLite from probing the index of ``Refs`` once per planned path for each young one: over 100 s on
     dynhetz's 239,000 dead paths."""
+    young_sizes: str
+    """How many planned paths ``gc_young`` holds, and their bytes, without the veto's."""
+    drop_young: str
+    """Drops them from the plan, which stays closed under referrers: a path's references are as young as it is."""
 
 
 SQLITE = GcSql(
@@ -170,6 +174,11 @@ WITH RECURSIVE young(id) AS (
 )
 SELECT id, :rank FROM young
 """,
+    young_sizes="""
+SELECT count(*), COALESCE(sum(d.size), 0) FROM gc_planned p JOIN gc_young y USING (id) JOIN gc_dead d USING (id)
+WHERE p.id NOT IN (SELECT id FROM gc_veto)
+""",
+    drop_young="DELETE FROM gc_planned WHERE id IN (SELECT id FROM gc_young)",
 )
 
 
@@ -294,4 +303,9 @@ WITH RECURSIVE young(id) AS (
 SELECT id, %(rank)s::bigint FROM young
 ON CONFLICT DO NOTHING
 """,
+    young_sizes="""
+SELECT count(*), COALESCE(sum(d.size), 0) FROM gc_planned p JOIN gc_young y USING (id) JOIN gc_dead d USING (id)
+WHERE p.id NOT IN (SELECT id FROM gc_veto)
+""",
+    drop_young="DELETE FROM gc_planned WHERE id IN (SELECT id FROM gc_young)",
 )

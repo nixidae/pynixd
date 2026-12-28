@@ -21,7 +21,7 @@ from pynixd.context import PynixdContext
 from pynixd.daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.exceptions import OpNotImplementedError
-from pynixd.gc_activity import GCActivity, GCPhase
+from pynixd.gc_activity import GCActivity, GCPhase, GCRecent
 from pynixd.handlers.pynixd_state import PynixdStateHandler, _federated_sections, _query_one
 from pynixd.scheduler import Scheduler
 from pynixd.serde.auth import Role
@@ -183,10 +183,11 @@ def test_collect_empty_wants_answers_everything() -> None:
 
 def test_the_gc_section_shows_a_pass_and_the_marks_it_collects_by() -> None:
     """How full the store is, where the pass is, and how the last one ended (nixidae/nixidae#2016)."""
-    local = SimpleNamespace(gc_target_usage=0.7, gc_max_age=60, gc_allow_execute=True)
+    local = SimpleNamespace(gc_target_usage=0.7, gc_max_age=60, gc_min_life=30, gc_allow_execute=True)
     ctx = _ctx(stores={LOCAL_STORE_ID: local})
     ctx.local_store = local
     ctx.gc_activity.measured((80, 100))
+    ctx.gc_activity.recent = GCRecent(paths=3, bytes=30)
     with ctx.gc_activity.run("execute", deletes=True) as run:
         run.start_batch(4)
         run.deleted(10)
@@ -195,6 +196,7 @@ def test_the_gc_section_shows_a_pass_and_the_marks_it_collects_by() -> None:
 
     assert during is not None
     assert (during.used_percent, during.high_watermark_percent, during.target_percent) == (80, 90, 70)
+    assert (during.min_life_s, during.recent_paths, during.recent_bytes) == (30, 3, 30)
     assert during.execute_permitted
     assert during.last is None
     (row,) = during.running

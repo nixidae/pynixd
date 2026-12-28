@@ -122,6 +122,7 @@ class ScheduledStore(Store):
         self.gc_enabled = spec.gc_enabled
         self.gc_max_age = spec.gc_max_age
         self.gc_min_life = spec.gc_min_life
+        self.gc_full_usage = spec.gc_full_usage
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
         self.no_schedule = spec.no_schedule
