@@ -92,6 +92,7 @@ Designs that no code follows yet.
 :caption: Proposals, not built
 
 design/database-access
+design/build-routes
 design/builder-version
 design/derivation-hash-table
 design/liveness
