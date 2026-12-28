@@ -16,7 +16,7 @@ from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Mapping, Set
     from pathlib import Path
 
     from pynixd_store.local_store_db import LocalStoreDB
@@ -33,14 +33,15 @@ async def test_a_second_registration_replaces_its_systems_rows(records: Instance
     tables = records.builder_platforms
     await tables.record("builder", {"x86_64-linux": {"kvm", "remote"}, "i686-linux": set()}, 100)
     await tables.record("builder", {"x86_64-linux": {"remote"}}, 200)
-    assert await tables.recent(0) == {"x86_64-linux": {"remote"}, "i686-linux": set()}
+    assert await tables.recent(0) == {"builder": {"x86_64-linux": {"remote"}, "i686-linux": set()}}
 
 
-async def test_two_builders_of_one_system_add_up(records: InstanceState) -> None:
+async def test_two_builders_of_one_system_stay_apart(records: InstanceState) -> None:
+    """Neither builder has both features, so neither may take a build that needs both."""
     tables = records.builder_platforms
     await tables.record("a", {"x86_64-linux": {"kvm"}}, 100)
     await tables.record("b", {"x86_64-linux": {"big-parallel"}}, 100)
-    assert await tables.recent(0) == {"x86_64-linux": {"kvm", "big-parallel"}}
+    assert await tables.recent(0) == {"a": {"x86_64-linux": {"kvm"}}, "b": {"x86_64-linux": {"big-parallel"}}}
 
 
 async def test_seen_keeps_a_builder_past_the_cut(records: InstanceState) -> None:
@@ -49,22 +50,23 @@ async def test_seen_keeps_a_builder_past_the_cut(records: InstanceState) -> None
     await tables.record("gone", {"aarch64-linux": set()}, 100)
     await tables.seen("kept", 500)
     await tables.forget(300)
-    assert await tables.recent(0) == {"x86_64-linux": {"remote"}}
+    assert await tables.recent(0) == {"kept": {"x86_64-linux": {"remote"}}}
 
 
 class _Scheduler:
     def __init__(self) -> None:
-        self.matrix: dict[str, set[str]] = {}
+        self.builders: dict[str, Mapping[str, Set[str]]] = {}
 
-    def add_dynamic_features(self, matrix: dict[str, set[str]]) -> None:
-        for system, features in matrix.items():
-            self.matrix.setdefault(system, set()).update(features)
+    def remember_builder(self, store_id: str, matrix: Mapping[str, Set[str]]) -> None:
+        self.builders[store_id] = matrix
 
 
-async def _seeded(records: InstanceState | None, remember_seconds: float = 7 * 86400.0) -> dict[str, set[str]]:
+async def _seeded(
+    records: InstanceState | None, remember_seconds: float = 7 * 86400.0
+) -> dict[str, Mapping[str, Set[str]]]:
     scheduler = _Scheduler()
     await builder_platforms.seed(records, cast("Any", scheduler), remember_seconds)
-    return scheduler.matrix
+    return scheduler.builders
 
 
 async def _seeds_the_recent_and_forgets_the_old(records: InstanceState) -> None:
@@ -72,8 +74,8 @@ async def _seeds_the_recent_and_forgets_the_old(records: InstanceState) -> None:
     await records.builder_platforms.record("fresh", {"x86_64-linux": {"remote"}}, now - DAY_MS)
     await records.builder_platforms.record("stale", {"aarch64-linux": set()}, now - 8 * DAY_MS)
 
-    assert await _seeded(records) == {"x86_64-linux": {"remote"}}
-    assert await records.builder_platforms.recent(0) == {"x86_64-linux": {"remote"}}
+    assert await _seeded(records) == {"fresh": {"x86_64-linux": {"remote"}}}
+    assert await records.builder_platforms.recent(0) == {"fresh": {"x86_64-linux": {"remote"}}}
 
 
 async def test_a_start_seeds_the_recent_platforms_and_forgets_the_old(records: InstanceState) -> None:
@@ -105,7 +107,7 @@ async def test_a_relays_next_process_knows_the_builder(tmp_path: Path) -> None:
     path = tmp_path / "instance.sqlite"
     async with _relay_records(path) as old, _relay_records(path) as new:
         await builder_platforms.remember(old, "builder", {"x86_64-linux": {"remote"}})
-        assert await _seeded(new) == {"x86_64-linux": {"remote"}}
+        assert await _seeded(new) == {"builder": {"x86_64-linux": {"remote"}}}
 
 
 async def test_records_of_a_newer_pynixd_are_left_alone(tmp_path: Path) -> None:
@@ -123,6 +125,6 @@ async def test_records_of_a_newer_pynixd_are_left_alone(tmp_path: Path) -> None:
 
 
 async def test_no_records_remember_and_seed_nothing() -> None:
-    scheduler = SimpleNamespace(add_dynamic_features=lambda _: (_ for _ in ()).throw(AssertionError("seeded")))
+    scheduler = SimpleNamespace(remember_builder=lambda *_: (_ for _ in ()).throw(AssertionError("seeded")))
     await builder_platforms.remember(None, "builder", {"x86_64-linux": set()})
     await builder_platforms.seed(None, cast("Any", scheduler), 86400.0)

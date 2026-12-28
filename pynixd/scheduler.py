@@ -41,6 +41,7 @@ from .allocator import (
 )
 from .build_queue import BuildQueue, QueuedBuild
 from .builders import Builder, PodBuilder, RemoteBuild
+from .coming_builders import ComingBuilders
 from .command_options import PynixdOption
 from .exceptions import BackendError, PynixdError, error_text
 from .execution import Executor
@@ -186,7 +187,8 @@ class Scheduler:
         """One builder for each id, for its whole life: a store that reconnects swaps in under the same builder."""
         if self.local_builder is not None:
             self._builders[self.local_builder.store_id] = self.local_builder
-        self._dynamic_feature_matrix: dict[str, set[str]] = {}
+        self.coming = ComingBuilders()
+        """The builders that may still register: placement waits for one that supports a build no store here takes."""
         self.handoff: Builder | None = None
         """The hand-off target (:meth:`hand_off_to`), or ``None``. Outside :attr:`stores`: no ranking weighs it, and
         no client of this process reads from it."""
@@ -238,7 +240,7 @@ class Scheduler:
             trace=self.trace,
             estimator=self.estimator,
             rng=random.Random(),  # noqa: S311 -- placement, not cryptography
-            dynamic=self._dynamic_feature_matrix,
+            dynamic=lambda: self.coming.coming(self.connected()),
             launchable=lambda build: self.launchable(build),
             pool_refusals=lambda build: self.pool_refusals(build),
             claim=lambda build, expected, taken, free: self.claim(build, expected, taken, free),
@@ -394,25 +396,31 @@ class Scheduler:
 
     @property
     def dynamic_feature_matrix(self) -> dict[str, set[str]]:
-        return self._dynamic_feature_matrix
+        """Every system and feature that a declared or remembered builder offers, connected or not."""
+        return self.coming.known()
 
     def add_dynamic_feature(self, system: str, feature: str = "") -> None:
-        """Register that a system+feature combo may become available.
+        """Declare that builders of *system*, with *feature*, exist, also while none is connected: a build for them
+        queues instead of failing."""
+        self.add_dynamic_features({system: {feature} if feature else set()})
 
-        Used by Kubernetes controllers or config to declare that builders
-        for a given platform exist, even if no store is currently connected.
-        Builds requiring these features will queue instead of failing.
-        """
-        self._dynamic_feature_matrix.setdefault(system, set())
-        if feature:
-            self._dynamic_feature_matrix[system].add(feature)
+    def add_dynamic_features(self, feature_matrix: Mapping[str, Set[str]]) -> None:
+        """Declare each system and its features of *feature_matrix*, as :meth:`add_dynamic_feature`."""
+        self.coming.declare(feature_matrix)
         self.trigger()
 
-    def add_dynamic_features(self, feature_matrix: dict[str, set[str]]) -> None:
-        """Merge an entire feature_matrix into the dynamic matrix."""
-        for system, features in feature_matrix.items():
-            self._dynamic_feature_matrix.setdefault(system, set())
-            self._dynamic_feature_matrix[system] |= features
+    def connected(self) -> set[StoreId]:
+        """The stores here whose builder's link is up. A builder that a link fault took counts as away before its store
+        leaves, so a build it failed waits for it to come back, also in the pass that runs before the removal."""
+        return {
+            store_id
+            for store_id, store in self.ctx.stores.items()
+            if (client := store.local_builder) is None or not client.link_lost
+        }
+
+    def remember_builder(self, store_id: StoreId, matrix: Mapping[str, Set[str]]) -> None:
+        """A dialling builder registered *matrix*: a build it supports waits for it while it is away."""
+        self.coming.remember(store_id, matrix)
         self.trigger()
 
     def trigger(self) -> None:
@@ -432,9 +440,8 @@ class Scheduler:
     def on_store_added(self, store: ScheduledStore, dynamic: bool = False) -> None:
         """Hook called by Server when a new store is added.
 
-        If dynamic=True, the store's feature_matrix is also registered in
-        the dynamic_feature_matrix so that builds for this platform continue
-        to queue even after the store is removed.
+        With *dynamic*, the scheduler remembers the store's feature matrix, so that a build it supports waits for it
+        after it leaves (:meth:`remember_builder`).
         """
         log.info("store_added_to_scheduler", store_id=store.store_id, dynamic=dynamic)
         held = self.ctx.stores.get(store.store_id)
@@ -443,7 +450,7 @@ class Scheduler:
             self.allocator.add_store(builder)
             self._watch(store)
         if dynamic and store.feature_matrix:
-            self.add_dynamic_features(store.feature_matrix)
+            self.remember_builder(store.store_id, store.feature_matrix)
         if store.pool is not None:
             self.pool_store_added(builder)
         self.trigger()

@@ -78,3 +78,20 @@ async def test_placement_fails_a_build_each_open_builder_failed() -> None:
     assert spawned.stores == []
     assert build.build_id not in placer.no_candidate, "the build still waits"
     assert build.answer.done()
+
+
+@pytest.mark.anyio
+async def test_a_build_waits_for_a_remembered_builder_that_is_away() -> None:
+    """A builder that registered before and is not connected now may come back: a pod that restarts."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    build.store_failures = {OPEN: MAX_STORE_RETRIES}
+    stores = _stores()
+    spawned = Spawned()
+    placer = fake_placer(
+        queue, FixedRanking.of(), spawned, local=stores[LOCAL_STORE_ID], stores=stores, coming=[{"x86_64-linux": set()}]
+    )
+
+    await placer.assign([build], {})
+
+    assert build.build_id in placer.no_candidate

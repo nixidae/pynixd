@@ -527,7 +527,8 @@ async def test_a_build_every_registered_builder_failed_waits_for_the_next_builde
 
     On sg1 a builder Pod's Job was killed mid-build. The build failed with "All
     compatible stores failed for aarch64-linux" instead of waiting for the next
-    builder (nixidae/nixidae#1129).
+    builder (nixidae/nixidae#1129). The killed builder's store leaves: a builder that is still connected is not one
+    that may come (nixidae/nixidae#2343).
     """
     local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
     first = MockStore("first", feature_matrix={"aarch64-linux": set()})
@@ -545,6 +546,7 @@ async def test_a_build_every_registered_builder_failed_waits_for_the_next_builde
     build = scheduler.queue.by_id[build_id]
     for _ in range(MAX_STORE_RETRIES):
         build.reset_for_retry(StoreId("first"), "SSH connection lost")
+    ctx._stores.pop(StoreId("first"))
 
     await _one_pass(scheduler)
     assert not build.is_done, "the build failed although a builder of its platform can still register"
@@ -554,3 +556,65 @@ async def test_a_build_every_registered_builder_failed_waits_for_the_next_builde
     scheduler.on_store_added(second, dynamic=True)
     await _one_pass(scheduler)
     assert build.assigned_store_id == "second"
+
+
+async def test_a_build_no_connected_builder_takes_waits_only_for_one_that_is_away() -> None:
+    """Each builder of the platform is connected and failed the build: none may come, so it fails with their errors.
+
+    A guest cluster's build waited 30 minutes for a builder that was there all along (nixidae/nixidae#2343).
+    """
+    local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={StoreId("local"): local_store})
+    scheduler = Scheduler(ctx)
+    builders = [MockStore(name, feature_matrix={"aarch64-linux": set()}) for name in ("node-a", "node-b")]
+    for builder in builders:
+        ctx._stores[builder.store_id] = builder
+        scheduler.on_store_added(builder, dynamic=True)
+    request = BuildDerivationRequest(
+        drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000001-test.drv")),
+        derivation=BasicDerivation(platform="aarch64-linux", builder=""),
+        build_mode=BuildMode.NORMAL,
+    )
+    build_id, _ = await scheduler.build_derivation(request)
+    build = scheduler.queue.by_id[build_id]
+    for builder in builders:
+        build.reset_for_retry(builder.store_id, f"refused on {builder.store_id}", elsewhere=True)
+
+    ctx._stores.pop(StoreId("node-b"))
+    await _one_pass(scheduler)
+    assert not build.is_done, "node-b is away and may come back"
+
+    ctx._stores[StoreId("node-b")] = builders[1]
+    await _one_pass(scheduler)
+    assert build.is_done
+    assert "refused on node-a" in str(build.answer.result().result.error_msg)
+
+
+class _LinkLost(MockStore):
+    """A dialling builder whose connection closed, in the moment before its store leaves."""
+
+    @property
+    def link_lost(self) -> bool:
+        return True
+
+
+async def test_a_build_waits_for_a_builder_whose_link_was_lost_before_its_store_leaves() -> None:
+    """A node that drains kills its builder (docs/design/node-drain.md). The pass after the link fault can run before
+    the store leaves; the build must wait for the builder to come back, not fail on the other, cordoned node."""
+    local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={StoreId("local"): local_store})
+    scheduler = Scheduler(ctx)
+    gone = _LinkLost("node-a", feature_matrix={"aarch64-linux": set()})
+    ctx._stores[gone.store_id] = gone
+    scheduler.on_store_added(gone, dynamic=True)
+    request = BuildDerivationRequest(
+        drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000001-test.drv")),
+        derivation=BasicDerivation(platform="aarch64-linux", builder=""),
+        build_mode=BuildMode.NORMAL,
+    )
+    build_id, _ = await scheduler.build_derivation(request)
+    build = scheduler.queue.by_id[build_id]
+    build.reset_for_retry(gone.store_id, "builder gone", elsewhere=True)
+
+    await _one_pass(scheduler)
+    assert not build.is_done, "the build failed while its builder may come back"

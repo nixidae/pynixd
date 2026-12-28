@@ -490,9 +490,9 @@ class Server:
     ) -> bool:
         """Start *store* and serve from it until :meth:`remove_store` or shutdown.
 
-        If dynamic=True, the store's feature_matrix is also registered in
-        the scheduler's dynamic_feature_matrix, so builds for that platform
-        continue to queue even after the store is removed.
+        With *dynamic*, the scheduler remembers the store's feature matrix
+        (:meth:`Scheduler.remember_builder <pynixd.scheduler.Scheduler.remember_builder>`), so a build it supports
+        waits for it after it leaves.
 
         *admit* runs on the started store, before any build can reach it; a
         store it refuses closes. Answers whether the store was added.

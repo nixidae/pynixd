@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import structlog
 
+from nix_daemon_protocol.ids import StoreId
 from pynixd_store.database import DatabaseError
 
 if TYPE_CHECKING:
@@ -54,16 +55,18 @@ async def keep_seen(records: InstanceState | None, store_id: str) -> None:
 
 
 async def seed(records: InstanceState | None, scheduler: Scheduler, remember_seconds: float) -> None:
-    """Forget the rows older than *remember_seconds*, and give the scheduler the platforms of the rest."""
+    """Forget the rows older than *remember_seconds*, and give the scheduler each builder's platforms of the rest."""
     if records is None or not records.writable or remember_seconds <= 0:
         return
     since = _now_ms() - int(remember_seconds * 1000)
     try:
         await records.builder_platforms.forget(since)
-        matrix = await records.builder_platforms.recent(since)
+        builders = await records.builder_platforms.recent(since)
     except DatabaseError:
         log.warning("builder_platforms_not_seeded", exc_info=True)
         return
-    if matrix:
-        log.info("builder_platforms_seeded", systems=sorted(matrix))
-        scheduler.add_dynamic_features(matrix)
+    if builders:
+        systems = sorted({system for matrix in builders.values() for system in matrix})
+        log.info("builder_platforms_seeded", builders=len(builders), systems=systems)
+    for store_id, matrix in builders.items():
+        scheduler.remember_builder(StoreId(store_id), matrix)

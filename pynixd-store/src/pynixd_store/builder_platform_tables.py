@@ -34,14 +34,14 @@ class BuilderPlatformTables:
         async with self._db.transaction() as session:
             await session.execute(session.sql.builder_platform.seen, {"store": store, "seen": seen_ms})
 
-    async def recent(self, since_ms: int) -> dict[str, set[str]]:
-        """The union of the features of each system seen at or after *since_ms*."""
+    async def recent(self, since_ms: int) -> dict[str, dict[str, set[str]]]:
+        """Each builder's systems and their features, of the rows seen at or after *since_ms*, by store id."""
         async with self._db.connection() as session:
             rows = await session.fetchall(session.sql.builder_platform.recent, {"since": since_ms})
-        matrix: dict[str, set[str]] = {}
-        for system, features in rows:
-            matrix.setdefault(str(system), set()).update(str(features).split())
-        return matrix
+        builders: dict[str, dict[str, set[str]]] = {}
+        for store, system, features in rows:
+            builders.setdefault(str(store), {})[str(system)] = set(str(features).split())
+        return builders
 
     async def forget(self, before_ms: int) -> None:
         """Delete the rows last seen before *before_ms*."""

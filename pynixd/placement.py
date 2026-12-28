@@ -48,6 +48,7 @@ from .allocator import (
     steered_features,
     takes_no_build_now,
 )
+from .coming_builders import matrix_supports
 from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
@@ -55,7 +56,7 @@ from .serde import BuildMode, BuildResultStatus, LogNext
 from .small_lane import in_the_lane, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
-from .system_features import BUILTIN_SYSTEM, effective_required_features
+from .system_features import effective_required_features
 
 if TYPE_CHECKING:
     import random
@@ -595,7 +596,7 @@ class Placer[S: PlacedStore]:
         trace: PlacementTrace,
         estimator: Estimates,
         rng: random.Random,
-        dynamic: Mapping[str, set[str]],
+        dynamic: Callable[[], Sequence[Mapping[str, Set[str]]]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
         pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: (),
@@ -622,7 +623,8 @@ class Placer[S: PlacedStore]:
         self.rng = rng
         """Draws for :attr:`explore_share`; a test passes a seeded one."""
         self.dynamic = dynamic
-        """The platforms a builder may still register for: the scheduler's mapping, which :meth:`add_dynamic_feature` writes."""
+        """The matrix of each builder that may still register (:meth:`ComingBuilders.coming
+        <pynixd.coming_builders.ComingBuilders.coming>`), read on each call."""
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (:attr:`demand.launchable`)."""
         self.pool_refusals = pool_refusals
@@ -1214,19 +1216,12 @@ class Placer[S: PlacedStore]:
         return [s for s in self.stores().values() if s.store_id == local_id or outside_the_session(s, build) is None]
 
     def _dynamic_supports(self, system: str, features: set[str] | None = None) -> bool:
-        """Check if the dynamic_feature_matrix declares support for a system+features combo."""
-        sys_features = self.dynamic.get(system)
-        if sys_features is None and system == BUILTIN_SYSTEM and self.dynamic:
-            sys_features = set().union(*self.dynamic.values())
-        if sys_features is None:
-            return False
-        if not features:
-            return True
-        return features.issubset(sys_features)
+        """Whether one builder that may still register supports *system* with each of *features*."""
+        return any(matrix_supports(matrix, system, features or set()) for matrix in self.dynamic())
 
     def builder_may_come(self, build: QueuedBuild, build_features: set[str]) -> bool:
-        """Whether a builder may still come for *build*: a pool may launch one, or a dynamic platform's may register.
-        A client's builders and pools register none of the second kind."""
+        """Whether a builder may still come for *build*: a pool may launch one, or a builder that is not connected now
+        may register. A client's builders and pools register none of the second kind."""
         return self.launchable(build) or (
             build.builders is None
             and not build.pools

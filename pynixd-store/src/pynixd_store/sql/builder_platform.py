@@ -14,7 +14,7 @@ class BuilderPlatformSql:
     seen: str
     """``store``, ``seen``: the builder is still connected."""
     recent: str
-    """``since``: ``(system, features)`` of each row seen at or after ``since``."""
+    """``since``: ``(store, system, features)`` of each row seen at or after ``since``."""
     forget: str
     """``before``: delete the rows last seen before ``before``."""
 
@@ -25,7 +25,7 @@ INSERT INTO {T} (storeId, system, features, seenMs) VALUES (:store, :system, :fe
 ON CONFLICT (storeId, system) DO UPDATE SET features = excluded.features, seenMs = excluded.seenMs
 """,
     seen=f"UPDATE {T} SET seenMs = :seen WHERE storeId = :store",
-    recent=f"SELECT system, features FROM {T} WHERE seenMs >= :since",
+    recent=f"SELECT storeId, system, features FROM {T} WHERE seenMs >= :since",
     forget=f"DELETE FROM {T} WHERE seenMs < :before",
 )
 
@@ -35,6 +35,6 @@ INSERT INTO {T} (storeId, system, features, seenMs) VALUES (%(store)s, %(system)
 ON CONFLICT (storeId, system) DO UPDATE SET features = excluded.features, seenMs = excluded.seenMs
 """,
     seen=f"UPDATE {T} SET seenMs = %(seen)s WHERE storeId = %(store)s",
-    recent=f"SELECT system, features FROM {T} WHERE seenMs >= %(since)s",
+    recent=f"SELECT storeId, system, features FROM {T} WHERE seenMs >= %(since)s",
     forget=f"DELETE FROM {T} WHERE seenMs < %(before)s",
 )

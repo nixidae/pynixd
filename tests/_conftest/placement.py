@@ -33,7 +33,7 @@ from pynixd.store.wire_methods import WireWrites
 from tests._conftest.client_options import set_options
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence, Set
 
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.drv_output import DrvOutput
@@ -317,8 +317,10 @@ def fake_placer(
     start_failures: Mapping[StoreId, StartFailure[FakeStore]] | None = None,
     local_builder: bool = True,
     handoff: FakeStore | None = None,
+    coming: Sequence[Mapping[str, Set[str]]] = (),
 ) -> Placer[FakeStore]:
-    """A placer over fake stores: a trace with no database, and no platform a builder may still register for.
+    """A placer over fake stores: a trace with no database, and *coming*, the matrix of each builder that may still
+    register.
 
     With *local_builder* false the local store builds nothing, as a store whose `local_builder` is `None`.
     """
@@ -333,7 +335,7 @@ def fake_placer(
         trace=PlacementTrace(None, PlacementTraceSettings()),
         estimator=estimator or NoEstimates(),
         rng=rng or FixedRng(0.5),
-        dynamic={},
+        dynamic=lambda: coming,
         spawn=spawned,
         handoff=lambda: handoff,
     )

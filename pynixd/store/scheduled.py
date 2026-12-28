@@ -198,6 +198,12 @@ class ScheduledStore(Store):
         return None
 
     @property
+    def link_lost(self) -> bool:
+        """Whether the builder's own connection closed, before the store leaves: it counts as away then
+        (:class:`~pynixd.coming_builders.ComingBuilders`). Only a store that the builder dialled has one."""
+        return False
+
+    @property
     def features(self) -> AbstractSet[str]:
         """Set of daemon-advertised protocol features."""
         return self._features

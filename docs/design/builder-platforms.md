@@ -4,8 +4,9 @@
 
 A reverse builder that dials pynixd (`reverse_initiator`) registers its systems and features
 (`reverse_server`, `reverse_builder_registration`). `Server.add_store(dynamic=True)` passes them to
-`Scheduler.on_store_added`, which merges them into `_dynamic_feature_matrix`. Placement keeps a build queued while
-that matrix names its platform (`Placer.builder_may_come`), so a build waits through a builder's reconnect.
+`Scheduler.on_store_added`, which remembers them for that builder (`ComingBuilders`). Placement keeps a build queued
+while a remembered builder that is not connected supports it (`Placer.builder_may_come`), so a build waits through a
+builder's reconnect.
 
 The matrix lives in one process. After a takeover the new holder starts with it empty. A client's build that comes
 before the builder dials again finds no store and no dynamic platform, and fails for good: "missing system
@@ -43,14 +44,21 @@ from the loop that already watches the builder's connection. A write goes throug
 fence covers it: a standby writes nothing.
 
 **Seed.** After the lease take and the store open, before the listeners take clients, `Server` reads the rows with
-`seen_ms` newer than `now - remember_platforms` and calls `Scheduler.add_dynamic_features`. A build for such a platform then
-queues until the builder dials, as it does today during a reconnect.
+`seen_ms` newer than `now - remember_platforms` and calls `Scheduler.remember_builder` once for each builder. A build
+for such a platform then queues until the builder dials, as it does during a reconnect.
 
 **Forget.** Rows older than `remember_platforms` are deleted at each start. `reverse_acceptor.remember_platforms`
 (default 7 days) bounds how long a build queues for a builder that never comes back. `0` turns the seed off.
 
-**Wait bound.** A build that waits only on a dynamic platform waits as it does now: until a builder comes, or the
-client leaves. Unchanged here; the queue's existing per-build timeouts apply.
+**Who may come.** A builder may come when it is remembered and is not connected now, or when the configuration declares
+its platform (`add_dynamic_features`). A connected builder is not one: placement already weighs it, also while its node
+takes no pods. Each builder's systems and features stay its own, so two builders never add up to one that has both
+features. nixidae/nixidae#2343: a build that the only open builder had refused waited 30 minutes for a builder that
+was connected all along, on a cordoned node.
+
+**Wait bound.** A build that waits only for a builder that may come waits until one comes, or the client leaves; the
+queue's per-build timeouts apply. A build that each connected builder failed, with none away, fails at once with their
+errors.
 
 ## Not in scope
 
