@@ -111,9 +111,14 @@ tells the collector directly, and waits for its answer. So a path is either held
 deleted, and never deleted after the client was told that it is held.
 
 A client that substitutes from pynixd asks for no temporary root. It asks whether a path is
-valid, and copies it later. So the collections that pynixd starts by its own rules keep each
-path that a client was told of in the last 15 minutes, with what the path refers to.
-They look again just before each delete. The other collections do as Nix does, and delete it.
+valid, and copies it later. When pynixd manages the store, it holds each path that a client
+names, with what the path refers to, in two ways:
+
+- *Until the client disconnects*, every collection keeps the path. pynixd names it in a
+  second file of temporary roots, so the collector of another process reads it too. A
+  client can still delete a path that it alone holds.
+- *For 15 minutes after the last answer*, the collections that pynixd starts by its own
+  rules keep it. The others do as Nix does, and delete it.
 
 There are three ways to start a collection. `min-free` and `max-free` are settings
 in `nix.conf`, and `min-free` is off by default.
