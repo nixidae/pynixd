@@ -3118,7 +3118,10 @@ class PynixdSettings(BaseSettings):
     # A stall inside a C call that holds the GIL would defeat it.
     stall_traceback_seconds: float | None = None
     """Seconds of stall before pynixd writes the stack of each thread. 0 writes none; ``None`` is half of
-    :attr:`health_loop_lag_max`."""
+    :attr:`health_loop_lag_max`.
+
+    0 also turns off the time of each run of Python's memory collector: the metric
+    ``pynixd_python_gc_duration_seconds`` and the trace spans."""
     # A second place to write the stall dump, which a container restart cannot
     # take away. `None` writes to stderr only.
     #

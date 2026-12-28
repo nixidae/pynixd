@@ -1821,7 +1821,7 @@ class Server:
         # Before the listeners, so a stall during their startup is recorded.
         if self.stall_watchdog is not None:
             self.stall_watchdog.beat()
-            self.stall_watchdog.start(asyncio.get_running_loop())
+            self.stall_watchdog.start(asyncio.get_running_loop(), self.ctx.tracing)
         self._spawn(self.loop_lag.run)
         self._spawn(self.worker_threads.run)
         self._spawn(self.worker_thread_use.run)

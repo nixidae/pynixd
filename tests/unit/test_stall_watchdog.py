@@ -22,12 +22,23 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anyio
+import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from prometheus_client import REGISTRY
 
-from pynixd import metrics
+from pynixd import health, metrics
+from pynixd.config import TracingSettings
 from pynixd.health import LoopLagMonitor, StallWatchdog
+from pynixd.tracing import Tracing
+from pynixd.tracing_otel import OtelTracing
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from pynixd.tracing import AttributeValue
 
 
 def test_a_beating_loop_is_never_dumped() -> None:
@@ -331,3 +342,101 @@ def test_the_buckets_of_a_collection_time_add_up() -> None:
     (family,) = times.collect()
     buckets = {s.labels["le"]: s.value for s in family.samples if s.name.endswith("_bucket")}
     assert (buckets["0.001"], buckets["0.1"], buckets["0.25"], buckets["10.0"], buckets["+Inf"]) == (1, 1, 3, 3, 4)
+
+
+async def test_a_full_collection_is_a_span_with_its_times() -> None:
+    exporter = InMemorySpanExporter()
+    tracing = await anyio.to_thread.run_sync(lambda: OtelTracing.start(TracingSettings(), exporter))
+    dog = StallWatchdog(threshold=60.0, interval=3600, stream=io.StringIO())
+    thread = dog.start(tracing=tracing)
+    try:
+        before = time.time_ns()
+        gc.collect()
+        after = time.time_ns()
+    finally:
+        dog.stop()
+        await anyio.to_thread.run_sync(lambda: thread.join(timeout=5))
+    await anyio.to_thread.run_sync(lambda: tracing.provider.force_flush())
+    await anyio.to_thread.run_sync(tracing.close)
+
+    slack = 100_000_000  # The two clocks are read one after the other, and a busy host may stop the thread between.
+    spans = [
+        s
+        for s in exporter.get_finished_spans()
+        if s.start_time and s.end_time and before - slack <= s.start_time < s.end_time <= after + slack
+    ]
+    assert {s.name for s in spans} == {"python memory collection"}
+    (attributes,) = [a for s in spans if (a := dict(s.attributes or {}))["pynixd.python_gc.generation"] == 2]
+    assert int(str(attributes["pynixd.python_gc.rss_bytes"])) > 2**20
+
+
+class _RecordingTracing(Tracing):
+    def __init__(self) -> None:
+        self.spans: list[Mapping[str, AttributeValue]] = []
+
+    def span(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self.spans.append(attributes)
+
+
+def test_the_hook_of_a_collection_sends_and_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It runs in code that may hold the lock of the exporter or of the log; only the watchdog's thread reports."""
+    monkeypatch.setattr(health, "TRACED_COLLECTION_NS", 3600 * 10**9)
+    out, tracing = io.StringIO(), _RecordingTracing()
+    dog = StallWatchdog(threshold=1e-9, stream=out)
+    dog._tracing = tracing
+    for generation in (0, 2):
+        dog._on_gc("start", {"generation": generation, "collected": 0, "uncollectable": 0})
+        dog._on_gc("stop", {"generation": generation, "collected": 7, "uncollectable": 0})
+    assert (tracing.spans, out.getvalue()) == ([], "")
+
+    dog._report_collections()
+    # The short collection of the youngest generation is only in the metric.
+    assert [s["pynixd.python_gc.generation"] for s in tracing.spans] == [2]
+    assert "garbage collection of generation 2 took" in out.getvalue()
+    assert "7 collected" in out.getvalue()
+
+
+def test_a_machine_with_no_proc_reports_a_collection_without_its_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS has no `/proc`."""
+    monkeypatch.setattr(health, "STATM", Path("/nonexistent/statm"))
+    tracing = _RecordingTracing()
+    dog = StallWatchdog(threshold=60.0, stream=io.StringIO())
+    dog._tracing = tracing
+    dog._on_gc("start", {"generation": 2, "collected": 0, "uncollectable": 0})
+    dog._on_gc("stop", {"generation": 2, "collected": 7, "uncollectable": 0})
+    dog._report_collections()
+    assert [s["pynixd.python_gc.collected"] for s in tracing.spans] == [7]
+    assert "pynixd.python_gc.rss_bytes" not in tracing.spans[0]
+
+
+class _FailingTracing(Tracing):
+    def __init__(self) -> None:
+        self.tried = threading.Event()
+
+    def span(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self.tried.set()
+        raise RuntimeError("no span today")
+
+
+def test_a_failed_report_does_not_end_the_watchdog() -> None:
+    """Without the thread, no later stall leaves a trace."""
+    tracing = _FailingTracing()
+    dog = StallWatchdog(threshold=60.0, interval=0.01, stream=io.StringIO())
+    thread = dog.start(tracing=tracing)
+    try:
+        for _ in range(2):
+            tracing.tried.clear()
+            gc.collect()
+            assert tracing.tried.wait(10), "the watchdog reports no collection"
+    finally:
+        dog.stop()
+        thread.join(timeout=5)
+
+
+def test_collections_that_nobody_reports_do_not_fill_the_memory() -> None:
+    dog = StallWatchdog(threshold=60.0, stream=io.StringIO())
+    for _ in range(1005):
+        dog._on_gc("start", {"generation": 2, "collected": 0, "uncollectable": 0})
+        dog._on_gc("stop", {"generation": 2, "collected": 0, "uncollectable": 0})
+    assert len(dog._collections) == 1000
+    assert dog._collections_lost == 5

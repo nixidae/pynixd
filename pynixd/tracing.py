@@ -174,6 +174,10 @@ class Tracing:
         del name, identity, parent, always
         return NO_OP_TRACE
 
+    def span(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        """Something the process itself did, from *started_ns* to *ended_ns* of the wall clock: a trace of one span."""
+        del name, started_ns, ended_ns, attributes
+
     def close(self) -> None:
         """End the open traces and send what is left. Blocks: run it in a thread."""
 

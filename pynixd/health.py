@@ -24,27 +24,32 @@ import asyncio
 import contextlib
 import faulthandler
 import gc
+import os
 import signal
 import sys
 import threading
 import time
 import traceback
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from types import AsyncGeneratorType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import anyio
 import structlog
 
 from . import metrics
 from .constants import STALL_TRACEBACK_MAX_BYTES
+from .tracing import NO_TRACING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
-    from pathlib import Path
     from types import FrameType
     from typing import TextIO
+
+    from .tracing import Tracing
 
 log = structlog.get_logger(__name__)
 
@@ -65,6 +70,33 @@ class HealthReport:
         head = "ok" if self.ok else "unhealthy"
         body = "\n".join(f"{name}: {state}" for name, state in sorted(self.checks.items()))
         return f"{head}\n{body}\n" if body else f"{head}\n"
+
+
+class _Collection(NamedTuple):
+    """One run of Python's memory collector, on the clock of :func:`time.perf_counter_ns`."""
+
+    started: int
+    ended: int
+    generation: int
+    collected: int
+    uncollectable: int
+
+
+FULL_COLLECTION: Final = 2
+"""The generation of a collection that visits every object."""
+TRACED_COLLECTION_NS: Final = 10_000_000
+"""A collection of a younger generation becomes a span from this length on: they are short, and thousands an hour."""
+
+
+STATM: Final = Path("/proc/self/statm")
+
+
+def _resident_bytes() -> int | None:
+    """The memory of this process that is in RAM; ``None`` where no ``/proc`` says it, as on macOS."""
+    try:
+        return int(STATM.read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except OSError:
+        return None
 
 
 class StallWatchdog:
@@ -112,6 +144,9 @@ class StallWatchdog:
     all-threads walk prints that. So a collection longer than the threshold
     writes its own line, with its generation and duration.
 
+    **A collection also becomes a trace span**, so that it lines up with the builds and operations it stopped
+    (nixidae/nixidae#2169). :meth:`_on_gc` only notes the times; :meth:`_report_collections` does the rest on this thread.
+
     One dump per stall, not one per check, or a ten-minute stall writes
     hundreds.
     """
@@ -149,7 +184,10 @@ class StallWatchdog:
         self._fault_stream: TextIO | None = None
         self._owned_fault_stream: TextIO | None = None
         self.long_collections = 0
-        self._gc_started = 0.0
+        self._gc_started = 0
+        self._collections: deque[_Collection] = deque(maxlen=1000)
+        self._collections_lost = 0
+        self._tracing: Tracing = NO_TRACING
 
     def beat(self) -> None:
         """Record that the loop is still running callbacks."""
@@ -159,22 +197,61 @@ class StallWatchdog:
             signal.setitimer(signal.ITIMER_REAL, self.threshold)
 
     def _on_gc(self, phase: str, info: dict[str, int]) -> None:
-        """Count how long each collection took, and write a line for one that took as long as a stall."""
+        """Note how long each collection took.
+
+        Take no lock and write nothing here. A collection starts in whatever code allocates, so this thread may hold
+        the lock of a metric, of the log or of the span exporter, and none of them is safe to take twice.
+        """
         if phase == "start":
-            self._gc_started = time.perf_counter()
+            self._gc_started = time.perf_counter_ns()
             return
-        took = time.perf_counter() - self._gc_started
-        metrics.MEMORY_COLLECTIONS.record(info["generation"], took)
-        if took < self.threshold:
+        ended = time.perf_counter_ns()
+        took = ended - self._gc_started
+        generation = info["generation"]
+        metrics.MEMORY_COLLECTIONS.record(generation, took / 1e9)
+        if generation == FULL_COLLECTION or took >= TRACED_COLLECTION_NS:
+            if len(self._collections) == self._collections.maxlen:
+                self._collections_lost += 1
+            self._collections.append(
+                _Collection(self._gc_started, ended, generation, info["collected"], info["uncollectable"])
+            )
+
+    def _report_collections(self) -> None:
+        """Send a span for each collection noted, and write a line for one that took as long as a stall."""
+        if not self._collections:
             return
-        self.long_collections += 1
-        text = (
-            f"pynixd: {datetime.now(tz=UTC).isoformat()} garbage collection of "
-            f"generation {info['generation']} took {took:.2f}s: {info['collected']} "
-            f"collected, {info['uncollectable']} uncollectable"
-        )
-        print(text, file=self._stream if self._stream is not None else sys.stderr, flush=True)
-        self._write_sink(text)
+        to_wall = time.time_ns() - time.perf_counter_ns()
+        # Of this moment, up to one interval after the collection: the hook has no time to read them.
+        now = {f"pynixd.python_gc.count{n}": count for n, count in enumerate(gc.get_count())}
+        if (resident := _resident_bytes()) is not None:
+            now["pynixd.python_gc.rss_bytes"] = resident
+        while self._collections:
+            one = self._collections.popleft()
+            self._tracing.span(
+                "python memory collection",
+                one.started + to_wall,
+                one.ended + to_wall,
+                {
+                    "pynixd.python_gc.generation": one.generation,
+                    "pynixd.python_gc.collected": one.collected,
+                    "pynixd.python_gc.uncollectable": one.uncollectable,
+                    **now,
+                },
+            )
+            took = (one.ended - one.started) / 1e9
+            if took < self.threshold:
+                continue
+            self.long_collections += 1
+            at = datetime.fromtimestamp((one.ended + to_wall) / 1e9, tz=UTC).isoformat()
+            text = (
+                f"pynixd: {at} garbage collection of generation {one.generation} took {took:.2f}s: "
+                f"{one.collected} collected, {one.uncollectable} uncollectable"
+            )
+            print(text, file=self._stream if self._stream is not None else sys.stderr, flush=True)
+            self._write_sink(text)
+        if lost := self._collections_lost:
+            self._collections_lost = 0
+            log.warning("python_gc_spans_lost", count=lost)
 
     def _check(self, now: float) -> bool:
         """Whether a dump is due. Separate from the thread so a test can drive it."""
@@ -284,6 +361,17 @@ class StallWatchdog:
         while not self._stop.wait(self._interval):
             if self._check(time.monotonic()):
                 self.dump()
+            self._try_to_report_collections()
+        self._try_to_report_collections()
+
+    def _try_to_report_collections(self) -> None:
+        """:meth:`_report_collections`, whose failure must not end the thread that dumps stalls."""
+        try:
+            self._report_collections()
+        except Exception:
+            # The log may be what failed, such as a closed stderr.
+            with contextlib.suppress(Exception):
+                log.exception("python_gc_report_failed")
 
     def _signal_dump_target(self) -> TextIO | None:
         """Where the signal dump goes: the sink file when there is one.
@@ -310,9 +398,10 @@ class StallWatchdog:
             return None
         return stream
 
-    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> threading.Thread:
+    def start(self, loop: asyncio.AbstractEventLoop | None = None, tracing: Tracing = NO_TRACING) -> threading.Thread:
         """Start the thread. Call it on the loop's thread, which SIGALRM prefers."""
         self._loop = loop
+        self._tracing = tracing
         if self.threshold > 0:
             gc.callbacks.append(self._on_gc)
             if self.gil_dump and (target := self._signal_dump_target()) is not None:

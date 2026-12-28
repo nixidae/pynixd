@@ -95,6 +95,20 @@ alert for `kept`: each read of such a path fails until you repair it. The log ev
 OTLP over HTTP. Each build becomes a trace, with a span for the wait, the inputs,
 the build and the outputs. `tracing.bearer_token_file` holds a token.
 
+Python's memory collector stops the whole process while it runs. Each full collection,
+and each other one of 10 ms or more, is a trace of its own: `python memory collection`.
+Compare its time with a slow operation or build. Its attributes start with
+`pynixd.python_gc.`:
+
+- `generation`: 2 for a full collection.
+- `collected` and `uncollectable`: how many objects.
+- `rss_bytes`: the memory of pynixd when the span was sent, usually less than a second
+  later. macOS has no such number.
+- `count0` to `count2`: Python's own counters at that time (`gc.get_count`).
+
+`stall_traceback_seconds = 0` turns off these traces and the metric
+`pynixd_python_gc_duration_seconds`.
+
 ## Time after the build
 
 A builder still has work when the build program ends: it scans the outputs for

@@ -5,6 +5,7 @@ The spans go through the SDK's batch processor, as in a daemon, into an exporter
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 from typing import TYPE_CHECKING, cast
@@ -18,6 +19,7 @@ from opentelemetry.trace import StatusCode
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.config import TracingSettings
+from pynixd.health import StallWatchdog
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -227,6 +229,30 @@ class Recording(SpanExporter):
         self.exported.set()
         self.answer.wait()
         return SpanExportResult.SUCCESS
+
+
+async def test_a_dead_endpoint_does_not_hold_the_watchdog() -> None:
+    """The watchdog's thread sends the spans of memory collections, and must be free to dump the next stall."""
+    exporter, out = Recording(), io.StringIO()
+    settings = TracingSettings(queue_size=512, shutdown_timeout=0.2, schedule_delay=0.05)
+    tracing = await anyio.to_thread.run_sync(lambda: OtelTracing.start(settings, exporter))
+    dog = StallWatchdog(threshold=60.0, interval=3600, stream=out)
+    thread = dog.start(tracing=tracing)
+    try:
+        for _ in range(5):
+            for _ in range(500):
+                dog._on_gc("start", {"generation": 2, "collected": 0, "uncollectable": 0})
+                dog._on_gc("stop", {"generation": 2, "collected": 0, "uncollectable": 0})
+            dog._report_collections()
+        assert exporter.exported.wait(5), "nothing reached the endpoint, so nothing hung"
+        assert exporter.threads.isdisjoint({threading.get_ident(), thread.ident})
+        dog.dump()
+        assert "has not run a callback" in out.getvalue()
+    finally:
+        dog.stop()
+        await anyio.to_thread.run_sync(tracing.close)
+        exporter.answer.set()
+        await anyio.to_thread.run_sync(lambda: thread.join(timeout=5))
 
 
 async def test_the_loop_never_exports_and_a_dead_endpoint_holds_exit_for_the_timeout_only() -> None:

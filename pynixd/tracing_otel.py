@@ -350,6 +350,9 @@ class OtelTracing(Tracing):
             return OtelOpTrace(self.tracer, name, identity, parent)
         return SlowOpTrace(self, name, identity, parent)
 
+    def span(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self.tracer.start_span(name, attributes=dict(attributes), start_time=started_ns).end(end_time=ended_ns)
+
     def close(self) -> None:
         for open_trace in list(self.open):
             open_trace.ended(Ending.STOPPED, error="pynixd stopped")
