@@ -73,6 +73,7 @@ KEEP_LOGGERS = frozenset(
         # checkpoints, and GC seeds and stale roots. Rare lines, and without
         # them a checkpoint looked as if it never ran (nixidae/nixidae#1136).
         "pynixd_store.local_store_db",
+        "pynixd_store.sqlite_db",
         "pynixd_store.gc",
         "pynixd_store.liveness",
         # A launch, an end and its reason: the only record of what a cloud
