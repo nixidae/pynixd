@@ -56,6 +56,27 @@ let
       });
   aiohttp = aiohttpFor pkgs.python3;
 
+  # The first release whose EC2 model has `NestedVirtualization` (`provisioning/ec2.py`, nixidae/nixidae#2360).
+  # boto3 of the pin takes any 1.42. It drops itself with the nixpkgs bump: nixidae/nixidae#2188.
+  botocoreFor =
+    python:
+    let
+      inherit (python.pkgs) botocore;
+    in
+    if lib.versionAtLeast botocore.version "1.42.48" then
+      botocore
+    else
+      botocore.overridePythonAttrs rec {
+        version = "1.42.48";
+        src = pkgs.fetchFromGitHub {
+          owner = "boto";
+          repo = "botocore";
+          tag = version;
+          hash = "sha256-/JBm4pJyXMU1jIg9qhAaJ6f62IspAUvgpMAEcowLuUc=";
+        };
+        doCheck = false;
+      };
+
   # A channel opened on a closing connection crashed, not raised ChannelOpenError (nixidae/nixidae#1901).
   asyncsshPatches = [ ./nix/asyncssh-channel-open-after-close.patch ];
 
@@ -214,7 +235,7 @@ let
     services are 98 MB of the installer (nixidae/nixidae#1472). A service pynixd starts to call
     goes in this list, or botocore raises UnknownServiceError. The product's `venv` takes it.
   */
-  botocore = pkgs.python3Packages.botocore.overridePythonAttrs (old: {
+  botocore = (botocoreFor pkgs.python3).overridePythonAttrs (old: {
     postInstall = (old.postInstall or "") + ''
       for service in $out/${pkgs.python3.sitePackages}/botocore/data/*/; do
         case $(basename "$service") in
@@ -293,6 +314,7 @@ let
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
     nix-daemon-protocol = daemon-protocol;
     pynixd-store = store;
+    botocore = botocoreFor pkgs.python3;
     inherit
       aiohttp
       anyio
@@ -511,6 +533,7 @@ let
       ];
       overlay = pySelf: _pyPrev: {
         aiohttp = ps.liftNixpkgsPackage devPython (aiohttpFor devPython);
+        botocore = ps.liftNixpkgsPackage devPython (botocoreFor devPython);
         uvloop = ps.liftNixpkgsPackage devPython (
           devPython.pkgs.uvloop.overridePythonAttrs (old: {
             patches = (old.patches or [ ]) ++ uvloopPatches;
@@ -711,11 +734,12 @@ let
         dependencies = lib.concatMap (package: package.propagatedBuildInputs) firstParty;
       in
       # nixpkgs' anyio and not the fork: vivarium's packages bring nixpkgs' anyio, a venv
-      # holds one, and the fork changes no type.
+      # holds one, and the fork changes no type. The same for botocore, which moto brings.
       lib.subtractLists (
         firstParty
         ++ [
           anyio
+          (botocoreFor pkgs.python3)
           kr8s
           httpx
           httpcore
