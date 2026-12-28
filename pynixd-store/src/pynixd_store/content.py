@@ -138,8 +138,10 @@ class Content(Protocol):
         """Keep *drv*'s build log (``LocalStore::addBuildLog``)."""
         ...
 
-    async def recover(self, since: int) -> tuple[list[str], list[str]]:
-        """Repair what a stop part way through a write left, before the store serves: the removed and the kept."""
+    async def recover(self, since: int) -> tuple[list[str], list[str]] | None:
+        """Repair what a stop part way through a write left, before the store serves: the removed and the kept.
+
+        ``None`` where nothing could be checked. The next start has to try again."""
         ...
 
     async def optimise(
@@ -283,7 +285,7 @@ class DiskContent(Attached):
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 
-    async def recover(self, since: int) -> tuple[list[str], list[str]]:
+    async def recover(self, since: int) -> tuple[list[str], list[str]] | None:
         """Drop each valid path with no files, then hash again each path registered at or after *since*.
 
         A damaged one loses its row and its files.
@@ -296,7 +298,7 @@ class DiskContent(Attached):
         engine = self.engine
         lost = await self._drop_lost()
         if lost is None:
-            return [], []
+            return None
         removed, kept = lost
         for path in await engine.db.nix.paths_registered_since(since):
             if path in kept:

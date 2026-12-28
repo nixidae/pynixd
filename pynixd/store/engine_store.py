@@ -1216,16 +1216,23 @@ class EngineStore(Store):
         state_dir = self.layout.state_dir
         async with unclean.checking(state_dir):
             found = await anyio.to_thread.run_sync(unclean.find, state_dir)
+            checked = found.last is None
             if found.last is not None and not found.live and not self.predecessor_runs:
-                await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN))
+                checked = await self._check_paths_since(max(0, found.last - unclean.WRITEBACK_MARGIN))
             self._marker = await anyio.to_thread.run_sync(unclean.Marker, state_dir)
             await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
-            # Last: a machine that stops during the check leaves them for the next start.
-            await anyio.to_thread.run_sync(unclean.remove, found.dead)
+            # Last: a machine that stops during the check leaves them for the next start. So does a start that checked
+            # nothing: the store directory is not mounted, or the pynixd that runs beside this one may have found it so.
+            if checked:
+                await anyio.to_thread.run_sync(unclean.remove, found.dead)
 
-    async def _check_paths_since(self, since: int) -> None:
+    async def _check_paths_since(self, since: int) -> bool:
+        """Whether the store could be checked."""
         started = time.monotonic()
-        removed, kept = await self.engine.check_after_unclean_stop(since)
+        repaired = await self.engine.check_after_unclean_stop(since)
+        if repaired is None:
+            return False
+        removed, kept = repaired
         log.warning(
             "unclean_stop_checked",
             store_id=str(self.store_id),
@@ -1236,6 +1243,7 @@ class EngineStore(Store):
         )
         for path in kept:
             log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
+        return True
 
     async def _heartbeat(self) -> None:
         while True:

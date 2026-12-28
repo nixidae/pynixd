@@ -56,6 +56,13 @@ async def _valid(url: str) -> set[str]:
     return set(out.split())
 
 
+def _crashed(tmp_path: Path) -> Path:
+    """What a crash leaves: a marker that no process holds."""
+    marker = tmp_path / "store/nix/var/nix" / unclean.MARKERS / "1-dead"
+    marker.write_text("100\n")
+    return marker
+
+
 def _damage(tmp_path: Path, path: str) -> None:
     file = tmp_path / "store" / path.removeprefix("/")
     file.chmod(0o644)
@@ -77,15 +84,35 @@ async def test_a_start_beside_a_live_one_checks_nothing(tmp_path: Path) -> None:
 
 
 async def test_a_start_after_a_crash_checks_once(tmp_path: Path) -> None:
-    state_dir = tmp_path / "store/nix/var/nix"
     async with _serve(tmp_path, "node") as node:
         damaged, good = await _add(node, tmp_path, "damaged"), await _add(node, tmp_path, "good")
     _damage(tmp_path, damaged)
-    # What a crash leaves: a marker that no process holds.
-    (state_dir / unclean.MARKERS / "1-dead").write_text("100\n")
+    marker = _crashed(tmp_path)
     with capture_logs() as logs:
         async with _serve(tmp_path, "node") as node, _serve(tmp_path, "builder") as builder:
             assert good in await _valid(builder)
             assert damaged not in await _valid(node)
     checks = [entry for entry in logs if entry["event"] == "unclean_stop_checked"]
     assert [entry["removed"] for entry in checks] == [[damaged]]
+    assert not marker.exists()
+
+
+async def test_a_start_with_no_store_directory_leaves_the_check_to_the_next(tmp_path: Path) -> None:
+    """Nor does a second pynixd beside that one take the marker: it leaves the check to the first."""
+    async with _serve(tmp_path, "node") as node:
+        damaged, good = await _add(node, tmp_path, "damaged"), await _add(node, tmp_path, "good")
+    _damage(tmp_path, damaged)
+    marker = _crashed(tmp_path)
+    store_dir, mounted = tmp_path / "store/nix/store", tmp_path / "elsewhere"
+    store_dir.rename(mounted)
+    store_dir.mkdir()
+    async with _serve(tmp_path, "node"), _serve(tmp_path, "builder"):
+        pass
+    assert marker.exists()
+
+    (store_dir / ".links").rmdir()
+    store_dir.rmdir()
+    mounted.rename(store_dir)
+    async with _serve(tmp_path, "node") as node:
+        assert await _valid(node) == {good}
+    assert not marker.exists()

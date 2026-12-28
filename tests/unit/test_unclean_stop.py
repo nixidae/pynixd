@@ -58,9 +58,9 @@ async def test_a_damaged_path_loses_its_row_and_its_files(tmp_path: Path) -> Non
         await _add(engine, _info(nar), nar)
         _empty(engine.layout.real_path(PATH) / "data")
 
-        removed, kept = await engine.check_after_unclean_stop(0)
+        repaired = await engine.check_after_unclean_stop(0)
 
-        assert (removed, kept) == ([str(PATH)], [])
+        assert repaired == ([str(PATH)], [])
         assert not await engine.is_valid_path_uncached(str(PATH))
         assert not os.path.lexists(engine.layout.real_path(PATH))
 
@@ -99,9 +99,9 @@ async def test_a_damaged_referrer_goes_first_and_frees_what_it_refers_to(tmp_pat
         _empty(engine.layout.real_path(PATH) / "data")
         _empty(engine.layout.real_path(REFERRER))
 
-        removed, kept = await engine.check_after_unclean_stop(0)
+        repaired = await engine.check_after_unclean_stop(0)
 
-        assert (removed, kept) == ([str(REFERRER), str(PATH)], [])
+        assert repaired == ([str(REFERRER), str(PATH)], [])
 
 
 async def _add_present(engine: StoreEngine, at: Path) -> None:
@@ -122,9 +122,9 @@ async def test_an_old_path_with_no_files_loses_its_row(tmp_path: Path) -> None:
         add.delete_path(engine.layout.real_path(PATH))
         add.delete_path(engine.layout.real_path(REFERRER))
 
-        removed, kept = await engine.check_after_unclean_stop(2**40)
+        repaired = await engine.check_after_unclean_stop(2**40)
 
-        assert (removed, kept) == ([str(REFERRER), str(PATH)], [])
+        assert repaired == ([str(REFERRER), str(PATH)], [])
         assert not await engine.is_valid_path_uncached(str(PATH))
         assert not await engine.is_valid_path_uncached(str(REFERRER))
         assert await engine.is_valid_path_uncached(str(PRESENT))
@@ -150,7 +150,7 @@ async def test_a_store_directory_that_is_not_mounted_costs_no_row(tmp_path: Path
         engine.layout.real_store_dir.rename(tmp_path / "elsewhere")
         engine.layout.real_store_dir.mkdir()
 
-        assert await engine.check_after_unclean_stop(2**40) == ([], [])
+        assert await engine.check_after_unclean_stop(2**40) is None
         assert await engine.is_valid_path_uncached(str(PATH))
 
 
@@ -162,7 +162,7 @@ async def test_a_path_that_another_process_writes_is_judged_after_that_write(tmp
         data = engine.layout.real_path(PATH) / "data"
         good = data.read_bytes()
         _empty(data)
-        outcome: list[tuple[list[str], list[str]]] = []
+        outcome: list[tuple[list[str], list[str]] | None] = []
 
         async def check() -> None:
             outcome.append(await engine.check_after_unclean_stop(0))

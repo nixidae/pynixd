@@ -801,7 +801,7 @@ class StoreEngine:
             return False
         return await self.content.contents_good(path, parse_any_sha256(str(info.info.nar_hash)))
 
-    async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
+    async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]] | None:
         """Repair what a stop part way through a write left (:meth:`Content.recover`): the removed and the kept paths."""
         return await self.content.recover(since)
 
