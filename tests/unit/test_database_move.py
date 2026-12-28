@@ -88,7 +88,10 @@ async def _store(tmp_path: Path, config: dict[str, Any] | None = None, nix: str 
         db.execute("INSERT INTO PynixdHeldBy VALUES ('s', ?, 1)", (_path(1),))
         db.execute("INSERT INTO PynixdBucketNar VALUES (?, 'nar/x', 'zstd', NULL, NULL)", (_path(1),))
         db.execute("INSERT INTO PynixdLink VALUES (77, ?)", (bytes(32),))
-        db.execute("INSERT INTO PynixdBuilderPlatform VALUES ('builder', 'x86_64-linux', 'kvm remote', 5)")
+        db.execute(
+            "INSERT INTO PynixdBuilderPlatform (storeId, system, features, node, seenMs)"
+            " VALUES ('builder', 'x86_64-linux', 'kvm remote', 'node-1', 5)"
+        )
         db.execute("INSERT INTO PynixdOptimiseQueue VALUES (?, 7)", (_path(1),))
         db.execute("INSERT INTO PynixdBucketId VALUES (1, 'b', 8)")
         if config is CA and nix >= "2.35":
@@ -150,6 +153,7 @@ async def test_a_filled_store_moves(tmp_path: Path, postgres_conninfo: str) -> N
     ]
     assert await _rows(postgres_conninfo, "SELECT pathid, lastreferencedat FROM pynixdpathaccess") == [(1, 11)]
     assert await _rows(postgres_conninfo, "SELECT pathid FROM pynixdlive") == [(2,)]
+    assert await _rows(postgres_conninfo, "SELECT storeid, node FROM pynixdbuilderplatform") == [("builder", "node-1")]
     assert await _rows(postgres_conninfo, "SELECT keys, features FROM pynixdderivationshape") == [(["a", "b"], [])]
     assert await _rows(
         postgres_conninfo, "SELECT preferlocal, localcanbuild, localslotfull, weights FROM pynixdplacementdecision"

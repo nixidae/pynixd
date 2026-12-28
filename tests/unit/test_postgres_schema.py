@@ -18,7 +18,7 @@ import pytest
 
 from pynixd_store.create_store import CA_SCHEMA, PROVENANCE_COLUMN, SCHEMA
 from pynixd_store.database import DatabaseError
-from pynixd_store.db_migrations import TARGET_VERSION, apply_migrations
+from pynixd_store.db_migrations import REQUIRED_VERSION, TARGET_VERSION, apply_migrations
 from pynixd_store.postgres_db import PostgresBackend
 from pynixd_store.postgres_schema import BASE_VERSION, STEPS, TARGET_VERSION as POSTGRES_TARGET, migrate
 from pynixd_store.sql import POSTGRES
@@ -209,11 +209,11 @@ async def test_a_second_migration_finds_the_tables(backend: PostgresBackend) -> 
         first = await migrate(session)
         second = await migrate(session)
     assert (first.usable, first.applied) == (True, ("base", *(str(step) for step, _ in STEPS)))
-    assert (second.usable, second.applied, second.version) == (True, (), TARGET_VERSION)
+    assert (second.usable, second.applied, second.version) == (True, (), REQUIRED_VERSION)
 
 
 async def test_a_database_at_the_base_takes_each_step(backend: PostgresBackend, postgres_conninfo: str) -> None:
-    """A store created before a step reaches the newest version, and gains its tables."""
+    """A store created before a step reaches the version this pynixd requires, and gains its tables and columns."""
     async with backend.connection() as session:
         await migrate(session)
         for _, statements in STEPS:
@@ -223,7 +223,7 @@ async def test_a_database_at_the_base_takes_each_step(backend: PostgresBackend, 
                     await session.execute(f"DROP TABLE {table}")
         await session.execute("UPDATE PynixdSchema SET version = %s", (BASE_VERSION,))
         state = await migrate(session)
-        assert await session.fetchone("SELECT version FROM PynixdSchema") == (TARGET_VERSION,)
+        assert await session.fetchone("SELECT version FROM PynixdSchema") == (REQUIRED_VERSION,)
     assert (state.usable, state.applied) == (True, tuple(str(step) for step, _ in STEPS))
     assert "pynixdprovisionedinstance" in _postgres_columns(postgres_conninfo)
 

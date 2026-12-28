@@ -571,6 +571,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         ),
         creates=(BUCKET_ID_TABLE,),
     ),
+    Migration(
+        version=22,
+        name="builder-platform-node",
+        # The node of a dialling builder, nixidae/nixidae#2343: a builder that another of its node replaced may not
+        # come. A row of an older pynixd has NULL and is not seeded; a builder with no node has "".
+        columns=(Column(BUILDER_PLATFORM_TABLE, "node", "TEXT"),),
+        additive=True,
+    ),
 )
 
 TARGET_VERSION = MIGRATIONS[-1].version if MIGRATIONS else 0

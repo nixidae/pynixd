@@ -32,12 +32,14 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-async def remember(records: InstanceState | None, store_id: str, matrix: Mapping[str, Set[str]]) -> None:
-    """Record *matrix*, the systems and features *store_id* registered."""
+async def remember(
+    records: InstanceState | None, store_id: str, matrix: Mapping[str, Set[str]], node: str | None = None
+) -> None:
+    """Record *matrix*, the systems and features *store_id* registered from *node*."""
     if records is None or not records.writable or not matrix:
         return
     try:
-        await records.builder_platforms.record(store_id, matrix, _now_ms())
+        await records.builder_platforms.record(store_id, matrix, _now_ms(), node)
     except DatabaseError:
         log.warning("builder_platforms_not_recorded", store_id=store_id, exc_info=True)
 
@@ -66,7 +68,7 @@ async def seed(records: InstanceState | None, scheduler: Scheduler, remember_sec
         log.warning("builder_platforms_not_seeded", exc_info=True)
         return
     if builders:
-        systems = sorted({system for matrix in builders.values() for system in matrix})
+        systems = sorted({system for builder in builders.values() for system in builder.matrix})
         log.info("builder_platforms_seeded", builders=len(builders), systems=systems)
-    for store_id, matrix in builders.items():
-        scheduler.remember_builder(StoreId(store_id), matrix)
+    for store_id, builder in builders.items():
+        scheduler.remember_builder(StoreId(store_id), builder.matrix, builder.node)

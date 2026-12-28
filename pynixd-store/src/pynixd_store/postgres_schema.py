@@ -329,6 +329,7 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
             f"(id BIGINT PRIMARY KEY CHECK (id = 1), bucketId {_T} NOT NULL, writtenAt BIGINT)",
         ),
     ),
+    (22, (f"ALTER TABLE {BUILDER_PLATFORM_TABLE} ADD COLUMN IF NOT EXISTS node {_T}",)),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""
 

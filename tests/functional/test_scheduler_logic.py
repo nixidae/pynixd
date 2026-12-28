@@ -590,6 +590,39 @@ async def test_a_build_no_connected_builder_takes_waits_only_for_one_that_is_awa
     assert "refused on node-a" in str(build.answer.result().result.error_msg)
 
 
+class _OnNode(MockStore):
+    """A pod of a DaemonSet: each process registers under a new store id, from the same node."""
+
+    @property
+    def node_name(self) -> str | None:
+        return "node-1"
+
+
+async def test_a_build_does_not_wait_for_a_pod_that_another_of_its_node_replaced() -> None:
+    """The new pod failed the build; the old pod of the same node is gone for good, so the build fails."""
+    local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={StoreId("local"): local_store})
+    scheduler = Scheduler(ctx)
+    old, new = (_OnNode(name, feature_matrix={"aarch64-linux": set()}) for name in ("builder-old", "builder-new"))
+    for builder in (old, new):
+        ctx._stores[builder.store_id] = builder
+        scheduler.on_store_added(builder, dynamic=True)
+    ctx._stores.pop(old.store_id)
+    scheduler.forget_store(old.store_id)
+    request = BuildDerivationRequest(
+        drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000001-test.drv")),
+        derivation=BasicDerivation(platform="aarch64-linux", builder=""),
+        build_mode=BuildMode.NORMAL,
+    )
+    build_id, _ = await scheduler.build_derivation(request)
+    build = scheduler.queue.by_id[build_id]
+    build.reset_for_retry(new.store_id, "refused on builder-new", elsewhere=True)
+
+    await _one_pass(scheduler)
+    assert build.is_done
+    assert "refused on builder-new" in str(build.answer.result().result.error_msg)
+
+
 class _LinkLost(MockStore):
     """A dialling builder whose connection closed, in the moment before its store leaves."""
 

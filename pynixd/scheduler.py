@@ -418,9 +418,9 @@ class Scheduler:
             if (client := store.local_builder) is None or not client.link_lost
         }
 
-    def remember_builder(self, store_id: StoreId, matrix: Mapping[str, Set[str]]) -> None:
-        """A dialling builder registered *matrix*: a build it supports waits for it while it is away."""
-        self.coming.remember(store_id, matrix)
+    def remember_builder(self, store_id: StoreId, matrix: Mapping[str, Set[str]], node: str | None = None) -> None:
+        """A dialling builder on *node* registered *matrix*: a build it supports waits for it while it is away."""
+        self.coming.remember(store_id, matrix, node)
         self.trigger()
 
     def trigger(self) -> None:
@@ -450,7 +450,7 @@ class Scheduler:
             self.allocator.add_store(builder)
             self._watch(store)
         if dynamic and store.feature_matrix:
-            self.remember_builder(store.store_id, store.feature_matrix)
+            self.remember_builder(store.store_id, store.feature_matrix, store.node_name)
         if store.pool is not None:
             self.pool_store_added(builder)
         self.trigger()

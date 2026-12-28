@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from pynixd import builder_platforms
+from pynixd_store.builder_platform_tables import RememberedBuilder
 from pynixd_store.db_migrations import SCHEMA_TABLE, TARGET_VERSION
 from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
@@ -33,7 +34,7 @@ async def test_a_second_registration_replaces_its_systems_rows(records: Instance
     tables = records.builder_platforms
     await tables.record("builder", {"x86_64-linux": {"kvm", "remote"}, "i686-linux": set()}, 100)
     await tables.record("builder", {"x86_64-linux": {"remote"}}, 200)
-    assert await tables.recent(0) == {"builder": {"x86_64-linux": {"remote"}, "i686-linux": set()}}
+    assert await tables.recent(0) == {"builder": _nodeless({"x86_64-linux": {"remote"}, "i686-linux": set()})}
 
 
 async def test_two_builders_of_one_system_stay_apart(records: InstanceState) -> None:
@@ -41,7 +42,10 @@ async def test_two_builders_of_one_system_stay_apart(records: InstanceState) -> 
     tables = records.builder_platforms
     await tables.record("a", {"x86_64-linux": {"kvm"}}, 100)
     await tables.record("b", {"x86_64-linux": {"big-parallel"}}, 100)
-    assert await tables.recent(0) == {"a": {"x86_64-linux": {"kvm"}}, "b": {"x86_64-linux": {"big-parallel"}}}
+    assert await tables.recent(0) == {
+        "a": _nodeless({"x86_64-linux": {"kvm"}}),
+        "b": _nodeless({"x86_64-linux": {"big-parallel"}}),
+    }
 
 
 async def test_seen_keeps_a_builder_past_the_cut(records: InstanceState) -> None:
@@ -50,15 +54,36 @@ async def test_seen_keeps_a_builder_past_the_cut(records: InstanceState) -> None
     await tables.record("gone", {"aarch64-linux": set()}, 100)
     await tables.seen("kept", 500)
     await tables.forget(300)
-    assert await tables.recent(0) == {"kept": {"x86_64-linux": {"remote"}}}
+    assert await tables.recent(0) == {"kept": _nodeless({"x86_64-linux": {"remote"}})}
+
+
+async def test_the_builder_seen_last_comes_last_with_its_node(records: InstanceState) -> None:
+    """Of two pods of one node, the one seen last stands for the node: :class:`~pynixd.coming_builders.ComingBuilders`."""
+    tables = records.builder_platforms
+    await tables.record("old-pod", {"x86_64-linux": {"kvm"}}, 100, "node-1")
+    await tables.record("new-pod", {"x86_64-linux": {"kvm"}}, 200, "node-1")
+    await tables.record("mac", {"aarch64-darwin": set()}, 150)
+    assert list((await tables.recent(0)).items()) == [
+        ("old-pod", RememberedBuilder({"x86_64-linux": {"kvm"}}, "node-1")),
+        ("mac", _nodeless({"aarch64-darwin": set()})),
+        ("new-pod", RememberedBuilder({"x86_64-linux": {"kvm"}}, "node-1")),
+    ]
+    await tables.seen("old-pod", 300)
+    assert list(await tables.recent(0)) == ["mac", "new-pod", "old-pod"]
+
+
+def _nodeless(matrix: dict[str, set[str]]) -> RememberedBuilder:
+    return RememberedBuilder(matrix, None)
 
 
 class _Scheduler:
     def __init__(self) -> None:
         self.builders: dict[str, Mapping[str, Set[str]]] = {}
+        self.nodes: dict[str, str | None] = {}
 
-    def remember_builder(self, store_id: str, matrix: Mapping[str, Set[str]]) -> None:
+    def remember_builder(self, store_id: str, matrix: Mapping[str, Set[str]], node: str | None = None) -> None:
         self.builders[store_id] = matrix
+        self.nodes[store_id] = node
 
 
 async def _seeded(
@@ -75,7 +100,7 @@ async def _seeds_the_recent_and_forgets_the_old(records: InstanceState) -> None:
     await records.builder_platforms.record("stale", {"aarch64-linux": set()}, now - 8 * DAY_MS)
 
     assert await _seeded(records) == {"fresh": {"x86_64-linux": {"remote"}}}
-    assert await records.builder_platforms.recent(0) == {"fresh": {"x86_64-linux": {"remote"}}}
+    assert await records.builder_platforms.recent(0) == {"fresh": _nodeless({"x86_64-linux": {"remote"}})}
 
 
 async def test_a_start_seeds_the_recent_platforms_and_forgets_the_old(records: InstanceState) -> None:
@@ -106,8 +131,11 @@ async def test_a_relays_own_file_has_the_same_rules(tmp_path: Path) -> None:
 async def test_a_relays_next_process_knows_the_builder(tmp_path: Path) -> None:
     path = tmp_path / "instance.sqlite"
     async with _relay_records(path) as old, _relay_records(path) as new:
-        await builder_platforms.remember(old, "builder", {"x86_64-linux": {"remote"}})
-        assert await _seeded(new) == {"builder": {"x86_64-linux": {"remote"}}}
+        await builder_platforms.remember(old, "builder", {"x86_64-linux": {"remote"}}, "node-1")
+        scheduler = _Scheduler()
+        await builder_platforms.seed(new, cast("Any", scheduler), 86400.0)
+        assert scheduler.builders == {"builder": {"x86_64-linux": {"remote"}}}
+        assert scheduler.nodes == {"builder": "node-1"}
 
 
 async def test_records_of_a_newer_pynixd_are_left_alone(tmp_path: Path) -> None:
@@ -122,6 +150,21 @@ async def test_records_of_a_newer_pynixd_are_left_alone(tmp_path: Path) -> None:
         await builder_platforms.remember(records, "other", {"aarch64-linux": set()})
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT storeId FROM PynixdBuilderPlatform").fetchall() == [("builder",)]
+
+
+async def test_a_row_of_a_pynixd_that_keeps_no_node_is_not_seeded(tmp_path: Path) -> None:
+    """The node column is an additive step: an older pynixd inserts rows without it. Its builder may be a pod that a
+    new one replaced, so a build would wait for it for days."""
+    path = tmp_path / "instance.sqlite"
+    async with _relay_records(path):
+        pass
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO PynixdBuilderPlatform (storeId, system, features, seenMs) VALUES ('older', 'x86_64-linux', '', 1)"
+        )
+    async with _relay_records(path) as records:
+        await records.builder_platforms.record("mac", {"aarch64-darwin": set()}, 2)
+        assert await records.builder_platforms.recent(0) == {"mac": _nodeless({"aarch64-darwin": set()})}
 
 
 async def test_no_records_remember_and_seed_nothing() -> None:

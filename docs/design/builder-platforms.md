@@ -56,6 +56,16 @@ takes no pods. Each builder's systems and features stay its own, so two builders
 features. nixidae/nixidae#2343: a build that the only open builder had refused waited 30 minutes for a builder that
 was connected all along, on a cordoned node.
 
+A builder that names its node (a pod of the node builder DaemonSet) counts as one of the builders of that node with the
+same systems. Each process of the pod registers under a new store id, so the ids of old pods stay remembered. Such a
+group may come only while none of its builders is connected, and then with the systems and features of the one that
+registered last. The store id is not the node's name: during an update the new pod runs beside the old one, and the
+old one finishes its builds. A builder with no node may come while it is not connected. The node is the
+`PynixdBuilderPlatform.node` column, an additive step; a builder with no node has `""` there. A row of an older
+pynixd has `NULL`, and no start seeds it: it may be a pod that a new one replaced, and a build would wait for it until
+`remember_platforms` passes, seven days by default. The cost: a builder with no node, such as a Mac, is not remembered
+across the first start of this version until it dials again.
+
 **Wait bound.** A build that waits only for a builder that may come waits until one comes, or the client leaves; the
 queue's per-build timeouts apply. A build that each connected builder failed, with none away, fails at once with their
 errors.

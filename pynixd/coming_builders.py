@@ -8,6 +8,7 @@ waited with no end, after the only open builder failed it, for a builder that wa
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .system_features import BUILTIN_SYSTEM
@@ -33,44 +34,67 @@ def _key(matrix: Mapping[str, Set[str]]) -> frozenset[tuple[str, frozenset[str]]
     return frozenset((system, frozenset(features)) for system, features in matrix.items())
 
 
+@dataclass(slots=True)
+class _Remembered:
+    matrix: Matrix
+    node: str | None
+
+
 class ComingBuilders:
     """What the configuration declares, and what each dialling builder registered."""
 
     def __init__(self) -> None:
         self._declared: Matrix = {}
         """One matrix: the configuration says that builders of these platforms exist, by no name."""
-        self._remembered: dict[StoreId, Matrix] = {}
-        """Each dialling builder's own matrix: features of two builders never add up to one that has both."""
+        self._remembered: dict[StoreId, _Remembered] = {}
+        """Each dialling builder's own matrix and node, the one that registered last at the end: features of two
+        builders never add up to one that has both."""
 
     def declare(self, matrix: Mapping[str, Set[str]]) -> None:
         for system, features in matrix.items():
             self._declared.setdefault(system, set()).update(features)
 
-    def remember(self, store_id: StoreId, matrix: Mapping[str, Set[str]]) -> None:
-        """*store_id* registered *matrix*; a later registration replaces the systems it names."""
-        mine = self._remembered.setdefault(store_id, {})
+    def remember(self, store_id: StoreId, matrix: Mapping[str, Set[str]], node: str | None = None) -> None:
+        """*store_id* registered *matrix* on *node*; a later registration replaces the systems it names, and the node.
+
+        A row that an older pynixd refreshed keeps the node of an earlier registration, also when the builder came back
+        from another node. Its builder then counts with the wrong node until it registers here again: a build may fail
+        where it would wait. That needs a rollback, and a builder that names its own ``store_id``.
+        """
+        mine = self._remembered.pop(store_id, None) or _Remembered({}, node)
         for system, features in matrix.items():
-            mine[system] = set(features)
+            mine.matrix[system] = set(features)
+        mine.node = node
+        self._remembered[store_id] = mine
 
     def known(self) -> Matrix:
         """Every system and feature that a builder may offer, connected or not."""
         union: Matrix = {system: set(features) for system, features in self._declared.items()}
-        for matrix in self._remembered.values():
-            for system, features in matrix.items():
+        for builder in self._remembered.values():
+            for system, features in builder.matrix.items():
                 union.setdefault(system, set()).update(features)
         return union
 
     def coming(self, connected: Set[StoreId]) -> list[Mapping[str, Set[str]]]:
-        """The matrices of builders that may still come: the declared one, and each remembered builder not in
-        *connected*, each matrix once.
+        """The matrices of builders that may still come: the declared one, and each remembered builder that is away,
+        each matrix once.
 
-        A dialling builder that names no ``store_id`` registers under a new id in each process, so the remembered ids
-        grow with each restart of a pod; the matrices they offer are few, and placement reads this for each build it
-        cannot place.
+        A builder with a node is one of the builders of that node with the same systems. A pod of a DaemonSet registers
+        under a new ``store_id`` in each process, and the new pod runs beside the old one while the old one finishes
+        its builds. So such a group may come only while none of its builders is connected, and then as the one that
+        registered last. A builder with no node may come while it is not in *connected*.
         """
         unique: dict[frozenset[tuple[str, frozenset[str]]], Mapping[str, Set[str]]] = {}
-        for store_id, matrix in self._remembered.items():
-            if store_id not in connected:
+        groups: dict[tuple[str, frozenset[str]], list[StoreId]] = {}
+        for store_id, builder in self._remembered.items():
+            if builder.node is None:
+                if store_id not in connected:
+                    unique.setdefault(_key(builder.matrix), builder.matrix)
+            else:
+                groups.setdefault((builder.node, frozenset(builder.matrix)), []).append(store_id)
+        for members in groups.values():
+            if connected.isdisjoint(members):
+                matrix = self._remembered[members[-1]].matrix
                 unique.setdefault(_key(matrix), matrix)
         absent = list(unique.values())
         return [self._declared, *absent] if self._declared else absent

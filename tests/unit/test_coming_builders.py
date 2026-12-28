@@ -53,3 +53,48 @@ def test_builders_with_the_same_matrix_count_once() -> None:
     for index in range(100):
         coming.remember(StoreId(f"builder-{index}"), {"x86_64-linux": {"kvm"}})
     assert coming.coming(set()) == [{"x86_64-linux": {"kvm"}}]
+
+
+OLD, NEW = StoreId("builder-old"), StoreId("builder-new")
+
+
+def test_a_pod_that_another_of_its_node_replaced_may_not_come() -> None:
+    """A DaemonSet's new pod registers under a new id; the old pod's id stays remembered."""
+    coming = ComingBuilders()
+    coming.remember(OLD, {"x86_64-linux": {"kvm"}}, "node-1")
+    coming.remember(NEW, {"x86_64-linux": {"kvm"}}, "node-1")
+    assert coming.coming({NEW}) == []
+    assert coming.coming({OLD}) == [], "the old pod finishes its builds beside the new one"
+    assert coming.coming(set()) == [{"x86_64-linux": {"kvm"}}]
+
+
+def test_the_pod_that_registered_last_stands_for_its_node() -> None:
+    """A feature that only the old pod had does not hold a build while the node is away."""
+    coming = ComingBuilders()
+    coming.remember(OLD, {"x86_64-linux": {"kvm"}}, "node-1")
+    coming.remember(NEW, {"x86_64-linux": set()}, "node-1")
+    assert coming.coming(set()) == [{"x86_64-linux": set()}]
+    coming.remember(OLD, {"x86_64-linux": {"kvm"}}, "node-1")
+    assert coming.coming(set()) == [{"x86_64-linux": {"kvm"}}]
+
+
+def test_builders_of_one_node_with_other_systems_stay_apart() -> None:
+    coming = ComingBuilders()
+    coming.remember(A, {"x86_64-linux": set()}, "node-1")
+    coming.remember(B, {"aarch64-linux": set()}, "node-1")
+    assert coming.coming({A}) == [{"aarch64-linux": set()}]
+
+
+def test_a_builder_on_another_node_is_not_a_replacement() -> None:
+    coming = ComingBuilders()
+    coming.remember(A, {"x86_64-linux": set()}, "node-1")
+    coming.remember(B, {"x86_64-linux": {"kvm"}}, "node-2")
+    assert coming.coming({B}) == [{"x86_64-linux": set()}]
+
+
+def test_a_registration_with_no_node_forgets_the_node() -> None:
+    coming = ComingBuilders()
+    coming.remember(A, {"x86_64-linux": set()}, "node-1")
+    coming.remember(B, {"x86_64-linux": set()}, "node-1")
+    coming.remember(A, {"x86_64-linux": set()})
+    assert coming.coming({B}) == [{"x86_64-linux": set()}]
