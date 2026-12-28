@@ -23,6 +23,7 @@ from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.client.arms import open_arms
 from tests.client.ops import Abandon, Body, Build, Make, Op, Outcome, Race, operations, run
+from tests.client.parsers import every_lane
 
 _examples = itertools.count()
 _SLOW = [HealthCheck.too_slow, HealthCheck.data_too_large]
@@ -89,9 +90,11 @@ def test_a_contested_build_ends_the_same(ops: list[Op]) -> None:
     anyio.run(_compare, ops, None)
 
 
+@every_lane
 @pytest.mark.parametrize("body", list(Body))
-def test_a_derivation_with_no_name_is_refused_the_same(body: Body) -> None:
-    """A `.drv` named `-.drv`, whose output path is blank: the extended set found that Nix before 2.36 words the refusal its own way."""
+def test_a_derivation_with_no_name_is_refused_the_same(body: Body, run: str) -> None:
+    """A `.drv` named `-.drv`, whose output path is blank. The extended set found that Nix before 2.36 words the
+    refusal its own way, and that master leaves the derivation's name out of it (`_on_purpose`)."""
     answers: list[Outcome] = []
     anyio.run(_compare, [Make(name="", body=body, text="")], answers)
     assert answers[0].error is not None, answers[0]

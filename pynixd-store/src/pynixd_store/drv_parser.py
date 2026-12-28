@@ -1204,8 +1204,12 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
 async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
     """The derivation in *raw*, the bytes of the store path *name*: ``readDerivationCommon`` (``store-api.cc:1191``).
 
-    An empty file has its own message, the name must be a derivation's (``nameFromPath``), and each format error
-    names the derivation.
+    An empty file has its own message, the name must be a derivation's (``nameFromPath``), and each error names the
+    derivation.
+
+    NIX-DEFECT (#23): Nix master catches ``FormatError`` alone (``store-api.cc:1227``), and its ATerm parser refuses a
+    store path with ``BadStorePath`` (``aterm.cc:314``), so ``path '' is not in the Nix store`` names no derivation.
+    pynixd names it there too, as Nix 2.35 did. Lillecarl/nix#454.
     """
     prefix = f"{store_dir}/"
     if not name.startswith(prefix):

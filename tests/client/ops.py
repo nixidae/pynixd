@@ -602,6 +602,9 @@ async def _apply(  # noqa: PLR0913 -- each is one fact of the arm or of the run
         return Outcome(error=(type(error).__name__, str(error).replace(uri, STORE_URI))), None
 
 
+_PARSING = re.compile(r"error parsing derivation '[^']*': ")
+
+
 def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
     """A divergence pynixd makes on purpose, where both arms refuse and pynixd says why.
 
@@ -611,6 +614,9 @@ def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
     The NIX-DEFECT of `drv_parser._Parser`: pynixd parses as master does, and before 2.36 Nix words a parse
     refusal its own way (`bad path '' in derivation`, where master says `path '' is not in the Nix store`). As in
     `test_parse_derivation`, such a lane compares a parse refusal by verdict alone; the git lane compares the words.
+
+    The NIX-DEFECT of `drv_parser.parse_store_drv`: master names the derivation in a format error and not in the
+    refusal of a store path in it; pynixd names it in both. The words after the name are compared.
 
     The NIX-DEFECT of `register.register_drv_output`: on 2.34 the control fails an SQLite constraint on an
     output path that is not valid; pynixd names the path.
@@ -623,11 +629,9 @@ def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
         return False
     if isinstance(op, Derive | Make):
         parse = "error parsing derivation"
-        return (
-            not CANONICAL_ATERM
-            and parse in pynixd.error[1]
-            and (parse in control.error[1] or ": duplicate store path '" in pynixd.error[1])
-        )
+        if CANONICAL_ATERM:
+            return control.error == (pynixd.error[0], _PARSING.sub("", pynixd.error[1], count=1))
+        return parse in pynixd.error[1] and (parse in control.error[1] or ": duplicate store path '" in pynixd.error[1])
     if isinstance(op, Realise):
         return (
             not KEYED_BY_PATH
