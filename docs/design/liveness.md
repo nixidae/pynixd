@@ -1,7 +1,11 @@
 # Liveness: telling a dead builder from a slow build
 
-Status: proposed, 2026-12-15, not built. nixidae/nixidae#1901.
-Nix 2.35.6 is the reference; Nix paths are under `src/libstore/`.
+Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
+code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
+section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
+changed and in which order the parts ship. Not built, except the silence
+check of nixidae/nixidae#1063. Nix 2.35.6 is the reference; Nix paths are
+under `src/libstore/`.
 
 ## The problem
 
@@ -237,3 +241,328 @@ Not implemented yet. A store that refuses connections is a separate case,
 done: a build waits for it up to the store's `unreachable_wait`, and does
 not count the refusals as attempts (nixidae/nixidae#1901,
 `tests.builder-takeover`).
+
+## The check of 2026-12-28
+
+nixidae/nixidae#2379. This section changes the proposal above where they
+disagree. It was reviewed twice, for faults and for a simpler way; the
+findings and what became of them are on the issue. Decision 3 above, "the
+question about a derivation comes later", is replaced by part A: the remote
+proves on the build's own session that it still holds the build.
+
+### What happened
+
+A GitHub runner's pynixd sent builds to dynhetz over `ssh-ng`, to pynixd's
+own SSH listener. The evidence is the runner's journal (job 161797909591 of
+run 52314908718) and dynhetz's journal.
+
+1. 15:34:15 UTC: three `QueryValidPaths` requests to dynhetz end at the
+   300 s silence limit (`builder_substitution_failed` at 15.12, 15.60 and
+   16.31 s), and a fourth at 24.53 s.
+2. 15:34:16.2 to 15:34:26.5: the runner sends four `BuildDerivation`
+   requests to the same store (the start times follow from `op_s` in
+   step 3).
+3. 15:45:15: `upstream_silent` for all four, at 650 to 660 s. It only logs.
+4. 15:48:17: dynhetz hands over to a new process. The old one drains, with
+   a limit of 86,400 s. Its scheduler loop waits for `stores_opened`
+   (`scheduler.py:810`), which never comes (nixidae/nixidae#2377). So its
+   hand-off to the new process never runs, and the four builds stay queued
+   in the old process.
+5. Until 17:17, when GitHub ends the job: no `builder_gone`. The silence
+   check of `_while_the_builder_answers` (`builders.py:663`) runs every
+   600 s, about ten times. A check that fails, or does not end in 60 s,
+   logs `builder_gone`. So each of the ten handshakes passed.
+6. The old process answered all of them, also after 15:48. The runner keeps
+   one SSH transport (`ensure_ssh`), and a check opens a new channel on it
+   (`answer_handshake`, `store/daemon.py:336`). `drain` closes only the SSH
+   acceptor (`instance.py:938`), and `ssh_server.py` takes new channels on
+   an established connection while it drains.
+
+So the proof that this proposal asked for is in the logs: **a fresh
+handshake passes for a pynixd that hangs**, also while it drains. A
+handshake proves that a process serves new sessions. It says nothing about
+the build on the old session.
+
+A new session can also reach a newer process than the one that holds the
+build: after a new SSH dial, through `SSHSocketStore`, which tunnels to the
+remote's Unix socket (`ssh.py:755-770`), or over a Unix socket. Several old
+processes can drain at once (three on dynhetz on 2026-12-28). So the design
+asks nothing over a new session. The session that carries the build is the
+one that reaches the process that holds it.
+
+### What the check found
+
+| | Finding | Part |
+| --- | --- | --- |
+| 1 | The fresh handshake cannot see a build that the remote lost or that waits for ever there | A, J |
+| 2 | A new session can reach a newer process than the one that holds the build | A |
+| 3 | A draining process keeps the builds it did not hand off, up to 86,400 s; the hand-off needs a scheduler loop that may never start | J |
+| 4 | Most steps of a new connection have no limit | C |
+| 5 | A read that ends at its silence limit does not count against the store | D |
+| 6 | `OutputHolds` holds one lock for every store over calls to a builder (gc, `output_holds.py:74`) | E |
+| 7 | A probe that raises or is cancelled never sets its event (nixidae/nixidae#2388); it takes a place in the pool before it reads `probe = false`; a reconnect resets the store's failures after a probe that may be only a handshake | F |
+| 8 | A health sample sent again at a new session looks like proof of life (n-1544) | G |
+| 9 | `QueryActiveBuilds` (op 48) lists build processes, not queued, forwarded or finished builds. It does not serve | A |
+| 10 | Writes to a remote store have no limit, and they hold a place in the pool (`daemon.py:451`) | K |
+| 11 | Extra sessions outside the pool count against `sshd`'s `MaxSessions` (10); a refused channel closes the whole transport (`ssh.py:580-626`) | A, L |
+| 12 | The last-resort rule holds only for stores with their own pods (`own_pods`, n-1544) | H |
+
+### Part A: the remote beats on the build's session
+
+**exists:** `_Relay.send` (`builders.py:372`) sets `last_output_at` for
+every log message from the builder, and `_watch_silence` reads it. The
+pynixd operations advertise their class names as features in the handshake
+(`get_extension_features`, `proxy.py:578`). `QueryActiveBuilds` and
+`PynixdState` (op 111, `state.py:143`) answer questions over a new
+session, which finding 2 rules out.
+
+**The beat.** A client that names the feature `pynixd-build-beat` in its
+handshake gets, on each `BuildDerivation` session, one log message every
+`BEAT_INTERVAL` (60 s) for as long as the handler of that request waits for
+the build's answer. The message is a result on an activity that the client
+never saw start, so the client's relay drops it after it set
+`last_output_at` (`builders.py:383`), and no end client sees it. A remote
+names the feature only when the client did.
+
+**The rule.** The beat comes from the task that waits for the build's
+answer, never from a timer of the session. So it stops when that task
+stops: the process dies or its loop stalls. It does not stop when the
+build waits for ever inside the remote; part J ends those waits there. A
+test holds the rule: a session whose handler has ended goes silent.
+
+**What the client does.** Unchanged for a remote without the feature: the
+silence check and its handshake. With the feature, silence means the
+process that holds the build stopped, because nothing else stops the beat:
+
+| silence on a session with the beat | the client |
+| --- | --- |
+| less than `3 × BEAT_INTERVAL` (180 s) | waits |
+| 180 s | the output check of part B. All outputs valid: takes them. Else `BuilderGone`: the build moves, the store counts one failure |
+
+This adds no session to the remote while the build runs, so finding 11
+does not grow. A build from a plain Nix client gets no beat, and nothing
+changes for it.
+
+**What ends each wait of part A.**
+
+| wait | ends when the other side answers | is cancelled, dies or raises | never answers | restarts |
+| --- | --- | --- | --- | --- |
+| the client's wait for the build | the answer | the session's error | 180 s of silence | the session ends with the process: an error, as today |
+| the remote's beat | the build's answer | ends with the waiting task; the client then hears silence | - | - |
+
+### Part B: the output check
+
+At 180 s of silence on a session with the beat, and at the silence check of
+a remote without it: one bounded `QueryValidPaths` of the outputs over a
+new connection, under part C's limit and the read limit. A floating
+content-addressed output has no path before the build; the check asks
+`QueryRealisation` for it. All valid: the build ended and its channel is
+wedged (nixidae/nixidae#1901). The client roots the outputs on the new
+connection, then ends the old session, then takes them, and counts a
+success. A build whose status failed is not a success. Not all valid: as
+today.
+
+### Part C: one limit for a new connection
+
+The table is the code on 2026-12-28. Paths are under `pynixd/`. "Place" is
+the place in the store's pool (`store/pool.py:379`, `_take_slot`).
+
+| step | limit today | starts | with this page |
+| --- | --- | --- | --- |
+| wait for a place | none (`pool.py:448`); a bounded read's 300 s covers it | - | bounded by what the holders do; part K bounds the writes |
+| queue for the SSH dial (`ssh_lock`, backoff up to 60 s, `ssh.py:453-464`) | none | after the place | outside the limit; the dial's own failure counts once |
+| SSH dial and login | `connect_timeout`, 60 s for a builder, 10 s for a substituter, or `ConnectTimeout` from `ssh_config` | after the place | unchanged |
+| Unix socket connect (`unix_socket.py:115`) | none | after the place | inside the limit |
+| SSH channel open, exec (`ssh.py:698`, `:763`, `reverse.py:137`) | none; SSH keepalive 15 s × 4 ends a dead transport | after the place | inside the limit; the channel is closed |
+| Nix handshake and its `STDERR_LAST` (`connection.py:485-537`) | none | after the place | inside the limit |
+| `setOptions` (`connection.py:356`) | none | after the place | the limit of the request it comes with |
+| a bounded read (`_BOUNDED_READS`, `daemon.py:78`) | 300 s in all (`read_timeout`) | before the place | unchanged; part D |
+| `QueryValidPaths` that substitutes | 300 s of silence | after the place | unchanged; part D |
+| `BuildDerivation` | silence 600 s, then a new handshake in 60 s (`builders.py:699`) | after the build connection | part A |
+| writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
+| `OutputHolds.hold` (`output_holds.py:78-89`) | none, under one lock for all stores | outside the pools | part E |
+| `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |
+| health stream connect (`monitor.py:259`), the agent's launch (`ssh.py:404-420`) | none | outside the pools | inside the limit |
+| health stream samples | 3 intervals of silence (6 s) | - | part G |
+| `upstream_silent` (`instance.py:1408`) | logs at 600 s, nothing else | - | unchanged: a log line |
+
+**The limit.** `HANDSHAKE_TIMEOUT`, 60 s, counted from the end of the login
+(SSH) or from the start of the connect (a socket), to the end of the Nix
+handshake. The dial and login keep their own limit as today. The queue for
+the dial and its backoff stay outside, so a caller that waited in line
+still gets its full 60 s; only the caller that dialled counts the dial's
+failure, once. This is the same 60 s as gc's row in waits.md, "a new
+connection, 60 s". A store's start, limited to `STORE_START_LIMIT` (120 s),
+always holds one dial and one handshake: when `connect_timeout` is above
+60 s, the start's limit is `connect_timeout + 60` s.
+
+A connection that misses the limit is closed with its SSH channel: a
+cancel inside `create_process` leaks the channel otherwise (n-1544). The
+failure is `StoreUnreachable`: a build waits for the store as for a
+refused one, up to `unreachable_wait`, and the start's restart loop tries
+again. This lets the community Mac builder back on: it logs in, and then
+each command hangs.
+
+### Part D: a silent read counts against the store
+
+A bounded read that ends at its limit calls `record_failure`, under three
+conditions. Its request had a connection, so a wait for a place in a full
+pool does not count. Nothing was read from the store after the request
+started. And at most one such failure counts per store in each read-limit
+window, so one stall of this process's loop, which ends several reads at
+once, counts once.
+
+A failure from silence is cleared only by a bounded read that completes,
+not by a reconnect or a handshake (part F). With `_CB_THRESHOLD` (3) in a
+row the store cools down, first for 30 s. Its value on 2026-12-28 was
+small: part D is a fault fix, not the cure of that case.
+
+### Part E: holding outputs on a builder
+
+gc's finding. One lock for each store, not one for all. `hold` has part
+C's limit for `open_hold` and the transfer silence of waits.md for
+`add_temp_roots`. A failed `add_temp_roots` drops only the paths of that
+call, not the shared hold of the other requests. `release` closes the
+hold's connection and never waits for the builder: the builder drops the
+temporary roots when the connection ends. nixidae/security#108 changes
+`release_request` after this part.
+
+### Part F: a probe always ends, and a reconnect proves the store
+
+nixidae/nixidae#2388, with the fault review's findings S1, S2 and M6.
+
+- The probe sets, in a `finally`, the event object it started with, not
+  the store's current one: `_do_reconnect` replaces it
+  (`store/daemon.py:372`). Its state is `FAILED` when it raised or was
+  cancelled. A waiter that finds `FAILED` raises `StoreUnreachable`
+  instead of going on with no feature matrix.
+- The reconnect loop calls `answer_handshake` itself, under part C's
+  limit, before `record_success`. A store with `probe = false` then takes
+  no place in the pool for the probe, and its feature matrix comes from
+  that handshake before the state is `PROBED`.
+- The probe builds of a reconnect run under `STORE_START_LIMIT`, as at the
+  start (nixidae/nixidae#2377).
+- `record_success` after a reconnect does not clear a failure from
+  silence (part D).
+
+### Part G: a sample proves life only when it is new
+
+Each health sample carries the builder's boot id and a sequence number of
+its stream. A sample whose sequence is not newer than the last one of the
+same boot is no proof of life.
+
+### Part H: why no builder takes a build, and since when
+
+**exists:** `pending_reason` (`state.py:184`) gives the reasons;
+`build.unreachable_since` (`placement.py:1285`, `:1345`) is a clock per
+build with the `next_wake` rule; `Placer.no_candidate` (`placement.py:642`).
+
+One function in `placement.py` answers, for a build, each capable builder
+with one reason: silent, short of memory, short of disk, starting,
+cordoned, or full. It also answers one time, `no_candidate_since`, kept on
+the build like `unreachable_since`:
+
+- The time starts when no capable builder can take the build now.
+- A switch between silent and short of memory or disk does not reset it.
+- A builder that is only full, or that can start the build, resets it.
+- It counts only while central's own loop is well. After a stall of the
+  loop, the silent clock starts again.
+- At each end of a clock it sets `next_wake`, never in the past.
+
+Its readers: placement's waits (`_start_waits`, `last_resort_from` at
+`placement.py:885-895`, the cordon wait), part J, and large-drv's limits
+(silent 60 s; short of disk or memory 10 min, then a pod may take the
+build). Finding 12: the last-resort rule reads it for every last-resort
+store, borrowed ones too. n-1544 calls it for the node builders and owns
+the `next_wake` fix.
+
+What happens after a builder is lost is large-drv's table, "When a builder
+is lost" (`builder-jobs-to-node-builders.md`). This page names the row:
+part A's silence with no valid outputs is "the builder no longer has this
+build".
+
+### Part I: a cache question while a cache starts
+
+nixidae/nixidae#2377 answers a cache question without the caches that
+still start, after 30 s. Over HTTP, a `.narinfo` of a path that nobody has
+gets 404 even when a starting cache could have it (`http_server.py:386`).
+A Nix client keeps that 404 for `narinfo-cache-negative-ttl`, 3600 s.
+
+The coordinator chose to wait per question: a `.narinfo` question that
+finds the path in no started cache waits for the caches that still start.
+The wait has one limit for all questions, counted from the start of that
+cache, so a thousand questions wait once. Before the number is fixed
+(30 s or 120 s), measure what a Nix client does with a slow answer:
+`filetransfer.cc` and `http-binary-cache-store.cc` set its limits. This
+part belongs in `store-architecture.md`, "The start of the stores".
+
+### Part J: the remote ends the waits it cannot end otherwise
+
+A build that waits for ever inside the remote keeps beating (part A). The
+remote ends such waits itself.
+
+- **The drain.** The coordinator's decision of 2026-12-28. A draining
+  process hands its queued builds to the successor within
+  `HAND_OFF_LIMIT`, 60 s, which waits for no `stores_opened` and for
+  nothing else that may never come. After it, the process ends the
+  session of each build that has not started. The client sees an error on
+  that session and sends the build again; a new dial reaches the newest
+  process. A running build keeps the 86,400 s drain limit: it has a build
+  process, or a store with part A's beat. A process with nothing running
+  and nothing queued ends at once. A draining process that takes a new
+  build over a kept SSH transport hands it on the same way.
+- **No place for too long.** A build from a client that names the beat
+  feature, with `no_candidate_since` (part H) older than
+  `remote_queue_limit`, 600 s, ends with `InputRejected` "no builder here
+  can take it now". The client's `found_no_place` (`execution.py:133`)
+  then moves it to another store, never back to this one for that build.
+  A test shows that two pynixds do not pass one build back and forth. A
+  plain Nix client keeps today's wait: it has no other store to try.
+
+**What ends each wait of part J.**
+
+| wait | ends when the other side answers | is cancelled, dies or raises | never answers | restarts |
+| --- | --- | --- | --- | --- |
+| the hand-off of queued builds | the successor takes them | the hand-off fails: the builds' sessions end | 60 s: the builds' sessions end | the successor's restart: as "never answers" |
+| a running build in a draining process | the build ends | the session ends with it | 86,400 s, the drain limit | - |
+| a build with no place on the remote | a place | - | 600 s: `InputRejected` | - |
+
+### Part K: writes have a limit
+
+Writes, NAR streams and `add_temp_roots` to a remote store get the
+transfer silence of waits.md: 300 s with no byte in either direction. They
+hold a place in the pool, so the wait for a place is then bounded by what
+the holders do. gc's page owns the number.
+
+### Part L: a refused channel keeps the transport
+
+A channel that the remote refuses (`MaxSessions`) does not close the
+transport and the builds on it (`_open_once`, `ssh.py:580-626`). The
+caller gets `StoreUnreachable` for that session only.
+
+### Order
+
+Each part ships alone, reviewed, with its fault test seen failing first.
+
+1. Part C. It is what nixidae/nixidae#2379 was filed for.
+2. Part J's drain. It closes the case of 2026-12-28 on the remote's side.
+3. Part F, then part D.
+4. Part A with part B. The first test: a builder whose handshake answers
+   and whose build never ends; the build moves. The upgrade job runs a new
+   client with an old remote, and the reverse.
+5. Part E (gc's security#108 rebases on it), part K, part L.
+6. Part H, with n-1544's and large-drv's callers; then part J's
+   `remote_queue_limit`.
+7. Part I, after its measurement.
+8. Part G.
+9. Parts 1 to 3 above (probe build, deadlines from history): unchanged.
+
+### Decided (the coordinator, 2026-12-28)
+
+1. The drain limit stays 86,400 s for running builds. Queued builds and an
+   idle process end as part J says.
+2. `remote_queue_limit` is 600 s; a build moves only to a store with room.
+3. Any session may receive the beat: `QueryActiveBuilds` has no role check
+   either (`proxy.py:823`).
+4. The new feature is protocol between versions: the upgrade job tests
+   both directions.
