@@ -94,18 +94,21 @@ async def test(vms: Machines) -> None:
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(realise)
-        with anyio.fail_after(300):
-            pod = await _build_pod(api)
-        owners: list[dict[str, str]] = pod.raw["metadata"].get("ownerReferences") or []
-        if {"apiVersion": "v1", "kind": "Pod", "name": STAND_IN, "uid": uid} not in owners:
-            raise MachineError(f"{pod.name} names the owners {owners}, not {STAND_IN}")
-        print(f"[test] {pod.name} names {STAND_IN} as its owner")
-        await stand_in.delete()
-        with anyio.fail_after(120):
-            await Pod(pod.raw, api=api).wait("delete")
-        print(f"[test] the garbage collector deleted {pod.name} once {STAND_IN} was gone")
-        # The restart ends the build, which has no owner to make a pod under any more.
-        await _restart(cp, None)
+        try:
+            with anyio.fail_after(300):
+                pod = await _build_pod(api)
+            owners: list[dict[str, object]] = pod.raw["metadata"].get("ownerReferences") or []
+            if {"apiVersion": "v1", "kind": "Pod", "name": STAND_IN, "uid": uid, "controller": True} not in owners:
+                raise MachineError(f"{pod.name} names the owners {owners}, not {STAND_IN}")
+            print(f"[test] {pod.name} names {STAND_IN} as its owner")
+            await stand_in.delete()
+            with anyio.fail_after(120):
+                await Pod(pod.raw, api=api).wait("delete")
+            print(f"[test] the garbage collector deleted {pod.name} once {STAND_IN} was gone")
+        finally:
+            # The restart ends the build, which has no owner to make a pod under any more. After a failure too: the
+            # next phases would make their pods under the stand-in.
+            await _restart(cp, None)
 
     [(code, stderr)] = ended
     print(f"[test] the build's client exited {code} at the restart:\n{stderr}")
