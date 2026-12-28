@@ -276,7 +276,7 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network; AWS can also have taken the machine back |
 | `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings; the same for `allow_no_chroot`, with `only_no_chroot` in the pod's settings |
 | `provisioning_machine_lacks` | a machine joined without a system or feature that the pool names | nothing for one machine: pynixd ends it when a waiting build needs what it lacks, and starts another |
-| `provisioning_ending`, `lacking` | that machine ended | the same |
+| `provisioning_ending`, `lacking` | that machine ended, or the pool was full and the waiting build had failed on that machine too often | nothing for one machine: pynixd starts another. When it repeats, read why the build failed there |
 | `provisioning_pool_narrowed` | two machines in a row lacked it, and no running machine has it | correct the pool, or the machine image |
 
 A build that only this pool can take prints one line that says that it waits, and why.

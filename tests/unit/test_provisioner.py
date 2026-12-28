@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.ahead import Ahead, AheadKind, Tally
 from pynixd.build_job import Job
+from pynixd.coming_builders import ComingBuilders
 from pynixd.config import (
     BuiltinPluginSpec,
     GhaSettings,
@@ -379,6 +380,70 @@ async def test_a_builder_that_leaves_ends_and_is_replaced(world: _World) -> None
     world.now += 30
     await world.provisioner.step()
     assert world.provider.launches == 2
+
+
+async def _fails_on_a_new_machine(world: _World, build: QueuedBuild) -> StoreId:
+    """The newest machine joins, stays connected, and fails *build* for good."""
+    machine = list(world.provider.machines_.values())[-1]
+    joined = await world.provisioner.join(world.ticket(machine.provider_id).token)
+    assert joined is not None
+    assert joined.store_id is not None
+    store = MockStore(joined.store_id, feature_matrix={"aarch64-linux": set()})
+    store.pool = "arm"
+    world.scheduler.ctx.stores[joined.store_id] = store  # type: ignore[index]  # the acceptor's add, by hand
+    world.scheduler.on_store_added(store)
+    build.reset_for_retry(joined.store_id, "the machine lost its disk", elsewhere=True)
+    await world.scheduler.schedule()
+    return joined.store_id
+
+
+async def test_a_build_that_two_machines_failed_gets_no_third(world: _World) -> None:
+    """Each launch costs money, and the third machine would most likely fail it too. nixidae/nixidae#2411."""
+    world.scheduler.coming = ComingBuilders()  # no builder but the pool's may come
+    world.provisioner.attach()
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [build] = world.scheduler.queue.queue
+    first = await _fails_on_a_new_machine(world, build)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    assert build.is_pending
+
+    del world.scheduler.ctx.stores[first]  # type: ignore[attr-defined]  # the machine ends as idle meanwhile
+    second = await _fails_on_a_new_machine(world, build)
+    await world.provisioner.step()
+
+    assert build.is_done, "the build waits for a machine that nobody launches"
+    error = str(build.answer.result().result.error_msg)
+    assert f"{second}: the machine lost its disk" in error
+    assert f"{first}, which has left: the machine lost its disk" in error
+    assert world.provider.launches == 2
+
+
+async def test_a_builder_its_build_gave_up_on_is_replaced_and_ends(world: _World) -> None:
+    """Its free slot is none for that build, which would wait beside an idle machine. nixidae/nixidae#2411."""
+    world.provisioner.attach()
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [first] = world.provider.machines_.values()
+    joined = await world.provisioner.join(world.ticket(first.provider_id).token)
+    assert joined is not None
+    assert joined.store_id is not None
+    [build] = world.scheduler.queue.queue
+    build.reset_for_retry(joined.store_id, "the machine lost its disk", elsewhere=True)
+    store = MockStore(joined.store_id, feature_matrix={"aarch64-linux": set()})
+    store.pool = "arm"
+    world.scheduler.on_store_added(store)
+    await world.scheduler.schedule()
+    assert build.build_id in world.scheduler.no_candidate, "the build waits for another machine"
+
+    await world.provisioner.step()
+    world.now += 60
+    await world.provisioner.step()
+
+    assert first.provider_id in world.provider.terminated, "an idle machine that no build uses is paid for"
+    assert world.provider.launches == 2, "the build gets a machine that it can use"
+    assert build.is_pending
 
 
 async def test_a_builder_stuck_booting_is_replaced(world: _World) -> None:

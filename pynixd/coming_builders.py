@@ -19,6 +19,14 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.ids import StoreId
 
+COMING_BUILDER_WAITS = 2
+"""On how many stores a build fails before it waits no more for a builder that has not registered yet.
+
+Each nixkube builder pod is a new store, and so is each machine of a pool. Without a bound a build that a
+machine fault fails on every machine moves from one to the next forever, and each machine of a pool costs money."""
+PROVISIONED_PREFIX = "provisioned-"
+"""How the store id of a pool's machine starts."""
+
 Matrix = dict[str, set[str]]
 """Systems, and the features of each."""
 

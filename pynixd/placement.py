@@ -1445,10 +1445,19 @@ class Placer[S: PlacedStore]:
                 if store.reserved_for is not None and store.reserved_for not in required:
                     reasons += f"\nStore '{store.store_id}' is on a reserved node: it builds only what requires"
                     reasons += f" the feature '{store.reserved_for}'"
+            reasons += self._failed_and_left(build)
         error_msg = f"Cannot build '{magenta(build.request.drv_path)}'.{reasons}"
         await self.queue.fail(build.build_id, error_msg, BuildResultStatus.INPUT_REJECTED)
         for line in error_msg.split("\n"):
             await build.post_log_and_fanout(LogNext(text=f"pynixd: {line}\n"))
+
+    def _failed_and_left(self, build: QueuedBuild) -> str:
+        """A line for each store that *build* gave up on and that is here no more, such as a machine of a pool."""
+        return "".join(
+            f"\n  {store_id}, which has left: {build.store_errors.get(store_id, 'no error recorded')}"
+            for store_id in sorted(build.store_failures.keys() - self.stores().keys())
+            if build.is_blacklisted(store_id)
+        )
 
     async def _fail_all_compatible_blacklisted(
         self,
@@ -1464,6 +1473,7 @@ class Placer[S: PlacedStore]:
             + "".join(
                 f"\n  {s.store_id}: {build.store_errors.get(s.store_id, 'no error recorded')}" for s in compatible
             )
+            + self._failed_and_left(build)
         )
         await self.queue.fail(build.build_id, error_msg)
         for line in error_msg.split("\n"):

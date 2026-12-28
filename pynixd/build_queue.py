@@ -19,6 +19,7 @@ from pynixd_store.store_path import StorePath
 from . import metrics, wire
 from .activity import next_activity_id
 from .answer import Answer
+from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
 from .pod_size import GROWTH
@@ -357,6 +358,17 @@ class QueuedBuild:
     def is_blacklisted(self, store_id: StoreId) -> bool:
         """Check if a specific store has exceeded the retry limit for this build."""
         return self.store_failures.get(store_id, 0) >= MAX_STORE_RETRIES
+
+    @property
+    def worth_a_launch(self) -> bool:
+        """Whether a pool may start one more machine for the build: it gave up on fewer than
+        :data:`COMING_BUILDER_WAITS` machines of a pool, for any reason. A machine that its provider takes back closes its
+        link, which is one failure and gives up nothing."""
+        gave_up = sum(
+            store_id.startswith(PROVISIONED_PREFIX) and self.is_blacklisted(store_id)
+            for store_id in self.store_failures
+        )
+        return gave_up < COMING_BUILDER_WAITS
 
     def reset_for_retry(self, failed_store_id: StoreId, reason: str, *, elsewhere: bool = False) -> None:
         """Reset state for retry on next scheduling pass.

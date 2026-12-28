@@ -7,9 +7,11 @@ A waiting build counts against the first pool, in configuration order, that
 can build it. A pool launches enough instances to give each waiting build a
 slot, less the slots of instances still booting or idle, up to its maximum.
 An instance under an interruption notice gives no slot: a replacement starts
-before it ends. So does one that lacks what a waiting build needs (:attr:`Held.retiring`). An idle instance is terminated once it has been idle for as
+before it ends. So does one that lacks what a waiting build needs (:attr:`Held.retiring`). An instance that a build
+gave up on gives no slot to that build only (:attr:`Want.gave_up`). An idle instance is terminated once it has been idle for as
 long as it took to boot, within the pool's :attr:`idle_seconds` and
-:attr:`idle_max_seconds`, and no build waits for its pool; one stuck booting past
+:attr:`idle_max_seconds`, and no build waits that it can take. It ends at once when its pool is full and the
+builds that wait all gave up on it. One stuck booting past
 :attr:`launch_timeout` is terminated too.
 
 A pool with a :attr:`claim_weight` also launches for its backlog: the builds it
@@ -35,6 +37,8 @@ from ..system_features import pool_asks
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence, Set
 
+    from nix_daemon_protocol.ids import StoreId
+
 
 class InstanceState(StrEnum):
     PENDING = "pending"
@@ -58,7 +62,8 @@ class EndReason(StrEnum):
     GONE = "gone"
     """The provider ended it: the end of a notice, or a boot that failed."""
     LACKING = "lacking"
-    """A build waited for a feature or system its pool names and it did not prove. nixidae/nixidae#2170."""
+    """A build waited that it cannot take: for a feature or system its pool names and it did not prove
+    (nixidae/nixidae#2170), or after the build failed on it too often (nixidae/nixidae#2411)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +121,8 @@ class Want:
     """For a build a busy store holds, seconds since it was queued; None when no store can take it."""
     pools: frozenset[str] = frozenset()
     """The pools the build's client named in ``builders``; empty is any pool whose features it meets."""
+    gave_up: frozenset[StoreId] = frozenset()
+    """The builders the build failed on too often: their free slots are none for it. nixidae/nixidae#2411."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +146,8 @@ class Held:
     """A single-use instance that has taken its build."""
     retiring: bool = False
     """It lacks what a waiting build needs: it takes no more builds, and ends once it holds none."""
+    store_id: StoreId | None = None
+    """Its builder's store, which :attr:`Want.gave_up` names."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,12 +160,37 @@ class Decision:
 
 def attribute(pools: Sequence[Pool], waiting: Sequence[Want]) -> Counter[str]:
     """Waiting builds by the first pool that builds each; a build no pool builds counts nowhere."""
-    counts: Counter[str] = Counter()
+    return Counter({name: len(wants) for name, wants in _by_pool(pools, waiting).items()})
+
+
+def _by_pool(pools: Sequence[Pool], waiting: Sequence[Want]) -> dict[str, list[Want]]:
+    wants: dict[str, list[Want]] = {}
     for want in waiting:
         pool = next((pool for pool in pools if pool.builds(want)), None)
         if pool is not None:
-            counts[pool.name] += 1
-    return counts
+            wants.setdefault(pool.name, []).append(want)
+    return wants
+
+
+def without_slot(pool: Pool, wants: Sequence[Want], held: Sequence[Held]) -> int:
+    """How many of *wants* get no free slot of *held*, when none takes a slot of a builder it gave up on.
+
+    The builds that gave up on most choose first, as they have the fewest slots to choose from.
+    """
+    free = {one.id: free_slots(pool, one) for one in held}
+    gave_up = Counter(store_id for want in wants for store_id in want.gave_up)
+    if not gave_up:
+        return max(len(wants) - sum(free.values()), 0)
+    short = 0
+    for want in sorted(wants, key=lambda want: len(want.gave_up), reverse=True):
+        usable = [one for one in held if free[one.id] and one.store_id not in want.gave_up]
+        if not usable:
+            short += 1
+            continue
+        # One that others gave up on goes first: the rest stay for those builds.
+        taken = max(usable, key=lambda one: 0 if one.store_id is None else gave_up[one.store_id])
+        free[taken.id] -= 1
+    return short
 
 
 def claiming_pool(
@@ -230,6 +264,10 @@ def free_slots(pool: Pool, one: Held) -> int:
     return max(pool.slots - one.builds, 0)
 
 
+def _idle(one: Held) -> bool:
+    return one.state is InstanceState.RUNNING and one.builds == 0 and one.idle_since is not None
+
+
 def decide(
     pools: Sequence[Pool],
     waiting: Sequence[Want],
@@ -238,12 +276,13 @@ def decide(
     paid: Mapping[str, int] | None = None,
 ) -> Decision:
     """*paid*: by pool, the machines its backlog pays for (:func:`backlog_machines`)."""
-    demand = attribute(pools, waiting)
+    demand = _by_pool(pools, waiting)
     paid = paid or {}
     launch: dict[str, int] = {}
     terminate: dict[str, EndReason] = {}
     for pool in pools:
         mine = [one for one in held if one.pool == pool.name]
+        wants = demand.get(pool.name, [])
         for one in mine:
             if one.state is InstanceState.PENDING and now - one.launched_at > pool.launch_timeout:
                 terminate[one.id] = EndReason.LAUNCH_TIMEOUT
@@ -255,22 +294,23 @@ def decide(
                 terminate[one.id] = EndReason.USED
         live = [one for one in mine if one.id not in terminate]
         lasting = [one for one in live if one.notice is None and not one.retiring]
-        free = sum(free_slots(pool, one) for one in lasting)
-        need = max(math.ceil(max(demand[pool.name] - free, 0) / pool.slots), paid.get(pool.name, 0) - len(lasting))
+        short_of_slots = without_slot(pool, wants, lasting)
+        useless = [one for one in lasting if _idle(one) and all(one.store_id in want.gave_up for want in wants)]
+        if short_of_slots and useless and len(lasting) >= pool.max_instances:
+            terminate[useless[0].id] = EndReason.LACKING
+            lasting.remove(useless[0])
+        need = max(math.ceil(short_of_slots / pool.slots), paid.get(pool.name, 0) - len(lasting))
         room = pool.max_instances - len(lasting)
         short = max(pool.min_instances - len(lasting), 0)
         count = max(min(need, room), short, 0)
         if count:
             launch[pool.name] = count
-        if demand[pool.name]:
-            continue
         spare = len(lasting) - max(pool.min_instances, paid.get(pool.name, 0))
         idle = sorted(
             (
                 one
-                for one in lasting
-                if one.state is InstanceState.RUNNING
-                and one.builds == 0
+                for one in useless
+                if one.id not in terminate
                 and one.idle_since is not None
                 and now - one.idle_since >= pool.idle_limit(one.boot_seconds)
             ),

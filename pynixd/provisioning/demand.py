@@ -6,7 +6,8 @@ A build counts when the last scheduling pass left it with no store
 machines its client named, does not: a new machine would not take it. A
 build whose client named a pool does: that pool's new machine takes it. A
 ``preferLocalBuild`` build counts only with no store: nixpkgs sets it on every
-``fetchurl``, and one that needs a pool's feature has no local store to prefer.
+``fetchurl``, and one that needs a pool's feature has no local store to prefer. A build that gave up on
+enough machines (:attr:`QueuedBuild.worth_a_launch`) counts for none.
 
 A pool's backlog (:func:`backlogs`) counts by the same rule, over every queued
 build and every build a goal will run once its inputs exist
@@ -45,12 +46,14 @@ def counting(builders: frozenset[StoreId] | None, pools: frozenset[str], mode: i
 
 
 def counts(build: QueuedBuild) -> bool:
-    return counting(build.builders, build.pools, build.request.build_mode, build.request.derivation.build_local)
+    return build.worth_a_launch and counting(
+        build.builders, build.pools, build.request.build_mode, build.request.derivation.build_local
+    )
 
 
 def counts_without_store(build: QueuedBuild) -> bool:
     """:func:`counts` for a build no store takes, the local one included. nixidae/nixidae#2149."""
-    return counting(build.builders, build.pools, build.request.build_mode, build_local=False)
+    return build.worth_a_launch and counting(build.builders, build.pools, build.request.build_mode, build_local=False)
 
 
 def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
@@ -59,6 +62,7 @@ def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
         frozenset(effective_required_features(build.request.derivation)),
         held_for=held_for,
         pools=build.pools,
+        gave_up=frozenset(store_id for store_id in build.store_failures if build.is_blacklisted(store_id)),
     )
 
 
@@ -109,4 +113,4 @@ def launchable(pools: Iterable[Pool], build: QueuedBuild) -> bool:
 
     Not :func:`counts`: a check build launches no machine, but takes one another build launched.
     """
-    return reaches_pools(build) and any(pool.builds(want_of(build)) for pool in pools)
+    return build.worth_a_launch and reaches_pools(build) and any(pool.builds(want_of(build)) for pool in pools)

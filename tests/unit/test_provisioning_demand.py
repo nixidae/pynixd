@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 
 import pytest
@@ -14,7 +15,7 @@ from pynixd.config import ProvisioningPoolSettings, ProvisioningSettings, Pynixd
 from pynixd.connection import ClientConn
 from pynixd.context import PynixdContext
 from pynixd.provisioning.decide import Pool, Want
-from pynixd.provisioning.demand import launchable, wants
+from pynixd.provisioning.demand import counts, counts_without_store, launchable, wants
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
 from pynixd.session_builders import SessionBuilderError, SessionBuilders
@@ -87,6 +88,25 @@ async def test_a_build_a_new_machine_would_not_take_counts_nowhere() -> None:
     await scheduler.schedule()
 
     assert _waiting(scheduler) == [Want("aarch64-linux")]
+
+
+async def test_only_machines_of_a_pool_that_a_build_gave_up_on_end_its_launches() -> None:
+    """Two that it gave up on, for any reason: a machine that hangs is `BuilderGone`, and stays connected and paid.
+    A lost link is one failure: AWS takes machines back, and the build needs another. nixidae/nixidae#2411."""
+    scheduler, _ = _scheduler()
+    build = await _enqueue(scheduler, "1", "aarch64-linux")
+    for name in ("ssh-1", "ssh-2", "provisioned-spot-1"):
+        build.reset_for_retry(StoreId(name), "silent", elsewhere=True)
+    for name in ("provisioned-spot-2", "provisioned-spot-3"):
+        build.reset_for_retry(StoreId(name), "the link closed")
+    assert counts(build)
+    assert launchable([dataclasses.replace(SPOT, mandatory_features=frozenset())], build)
+
+    build.give_up_on(StoreId("provisioned-spot-4"), "unreachable for 600 s")
+
+    assert not counts(build)
+    assert not counts_without_store(build)
+    assert not launchable([dataclasses.replace(SPOT, mandatory_features=frozenset())], build)
 
 
 SPOT = Pool("spot", frozenset({"aarch64-linux"}), features=frozenset({"aws"}), mandatory_features=frozenset({"aws"}))

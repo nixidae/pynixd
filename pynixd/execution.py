@@ -34,6 +34,7 @@ from ._lazy import ssh_errors
 from .allocator import outside_the_session, takes_no_build_now
 from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
+from .coming_builders import COMING_BUILDER_WAITS
 from .exceptions import (
     BackendError,
     BuilderGone,
@@ -89,12 +90,6 @@ if TYPE_CHECKING:
     from .store.build_pods import PodAttempt
 
 log = structlog.get_logger(__name__)
-
-COMING_BUILDER_WAITS = 2
-"""On how many stores a build fails before it waits no more for a builder that has not registered yet.
-
-Each nixkube builder pod is a new store, so without a bound a build that a
-machine fault fails on every machine moves from pod to pod forever."""
 
 _MACHINE_FAULTS = (
     "No space left on device",

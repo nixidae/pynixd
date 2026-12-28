@@ -15,9 +15,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, BuildId, RequestId, StoreId
 from pynixd.allocator import steered_features
-from pynixd.build_queue import BuildQueue
+from pynixd.answer import Answer
+from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.config import LocalSocketStoreSpec, ProvisioningPoolSettings, ProvisioningSettings, PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.goals.engine import GoalEngine
@@ -43,8 +44,6 @@ from tests.unit.test_provisioning_demand import _enqueue
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from pynixd.build_queue import QueuedBuild
 
 SYSTEM = "x86_64-linux"
 OUT = "/nix/store/00000000000000000000000000000001-out"
@@ -158,10 +157,9 @@ async def test_naming_the_pool_does_not_bring_it_a_build_that_does_not_ask_to_le
 def test_naming_a_pool_still_waives_its_other_mandatory_features() -> None:
     """The control for the rule above, in one place: `Pool.builds`."""
     plain = Pool("arm", frozenset({SYSTEM}), frozenset({"aws"}), frozenset({"aws"}))
-    build = SimpleNamespace(
-        request=request("x"), builders=frozenset(), pools=frozenset({"arm"}), build_id=1, enqueued_at=0.0
-    )
-    assert launchable([plain], build)  # type: ignore[arg-type]  # the four attributes it reads
+    build = QueuedBuild(BuildId(1), request("x"), Answer())
+    build.builders, build.pools = frozenset(), frozenset({"arm"})
+    assert launchable([plain], build)
 
 
 def _refused(role: Role, env: dict[str, str], output: DerivationOutput | None = None, *, pool: bool = True) -> str:

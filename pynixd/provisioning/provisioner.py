@@ -42,6 +42,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd_store.database import DatabaseError
 from pynixd_store.provisioning_tables import PENDING
 
+from ..coming_builders import PROVISIONED_PREFIX
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
 from .decide import EndReason, Held, InstanceState, Pool, Want, backlog_machines, claiming_pool, decide
@@ -68,7 +69,6 @@ log = structlog.get_logger(__name__)
 EARLY_ENDS = frozenset({EndReason.GONE, EndReason.DISCONNECTED, EndReason.LAUNCH_TIMEOUT, EndReason.LACKING})
 """Ends that say the machine did not do its job: each one doubles the pool's wait before its next launch."""
 BACKOFF_CEILING = 600.0
-STORE_PREFIX = "provisioned-"
 SHUTDOWN_SECONDS = 30.0
 """How long ending every machine at shutdown may take; the next start ends what is left."""
 NOTICE_MARGIN = 10.0
@@ -81,7 +81,7 @@ def token_sha256(token: str) -> str:
 
 
 def store_id_of(instance_id: str) -> StoreId:
-    return StoreId(f"{STORE_PREFIX}{instance_id}")
+    return StoreId(f"{PROVISIONED_PREFIX}{instance_id}")
 
 
 def pool_of(settings: ProvisioningPoolSettings) -> Pool:
@@ -449,6 +449,7 @@ class Provisioner:
             idle_since = self._idle_since.setdefault(row.id, now)
         return Held(
             id=row.id,
+            store_id=store_id,
             pool=row.pool,
             state=InstanceState.PENDING if pending else InstanceState.RUNNING,
             launched_at=row.launched_at_ms / 1000,

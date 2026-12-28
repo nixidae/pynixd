@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
+from nix_daemon_protocol.ids import StoreId
 from pynixd.config import ProvisioningPoolSettings
 from pynixd.provisioning.decide import (
     Backlog,
@@ -332,6 +335,36 @@ def test_a_pool_weight_comes_from_its_settings() -> None:
     settings = {"name": "g", "template": "t", "systems": ["aarch64-linux"], "claim_weight": 3, "boot_seconds": 33}
     pool = pool_of(ProvisioningPoolSettings.model_validate(settings))
     assert (pool.claim_weight, pool.boot_seconds) == (3.0, 33.0)
+
+
+BAD = StoreId("bad")
+GAVE_UP = Want("aarch64-linux", gave_up=frozenset({BAD}))
+"""A build that failed on the builder BAD too often. nixidae/nixidae#2411."""
+
+
+def _bad(builds: int = 0, idle_since: float | None = 0.0) -> Held:
+    return dataclasses.replace(_running("i-bad", builds=builds, idle_since=idle_since), store_id=BAD)
+
+
+def test_the_free_slot_of_a_builder_that_a_build_gave_up_on_is_none_for_it() -> None:
+    assert decide([ARM], [GAVE_UP], [_bad()], now=10) == Decision(launch={"arm": 1})
+    assert decide([ARM], [ARM_BUILD], [_bad()], now=10) == Decision(), "another build takes it"
+    assert decide([ARM], [GAVE_UP, ARM_BUILD], [_bad(), _running("i-2", builds=1)], now=10) == Decision()
+
+
+def test_a_builder_that_no_waiting_build_can_use_ends_as_an_idle_one_does() -> None:
+    assert decide([ARM], [GAVE_UP], [_bad()], now=59).terminate == {}
+    assert decide([ARM], [GAVE_UP], [_bad()], now=60).terminate == {"i-bad": EndReason.IDLE}
+    assert decide([ARM], [GAVE_UP, ARM_BUILD], [_bad()], now=60).terminate == {}, "a build waits that it can take"
+
+
+def test_a_full_pool_gives_up_an_idle_builder_for_a_build_that_cannot_use_it() -> None:
+    one = dataclasses.replace(ARM, max_instances=1, min_instances=1)
+    assert decide([one], [GAVE_UP], [_bad()], now=1) == Decision(
+        launch={"arm": 1}, terminate={"i-bad": EndReason.LACKING}
+    )
+    assert decide([one], [GAVE_UP], [_bad(builds=1, idle_since=None)], now=1) == Decision(), "its other build goes on"
+    assert decide([one], [GAVE_UP, ARM_BUILD], [_bad()], now=1) == Decision(), "a build waits that it can take"
 
 
 def test_a_retiring_instance_gives_no_slot_and_ends_when_it_holds_no_build() -> None:
