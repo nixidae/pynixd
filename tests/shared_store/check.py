@@ -130,6 +130,47 @@ async def beside(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
     await intact(vm, made, problems)
 
 
+async def sql(vm: Machine, statement: str) -> str:
+    return (await vm.succeed(f"sqlite3 /nix/var/nix/db/db.sqlite {shlex.quote(statement)}")).stdout.strip()
+
+
+async def stepped(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """`pynixd-b` has one additive step more, and `migrate = false`: `pynixd-a` can always start (nixidae/security#101)."""
+    recorded = int(await sql(vm, "SELECT version FROM PynixdSchema"))
+    if await sql(vm, "SELECT count(*) FROM PynixdAhead") != "0":
+        problems.append("pynixd-b did not run its step")
+    await vm.succeed("systemctl stop pynixd-a.service")
+    await start_and_wait(vm, "pynixd-a.service")
+    made = [await add(vm, "pynixd-a", "after-the-step")]
+    if (after := int(await sql(vm, "SELECT version FROM PynixdSchema"))) != recorded:
+        problems.append(f"the additive step moved the version from {recorded} to {after}")
+
+    # A step that `pynixd-a` cannot ignore, and `pynixd-b` comes first.
+    await vm.succeed("systemctl stop pynixd-a.service pynixd-b.service")
+    await sql(vm, f"UPDATE PynixdSchema SET version = {recorded - 1}")
+    seen = len(await vm.units.messages("pynixd-b"))
+
+    async def waits() -> bool | None:
+        return any("waiting_for_schema" in line for line in (await vm.units.messages("pynixd-b"))[seen:]) or None
+
+    await vm.succeed("systemctl start --no-block pynixd-b.service")
+    await vm.until("pynixd-b waits for the step", waits, 60)
+    probe = "curl --silent --write-out ' %{http_code}' http://127.0.0.1:8080"
+    for path, code in (("/healthz", "200"), ("/readyz", "503")):
+        answer = (await vm.succeed(f"{probe}{path}")).stdout
+        print(f"[test] {path} of the waiting pynixd-b: {answer}")
+        if not answer.endswith(code) or f"schema version {recorded - 1}" not in answer:
+            problems.append(f"{path} of the waiting pynixd-b answered {answer!r}")
+    if int(await sql(vm, "SELECT version FROM PynixdSchema")) != recorded - 1:
+        problems.append("pynixd-b made the step that it must leave to pynixd-a")
+    await start_and_wait(vm, "pynixd-a.service")
+    await vm.units.wait("pynixd-b.service", 60)
+    made.append(await add(vm, "pynixd-b", "after-the-wait"))
+    if not (await vm.succeed(f"{probe}/readyz")).stdout.endswith("200"):
+        problems.append("pynixd-b is not ready after the step")
+    await intact(vm, made, problems)
+
+
 async def asked(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
     """A client asked pynixd B for a path and holds it by nothing else: no other server may collect it."""
     made: list[str] = []
@@ -259,7 +300,7 @@ def _errors(out: str) -> str:
     return " | ".join(line.strip() for line in out.splitlines() if "error" in line or "FAILED" in line)[:800]
 
 
-async def killed(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+async def killed(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """pynixd A dies in the middle of an import: the others add the same path, and A starts again beside them."""
     asked_for = await add(vm, "nix-daemon", "asked-of-the-dead")
     await vm.files.write_bytes("/tmp/asker-dead.in", asks_for(asked_for), mode=0o644)
@@ -279,7 +320,8 @@ async def killed(vm: Machine, _settings: Mapping[str, str], problems: list[str])
     if rc == "0":
         problems.append("the import ended before the kill: the case proves nothing")
     dead = await dead_roots_files(vm)
-    if not set(dead) & set(await temporary_roots(vm, asked_for)):
+    # A pynixd older than nixidae/nixidae#2317 holds what a client asks for in memory alone.
+    if not settings["older"] and not set(dead) & set(await temporary_roots(vm, asked_for)):
         problems.append(f"the killed process left no roots file for the path its client asked for: {dead}")
     # The path is not valid, whatever is left of it: this one replaces it, and the collection takes the rest.
     path = await add(vm, "pynixd-b", "large-copy")
@@ -377,6 +419,7 @@ async def _gone(vm: Machine, path: str) -> bool:
 
 PHASES = {
     "beside": beside,
+    "stepped": stepped,
     "asked": asked,
     "together": together,
     "churn": churn,

@@ -11,12 +11,15 @@
 }:
 
 let
-  # By hand, an older pynixd for `pynixd-a`, which opens the store first: `pynixd-b` then runs its schema steps on a
-  # store in use. `PYNIXD_OLDER=/nix/store/...-pynixd-0.1.0`, a path of this store.
+  # `pynixd-a` opens the store first, and `pynixd-b` has one schema step more: it runs the step on a store in use, and
+  # `pynixd-a` starts again on the result. By hand, a released pynixd for `pynixd-a`, with this one's schema version:
+  # `PYNIXD_OLDER=/nix/store/...-pynixd-0.1.0`, a path of this store.
   olderPath = builtins.getEnv "PYNIXD_OLDER";
   older = if olderPath == "" then package else builtins.storePath olderPath;
 
-  pynixd = name: program: {
+  ahead = "${package.venv}/lib/venv/bin/python ${../../shared_store/one_step_ahead.py}";
+
+  pynixd = name: program: settings: {
     description = "pynixd ${name}, one of two on the machine's store";
     # The phase `beside` starts them, one after the other.
     after = [ "nix-daemon.socket" ];
@@ -26,7 +29,7 @@ let
         unix_path = "/run/pynixd-${name}/pynixd.sock";
         instance_db = "/var/lib/pynixd-${name}/instance.sqlite";
         ssh_port = null;
-        http_port = null;
+        http_port = settings.http_port or null;
         log_level = "INFO";
         # A phase collects when it says so.
         gc_enabled = false;
@@ -37,14 +40,16 @@ let
           managed = true;
           gc_allow_execute = true;
           gc_max_age = 1;
-        };
+        }
+        # Not for `pynixd-a`: an older pynixd refuses a setting that it does not know.
+        // lib.optionalAttrs (settings ? migrate) { inherit (settings) migrate; };
       }
     );
     serviceConfig = {
       Type = "notify";
       # `unshare` is the main process, and pynixd its child.
       NotifyAccess = "all";
-      ExecStart = "${lib.getExe' pkgs.util-linux "unshare"} --pid --fork --kill-child --mount-proc ${program}/bin/pynixd daemon";
+      ExecStart = "${lib.getExe' pkgs.util-linux "unshare"} --pid --fork --kill-child --mount-proc ${program} daemon";
       RuntimeDirectory = "pynixd-${name}";
       StateDirectory = "pynixd-${name}";
       Delegate = true;
@@ -53,6 +58,7 @@ let
 
   phases = [
     "beside"
+    "stepped"
     "together"
     "churn"
     "killed"
@@ -106,8 +112,14 @@ vivariumLib.mkTest {
       package
       # Rooted by the system: every build here runs busybox.
       pkgs.busybox
+      pkgs.sqlite
+      pkgs.curl
     ];
-    systemd.services.pynixd-a = pynixd "a" older;
-    systemd.services.pynixd-b = pynixd "b" package;
+    systemd.services.pynixd-a = pynixd "a" "${older}/bin/pynixd" { };
+    # As a builder on the host's store: it leaves each step that `pynixd-a` cannot ignore to `pynixd-a`.
+    systemd.services.pynixd-b = pynixd "b" ahead {
+      migrate = false;
+      http_port = 8080;
+    };
   };
 }
