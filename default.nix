@@ -1518,6 +1518,14 @@ let
       }
     );
 
+    # The files of new paths are lost with the power, and the next start finds which. nixidae/nixidae#2404.
+    power-loss = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/power-loss {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+
     # A build no store takes launches a builder through vivarium's cloud API. nixidae/nixidae#1198.
     provisioning = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning {
