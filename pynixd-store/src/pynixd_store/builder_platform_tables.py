@@ -1,7 +1,7 @@
 """The systems and features each dialling builder registered: ``PynixdBuilderPlatform``.
 
-docs/design/builder-platforms.md. A write goes through :meth:`LocalStoreDB.transaction`, so the lease fence covers
-it: a standby writes nothing.
+docs/design/builder-platforms.md. In a store database a write goes through :meth:`LocalStoreDB.transaction`, so the
+lease fence covers it: a standby writes nothing.
 """
 
 from __future__ import annotations
@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Mapping, Set
 
-    from .local_store_db import LocalStoreDB
+    from .records_db import RecordsDB
 
 
 class BuilderPlatformTables:
-    def __init__(self, db: LocalStoreDB) -> None:
+    def __init__(self, db: RecordsDB) -> None:
         self._db = db
 
     async def record(self, store: str, matrix: Mapping[str, Set[str]], seen_ms: int) -> None:

@@ -1651,7 +1651,8 @@ class ReverseAcceptorSettings(BaseModel):
     builder that leaves a node that takes pods, as in an update of its DaemonSet, has its own grace period.
     docs/design/node-drain.md."""
     remember_platforms: float = 7 * 86400.0
-    """Seconds a registered builder's systems and features stay in the store database after it was last seen.
+    """Seconds a registered builder's systems and features stay in pynixd's records after it was last seen: the store
+    database, or :attr:`~PynixdSettings.instance_db` for a relay.
 
     A start, or a new holder of the lease, seeds its scheduler from them, so a build for such a platform queues
     until the builder dials again; past this a build for a platform no builder serves fails at once. ``0`` keeps

@@ -20,6 +20,12 @@ the store database, and a new holder seeds its matrix from them.
 
 ## Design
 
+**Where.** The table belongs to `InstanceState`, the instance's records. A store pynixd manages keeps them in its store
+database. A relay has none, so they are in its `instance_db` file, with the same rules. Records of another schema
+version are neither read nor written, as a hand-over can have two versions at once: a build then fails as it does
+with no seed. The upgrade test's relay showed the gap (tests.upgrade `remote`, 2026-12-28): its new main refused a
+build that came before the builder dialled again.
+
 **Table** `PynixdBuilderPlatform` (pynixd schema, both engines; `db_migrations` and `postgres_schema`):
 
 | column | |

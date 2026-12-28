@@ -437,12 +437,12 @@ async def start_reverse_acceptor(
             log.info("reverse_store_added", store_id=store_id)
             kept = admitted.pool is None and settings.remember_platforms > 0
             if kept:
-                await builder_platforms.remember(server.ctx.db, store_id, store.feature_matrix)
+                await builder_platforms.remember(server.ctx.instance_state, store_id, store.feature_matrix)
 
             async with anyio.create_task_group() as serving:
                 serving.start_soon(_leave, store)
                 if kept:
-                    serving.start_soon(builder_platforms.keep_seen, server.ctx.db, store_id)
+                    serving.start_soon(builder_platforms.keep_seen, server.ctx.instance_state, store_id)
                 try:
                     await conn.wait_closed()
                 except asyncssh.Error:

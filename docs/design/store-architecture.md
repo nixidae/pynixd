@@ -395,7 +395,7 @@ without a snapshot does not type-check.
 | owner | tables |
 | --- | --- |
 | a store's `Catalog` | the Nix tables, `PathAccess`, `HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak`; a content's own (`BucketNar`) |
-| `InstanceState` | `DerivationShape`, `BuildObservation`, `BuildObservationSample`, `PlacementDecision`, `PlacementCandidate`, `ProvisionedInstance` (`DerivationStats` is gone: a migration drops it) |
+| `InstanceState` | `DerivationShape`, `BuildObservation`, `BuildObservationSample`, `PlacementDecision`, `PlacementCandidate`, `ProvisionedInstance`, `BuilderPlatform` (`DerivationStats` is gone: a migration drops it) |
 
 Two interfaces, which may share one database file or server as today. A
 store with no catalog of pynixd's (a proxy) can be served, and the scheduler

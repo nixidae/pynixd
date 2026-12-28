@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
+from pynixd import Server, builder_platforms
+from pynixd.config import ReverseAcceptorSettings
 from pynixd_store.db_migrations import TABLE_PREFIX
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import relayed_daemon
@@ -25,13 +26,14 @@ if TYPE_CHECKING:
     from pynixd.config import LocalSocketStoreSpec
 
 
-def _server(relay: LocalSocketStoreSpec, tmp_path: Path, instance_db: Path) -> Server:
+def _server(relay: LocalSocketStoreSpec, tmp_path: Path, instance_db: Path, **settings: Any) -> Server:  # Any: settings
     return Server(
         stores={StoreId("local"): relay.to_store("local")},
         unix_path=tmp_path / "pynixd.sock",
         ssh_port=None,
         http_port=None,
         instance_db=instance_db,
+        **settings,
     )
 
 
@@ -57,3 +59,22 @@ async def test_a_relay_keeps_its_records_across_a_restart(tmp_path: Path) -> Non
     daemon_tables = _tables(root / "nix" / "var" / "nix" / "db" / "db.sqlite")
     assert "ValidPaths" in daemon_tables
     assert not {name for name in daemon_tables if name.startswith(TABLE_PREFIX)}, daemon_tables
+
+
+async def test_a_restarted_relay_waits_for_a_builder_that_dialled_the_last_one(tmp_path: Path) -> None:
+    """Placement queues a build for a platform in the matrix, and refuses it at once without. The new main of a
+    hand-over refused every build that came before the builder dialled again (tests.upgrade `remote`)."""
+    instance_db = tmp_path / "state" / "instance.sqlite"
+    acceptor = ReverseAcceptorSettings(
+        enabled=True, host="127.0.0.1", port=0, host_key_path=tmp_path / "key", authorized_builder_keys=None
+    )
+    spec = make_test_spec(
+        store_id="local", store_path=tmp_path / "store", no_probe=True, nix_config=for_test_store(substituters=())
+    )
+    async with relayed_daemon(spec) as relay:
+        async with _server(relay, tmp_path, instance_db, reverse_acceptor=acceptor) as server:
+            await builder_platforms.remember(server.ctx.instance_state, "builder", {"x86_64-linux": {"remote"}})
+        async with _server(relay, tmp_path, instance_db, reverse_acceptor=acceptor) as server:
+            assert server.ctx.db is None, "a relay reads no store database"
+            assert server.scheduler is not None
+            assert server.scheduler.dynamic_feature_matrix == {"x86_64-linux": {"remote"}}

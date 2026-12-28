@@ -40,7 +40,6 @@ import structlog
 
 from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
-from .builder_platform_tables import BuilderPlatformTables
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
@@ -226,9 +225,6 @@ class LocalStoreDB:
 
         self.optimise_queue = OptimiseQueueTables(self)
         """The valid paths the deferred optimise pass has still to link."""
-
-        self.builder_platforms = BuilderPlatformTables(self)
-        """The systems and features each dialling builder registered."""
 
     async def __aenter__(self) -> Self:
         return self

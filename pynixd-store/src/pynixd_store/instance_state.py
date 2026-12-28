@@ -16,6 +16,7 @@ import structlog
 
 from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
 from .builder.usage import UsageSource
+from .builder_platform_tables import BuilderPlatformTables
 from .database import DatabaseError
 from .memory_model import MemoryPoint, fit
 from .placement_tables import PlacementTables
@@ -53,6 +54,8 @@ class InstanceState:
         """The scheduler's placement trace tables."""
         self.provisioned = ProvisioningTables(db)
         """The builder machines the provisioner started."""
+        self.builder_platforms = BuilderPlatformTables(db)
+        """The systems and features each dialling builder registered."""
 
     @property
     def usable(self) -> bool:

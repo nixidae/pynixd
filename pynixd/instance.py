@@ -1521,11 +1521,6 @@ class Server:
         if self.ctx.db is not None:
             self.ctx.instance_state = InstanceState(self.ctx.db)
             log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
-            # Before the reverse acceptor listens: a builder that dials registers after the seed, never under it.
-            if self.ctx.scheduler is not None and self.ctx.settings.reverse_acceptor.enabled:
-                await builder_platforms.seed(
-                    self.ctx.db, self.ctx.scheduler, self.ctx.settings.reverse_acceptor.remember_platforms
-                )
         else:
             # Not `ctx.db`: that gates the GC tick, liveness and the cold tier, which a file with no Nix tables has
             # no answer for. The records alone go here.
@@ -1544,6 +1539,11 @@ class Server:
                     " serves itself"
                 ),
                 instance_records=None if self._instance_db is None else str(self.ctx.settings.instance_db),
+            )
+        # Before the reverse acceptor listens: a builder that dials registers after the seed, never under it.
+        if self.ctx.scheduler is not None and self.ctx.settings.reverse_acceptor.enabled:
+            await builder_platforms.seed(
+                self.ctx.instance_state, self.ctx.scheduler, self.ctx.settings.reverse_acceptor.remember_platforms
             )
 
         # The listeners do not wait for the other stores. A substituter that
