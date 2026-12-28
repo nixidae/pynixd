@@ -276,7 +276,6 @@ class QueuedBuild:
         # Client connections subscribed to this build's stderr stream.
         self.subscribers: list[ClientConn] = []
         self._subscriber_refs: dict[ClientConn, int] = {}
-        self.cancel_when_unsubscribed = False
         self._waiting_acts: dict[ClientConn, int] = {}
         """The BUILD_WAITING activity open for each client that joined a build
         somebody else asked for. Per client, because the client that asked for
@@ -297,9 +296,8 @@ class QueuedBuild:
         self.standalone = 0
         """Requests outside the goal system that want this build: op 36, or pynixd itself.
 
-        No goal request lets go for them, so a build one of them wants is
-        never cancelled for want of holders. In Nix two daemons never kill
-        each other's build (``derivation-building-goal.cc:421``).
+        :meth:`BuildQueue.release_standalone` gives one back, and until then no goal request that lets go ends the
+        build. In Nix two daemons never kill each other's build (``derivation-building-goal.cc:421``).
         nixidae/nixidae#1012."""
 
         self._sub_lock = anyio.Lock()
@@ -582,7 +580,7 @@ class QueuedBuild:
             self.told_wait = reason
             await self.post_log_and_fanout(LogNext(text=f"pynixd: {reason}\n"))
 
-    async def add_subscriber(self, client: ClientConn, *, cancel_on_unsubscribe: bool = False) -> None:
+    async def add_subscriber(self, client: ClientConn) -> None:
         """Register a client to receive this build's logs.
 
         Its sender starts at offset 0, so it replays the log so far, then sends each new message. A send that
@@ -618,8 +616,6 @@ class QueuedBuild:
         against carrying it.
         """
         async with self._sub_lock:
-            if cancel_on_unsubscribe:
-                self.cancel_when_unsubscribed = True
             if client in self._subscriber_refs:
                 self._subscriber_refs[client] += 1
                 return
@@ -1032,7 +1028,7 @@ class BuildQueue:
             )
             return build.build_id, answer
 
-    async def subscribe(self, build_id: BuildId, client: ClientConn, *, cancel_on_unsubscribe: bool = False) -> bool:
+    async def subscribe(self, build_id: BuildId, client: ClientConn) -> bool:
         """Subscribe a client to a build's log stream.
 
         Returns True if the build was found and subscriber added.
@@ -1041,7 +1037,7 @@ class BuildQueue:
             build = self._by_id.get(build_id)
             if build is None:
                 return False
-            await build.add_subscriber(client, cancel_on_unsubscribe=cancel_on_unsubscribe)
+            await build.add_subscriber(client)
             return True
 
     async def log_sent(self, build_id: BuildId, client: ClientConn) -> None:
@@ -1052,21 +1048,39 @@ class BuildQueue:
             await build.log_sent(client)
 
     async def unsubscribe(self, build_id: BuildId, client: ClientConn) -> bool:
-        """Remove a client subscription and cancel abandoned client-bound builds."""
+        """Remove one subscription of a client. It ends no build: a subscription is only about the log."""
         async with self.lock:
             build = self._by_id.get(build_id)
             if build is None:
                 return False
-            removed = await build.remove_subscriber(client)
-            if (
-                removed
-                and build.cancel_when_unsubscribed
-                and not build.subscribers
-                and not build.is_done
-                and not self._parent_lives_locked(build)
-            ):
-                self._cancel_locked(build, "pynixd: build cancelled because all clients disconnected")
-            return removed
+            return await build.remove_subscriber(client)
+
+    async def release_standalone(self, build_id: BuildId) -> None:
+        """A request without a goal, such as ``BuildDerivation``, gives back the claim that :meth:`enqueue` took."""
+        async with self.lock:
+            build = self._by_id.get(build_id)
+            if build is not None:
+                build.standalone -= 1
+                self._end_unwanted_locked(build, "pynixd: build cancelled because all clients disconnected")
+
+    async def release_build(self, build_id: BuildId, request_id: RequestId) -> bool:
+        """A goal request gives back one build before it ends, because its own time limit for the build passed.
+
+        :attr:`_held` keeps the build: :meth:`release_request` still ends the client's subscriptions to it. False when the
+        build has ended meanwhile, so its answer counts and not the limit.
+        """
+        async with self.lock:
+            build = self._by_id.get(build_id)
+            if build is None or build.is_done:
+                return False
+            build.holders.discard(request_id)
+            self._end_unwanted_locked(build, "pynixd: build cancelled because no goal waits for it")
+            return True
+
+    def _end_unwanted_locked(self, build: QueuedBuild, reason: str) -> None:
+        """Cancel *build* unless a goal request, another request or a build that it is nested in still claims it."""
+        if not (build.holders or build.standalone or build.is_done or self._parent_lives_locked(build)):
+            self._cancel_locked(build, reason)
 
     def _parent_lives_locked(self, build: QueuedBuild) -> bool:
         """Whether a build that *build* is nested in has not ended.
@@ -1082,22 +1096,19 @@ class BuildQueue:
     def _release_nested_locked(self, parent: QueuedBuild) -> None:
         """End each build nested in *parent* that nothing else wants, now that *parent* has ended."""
         for build in list(self._queue):
-            if (
-                parent.build_id in build.nested_in
-                and not build.is_done
-                and not build.holders
-                and not build.standalone
-                and not build.subscribers
-                and not self._parent_lives_locked(build)
-            ):
-                self._cancel_locked(build, "pynixd: build cancelled because the build it is nested in ended")
+            if parent.build_id in build.nested_in:
+                self._end_unwanted_locked(build, "pynixd: build cancelled because the build it is nested in ended")
 
     def _hold_locked(self, build: QueuedBuild, request_id: RequestId) -> None:
         build.holders.add(request_id)
         self._held.setdefault(request_id, set()).add(build.build_id)
 
-    async def release_request(self, request_id: RequestId) -> None:
-        """A goal request lets go of every build it holds, and is forgotten.
+    def holds_builds(self, request_id: RequestId) -> bool:
+        """Whether a goal request holds a build, or held one that it has not released."""
+        return bool(self._held.get(request_id))
+
+    async def release_request(self, request_id: RequestId, client: ClientConn | None = None) -> None:
+        """A goal request lets go of every build it holds, and is forgotten. *client* gets nothing more of those builds.
 
         **A build ends when no goal of any request waits for it.** Nix takes
         the same decision one step earlier: ``Worker::removeGoal`` at
@@ -1133,13 +1144,10 @@ class BuildQueue:
                     continue
                 build.holders.discard(request_id)
                 build.scheduler_request_ids.discard(request_id)
-                if (
-                    not build.holders
-                    and not build.standalone
-                    and not build.is_done
-                    and not self._parent_lives_locked(build)
-                ):
-                    self._cancel_locked(build, "pynixd: build cancelled because no goal waits for it")
+                # Here and not in the goals: a cancelled goal may leave subscriptions, and it can hold more than one.
+                while client is not None and await build.remove_subscriber(client):
+                    pass
+                self._end_unwanted_locked(build, "pynixd: build cancelled because no goal waits for it")
             self._given_up.discard(request_id)
             self._max_jobs.pop(request_id, None)
             self._keeps_going.pop(request_id, None)

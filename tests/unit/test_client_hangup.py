@@ -16,6 +16,7 @@ belonged to clients that were gone (issue #89).
 from __future__ import annotations
 
 import contextlib
+import functools
 import socket
 import sys
 from typing import TYPE_CHECKING, Any
@@ -26,10 +27,11 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import PynixdSettings, ScheduleMode
-from pynixd.connection import Connection
+from pynixd.connection import ClientConn, Connection
 from pynixd.context import PynixdContext
 from pynixd.goals import engine as engine_module
 from pynixd.goals.engine import GoalEngine
+from pynixd.handlers.build_derivation import BuildDerivationHandler
 from pynixd.hangup import wait_for_socket_hangup
 from pynixd.proxy import DaemonProxy
 from pynixd.scheduler import Scheduler
@@ -42,16 +44,25 @@ from pynixd.serde import (
     StorePath as SerdeStorePath,
 )
 from pynixd.serde.auth import Role
+from pynixd.serde.context import RequestContext, WriteContext
 from pynixd.ssh_server import start_ssh_server
 from pynixd.unix_socket import link_socket
-from pynixd.wire import SSHNixReader, SSHNixWriter, UnixNixReader, UnixNixWriter
+from pynixd.wire import (
+    PROTOCOL_VERSION,
+    BytesReader,
+    BytesWriter,
+    SSHNixReader,
+    SSHNixWriter,
+    UnixNixReader,
+    UnixNixWriter,
+)
 from pynixd_store.store_path import StorePath
 from tests._conftest.ssh_keys import make_ssh_test_keys
 from tests.conftest import serde_path
 from tests.functional.mock_store import MockStore
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
     from pathlib import Path
 
     from anyio.abc import TaskGroup
@@ -140,6 +151,101 @@ async def test_a_cancelled_request_lets_go_of_its_builds(monkeypatch: pytest.Mon
     assert taken["future"].done()
     assert "no goal waits for it" in taken["future"].result().result.error_msg
     assert engine.request_id not in queue._given_up
+
+
+def _nothing_is_left(queue: BuildQueue) -> None:
+    for build in queue.by_id.values():
+        assert build.is_done
+        assert not build.holders
+        assert not build.standalone
+        assert not build.subscribers
+
+
+async def _cancelled_after(turns: int, work: Callable[[], Awaitable[object]]) -> bool:
+    """Run *work* and cancel it after *turns* turns of the event loop. False when it had ended by itself."""
+    ended = False
+
+    async def run() -> None:
+        nonlocal ended
+        await work()
+        ended = True
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run)
+        for _ in range(turns):
+            await anyio.lowlevel.checkpoint()
+        tg.cancel_scope.cancel()
+    return not ended
+
+
+async def test_a_goal_request_cancelled_at_any_moment_leaves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No claim and no subscription, wherever the cancel lands: before the build is queued, or while its goal subscribes."""
+
+    class BuildsOne:
+        def __init__(self, engine: GoalEngine, request: object, client: ClientConn) -> None:
+            del request
+            self.engine = engine
+            self.client = client
+
+        async def result(self) -> None:
+            goal = await self.engine.get_build_derivation_goal(_build_request())
+            await goal.subscribe(self.client)
+            await goal.start()
+            await goal.wait_until_it_reached_the_queue()
+            await goal.subscribe(self.client)
+            await goal.result()
+
+    monkeypatch.setattr(engine_module, "BuildPathsWithResultsGoal", BuildsOne)
+    reached = 0
+    for turns in range(60):
+        ctx = _context()
+        assert ctx.scheduler is not None
+        queue = ctx.scheduler.queue
+        client = ClientConn(BytesWriter("client"))
+        request = BuildPathsWithResultsRequest(derived_paths=[], build_mode=BuildMode.NORMAL)
+        async with queue.sending():
+            engine = GoalEngine(ctx, Role.ADMIN)
+            assert await _cancelled_after(turns, functools.partial(engine.build_paths_with_results, request, client))
+            _nothing_is_left(queue)
+        reached += bool(queue.next_id > 1 or queue.by_id)
+    assert reached > 20
+
+
+async def test_a_request_that_fails_leaves_no_build_that_a_goal_took_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed request is not cancelled, so its goals still run while it lets go.
+
+    A goal that has not run its first step then waits for the queue's lock behind the release, and gets it: anyio
+    cancels no task that a lock was handed to. It queued a build that nobody wanted.
+    """
+    turns = 0
+
+    class FailsWhileItsGoalStarts:
+        def __init__(self, engine: GoalEngine, request: object, client: object) -> None:
+            del request, client
+            self.engine = engine
+
+        async def result(self) -> None:
+            goal = await self.engine.get_build_derivation_goal(_build_request())
+            await goal.start()
+            for _ in range(turns):
+                await anyio.lowlevel.checkpoint()
+            raise LookupError
+
+    monkeypatch.setattr(engine_module, "BuildPathsWithResultsGoal", FailsWhileItsGoalStarts)
+    queued = []
+    for turns in range(30):  # noqa: B007 -- the goal above reads it
+        ctx = _context()
+        assert ctx.scheduler is not None
+        queue = ctx.scheduler.queue
+        engine = GoalEngine(ctx, Role.ADMIN)
+        with pytest.raises(LookupError):
+            await engine.build_paths_with_results(
+                BuildPathsWithResultsRequest(derived_paths=[], build_mode=BuildMode.NORMAL)
+            )
+        _nothing_is_left(queue)
+        queued.append(queue.next_id > 1)
+    # The request failed before its goal ran a step, so this build came after the first release.
+    assert queued[0]
 
 
 @contextlib.contextmanager
@@ -261,6 +367,31 @@ async def test_a_hangup_cancels_the_build_only_that_client_wanted() -> None:
         assert build.is_done
         assert not build.subscribers
         assert len(s.ctx.sessions) == 0
+
+
+async def test_a_build_derivation_cancelled_at_any_moment_leaves_nothing() -> None:
+    """The handler, wherever the cancel lands: also between the queue's answer and its subscription."""
+    reached = 0
+    for turns in range(60):
+        ctx = _context()
+        assert ctx.scheduler is not None
+        queue = ctx.scheduler.queue
+        writer = BytesWriter("request")
+        await _build_request().to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION))
+        proxy = DaemonProxy(
+            BytesReader(writer.get_bytes()[8:]),  # The session has read the operation's number.
+            BytesWriter("answer"),
+            ctx=ctx,
+            role=Role.ADMIN,
+            schedule_mode=ScheduleMode.scheduler,
+            transport="unix",
+        )
+        request = RequestContext(proxy=proxy, role=Role.ADMIN, version=PROTOCOL_VERSION, username="tester")
+        async with queue.sending():
+            assert await _cancelled_after(turns, functools.partial(BuildDerivationHandler().handle, request))
+            _nothing_is_left(queue)
+        reached += bool(queue.next_id > 1 or queue.by_id)
+    assert reached > 20
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="kqueue's EV_EOF fires on a half-close too, as in Nix")

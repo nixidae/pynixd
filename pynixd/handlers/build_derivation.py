@@ -134,19 +134,15 @@ class BuildDerivationHandler(Handler):
             await ctx.proxy.send_error(str(exc))
             return None
         subscribed = False
-        if ctx.proxy.client is not None:
-            subscribed = await ctx.proxy.scheduler.queue.subscribe(
-                build_id,
-                ctx.proxy.client,
-                cancel_on_unsubscribe=True,
-            )
-        logger.info(
-            "build_derivation_enqueued",
-            build_id=build_id,
-            drv_path=self_req.drv_path,
-            required_count=len(self_req.derivation.input_srcs),
-        )
         try:
+            if ctx.proxy.client is not None:
+                subscribed = await ctx.proxy.scheduler.queue.subscribe(build_id, ctx.proxy.client)
+            logger.info(
+                "build_derivation_enqueued",
+                build_id=build_id,
+                drv_path=self_req.drv_path,
+                required_count=len(self_req.derivation.input_srcs),
+            )
             response = await answer.wait()
             await _hold_realised(ctx, response)
             if subscribed and ctx.proxy.client is not None:
@@ -161,11 +157,12 @@ class BuildDerivationHandler(Handler):
                 update={"result": response.result.for_the_wire(ctx.proxy.standard_features)},
             )
         finally:
-            # Shielded: a hung-up client cancels this, and the last
-            # unsubscribe is what ends a build nobody else wants. Issue #91.
+            # Shielded: a hung-up client cancels this, and the release is what
+            # ends a build nobody else wants. Issue #91.
             with anyio.CancelScope(shield=True):
                 if subscribed and ctx.proxy.client is not None:
                     await ctx.proxy.scheduler.queue.unsubscribe(build_id, ctx.proxy.client)
+                await ctx.proxy.scheduler.queue.release_standalone(build_id)
                 # The request answered and this client left the stream: a finished
                 # build nobody else streams can go, log buffer and all.
                 await ctx.proxy.scheduler.queue.prune()

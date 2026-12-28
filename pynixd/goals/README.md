@@ -144,8 +144,9 @@ The goal graph does not stream build logs itself. It forwards client
 subscriptions to the scheduler once a `BuildDerivationGoal` has a build id.
 
 `BuildDerivationGoal` tracks the subscriptions it creates and unsubscribes them
-when its scheduler future completes. The scheduler uses its subscriber reference
-counts to cancel client-bound builds when all explicit subscribers are gone.
+when its scheduler future completes. When the request ends,
+`BuildQueue.release_request` ends whatever subscription is left. A subscription
+is only about the log: a build ends when no request claims it.
 
 `pynixd/hangup.py` notices a client that has gone while its request waits. The
 session then cancels the request, and the request releases its builds.

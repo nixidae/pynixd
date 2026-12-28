@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
     from pynixd.connection import ClientConn
     from pynixd.goals.engine import GoalEngine
+    from pynixd.goals.results import GoalResult
 
 
 def _options(*, silent: int = 0, timeout: int | None = None) -> SetOptionsRequest:
@@ -132,8 +133,42 @@ async def test_a_later_holder_with_a_tighter_silence_limit_times_out_alone() -> 
 
     assert result.result.status == BuildResultStatus.TIMED_OUT
     assert result.result.error_msg == "timed out after 2 seconds"
-    # The owner still holds the build, and it runs on.
+    # The owner still holds the build, and it runs on. This request does not, although it has not ended.
     assert not shared.done()
+    assert build.holders == {RequestId(99)}
+
+
+async def test_a_build_that_ends_as_the_limit_passes_is_no_timeout() -> None:
+    """The goal waits for the queue's lock to let go, and the build's end is before it in that line."""
+    scheduler = _QueueScheduler()
+    queue = scheduler.queue
+    request = BuildDerivationRequest(
+        drv_path=StorePath(path="/nix/store/00000000000000000000000000000001-just-in-time.drv"),
+        derivation=BasicDerivation(platform="x86_64-linux", builder=""),
+        build_mode=BuildMode.NORMAL,
+    )
+    build_id, _ = await queue.enqueue(request, from_goal_path=True, goal_request_id=RequestId(99), options=_options())
+    build = queue.by_id[build_id]
+    build.started_at = build.last_output_at = time.monotonic()
+    client = ClientConn(BytesWriter("client"))
+    client.options = _options(silent=1)
+    goal = BuildDerivationGoal(cast("GoalEngine", FakeEngine(cast("object", scheduler))), request)  # type: ignore[arg-type]  # a fake scheduler
+    await goal.subscribe(client)
+    results: list[GoalResult] = []
+
+    async def waits() -> None:
+        results.append(await result_of(goal))
+
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(waits)
+            await goal.wait_until_it_reached_the_queue()
+            async with queue.lock:
+                built = BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
+                tg.start_soon(queue.complete, build_id, built)
+                await anyio.sleep(1.5)
+
+    assert results[0].result.status == BuildResultStatus.BUILT
 
 
 async def test_a_holder_that_goes_away_leaves_the_build_to_the_others() -> None:

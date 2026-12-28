@@ -295,7 +295,7 @@ A typed side-effect lane owned by the singleton scheduler. Build work lives in t
 The scheduler-owned substitution lane. It exposes `can_substitute(path)` for fast availability checks, `get_substituters(path)` for the healthy sources by priority, and `substitute(path)` for deduplicated path imports into the local store.
 
 ### Build Hold
-A goal request's claim on a queued build. `BuildQueue.enqueue` takes the hold under the same lock as the `.drv` deduplication, and records it both on the build (`QueuedBuild.holders`) and per request. When the request answers, `BuildQueue.release_request` drops every hold of that request in one step. A build that loses its last holder before it finishes is cancelled, unless a `BuildDerivation` request asked for it too. A build with no holders at all, which only `BuildDerivation` requests or pynixd itself asked for, is never ended this way.
+A goal request's claim on a queued build. `BuildQueue.enqueue` takes the hold under the same lock as the `.drv` deduplication, and records it both on the build (`QueuedBuild.holders`) and per request. When the request answers, `BuildQueue.release_request` drops every hold of that request in one step, and its client's subscriptions to those builds. A `BuildDerivation` request has no hold; it counts in `QueuedBuild.standalone` and gives that back with `BuildQueue.release_standalone`. A build lives while a request claims it: the last claim that goes ends a build that has not finished.
 
-### Client-Bound Build Subscription
-A build log subscription tied to an active client request. Client-bound subscriptions are reference-counted per build. If the last such subscriber is explicitly removed before completion, the queued build is cancelled; internal no-client scheduler users are not cancelled by this rule.
+### Build Log Subscription
+A client's place in the log of one build. It is counted per client, because a client can want one build as a root and as an input. It is only about the log: a build ends when its last [hold](#build-hold) or `BuildDerivation` request goes, and not when nobody reads its log.

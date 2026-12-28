@@ -182,8 +182,34 @@ class GoalEngine:
         finally:
             self._background = None
 
-    async def let_go_of_every_build(self) -> None:
-        """Give back every build reference that this request took.
+    @contextlib.asynccontextmanager
+    async def _building(self, client: ClientConn | None) -> AsyncIterator[None]:
+        """:meth:`running`, for a request that builds: its end is the moment it wants nothing more.
+
+        :meth:`let_go_of_every_build` says what the build queue does with that. Shielded: a hung-up client cancels the
+        request, and ``anyio.Lock`` raises at once inside a cancelled scope, which leaves the reference held. Issue #91.
+
+        **It lets go twice.** A goal that :meth:`reap` cancelled can still take a build after the first time: the
+        queue's lock was handed to it already, or it had not run its first step. Once :meth:`running` has ended, no goal
+        is left to take one. The first time is not enough alone, and the second would wait for a goal in a shielded wait.
+        """
+        op_trace = client.op_trace if client is not None else NO_OP_TRACE
+        try:
+            async with self.running():
+                try:
+                    yield
+                finally:
+                    with anyio.CancelScope(shield=True), op_trace.stage("let go"):
+                        # Before the release: whatever state the goals are in, nobody waits for them now.
+                        self.reap()
+                        await self.let_go_of_every_build(client)
+        finally:
+            if (scheduler := self.ctx.scheduler) is not None and scheduler.queue.holds_builds(self.request_id):
+                with anyio.CancelScope(shield=True):
+                    await self.let_go_of_every_build(client)
+
+    async def let_go_of_every_build(self, client: ClientConn | None) -> None:
+        """Give back every build reference that this request took, and *client*'s subscriptions to those builds.
 
         **The request is the unit that wants a build, and not the goal.** A
         request stops at its first failure with ``keep-going`` off, and the
@@ -199,7 +225,7 @@ class GoalEngine:
         scheduler = self.ctx.scheduler
         if scheduler is None:
             return
-        await scheduler.queue.release_request(self.request_id)
+        await scheduler.queue.release_request(self.request_id, client)
 
     async def expect(
         self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, clients: Sequence[ClientConn]
@@ -265,7 +291,7 @@ class GoalEngine:
         scheduler = self.ctx.scheduler
         if scheduler is None:
             return False
-        return await scheduler.queue.subscribe(build_id, client, cancel_on_unsubscribe=True)
+        return await scheduler.queue.subscribe(build_id, client)
 
     async def log_sent(self, build_id: BuildId, client: ClientConn) -> None:
         """Wait until *client* has the log of *build_id* so far: its answer comes after it."""
@@ -288,7 +314,7 @@ class GoalEngine:
         task already finished answers False and keeps its result. Sync, so
         it runs in a ``finally`` under cancellation too. Queue builds live and
         die by their own references (:meth:`let_go_of_every_build` gives this
-        request's back first); this only stops the waiting. Issue #79.
+        request's back next); this only stops the waiting. Issue #79.
         """
         reaped = sum(1 for goal in self._goals.values() if goal.cancel())
         if reaped:
@@ -355,29 +381,16 @@ class GoalEngine:
             return straight
         op_trace = client.op_trace if client is not None else NO_OP_TRACE
         op_trace.annotate("pynixd.derived_paths", len(request.derived_paths))
-        async with self.running():
+        async with self._building(client):
             if (auto_gc := self.ctx.local_store.auto_gc) is not None:
                 self.goal_group.spawn(auto_gc.while_building, session=session.current())
             self.hold = hold
-            try:
-                with op_trace.stage("goals"):
-                    response = await BuildPathsWithResultsGoal(self, request, client).result()
-                if hold is not None:
-                    with op_trace.stage("hold"):
-                        await hold(list(_realised_paths(response)))
-                return response
-            finally:
-                # The answer of this request is the moment it wants nothing more.
-                # `let_go_of_every_build` says what the build queue does with that.
-                # Shielded: a hung-up client cancels this request, and
-                # `anyio.Lock` raises at once inside a cancelled scope, which
-                # leaves the reference held. Issue #91.
-                with anyio.CancelScope(shield=True), op_trace.stage("let go"):
-                    try:
-                        await self.let_go_of_every_build()
-                    finally:
-                        # Whatever state the goals are in, nobody waits for them now.
-                        self.reap()
+            with op_trace.stage("goals"):
+                response = await BuildPathsWithResultsGoal(self, request, client).result()
+            if hold is not None:
+                with op_trace.stage("hold"):
+                    await hold(list(_realised_paths(response)))
+            return response
 
     async def _the_store_answers(
         self, request: BuildPathsRequest | BuildPathsWithResultsRequest, client: ClientConn | None
@@ -420,34 +433,27 @@ class GoalEngine:
         The deriver builds every output in repair mode. Raises :exc:`RepairError` with Nix's text when *path* has no
         valid deriver. Nix makes a fresh ``Worker`` for each path, so each call takes a fresh engine.
         """
-        async with self.running():
+        async with self._building(client):
+            ids = await self.substituter_ids_for(client)
+            substitute = await self.get_substitute_path_goal(path, ids, repair=True, keys=keys_for(client))
+            # The client reads "copying path" from the goal's messages (`verify-inner.sh:68`).
+            await substitute.subscribe(client)
             try:
-                ids = await self.substituter_ids_for(client)
-                substitute = await self.get_substitute_path_goal(path, ids, repair=True, keys=keys_for(client))
-                # The client reads "copying path" from the goal's messages (`verify-inner.sh:68`).
-                await substitute.subscribe(client)
-                try:
-                    attempt = await substitute.result()
-                finally:
-                    with anyio.CancelScope(shield=True):
-                        await substitute.unsubscribe(client)
-                if attempt.found and result_succeeded(attempt.result.result):
-                    return
-                engine = self._engine_store().engine
-                info = await engine.query_path_info(str(path))
-                deriver = str(info.info.deriver) if info is not None else ""
-                if not deriver or not await engine.is_valid_path_uncached(deriver):
-                    raise RepairError(f"cannot repair path '{magenta(str(path))}'")
-                every = DerivedPath.built(StorePath(deriver), OutputsAll())
-                goal = await self.get_ensure_derived_path_goal(every, BuildMode.REPAIR, ids)
-                await goal.subscribe(client)
-                await goal.result()
+                attempt = await substitute.result()
             finally:
                 with anyio.CancelScope(shield=True):
-                    try:
-                        await self.let_go_of_every_build()
-                    finally:
-                        self.reap()
+                    await substitute.unsubscribe(client)
+            if attempt.found and result_succeeded(attempt.result.result):
+                return
+            engine = self._engine_store().engine
+            info = await engine.query_path_info(str(path))
+            deriver = str(info.info.deriver) if info is not None else ""
+            if not deriver or not await engine.is_valid_path_uncached(deriver):
+                raise RepairError(f"cannot repair path '{magenta(str(path))}'")
+            every = DerivedPath.built(StorePath(deriver), OutputsAll())
+            goal = await self.get_ensure_derived_path_goal(every, BuildMode.REPAIR, ids)
+            await goal.subscribe(client)
+            await goal.result()
 
     async def _straight_to_the_store(self, request: Any) -> Any:
         """The local store's daemon does the work for the session's client, and pynixd carries the bytes.

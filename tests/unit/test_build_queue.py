@@ -7,6 +7,7 @@ import pytest
 
 from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
 from pynixd.build_queue import BuildQueue
+from pynixd.connection import ClientConn
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -18,6 +19,7 @@ from pynixd.serde import (
     TimeSpan,
     Verbosity,
 )
+from pynixd.wire import BytesWriter
 from pynixd_store.store_path import StorePath
 
 
@@ -136,6 +138,84 @@ async def test_a_build_that_no_goal_ever_held_is_left_alone() -> None:
     await queue.release_request(RequestId(1))
 
     assert not future.done()
+
+
+class _HungUp(BytesWriter):
+    def write(self, data: bytes) -> None:
+        raise BrokenPipeError
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("goal_requests", "leave", "ended"),
+    [
+        pytest.param([1], ["goal 1"], [True], id="one goal request"),
+        pytest.param([1, 2], ["goal 1", "goal 2"], [False, True], id="two goal requests"),
+        pytest.param([1], ["op 36", "goal 1"], [False, True], id="op 36 leaves first"),
+        pytest.param([1], ["goal 1", "op 36"], [False, True], id="op 36 leaves last"),
+        pytest.param([], ["log of op 36", "op 36"], [False, True], id="op 36 hung up in its log"),
+        pytest.param([1], ["limit of 1", "goal 1"], [True, True], id="own time limit"),
+        pytest.param(
+            [1, 2], ["limit of 1", "goal 1", "goal 2"], [False, False, True], id="own time limit of one of two"
+        ),
+    ],
+)
+async def test_a_build_lives_while_a_request_claims_it(
+    goal_requests: list[int], leave: list[str], ended: list[bool]
+) -> None:
+    """Whoever leaves, and in whatever order, the last claim ends the build, and no subscription stays.
+
+    A goal request's client subscribes twice, as for a build that is both a root and an input. nixidae/security#108.
+    """
+    queue = BuildQueue()
+    request = _build_request(StorePath("/nix/store/00000000000000000000000000000001-shared.drv"))
+    clients = {n: ClientConn(BytesWriter(f"client {n}")) for n in goal_requests}
+    alone = ClientConn(BytesWriter("op 36"))
+    async with queue.sending():
+        for n, client in clients.items():
+            build_id, answer = await queue.enqueue(request, from_goal_path=True, goal_request_id=RequestId(n))
+            await queue.subscribe(build_id, client)
+            await queue.subscribe(build_id, client)
+        if any("op 36" in who for who in leave):
+            build_id, answer = await queue.enqueue(request)
+            await queue.subscribe(build_id, alone)
+        build = queue.by_id[build_id]
+
+        seen = []
+        for who in leave:
+            if who == "log of op 36":
+                alone.w = _HungUp()
+                build.post_log_bytes(b"a line")
+                with anyio.fail_after(5):
+                    while build.subscribers:
+                        await anyio.lowlevel.checkpoint()
+            elif who == "op 36":
+                await queue.unsubscribe(build_id, alone)
+                await queue.release_standalone(build_id)
+            elif who == "limit of 1":
+                await queue.release_build(build_id, RequestId(1))
+            else:
+                n = int(who.removeprefix("goal "))
+                await queue.release_request(RequestId(n), clients[n])
+                assert clients[n] not in build.subscribers
+            seen.append(answer.done())
+
+    assert seen == ended
+    assert not build.subscribers
+
+
+@pytest.mark.anyio
+async def test_a_client_that_stops_listening_ends_no_build() -> None:
+    """A subscription is only about the log: the request still wants the outputs."""
+    queue = BuildQueue()
+    request = _build_request(StorePath("/nix/store/00000000000000000000000000000001-quiet.drv"))
+    client = ClientConn(BytesWriter("client"))
+    async with queue.sending():
+        build_id, answer = await queue.enqueue(request, from_goal_path=True, goal_request_id=RequestId(1))
+        await queue.subscribe(build_id, client)
+        await queue.unsubscribe(build_id, client)
+
+        assert not answer.done()
 
 
 @pytest.mark.anyio

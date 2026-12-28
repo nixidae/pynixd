@@ -338,7 +338,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         """
         scheduler = self.engine.ctx.scheduler
         build = None if scheduler is None else scheduler.queue.by_id.get(build_id)
-        if build is None:
+        if scheduler is None or build is None:
             return await answer.wait()
         silent, timeout = limits_the_owner_leaves(mine, build.options)
         if not silent and not timeout:
@@ -346,6 +346,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         while not answer.done():
             passed, wait = limit_reached(build, silent, timeout, time.monotonic())
             if passed is not None:
+                if not await scheduler.queue.release_build(build_id, self.engine.request_id):
+                    break
                 log.info("build_holder_timed_out", build_id=int(build_id), after_s=passed)
                 return _timed_out(passed)
             with anyio.move_on_after(wait):

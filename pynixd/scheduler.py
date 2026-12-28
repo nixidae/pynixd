@@ -702,6 +702,9 @@ class Scheduler:
         t_hint = time.monotonic()
 
         builders, pools = await self.reach(options, askers)
+        sandbox = self.local_store.sandbox_builder
+        external = frozenset() if sandbox is None else await sandbox.external_builder_systems(options)
+        # No await after the enqueue: a caller cancelled there would hold a claim and not know its build.
         res = await self.queue.enqueue(
             request,
             expected_duration=hint,
@@ -736,9 +739,8 @@ class Scheduler:
                 paths=len(queued.absent_inputs),
                 nar_bytes=sum(d.info.info.nar_size for d in queued.absent_inputs.values()),
             )
-        sandbox = self.local_store.sandbox_builder
-        if queued is not None and sandbox is not None:
-            queued.external_systems |= await sandbox.external_builder_systems(options)
+        if queued is not None:
+            queued.external_systems |= external
         t_enqueue = time.monotonic()
         self.trigger()
 

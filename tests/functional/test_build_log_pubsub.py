@@ -187,7 +187,7 @@ async def _late_subscriber(build: QueuedBuild) -> None:
     assert buf2.get_bytes().endswith(buf1.get_bytes())
 
 
-async def test_client_bound_build_cancels_after_last_unsubscribe() -> None:
+async def test_a_build_of_one_client_ends_when_its_request_gives_it_back() -> None:
     queue = BuildQueue()
     drv_path = StorePath("/nix/store/00000000000000000000000000000001-test.drv")
     request = BuildDerivationRequest(
@@ -199,19 +199,20 @@ async def test_client_bound_build_cancels_after_last_unsubscribe() -> None:
     client = ClientConn(BytesWriter("client"))
 
     async with queue.sending():
-        assert await queue.subscribe(build_id, client, cancel_on_unsubscribe=True)
-        assert await queue.subscribe(build_id, client, cancel_on_unsubscribe=True)
+        assert await queue.subscribe(build_id, client)
+        assert await queue.subscribe(build_id, client)
 
+        assert await queue.unsubscribe(build_id, client)
         assert await queue.unsubscribe(build_id, client)
         assert not future.done()
 
-        assert await queue.unsubscribe(build_id, client)
+        await queue.release_standalone(build_id)
     assert future.done()
     assert future.result().result.status == BuildResultStatus.MISC_FAILURE
     assert "all clients disconnected" in future.result().result.error_msg
 
 
-async def test_client_bound_active_build_task_cancels_after_last_unsubscribe() -> None:
+async def test_a_running_build_of_one_client_ends_when_its_request_gives_it_back() -> None:
     local_store = MockStore("local", feature_matrix={"x86_64-linux": set()})
     remote = MockStore("remote", feature_matrix={"x86_64-linux": set()})
     ctx = PynixdContext(
@@ -234,11 +235,12 @@ async def test_client_bound_active_build_task_cancels_after_last_unsubscribe() -
     client = ClientConn(BytesWriter("client"))
 
     async with scheduler.workers():
-        assert await scheduler.queue.subscribe(build_id, client, cancel_on_unsubscribe=True)
+        assert await scheduler.queue.subscribe(build_id, client)
         await scheduler.schedule()
         build = scheduler.queue.by_id[build_id]
         assert build.is_building
         assert await scheduler.queue.unsubscribe(build_id, client)
+        await scheduler.queue.release_standalone(build_id)
 
         for _ in range(20):
             if not build.is_building:
