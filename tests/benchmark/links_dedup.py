@@ -161,7 +161,7 @@ def _rows(links: Iterable[tuple[int, str]]) -> list[dict[str, object]]:
 def index_links(store: Path, index: Path) -> dict[str, float | int]:
     """`PynixdLink` for every entry of `.links`, written as the collector's backfill writes it."""
     with sqlite3.connect(index, isolation_level=None) as conn:
-        for statement in MIGRATIONS[-1].statements:
+        for statement in next(step for step in MIGRATIONS if step.name == "links").statements:
             conn.execute(statement)
         rows = 0
         for chunk in itertools.batched(collect.link_entries(_links_dir(store)), 50_000, strict=False):
