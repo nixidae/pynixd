@@ -5,12 +5,14 @@ It needs unprivileged user namespaces; the guest has them, as `nix build --store
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -128,6 +130,44 @@ def test_the_helper_ends_what_a_build_left_as_the_uid_it_sees(
 ) -> None:
     spec = {"chroot": chroot, "pid_namespace": pid_namespace, "build_user": build_user, "sandbox_uid": 1000}
     assert uid_left_running(spec) == uid  # type: ignore[arg-type]  # the keys it reads, not a whole ChildSpec
+
+
+def test_a_stopped_sandbox_has_no_process_when_its_helper_ends(tmp_path: Path) -> None:
+    """The caller deletes the sandbox's directories next. nixidae/nixidae#2292."""
+    # 7919 names this test's processes: the sandbox's pid 1, one child, and one in a process group of its own.
+    script = "sleep 7919 & set -m; sleep 7919 & echo up; exec sleep 7919"
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(_spec(tmp_path / "root", script)))
+    read, write = os.pipe()
+    with subprocess.Popen(
+        [sys.executable, "-m", "pynixd_store.builder.child", str(spec_file), str(write)],
+        pass_fds=(write,),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as helper:
+        os.close(write)
+        if helper.stdout is None:
+            raise AssertionError("no pipe")
+        try:
+            said = helper.stdout.readline()
+            assert said == b"up\n", (said, helper.poll(), os.read(read, 1000))
+            assert _count("7919") >= 1
+            helper.send_signal(signal.SIGTERM)
+            helper.wait(timeout=20)
+            assert _count("7919") == 0
+        finally:
+            helper.kill()
+    os.close(read)
+
+
+def _count(argument: str) -> int:
+    """The processes on this host that have *argument*."""
+    found = 0
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            with contextlib.suppress(OSError):
+                found += argument.encode() in (entry / "cmdline").read_bytes().split(b"\0")
+    return found
 
 
 def _effective_capabilities() -> int:
