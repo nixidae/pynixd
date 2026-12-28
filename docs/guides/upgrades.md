@@ -129,6 +129,14 @@ remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When a pool has a feature named `unsandboxed`
+
+From 28 December 2026, the feature `unsandboxed` belongs to pynixd: it marks a
+[build outside the sandbox](cloud-builders.md#run-tests-that-cannot-run-in-the-sandbox).
+pynixd does not start when a pool names it without `allow_no_chroot`. It also signs no
+output of a derivation that requires it. If you use the name as a label of your own,
+choose another one.
+
 ## When builds leave memory free
 
 From 27 December 2026, `pressure.others_cgroup` replaces `pressure.shared_cgroup` and `pressure.reclaim_file`. An old
