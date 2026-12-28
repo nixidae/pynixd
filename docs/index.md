@@ -71,6 +71,7 @@ design/kubernetes-builds
 design/delta-transfer
 design/upgrade-handover
 design/handover-queue
+design/background-sync
 design/database-move
 design/bucket-path-locks
 design/kubernetes-ha-routing
