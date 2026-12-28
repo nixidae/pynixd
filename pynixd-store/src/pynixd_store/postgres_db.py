@@ -280,6 +280,9 @@ class PostgresBackend:
                 await self._shared_locks.close()
             await self._pool.close(timeout=_POOL_CLOSE_SECONDS)
 
+    async def sync_log(self) -> None:
+        """The server put each commit on its disk before it answered."""
+
     def shared_locks(self) -> PostgresSharedLocks:
         """Session advisory locks on a connection of their own (:mod:`pynixd_store.postgres_locks`)."""
         if self._shared_locks is None:

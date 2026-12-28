@@ -37,7 +37,16 @@ from nix_daemon_protocol.store_path import StorePath
 
 from .. import native, optimise
 from ..active_builds import ActiveBuild
-from ..add import PathLock, acquire_all, delete_path, one_unit, release_locks, sync_store_path, syncs_each_path
+from ..add import (
+    PathLock,
+    acquire_all,
+    delete_path,
+    one_unit,
+    release_locks,
+    sync_store_path,
+    syncs_each_path,
+    syncs_repair,
+)
 from ..content_address import Method, fixed_output_address, output_method
 from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
@@ -1355,6 +1364,7 @@ async def build(
         except PlainError as e:
             return LocalBuildResult(BuildResultStatus.MISC_FAILURE, str(e), raised=True)
         if not check:
+            await engine.db.nix.sync_deletes(str(info.path) for info in collected.infos.values())
             try:
                 await place_outputs(
                     drv_path,
@@ -1401,13 +1411,20 @@ async def build(
                     times.optimise_ms = ms_since(started)
                     times.optimise_backend = native.backend()
                 started = time.monotonic()
-                if settings.fsync_store_paths or syncs_each_path(engine, await engine.settings()):
+                import_settings = await engine.settings()
+                unsynced = list(fresh)
+                if syncs_repair(import_settings, repair=repair):
+                    # The valid ones too: the repair replaced them. A file that is synced already costs microseconds.
+                    unsynced = [info.path.name for info in collected.infos.values()]
+                elif not (settings.fsync_store_paths or syncs_each_path(engine, import_settings)):
+                    unsynced = []
+                if unsynced:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
                     # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`
                     # syncs any path, before its row commits (nixidae/nixidae#1699); Lillecarl/nix#402.
                     with measured(times.sync_cpu):
-                        await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
+                        await anyio.to_thread.run_sync(_sync, layout.real_store_dir, unsynced)
                 times.sync_ms = ms_since(started)
                 started = time.monotonic()
                 await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)

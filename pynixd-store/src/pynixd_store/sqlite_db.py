@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 import anyio
+import anyio.to_thread
 import structlog
 
 from .crossings import Crossings, Spent
@@ -531,6 +533,17 @@ async def create_wal_database(db_path: Path) -> None:
             await conn.execute("PRAGMA journal_mode = WAL")
 
 
+def _sync_file(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return  # no WAL: each commit synced itself, or a checkpoint took it all
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class SqliteBackend:
     """The engine half of :class:`LocalStoreDB` for one ``db.sqlite``: its connection pool and everything that knows the file."""
 
@@ -797,6 +810,10 @@ class SqliteBackend:
             wal_bytes_after=await anyio.to_thread.run_sync(_size_or_none, wal),
         )
         return True
+
+    async def sync_log(self) -> None:
+        # Takes no lock: SQLite's are on the database file and on `-shm`, so to open and close this one drops none.
+        await anyio.to_thread.run_sync(_sync_file, Path(f"{self.db_path}-wal"))
 
     def shared_locks(self) -> FileSharedLocks | None:
         """OFD locks on ``bucket.locks`` beside the database file."""

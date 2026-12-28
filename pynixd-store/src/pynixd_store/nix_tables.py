@@ -8,9 +8,11 @@ are :class:`LocalStoreDB`'s.
 from __future__ import annotations
 
 import time
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Final
 
 import anyio
+import structlog
 
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.nar_hash import NARHash
@@ -25,7 +27,7 @@ from .coalesce import CoalescedReads
 from .database import DatabaseBusy
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
 
     from .database import Params, Row, Session
     from .local_store_db import LocalStoreDB
@@ -58,6 +60,12 @@ def path_info(row: Row, references: Iterable[str], codec: Codec) -> ValidPathInf
     )
 
 
+log = structlog.get_logger(__name__)
+
+_DELETED_MAX: Final = 10_000
+"""How many deleted paths wait in memory for a sync of the log."""
+
+
 class NixTables:
     """The queries and writes of Nix's ``LocalStore`` over its own tables, on the pool of *db*."""
 
@@ -68,6 +76,8 @@ class NixTables:
             True: CoalescedReads(self._realisations_by_path),
             False: CoalescedReads(self._realisations_by_hash),
         }
+        self._deleted: dict[str, object] = {}
+        """The paths whose delete may not be on the disk yet, each with a token of its last delete."""
 
     async def is_valid_path(self, path: str) -> bool:
         return await self._validity.get(path) is not None
@@ -224,13 +234,49 @@ class NixTables:
         )
 
     async def invalidate_path(self, path: str) -> None:
-        await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
+        async with self._deleting(path):
+            await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
 
     async def invalidate_path_checked(self, path: str) -> set[str]:
         """Invalidate *path* unless another valid path refers to it; those referrers."""
-        return await self._write(
-            "invalidate_path_checked", lambda session: register.invalidate_path_checked(session, path)
-        )
+        async with self._deleting(path):
+            return await self._write(
+                "invalidate_path_checked", lambda session: register.invalidate_path_checked(session, path)
+            )
+
+    @asynccontextmanager
+    async def _deleting(self, path: str) -> AsyncIterator[None]:
+        # Before the commit too: a task that finds the path gone must find it here. After it, because
+        # `sync_deletes` may have emptied the set in between.
+        self._deleted[path] = object()
+        try:
+            yield
+        finally:
+            self._deleted[path] = object()
+        if len(self._deleted) >= _DELETED_MAX:
+            try:
+                await self._sync_deletes()
+            except OSError:
+                # The row is gone, so the caller goes on to the files. The next delete tries again.
+                log.warning("deletes_not_synced", paths=len(self._deleted), exc_info=True)
+
+    async def sync_deletes(self, paths: Iterable[str]) -> None:
+        """Call it before the files of *paths* go into place: a delete of one by this process is then on the disk.
+
+        Else a stop of the machine can lose both the delete and the new registration. The old row comes back, over new
+        files that never reached the disk, and nothing tells the next start to look at them. A sync takes 9 ms, so not
+        each delete does it: few paths come back that soon.
+        """
+        if any(path in self._deleted for path in paths):
+            await self._sync_deletes()
+
+    async def _sync_deletes(self) -> None:
+        settled = dict(self._deleted)
+        if self._db.backend.synchronous != "OFF":
+            await self._db.backend.sync_log()
+        for path, token in settled.items():
+            if self._deleted.get(path) is token:
+                del self._deleted[path]
 
     async def forget_dead_drv_traces(self) -> int:
         """Delete the rows :func:`register.dead_drv_traces` finds, and take the write lock only when it finds one."""

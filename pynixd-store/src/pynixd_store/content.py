@@ -217,7 +217,12 @@ class DiskContent(Attached):
         stage = add.stage_of(payload)
         async with add.one_unit(engine, {str(info.path): real}):
             placement = await add.placement_for(
-                engine, options.ignored_acls, repair, options.auto_optimise, options.fsync
+                engine,
+                [str(info.path)],
+                ignored_acls=options.ignored_acls,
+                repair=repair,
+                auto_optimise=options.auto_optimise,
+                fsync=options.fsync,
             )
             await add.stage_into_place(engine, info, real, stage, placement)
             yield Placed(info)

@@ -769,7 +769,9 @@ async def add_dump(
         delete_lock = False
         try:
             if repair or not await engine.is_valid_path_uncached(path):
-                placement = await placement_for(engine, ignored_acls, repair, auto_optimise, fsync)
+                placement = await placement_for(
+                    engine, [path], ignored_acls=ignored_acls, repair=repair, auto_optimise=auto_optimise, fsync=fsync
+                )
                 async with one_unit(engine, {path: real}):
                     created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
                     await engine.db.links.record(created)
@@ -898,9 +900,8 @@ async def add_placed(
         # Not cancellable, as in `add_dump`.
         await anyio.to_thread.run_sync(lock_all)
         taken = {str(path) for path in await engine.query_valid_paths(wanted)}
-        placement = await placement_for(engine, IGNORED_ACLS, False, None, None)
-
         placing = [path for path in wanted if path not in taken]
+        placement = await placement_for(engine, placing, ignored_acls=IGNORED_ACLS)
 
         def place() -> list[tuple[int, str]]:
             return [link for path in placing for link in _move_into_place(by_path[path].staged, real[path], placement)]
@@ -963,22 +964,43 @@ def _remove_orphans(orphans: list[Path]) -> None:
 
 
 async def placement_for(
-    engine: StoreEngine, ignored_acls: frozenset[str], repair: bool, auto_optimise: bool | None, fsync: bool | None
+    engine: StoreEngine,
+    paths: Iterable[str],
+    *,
+    ignored_acls: frozenset[str],
+    repair: bool = False,
+    auto_optimise: bool | None = None,
+    fsync: bool | None = None,
 ) -> Placement:
     """``auto-optimise-store`` and ``fsync-store-paths``: each the session's override, else the store's setting.
 
     A store with ``fsync-metadata`` on syncs every path, whatever a session asks: a durable row over files a crash
     can lose is a valid path with wrong contents (nixidae/nixidae#1699). In the ``background`` mode its steps do that
     instead, once the first has ended (:mod:`background_sync`).
+
+    The caller moves *paths* into place next (:meth:`NixTables.sync_deletes
+    <pynixd_store.nix_tables.NixTables.sync_deletes>`).
     """
+    await engine.db.nix.sync_deletes(paths)
     settings = await engine.settings()
     optimising = settings.auto_optimise_store if auto_optimise is None else auto_optimise
     return Placement(
         ignored_acls,
         engine.layout.links_dir if optimising else None,
         repair,
-        syncs_each_path(engine, settings) or (settings.fsync_store_paths if fsync is None else fsync),
+        syncs_each_path(engine, settings)
+        or syncs_repair(settings, repair=repair)
+        or (settings.fsync_store_paths if fsync is None else fsync),
     )
+
+
+def syncs_repair(settings: ImportSettings, *, repair: bool) -> bool:
+    """Whether a repair syncs the files it writes, also where a step covers new paths.
+
+    A lost registration of a new path leaves files with no row. That of a repair leaves the old row, which calls the
+    new files good.
+    """
+    return repair and settings.fsync_metadata
 
 
 def syncs_each_path(engine: StoreEngine, settings: ImportSettings) -> bool:

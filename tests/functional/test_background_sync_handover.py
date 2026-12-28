@@ -19,6 +19,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store import Store, local_store_for
 from pynixd_store import add, background_sync, gc, unclean
+from pynixd_store.builder import local
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -37,7 +38,7 @@ async def _serve(tmp_path: Path, name: str) -> AsyncIterator[str]:
         store_path=root,
         no_probe=True,
         managed=True,
-        nix_config=for_test_store(substituters=()).model_copy(update={"fsync_metadata": True}),
+        nix_config=for_test_store(substituters=()).model_copy(update={"fsync_metadata": True, "trusted_users": ["*"]}),
         postgres=None,
         sync="background",
     )
@@ -103,3 +104,26 @@ async def test_the_old_process_steps_once_more_before_it_goes(tmp_path: Path, mo
     assert own_syncs == [], "a path synced on its own after the first step"
     assert unclean.find(tmp_path / "store/nix/var/nix").last is None, "a clean stop left its marker"
     assert "unclean_stop_checked" not in {entry["event"] for entry in logs}
+
+
+async def test_a_repaired_output_syncs_where_a_new_one_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row of a repaired output is there already: a stop of the machine leaves it over files nobody synced."""
+    synced: list[str] = []
+    monkeypatch.setattr(local, "sync_store_path", lambda path: synced.append(path.name))
+    expression = (
+        'derivation { name = "repaired"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        'args = [ "-c" "echo good > $out" ]; }'
+    )
+    async with _serve(tmp_path, "one") as url:
+        build = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", expression]
+        _rc, out, _err, _both = await run_subproc(build)
+        name = out.strip().rsplit("/", 1)[-1]
+        assert synced == []
+        file = tmp_path / "store/nix/store" / name
+        file.chmod(0o644)  # noqa: ASYNC240 -- test setup
+        file.write_text("bad\n")  # noqa: ASYNC240 -- test setup
+        await run_subproc([*build, "--repair"])
+        assert file.read_text() == "good\n"  # noqa: ASYNC240 -- the check
+    assert synced == [name]

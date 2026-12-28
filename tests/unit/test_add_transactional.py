@@ -8,13 +8,14 @@ keeps the files under each row durable as well.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import pytest
 
-from pynixd_store import native
-from pynixd_store.add import add_dump
+from pynixd_store import native, nix_tables
+from pynixd_store.add import add_dump, delete_path
 from pynixd_store.content_address import Method
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
@@ -180,3 +181,75 @@ async def test_a_cancel_during_registration_keeps_the_row_and_the_files(tmp_path
 
 async def _async(value: dict[str, Any]) -> dict[str, Any]:
     return value
+
+
+def _covered(engine: StoreEngine) -> None:
+    """The ``background`` mode after its first step: a new path skips its own sync."""
+    engine.background_sync = cast("Any", SimpleNamespace(covers=True))
+
+
+async def test_a_repair_syncs_its_files_where_a_new_path_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost registration of a repair leaves the old row over the new files, and nothing checks them."""
+    nar = _tree(tmp_path / "src")
+    events: list[str] = []
+    async with _engine(tmp_path / "root") as engine:
+        engine._read_config = lambda: _async(_with(**{"fsync-store-paths": False, "fsync-metadata": True}))
+        _covered(engine)
+        _record_fsyncs(monkeypatch, events)
+        real = engine.layout.real_path(PATH)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert not _synced(events, real / "data")
+
+        async def mark() -> None:
+            events.append("commit")
+
+        _wrap_commit(engine, mark)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=True)
+    assert _synced(events[: events.index("commit")], real / "data")
+
+
+async def test_a_path_that_comes_back_waits_until_its_delete_is_on_the_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop of a machine can lose the delete and the new row: the old row then names files that nobody synced."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        real = engine.layout.real_path(PATH)
+        in_place: list[bool] = []
+        sync_log = engine.db.backend.sync_log
+
+        async def noted() -> None:
+            in_place.append(os.path.lexists(real))
+            await sync_log()
+
+        monkeypatch.setattr(engine.db.backend, "sync_log", noted)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert in_place == [], "a new path pays nothing"
+
+        await engine.invalidate_path(str(PATH))
+        delete_path(real)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert in_place == [False]
+
+        await engine.db.nix.sync_deletes([str(PATH)])
+        assert in_place == [False], "one sync settles the delete"
+
+
+async def test_the_deletes_in_memory_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sync of the log settles them all. One that fails does not undo the delete that asked for it."""
+    monkeypatch.setattr(nix_tables, "_DELETED_MAX", 2)
+    async with _engine(tmp_path / "root") as engine:
+        nix = engine.db.nix
+
+        async def fails() -> None:
+            raise OSError(5, "Input/output error")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(engine.db.backend, "sync_log", fails)
+            await nix.invalidate_path("/nix/store/a")
+            await nix.invalidate_path("/nix/store/b")
+        assert set(nix._deleted) == {"/nix/store/a", "/nix/store/b"}
+        await nix.invalidate_path("/nix/store/c")
+        assert not nix._deleted

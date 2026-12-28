@@ -156,6 +156,10 @@ class Backend(Protocol):
         """``True`` when a checkpoint ran; ``False`` when the engine or the database has none to run."""
         ...
 
+    async def sync_log(self) -> None:
+        """Put every commit so far on the disk. SQLite's ``synchronous = NORMAL`` leaves the last ones to the kernel."""
+        ...
+
     def shared_locks(self) -> SharedLocks | None:
         """The path locks every process on this database sees, made at the first call and closed with the backend.
 
