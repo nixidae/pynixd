@@ -144,8 +144,8 @@ The second client reads `waiting for lock on …`. These are Nix's words for "an
 client's build runs already". Then it reads the whole build log from its first line.
 
 **Build logs** go to each client that waits for the build, at the speed of that
-client. A slow client does not stop the build or the others. pynixd sends the
-result only after the client has the log.
+client. A client that is slow, or that you stopped with Ctrl-Z, does not stop the build
+or the others. pynixd sends the result only after the client has the log.
 
 ## When a build fails
 

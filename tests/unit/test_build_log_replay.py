@@ -45,6 +45,9 @@ class FakeClient:
             await self.until.wait()
         self.blocks.append(raw)
 
+    def post(self, data: bytes) -> None:
+        self.blocks.append(data)
+
     def received(self) -> bytes:
         return b"".join(self.blocks)
 

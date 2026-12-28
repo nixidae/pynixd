@@ -668,7 +668,7 @@ class QueuedBuild:
         return ", ".join(f"'{one}'" for one in named or [str(self.request.drv_path)])
 
     async def _say_it_is_waiting(self, client: ClientConn) -> None:
-        """Open a BUILD_WAITING activity for one client.
+        """Open a BUILD_WAITING activity for one client. :meth:`remove_subscriber` closes it.
 
         Not through :meth:`post_log`: that writes to the shared log, which every
         later subscriber replays. This activity belongs to one client, and the
@@ -681,26 +681,24 @@ class QueuedBuild:
             type=ActivityType.BUILD_WAITING,
             text=f"waiting for lock on {self._what_it_is_waiting_on()}",
         )
-        if await self._send_one(client, message) is None:
+        if await self._post_one(client, message):
             self._waiting_acts[client] = act_id
 
-    async def stop_waiting_activities(self) -> None:
-        """Close every BUILD_WAITING this build opened. Called once it ends."""
-        async with self._sub_lock:
-            waiting = list(self._waiting_acts.items())
-            self._waiting_acts.clear()
-        for client, act_id in waiting:
-            await self._send_one(client, LogStopActivity(act_id=act_id))
-
-    async def _send_one(self, client: ClientConn, msg: LogMessage) -> ClientConn | None:
+    async def _post_one(self, client: ClientConn, msg: LogMessage) -> bool:
+        """Write *msg* without a wait: the queue's lock is held here. False when the client is gone."""
         writer = wire.BytesWriter()
         await msg.to_writer(WriteContext(writer=writer, version=wire.PROTOCOL_VERSION))
-        return await self._send_raw_safe(client, writer.get_bytes())
+        try:
+            client.post(writer.get_bytes())
+        except (OSError, RuntimeError):
+            return False
+        return True
 
     async def remove_subscriber(self, client: ClientConn) -> bool:
-        """Remove one subscription reference for a client.
+        """Remove one subscription reference for a client. The last one closes the client's BUILD_WAITING activity.
 
-        Returns True when a reference was removed.
+        Not the end of the build closes it: that would write to every client that joined before the others get
+        their answer. Returns True when a reference was removed.
         """
         async with self._sub_lock:
             count = self._subscriber_refs.get(client)
@@ -709,7 +707,10 @@ class QueuedBuild:
             if count > 1:
                 self._subscriber_refs[client] = count - 1
                 return True
+            act_id = self._waiting_acts.get(client)
             self._forget_locked(client)
+            if act_id is not None:
+                await self._post_one(client, LogStopActivity(act_id=act_id))
             return True
 
     async def _drop_subscriber(self, client: ClientConn) -> None:
@@ -720,6 +721,7 @@ class QueuedBuild:
 
     def _forget_locked(self, client: ClientConn) -> None:
         del self._subscriber_refs[client]
+        self._waiting_acts.pop(client, None)
         self.subscribers.remove(client)
         if (sender := self._senders.pop(client, None)) is not None:
             sender.scope.cancel()
@@ -1175,7 +1177,6 @@ class BuildQueue:
         response: BuildDerivationResponse,
     ) -> None:
         """Mark build as completed, resolve the answer."""
-        await self._stop_waiting(build_id)
         async with self.lock:
             for b in self._queue:
                 if b.build_id == build_id:
@@ -1213,23 +1214,10 @@ class BuildQueue:
         # valid and nobody waits for the answer; a raise here would end the build worker that delivers it.
         log.info("build_completed_after_leaving_queue", build_id=build_id, status=int(response.result.status))
 
-    async def _stop_waiting(self, build_id: BuildId) -> None:
-        """Close the BUILD_WAITING activities of a build that is ending.
-
-        Before :attr:`self.lock` and not under it: it sends to clients, and a client
-        that has gone away takes the removal path, which takes :attr:`_sub_lock`.
-        Holding the queue lock across a write to a socket also holds every
-        other build up for as long as that write takes.
-        """
-        build = self._by_id.get(build_id)
-        if build is not None:
-            await build.stop_waiting_activities()
-
     async def fail(
         self, build_id: BuildId, error_msg: str, status: BuildResultStatus = BuildResultStatus.MISC_FAILURE
     ) -> None:
         """Mark build as failed, resolve answer with an error response."""
-        await self._stop_waiting(build_id)
         async with self.lock:
             for b in self._queue:
                 if b.build_id == build_id:

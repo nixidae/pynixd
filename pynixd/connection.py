@@ -154,13 +154,24 @@ class ClientConn:
         await msg.to_writer(WriteContext(writer=buf, version=wire.PROTOCOL_VERSION, features=self.standard_features))
         data = buf.get_bytes()
         if data:
-            self._dirty = True
-            async with self._write_lock:
-                self.w.write(data)
-                if self.w.pending:
-                    self._linger()
-                else:
+            self.post(data)
+            # Held: another task drains, to a client that may read nothing. This one then waits too, or a long
+            # operation would pile its messages up in the transport.
+            if not self.w.pending or self._write_lock.locked():
+                async with self._write_lock:
                     await self.w.drain()
+
+    def post(self, data: bytes) -> None:
+        """Put whole messages in the writer, and wait for nothing: not for the client, nor for another task's drain.
+
+        For work that others wait for. A client that is stopped (Ctrl-Z) reads nothing for as long as it likes, and a
+        task that sends it a build's log holds :attr:`_write_lock` meanwhile. The write needs no lock: it is
+        synchronous, and each writer writes whole messages. What the client does not read stays in memory.
+        """
+        self._dirty = True
+        self.w.write(data)
+        if self.w.pending:
+            self._linger()
 
     def _linger(self) -> None:
         if self._linger_handle is None:

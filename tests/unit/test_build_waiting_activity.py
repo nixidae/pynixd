@@ -31,14 +31,17 @@ from nix_daemon_protocol.ids import BuildId
 from nix_daemon_protocol.protocol import ActivityType, Verbosity
 from pynixd.activity import next_activity_id
 from pynixd.answer import Answer
-from pynixd.build_queue import QueuedBuild
+from pynixd.build_queue import BuildQueue, QueuedBuild
+from pynixd.connection import ClientConn
+from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus, LogNext
+from pynixd.wire import NixWriter
 from pynixd_store.store_path import StorePath
 from tests._conftest.execution import starts_in
+from tests.unit.test_build_queue import _build_request
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from pynixd.connection import ClientConn
     from pynixd.serde import BuildDerivationRequest
 
 OUT = "/nix/store/00000000000000000000000000000000-foo"
@@ -71,6 +74,25 @@ class FakeClient:
 
     async def send_raw(self, raw: bytes) -> None:
         self.blocks.append(raw)
+
+    def post(self, data: bytes) -> None:
+        self.blocks.append(data)
+
+
+class _Peer(NixWriter):
+    """A transport whose peer stays connected, and reads nothing once it is *stopped*: `nix build` after Ctrl-Z."""
+
+    def __init__(self) -> None:
+        super().__init__("peer")
+        self.taken = b""
+        self.stopped = False
+
+    def _write_to_transport(self, data: bytes) -> None:
+        self.taken += data
+
+    async def _drain_transport(self) -> None:
+        if self.stopped:
+            await anyio.sleep_forever()
 
 
 @contextlib.asynccontextmanager
@@ -133,20 +155,33 @@ class TestTheSecondClient:
             assert _read_int(block, TYPE) == ActivityType.BUILD_WAITING
 
     @pytest.mark.anyio
-    async def test_it_stops_when_the_build_ends(self) -> None:
+    async def test_it_stops_with_the_last_subscription(self) -> None:
         async with _two_clients() as (_, second, build):
             before = len(second.blocks)
+            await build.add_subscriber(cast("ClientConn", second))
 
-            await build.stop_waiting_activities()
+            await build.remove_subscriber(cast("ClientConn", second))
+            assert _codes(second)[before:] == []
 
+            await build.remove_subscriber(cast("ClientConn", second))
             assert _codes(second)[before:] == [STDERR_STOP_ACTIVITY]
+
+    @pytest.mark.anyio
+    async def test_it_stops_after_the_last_line_of_the_log(self) -> None:
+        async with _two_clients() as (_, second, build):
+            build.post_log_bytes(b"the last line\n")
+            await build.log_sent(cast("ClientConn", second))
+            await build.remove_subscriber(cast("ClientConn", second))
+
+            assert second.blocks[-2] == b"the last line\n"
+            assert _codes(second)[-1] == STDERR_STOP_ACTIVITY
 
     @pytest.mark.anyio
     async def test_the_stop_names_the_activity_that_started(self) -> None:
         async with _two_clients() as (_, second, build):
             started = _read_int(second.blocks[0], ACT_ID)
 
-            await build.stop_waiting_activities()
+            await build.remove_subscriber(cast("ClientConn", second))
 
             assert _read_int(second.blocks[-1], ACT_ID) == started
 
@@ -183,9 +218,58 @@ class TestTheFirstClient:
     @pytest.mark.anyio
     async def test_gets_no_stop_either(self) -> None:
         async with _two_clients() as (first, _, build):
-            await build.stop_waiting_activities()
+            await build.remove_subscriber(cast("ClientConn", first))
 
             assert STDERR_STOP_ACTIVITY not in _codes(first)
+
+
+class TestAClientThatReadsNothing:
+    """It holds up only itself. nixidae/security#108."""
+
+    OTHER = StorePath("/nix/store/33333333333333333333333333333333-other.drv")
+    THIRD = StorePath("/nix/store/44444444444444444444444444444444-third.drv")
+
+    async def _stop(self, queue: BuildQueue, client: ClientConn) -> None:
+        """Stop *client* while its sender writes the log of a build of its own, with the lock of its connection."""
+        own, _ = await queue.enqueue(_build_request(self.OTHER))
+        await queue.subscribe(own, client)
+        cast("_Peer", client.w).stopped = True
+        queue.by_id[own].post_log_bytes(b"a line nobody reads\n")
+        await anyio.wait_all_tasks_blocked()
+        assert client._write_lock.locked()
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("ending", ["complete", "fail"])
+    async def test_the_build_it_joined_ends_for_the_others(self, ending: str) -> None:
+        queue, joined = BuildQueue(), ClientConn(_Peer())
+        async with queue.sending():
+            shared, answer = await queue.enqueue(_build_request(StorePath(DRV)))
+            await queue.subscribe(shared, cast("ClientConn", FakeClient()))
+            await queue.subscribe(shared, joined)
+            await self._stop(queue, joined)
+
+            with anyio.move_on_after(1):
+                if ending == "complete":
+                    built = BuildResult(status=BuildResultStatus.BUILT)
+                    await queue.complete(shared, BuildDerivationResponse(result=built))
+                else:
+                    await queue.fail(shared, "it failed")
+            assert answer.done()
+
+    @pytest.mark.anyio
+    async def test_the_queue_takes_another_build_while_it_joins_one(self) -> None:
+        queue, joins = BuildQueue(), ClientConn(_Peer())
+        async with queue.sending(), anyio.create_task_group() as tg:
+            await self._stop(queue, joins)
+            shared, _ = await queue.enqueue(_build_request(StorePath(DRV)))
+            await queue.subscribe(shared, cast("ClientConn", FakeClient()))
+            tg.start_soon(queue.subscribe, shared, joins)
+            await anyio.wait_all_tasks_blocked()
+
+            with anyio.move_on_after(1) as scope:
+                await queue.enqueue(_build_request(self.THIRD))
+            tg.cancel_scope.cancel()
+        assert not scope.cancelled_caught
 
 
 class TestTheMessage:
@@ -223,3 +307,25 @@ def _read_int(block: bytes, index: int) -> int:
     """Field `index` of a wire message, counting the code as field zero."""
     start = index * 8
     return int.from_bytes(block[start : start + 8], "little")
+
+
+async def test_a_send_waits_behind_a_write_that_the_client_does_not_read() -> None:
+    """One message is taken, and the operation that sends them stops there. `post` alone does not wait."""
+    peer = _Peer()
+    peer.stopped = True
+    client = ClientConn(peer)
+    sent = 0
+
+    async def sends() -> None:
+        nonlocal sent
+        for _ in range(3):
+            await client.send(LogNext(text="copying a path"))
+            sent += 1
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(client.send_raw, b"a line of the log")
+        await anyio.wait_all_tasks_blocked()
+        tg.start_soon(sends)
+        await anyio.wait_all_tasks_blocked()
+        assert sent == 0
+        tg.cancel_scope.cancel()
