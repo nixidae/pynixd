@@ -179,10 +179,10 @@ much, set `enforce_sandbox` on the store. Then the rule holds for every client:
 
 What the administrator sets stays: `sandbox-paths`, the hooks and the derivation
 plugins. A plugin can give a build the network, so name only plugins that you want.
+A relay does not take the setting, because the `nix-daemon` behind it builds.
 
 In a container, the kernel can refuse the sandbox a `/proc` of its own. A build then sees the processes of the
 container. With `require_own_proc` on the store, pynixd refuses such a build, and the store does not start there.
-A relay does not take the setting, because the `nix-daemon` behind it builds.
 
 The promise is about builds, and not about all that a trusted client may do. Such a
 client still names its own substituters, and a `secret-key-files` that pynixd reads
