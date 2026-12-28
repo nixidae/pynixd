@@ -36,6 +36,7 @@ vivariumLib.mkTest {
   };
   nodes.machine = {
     vivarium.memory = "8192M";
+    vivarium.diskFlush = true; # a benchmark's commits wait for the disk, as on a real machine
     vivarium.disks = [
       {
         name = "bench";

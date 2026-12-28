@@ -41,6 +41,7 @@ vivariumLib.mkTest {
 
   nodes.machine = {
     vivarium.memory = "4096M";
+    vivarium.diskFlush = true; # a benchmark's commits wait for the disk, as on a real machine
     vivarium.lan = {
       network = "bench";
       address = "10.44.1.1/24";

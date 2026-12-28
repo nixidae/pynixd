@@ -39,6 +39,7 @@ vivariumLib.mkTest {
   nodes.machine = {
     imports = [ ../../../nix/nixos/default.nix ];
     vivarium.memory = "4096M";
+    vivarium.diskFlush = true; # a benchmark's commits wait for the disk, as on a real machine
 
     services.pynixd = {
       enable = true;

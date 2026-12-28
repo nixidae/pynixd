@@ -21,6 +21,8 @@ vivariumLib.mkTest {
   nodes.machine = {
     vivarium.memory = "4096M";
     vivarium.cpus = 4;
+    # The `disk` phase measures etcd's `fdatasync`.
+    vivarium.diskFlush = true;
     vivarium.disks = [
       {
         name = "data";
