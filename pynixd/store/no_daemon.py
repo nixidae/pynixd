@@ -119,7 +119,12 @@ class NoDaemonStore(LocalHost):
                 least_ios=self.pressure_settings.yield_disk_least_ios,
             )
             self._background.spawn(disk_yield.keep, await self.builds_write_to(), give)
+        self.build_dir = await self._configured_build_dir()
         await super().start(sync_paths=sync_paths)
+
+    async def _configured_build_dir(self) -> Path | None:
+        configured = (await self.read_nix_config()).get("build-dir", {}).get("value")
+        return Path(configured) if configured else None
 
     async def builds_write_to(self) -> Path:
         """Where the disk limit is: the build directories' volume with ``build-dir`` set, else the store's.
@@ -127,10 +132,10 @@ class NoDaemonStore(LocalHost):
         On the store's file system the limit makes others wait for the data of the builds. A store that others write too
         gives the build directories a volume of their own.
         """
-        if not (configured := (await self.read_nix_config()).get("build-dir", {}).get("value")):
+        if (configured := await self._configured_build_dir()) is None:
             return self.layout.real_store_dir
         await anyio.Path(configured).mkdir(parents=True, exist_ok=True)
-        return Path(configured)
+        return configured
 
     @property
     def probes_own_builder(self) -> bool:

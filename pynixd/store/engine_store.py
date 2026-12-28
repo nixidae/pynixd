@@ -196,6 +196,7 @@ class EngineStore(Store):
                 gc_elsewhere=spec.gc_elsewhere,
             )
         self.managed = self.host.managed
+        self.host.active_builds = self.engine.active_builds
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
         #: Each layer's big lock (:func:`open_local_store`), held shared while a store with no daemon is open.

@@ -26,7 +26,7 @@ from pynixd.allocator import (
     short_of_disk,
 )
 from pynixd.build_queue import BuildQueue
-from pynixd.config import PressureSettings, StoreRankingSettings
+from pynixd.config import LocalSocketStoreSpec, PressureSettings, StoreRankingSettings
 from pynixd.daemon_extensions.pynixd_host_health import (
     HEALTH_JSON,
     PynixdHostHealthRequest,
@@ -34,9 +34,11 @@ from pynixd.daemon_extensions.pynixd_host_health import (
 )
 from pynixd.handlers.pynixd_host_health import PynixdHostHealthHandler
 from pynixd.monitor import PeerHealthMonitor, local_disk
+from pynixd.nix_config import NixConfig
 from pynixd.psi import DiskSpace, ReclaimSample, SystemHealth
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.local_host import disk_floor_from_nix_config
 from pynixd.store.scheduled import ScheduledStore
 from pynixd.wire import BytesReader, BytesWriter
@@ -203,6 +205,115 @@ async def test_the_peer_monitor_reads_the_disk_the_peer_answered() -> None:
     assert samples[-1].load1 == 0.5
 
 
+MIN_FREE = 8 * GIB
+
+
+def _on_volumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, build: tuple[int, int] | None, *, running: int = 0
+) -> ScheduledStore:
+    """A store with 60 of 120 GiB free, whose builds run in a directory with *build*, its free and all bytes."""
+    build_dir = tmp_path / "build"
+    if build is not None:
+        build_dir.mkdir()
+    volumes = {tmp_path: (60 * GIB, 120 * GIB)} | ({} if build is None else {build_dir: build})
+
+    def statvfs(path: Path) -> SimpleNamespace:
+        if path not in volumes:
+            raise FileNotFoundError(path)
+        free, size = volumes[path]
+        return SimpleNamespace(f_bavail=free, f_blocks=size, f_frsize=1)
+
+    monkeypatch.setattr("pynixd.monitor.os.statvfs", statvfs)
+    monkeypatch.setattr("pynixd.monitor.on_one_device", lambda one, other: one == other)
+    store = SimpleNamespace(
+        layout=SimpleNamespace(real_store_dir=tmp_path),
+        disk_floor_bytes=MIN_FREE,
+        disk_reclaim=ReclaimSample(free_bytes=60 * GIB, reclaimable_bytes=0, at=time.monotonic()),
+        build_dir=build_dir,
+        active_builds=SimpleNamespace(count=running),
+    )
+    return cast("ScheduledStore", cast("Any", store))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("build", "short"),
+    [
+        pytest.param((GIB, 20 * GIB), True, id="the build directories' volume is full"),
+        pytest.param((15 * GIB, 20 * GIB), False, id="it has room"),
+        pytest.param((100 * GIB, 200 * GIB), False, id="it has more room than the store"),
+        pytest.param((0, 4 * GIB), False, id="it is small on purpose"),
+        pytest.param(None, False, id="no build made it yet"),
+    ],
+)
+async def test_a_full_volume_of_the_build_directories_keeps_builds_away(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, build: tuple[int, int] | None, short: bool
+) -> None:
+    """Every build of a node builder shares one volume. Full, it failed each new build at once, and the store beside it
+    had room, so the next one came."""
+    disk = await ScheduledStore.disk_sampler(_on_volumes(monkeypatch, tmp_path, build))()
+
+    store = FakeStore(SG1, monitor=FakeMonitor(SystemHealth(disk=disk)))
+    assert short_of_disk(store, SETTINGS, now=time.monotonic()) is short
+
+
+@pytest.mark.anyio
+async def test_builds_that_run_keep_room_for_what_they_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """All builds of one pass see the same free space, and they fill the volume together."""
+    store = _on_volumes(monkeypatch, tmp_path, (20 * GIB, 20 * GIB), running=32)
+
+    disk = await ScheduledStore.disk_sampler(store)()
+
+    assert disk == DiskSpace(free_bytes=4 * GIB, total_bytes=20 * GIB)
+
+
+@pytest.mark.anyio
+async def test_directories_that_no_build_uses_take_no_room(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`keep-failed` and a killed pynixd leave them for ever. One host had 15,000 names like these in its `/tmp`."""
+    store = _on_volumes(monkeypatch, tmp_path, (20 * GIB, 20 * GIB))
+    for n in range(40):
+        (tmp_path / "build" / f"nix-{n}").mkdir()
+
+    disk = await ScheduledStore.disk_sampler(store)()
+
+    assert disk == DiskSpace(free_bytes=20 * GIB, total_bytes=20 * GIB)
+
+
+@pytest.mark.anyio
+async def test_a_build_dir_on_the_stores_disk_changes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    store = _on_volumes(monkeypatch, tmp_path, (60 * GIB, 120 * GIB), running=100)
+    monkeypatch.setattr("pynixd.monitor.on_one_device", lambda _one, _other: True)
+
+    disk = await ScheduledStore.disk_sampler(store)()
+
+    assert disk is not None
+    assert (disk.free_bytes, disk.floor_bytes) == (60 * GIB, MIN_FREE)
+    assert disk.room_bytes is not None
+
+
+@pytest.mark.anyio
+async def test_a_store_that_builds_knows_its_build_dir_and_its_builds(tmp_path: Path) -> None:
+    spec = LocalSocketStoreSpec(
+        store_id=StoreId("local"),
+        store_path=tmp_path / "store",
+        managed=True,
+        monitor=False,
+        probe=False,
+        nix_config=NixConfig(build_dir=str(tmp_path / "builds")),
+    )
+    async with LocalEngineStore(spec) as store:
+        assert store.daemon_client.build_dir == tmp_path / "builds"
+        assert store.daemon_client.active_builds is store.engine.active_builds
+
+
+@pytest.mark.anyio
+async def test_the_sample_is_of_one_volume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The build directories' volume has no collector: neither the store's floor nor what a collection could free is its."""
+    disk = await ScheduledStore.disk_sampler(_on_volumes(monkeypatch, tmp_path, (GIB, 20 * GIB)))()
+
+    assert disk == DiskSpace(free_bytes=GIB, total_bytes=20 * GIB)
+
+
 class TestRoom:
     """Free plus reclaimable, less the floor, from one GC plan. nixidae/nixidae#1527."""
 
@@ -219,6 +330,8 @@ class TestRoom:
     async def test_the_sampler_carries_the_last_plans_room(self, tmp_path: Path) -> None:
         store = SimpleNamespace(
             layout=SimpleNamespace(real_store_dir=tmp_path),
+            build_dir=None,
+            active_builds=None,
             disk_floor_bytes=GIB,
             disk_reclaim=ReclaimSample(free_bytes=3 * GIB, reclaimable_bytes=2 * GIB, at=time.monotonic()),
         )
@@ -230,7 +343,13 @@ class TestRoom:
 
     @pytest.mark.anyio
     async def test_no_plan_yet_reports_no_room(self, tmp_path: Path) -> None:
-        store = SimpleNamespace(layout=SimpleNamespace(real_store_dir=tmp_path), disk_floor_bytes=0, disk_reclaim=None)
+        store = SimpleNamespace(
+            layout=SimpleNamespace(real_store_dir=tmp_path),
+            build_dir=None,
+            active_builds=None,
+            disk_floor_bytes=0,
+            disk_reclaim=None,
+        )
         disk = await ScheduledStore.disk_sampler(cast("Any", store))()
         assert disk is not None
         assert disk.room_bytes is None

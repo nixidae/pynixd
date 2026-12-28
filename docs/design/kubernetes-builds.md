@@ -192,6 +192,17 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
   frees too little, or whose pages come back at once, is followed by a longer and longer pause.
 - **Disk.** pynixd moves `io.max` of all builds by how long other volumes on the same disk wait (`pressure.yield_disk_ms`).
   It needs a file system of its own for the store, or for the build directories (`build-dir`).
+- **Room in the build directories.** Give the build directories a volume (`nodeBuilders.volume`), and all builds of a
+  node share it. When it is full, each new build there fails at once, and the store beside it still has room. So the
+  builder reports the tighter one of the two file systems
+  (`build_volume` in `monitor.py`), and a node with less than `ranking.min_free_bytes` gets no build. All builds of one pass
+  see the same free space. So 512 MiB for each running build count as taken. That is a guess between two numbers from
+  a production-like cluster on 2026-12-28: a build wrote 78 MB in the mean, and the largest directory held 4.2 GiB. Builds that write more can still
+  fill the volume together. They fail with "no space", which is a fault of the machine, and run again on another node.
+  A record of what each build used would be better than the guess (nixidae/nixidae#1577). A `build-dir` below 8 GiB is left out:
+  somebody who builds in a small tmpfs knows its size. So is one on the store's own file system. Without a volume the
+  directories are in an `emptyDir`: there the kubelet evicts the pod at the `sizeLimit`, and pynixd sees the node's
+  disk alone.
 
 `internal.tests.best-effort` measures the three in a guest of four cores and 4 GiB, against work outside the pod's cgroup:
 

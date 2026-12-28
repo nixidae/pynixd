@@ -24,7 +24,7 @@ from .. import metrics, wire
 from ..config import PressureSettings
 from ..constants import FEATURE_REALISATION_WITH_PATH
 from ..exceptions import BackendError
-from ..monitor import local_disk
+from ..monitor import build_volume, local_disk
 from ..pressure import BuildLimit
 from ..serde import DrvOutput, Realisation, StorePath
 from ..system_features import BUILTIN_SYSTEM
@@ -33,7 +33,9 @@ from .base import Store
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Set as AbstractSet
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
+    from pynixd_store.active_builds import ActiveBuilds
     from pynixd_store.store_layout import StoreLayout
 
     from ..config import StoreSpecBase
@@ -153,6 +155,10 @@ class ScheduledStore(Store):
         self.reach_failed_at: float = math.inf
         """When the last reconnect that failed started (:meth:`reach_soon`). A store with no reconnect loop
         answers no reconnect, so a build's wait for it ends at its deadline."""
+        self.build_dir: Path | None = None
+        """Nix's ``build-dir`` where the settings name one: it can be on a volume that is smaller than the store's."""
+        self.active_builds: ActiveBuilds | None = None
+        """The builds that this pynixd's own builder runs in this store."""
         self.disk_floor_bytes: int = 0
         """The ``min-free`` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
         self.build_cores: int | None = None
@@ -168,11 +174,20 @@ class ScheduledStore(Store):
         """Called after a reconnect; the instance sets it. A store with no connection never calls it."""
 
     def disk_sampler(self) -> Callable[[], Awaitable[DiskSpace | None]]:
-        """A sampler of this store's filesystem on this machine, carrying :attr:`disk_floor_bytes` and the room."""
+        """A sampler of the filesystem that keeps a build away first, on this machine: this store's, carrying
+        :attr:`disk_floor_bytes` and the room, or that of :attr:`build_dir`."""
         statvfs = local_disk(self.layout.real_store_dir, lambda: self.disk_floor_bytes)
 
         async def sample() -> DiskSpace | None:
             disk = await statvfs()
+            running = 0 if self.active_builds is None else self.active_builds.count
+            built_in = (
+                None
+                if self.build_dir is None
+                else await build_volume(self.build_dir, self.layout.real_store_dir, running)
+            )
+            if disk is not None and built_in is not None and built_in.free_bytes < disk.free_bytes - disk.floor_bytes:
+                return built_in
             if disk is None or self.disk_reclaim is None:
                 return disk
             room, age = self.disk_reclaim.room(disk.floor_bytes, time.monotonic())

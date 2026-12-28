@@ -59,6 +59,12 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 CGROUP_ROOT: Final = Path("/sys/fs/cgroup")
+BUILD_VOLUME_SHARE: Final = 512 * 1024 * 1024
+"""What a running build may still write to its build directory. A guess between two measurements on a production-like
+cluster: 78 MB is the mean of all that a build wrote, 4.2 GiB the most that one directory held."""
+BUILD_VOLUME_LEAST: Final = 8 * 1024**3
+"""A smaller file system says nothing about room for builds: placement wants some GiB free, and a ``build-dir`` on a small
+tmpfs never has them."""
 
 
 class ResourceMonitor(ABC):
@@ -339,6 +345,32 @@ def local_disk(path: Path, floor: Callable[[], int] = lambda: 0) -> Callable[[],
             return None
 
     return sample
+
+
+def on_one_device(one: Path, other: Path) -> bool:
+    return one.stat().st_dev == other.stat().st_dev
+
+
+async def build_volume(build_dir: Path, store_dir: Path, running: int) -> DiskSpace | None:
+    """The file system of Nix's ``build-dir``, its free space less :data:`BUILD_VOLUME_SHARE` for each *running* build.
+
+    ``None`` when *store_dir* is on the same one, before the first build makes the directory, and for a file system
+    below :data:`BUILD_VOLUME_LEAST`. The directories there say nothing of the builds that run: a build that
+    ``keep-failed`` kept, or that a killed pynixd left, stays for ever.
+    """
+
+    def look() -> DiskSpace | None:
+        try:
+            if on_one_device(build_dir, store_dir):
+                return None
+            disk = DiskSpace.from_statvfs(os.statvfs(build_dir))
+        except OSError:
+            return None
+        if disk.total_bytes < BUILD_VOLUME_LEAST:
+            return None
+        return DiskSpace(max(0, disk.free_bytes - running * BUILD_VOLUME_SHARE), disk.total_bytes)
+
+    return await anyio.to_thread.run_sync(look)
 
 
 async def cgroup_memory(

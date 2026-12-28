@@ -179,6 +179,11 @@ class ActiveBuilds:
         """A build runs. Safe to read from a worker thread: one ``len`` of a dict."""
         return bool(self._builds)
 
+    @property
+    def count(self) -> int:
+        """How many builds run."""
+        return len(self._builds)
+
     async def wait_idle(self) -> None:
         """Return once no build runs."""
         if not self._builds:
