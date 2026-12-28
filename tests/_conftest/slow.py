@@ -2,7 +2,8 @@
 
 `PYNIXD_SLOW=1` runs every test: before a landing, and every day (`ci/workflows/tests.nix`). `PYNIXD_SLOW=check` also
 fails on a test far over the limit that the file lacks. A run that names a test, a file or a `-k` expression leaves
-nothing out.
+nothing out. In a guest the variable is a knob of the driver: it is read when Nix evaluates the driver, so setting it
+in front of a driver that is already built changes nothing.
 
 A listed test that is gone fails every run that would have collected it, so a rename cannot leave a stale entry.
 """
@@ -156,7 +157,10 @@ def _named(tests: Mapping[str, float]) -> str:
 def summary(failures: Sequence[str], left_out: int) -> list[str]:
     lines = [f"SLOW TESTS: {failure}" for failure in failures]
     if left_out:
-        lines.append(f"{left_out} slow tests left out ({SLOW_FILE.name}). {ENV}=1 runs them; so does naming one.")
+        lines.append(
+            f"{left_out} slow tests left out ({SLOW_FILE.name}). A guest driver built with {ENV}=1 runs them; "
+            "so does naming one."
+        )
     return lines
 
 
