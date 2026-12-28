@@ -233,6 +233,8 @@ async def test_positions_over_the_cap_end_the_session_unread(tmp_path: Path, mon
     """A frame that declares 2^40 bytes of positions: the source stops a piece past the cap and closes, rather than
     drain a stream the peer may make endless."""
     monkeypatch.setattr(delta, "MAX_POSITIONS_BYTES", 1024)
+    # This client reads to the end before it closes, so the server waits the whole of it.
+    monkeypatch.setattr("pynixd.proxy.CLOSING_LINGER_SECONDS", 0.2)
     second = await add(tmp_path / "a", version(tmp_path, 2))
     async with (
         pynixd(tmp_path, "a", optimise=True) as (_source, sending),

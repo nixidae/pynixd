@@ -331,6 +331,8 @@ async def test_a_manifest_over_the_cap_ends_the_session_unread(tmp_path: Path, m
     """A frame that declares 2^40 bytes: the receiver stops at the cap, a piece past it, and closes rather than
     drain the rest. Read whole, the frame would have filled memory before the cap saw a byte."""
     monkeypatch.setattr(delta, "MAX_MANIFEST_BYTES", 1024)
+    # This client reads to the end before it closes, so the server waits the whole of it.
+    monkeypatch.setattr("pynixd.proxy.CLOSING_LINGER_SECONDS", 0.2)
     second = await add(tmp_path / "a", version(tmp_path, 2))
     async with (
         pynixd(tmp_path, "a", optimise=True) as (sender, _socket),
