@@ -937,7 +937,7 @@ async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World
     assert build.log_bytes().count(said) == 3, "a machine that boots is no news"
 
 
-async def test_a_client_reads_that_the_pool_is_full(world: _World) -> None:
+async def test_a_client_reads_that_the_pool_is_full(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The pool may have two machines, and each one is at work with a build of another client."""
     for name in ("1", "2"):
         await world.want(name, seconds=1)
@@ -956,7 +956,8 @@ async def test_a_client_reads_that_the_pool_is_full(world: _World) -> None:
     await world.scheduler.schedule()
     assert build.build_id in world.scheduler.held_by_pressure
     held = world.provisioner._held
-    world.provisioner._held = lambda *args: dataclasses.replace(held(*args), builds=1)  # type: ignore[method-assign]  # at work
+    # Each machine is at work.
+    monkeypatch.setattr(world.provisioner, "_held", lambda *args: dataclasses.replace(held(*args), builds=1))
 
     await world.provisioner.step()
 
