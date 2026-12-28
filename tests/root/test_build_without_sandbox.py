@@ -210,30 +210,59 @@ async def test_a_stopped_build_leaves_no_process_of_the_build_user(
 async def test_a_build_user_has_no_process_when_it_gets_its_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Root writes in that directory next, so nothing may run that could put a link there first.
+    """Root writes in that directory next, so nothing may run that could put a link there first. pynixd does not end what
+    runs, which may be another pool's build: it takes the one user with no process.
 
     `prepareUser` (`unix-derivation-builder.cc:259`): "must be done before any chownToBuilder() calls".
     nixidae/security#89.
     """
-    old = [subprocess.Popen([SLEEP, "600"], user=uid) for uid in sorted(_build_uids())]
+    *taken, free = sorted(_build_uids())
+    old = {uid: subprocess.Popen([SLEEP, "600"], user=uid) for uid in taken}
     given: list[tuple[int, bool]] = []
     chown_to = build_users.chown_to
 
     def watched(user: build_users.BuildUser | None, path: Path) -> None:
         if user is not None:
-            uids = sorted(_build_uids())
-            given.append((user.uid, old[uids.index(user.uid)].poll() is None))
+            given.append((user.uid, user.uid in old and old[user.uid].poll() is None))
         chown_to(user, path)
 
     monkeypatch.setattr(build_users, "chown_to", watched)
     try:
         await _build_who(tmp_path, Side.pynixd)
+        assert [uid for uid, process in old.items() if process.poll() is not None] == [], (
+            "another program's process ended"
+        )
     finally:
-        for process in old:
+        for process in old.values():
             process.kill()
             process.wait()
     assert given, "nothing was given to a build user, so this test proves nothing"
     assert [uid for uid, alive in given if alive] == []
+    assert {uid for uid, _alive in given} == {free}
+
+
+async def test_a_build_fails_when_each_user_has_processes_of_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No lock ends that wait, and nobody else may either, so it has a limit. nixidae/nixidae#2387."""
+    monkeypatch.setattr(local, "BUSY_SECONDS", 1.0)
+    old = [subprocess.Popen([SLEEP, "600"], user=uid) for uid in _build_uids()]
+    expr = 'derivation { name = "no-user"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" ": > $out" ]; }'
+    try:
+        async with _serve(tmp_path, Side.pynixd) as (build, env, _store):
+            rc, _out, err, _both = await run_subproc(
+                [*build, "--no-link", "--expr", expr],
+                env=dict(env),
+                nix_config={"substituters": ""},
+                expected_retcode=None,
+            )
+        assert rc != 0
+        assert "every free build user has processes of another program" in err, err
+        assert [process.poll() for process in old] == [None] * len(old), "another program's process ended"
+    finally:
+        for process in old:
+            process.kill()
+            process.wait()
 
 
 @pytest.mark.parametrize("zygote", [True, False], ids=["zygote", "own-process"])

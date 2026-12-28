@@ -45,7 +45,10 @@ is a failure. A dashed arrow is data that moves. The later steps can fail too.
 1. **pynixd reserves the outputs.** It locks their paths, so that two builds never
    write the same one. If the outputs are valid already, there is nothing to do.
    When pynixd runs as root and Nix's settings name build users, it also takes a
-   free one. If all of them are busy, the build waits.
+   free one. If all of them are busy, the build waits. On Linux, a user who has a
+   running process is not free: another program on the machine may use the same
+   account for a build of its own. When only such users are left, the build fails
+   after a minute and names them.
 2. **pynixd makes the list of what the build program may see.** That is the closure
    of the inputs, because an input does not work without the things that it needs.
    It makes two empty directories: one to work in, and one that becomes the root of
@@ -205,7 +208,7 @@ The `builder` directory is `pynixd-store/src/pynixd_store/builder`.
 | --- | --- | --- |
 | 1 to 10, in order | `builder/local.py` | `build` |
 | The call, the memory retry, the hook after a build | `pynixd/store/sandbox_builder.py` | `SandboxBuilder.build_here` |
-| 1: the build user | `builder/users.py` | `acquire`, `acquire_auto` |
+| 1: the build user | `builder/users.py` | `acquire`, `acquire_auto`, `has_processes` |
 | 2: the directories, and what to show | `builder/local.py` | `_prepare`, `_binds` |
 | 2: the environment | `builder/env.py` | `build_env` |
 | 3: the namespaces | `builder/child.py` | `run` |

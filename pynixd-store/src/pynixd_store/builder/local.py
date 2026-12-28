@@ -111,6 +111,13 @@ SANDBOX_UID, SANDBOX_GID = 1000, 100
 USER_POLL_SECONDS = 0.5
 """How often a build that found every build user busy asks again; Nix's goal waits too (``waitForAWhile``)."""
 
+BUSY_SECONDS = 60.0
+"""How long a build waits when no build of its pool holds a user and every user has processes of others."""
+
+GONE_SECONDS = 2.0
+"""How long the processes of a stopped build may take to end once the kernel has killed them."""
+GONE_POLL_SECONDS = 0.01
+
 EXIT_GRACE = 1.0
 """Seconds a builder has to exit once its log ends, before pynixd kills it; Nix gives none."""
 
@@ -682,6 +689,32 @@ async def _end_processes(user: build_users.BuildUser, helpers: Helpers | None) -
         )
 
 
+async def _take_user(take: Callable[[], build_users.BuildUser | None]) -> build_users.BuildUser:
+    """Wait until *take* gives a user (``waitForAWhile``), and for at most :data:`BUSY_SECONDS` without a break while
+    only processes of others are in the way."""
+    busy_since: float | None = None
+    while True:
+        try:
+            if (user := await anyio.to_thread.run_sync(take)) is not None:
+                return user
+            busy_since = None
+        except build_users.BuildUsersBusyError as e:
+            now = time.monotonic()
+            if busy_since is None:
+                busy_since = now
+                _log.warning("build_user_busy", error=str(e))
+            elif now - busy_since > BUSY_SECONDS:
+                raise
+        await anyio.sleep(USER_POLL_SECONDS)
+
+
+async def _await_gone(uid: int) -> None:
+    """Return once no process has *uid*, for at most :data:`GONE_SECONDS`. A poll: the kernel tells nobody."""
+    with anyio.move_on_after(GONE_SECONDS):
+        while build_users.has_processes(uid):
+            await anyio.sleep(GONE_POLL_SECONDS)
+
+
 def _write_spec(spec_file: Path, text: str) -> None:
     """0600: without the chroot the build user can reach the top directory, and the job may hold a netrc."""
     with open(os.open(spec_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as job:
@@ -868,10 +901,10 @@ async def build(
                 else functools.partial(build_users.acquire, pool, settings.build_users_group)
             )
             try:
-                while (user := await anyio.to_thread.run_sync(take)) is None:
-                    await anyio.sleep(USER_POLL_SECONDS)
-                # `prepareUser` (`unix-derivation-builder.cc:259`): before the user gets any file of this build.
-                await _end_processes(user, helpers)
+                user = await _take_user(take)
+                if DARWIN:
+                    # `prepareUser` (`unix-derivation-builder.cc:259`): before the user gets any file of this build.
+                    await _end_processes(user, helpers)
             except build_users.BuildUserError as e:
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
         # `PathStatus` (`derivation-building-goal.cc:1340`): *present* is valid or corrupt, *valid* only valid.
@@ -1706,6 +1739,7 @@ async def _run(
     tracked = contextlib.ExitStack()
     if running is not None:
         tracked.enter_context(running(process.pid))
+    own_pids = bool(spec["chroot"] and spec["pid_namespace"])
     timed_out: str | None = None
     too_long = False
     log_size = 0
@@ -1767,7 +1801,11 @@ async def _run(
             await process.wait()
             os.close(master)
             tracked.close()
-            if user is not None and process.returncode != 0:
+            if user is not None and process.returncode != 0 and (spec["cgroup"] is not None or own_pids):
+                # The kernel ends them, with the sandbox's pid 1 or with the cgroup. The uid may be another pool's too.
+                if spec["cgroup"] is None:
+                    await _await_gone(user.uid)
+            elif user is not None and process.returncode != 0:
                 # `killChild` (`unix-derivation-builder.cc:126`): the helper may have died before it did this itself.
                 try:
                     await _end_processes(user, helpers)

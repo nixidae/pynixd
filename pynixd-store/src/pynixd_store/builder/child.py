@@ -161,14 +161,18 @@ def uid_left_running(spec: ChildSpec) -> int | None:
     return None if spec["pid_namespace"] else spec["sandbox_uid"]
 
 
-def _kill_sandbox(spec: ChildSpec, uid: int) -> None:
-    """``killSandbox``: the build user's processes, and on darwin its System V IPC objects
-    (``darwin-derivation-builder.cc:304``)."""
+def _refuse_root(spec: ChildSpec, uid: int) -> None:
     if uid == 0 and not spec["chroot"]:
         # In a chroot build's own user namespace, uid 0 is the build user of a `uid-range` build.
         raise SetupError("uid 0 is no build user: its processes are the machine's")
+
+
+def _kill_sandbox(spec: ChildSpec, uid: int) -> None:
+    """``killSandbox``: the build user's processes, and on darwin its System V IPC objects
+    (``darwin-derivation-builder.cc:304``)."""
+    _refuse_root(spec, uid)
     try:
-        # pynixd waits for them when it gives the user its directory (`local._end_processes`).
+        # No wait: the next build of the user looks if one still runs (`users.has_processes`), and on darwin pynixd waits.
         kill_user(uid, wait=False)
     except KillError as e:
         raise SetupError(str(e)) from None
@@ -829,7 +833,10 @@ def run(spec_path: str, status_fd: int, control: socket.socket | None, *, parent
             _raise_oom_score()
         uid, gid = os.getuid(), os.getgid()
         if spec["build_user"] is not None:
-            _kill_sandbox(spec, spec["build_user"][0])
+            _refuse_root(spec, spec["build_user"][0])
+            if not LINUX:
+                # On Linux pynixd gave a user with no process (`users.acquire`): one that is here now is not this build's.
+                _kill_sandbox(spec, spec["build_user"][0])
         if spec["chroot"]:
             # `linux-derivation-builder.cc:566`: before the user namespace, which cannot drop them. EPERM is an
             # unprivileged helper's answer, or that of a namespace whose `setgroups` is denied.

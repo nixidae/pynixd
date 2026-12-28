@@ -3,6 +3,12 @@
 
 A lock is ``flock`` on ``<state>/userpool/<uid>`` or ``<state>/userpool2/slot-<n>``, the file Nix's own lock takes,
 so a ``nix-daemon`` beside pynixd never picks the same user.
+
+NIX-DEVIATION (#27): Nix ends every process of the uid before a build (``prepareUser``, ``unix-derivation-builder.cc:262``).
+The uid does not say whose they are: a second pool on the machine, such as a container's, gives the same uid to a build
+of its own, and Nix ends that build with signal 9 (nixidae/nixidae#2387). On Linux pynixd passes over a user that has a
+process. The cost: what a dead pynixd left keeps its user until it ends. To reverse this, one lock for each uid of the
+machine, which every program on it takes.
 """
 
 from __future__ import annotations
@@ -28,6 +34,16 @@ IDS_PER_BUILD = 1 << 16
 
 class BuildUserError(Exception):
     """A ``build-users-group`` Nix refuses, in Nix's words."""
+
+
+class BuildUsersBusyError(BuildUserError):
+    """No build of this pool holds a user, and every user has processes: no lock tells when one is free."""
+
+    def __init__(self, uids: list[int]) -> None:
+        super().__init__(
+            f"every free build user has processes of another program: uid {', '.join(map(str, uids[:8]))}"
+            f"{', ...' if len(uids) > 8 else ''}"
+        )
 
 
 @dataclass
@@ -64,8 +80,39 @@ def pool_dir(state_dir: Path, relocated: bool, *, auto: bool = False) -> Path:
     return base / ("userpool2" if auto else "userpool")
 
 
+def has_processes(uid: int) -> bool:
+    """Whether a process of this PID namespace, or of one below it, has the real uid *uid*. A zombie counts.
+
+    It needs no right, reads no ``/proc``, and takes 1 us when none has. ``False`` off Linux, where pynixd ends them.
+    """
+    if not LINUX:
+        return False
+    try:
+        os.getpriority(os.PRIO_USER, uid)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _lock(fd: int, *, look: bool) -> bool:
+    """Lock the user of *fd*, or close *fd* and answer ``False`` when a build holds it.
+
+    To *look* takes a shared lock: with an exclusive one, two builds that wait for users with processes of others take
+    each other for a build that holds one, and neither ever reaches the limit of its wait.
+    """
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_SH if look else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        if e.errno != errno.EWOULDBLOCK:
+            raise
+        return False
+    return True
+
+
 def acquire(pool: Path, group: str) -> BuildUser | None:
-    """A free member of *group*, locked, or ``None`` when every one builds already.
+    """A free member of *group*, locked, or ``None`` when builds hold each one that is left. It passes over one that has
+    processes (:exc:`BuildUsersBusyError` when nothing else is left).
 
     Blocking: it reads the group and user databases.
     """
@@ -76,6 +123,7 @@ def acquire(pool: Path, group: str) -> BuildUser | None:
     if not entry.gr_mem:
         raise BuildUserError(f"the build users group '{group}' has no members")
     pool.mkdir(parents=True, exist_ok=True)
+    busy, held = [], False
     for name in entry.gr_mem:
         try:
             user = pwd.getpwnam(name)
@@ -83,42 +131,45 @@ def acquire(pool: Path, group: str) -> BuildUser | None:
             raise BuildUserError(f"the user '{name}' in the group '{group}' does not exist") from None
         uid = user.pw_uid
         fd = os.open(pool / str(uid), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            os.close(fd)
-            if e.errno != errno.EWOULDBLOCK:
-                raise
+        looks = has_processes(uid)
+        if not _lock(fd, look=looks):
+            held = True
             continue
         if uid in (os.getuid(), os.geteuid()):
             os.close(fd)
             raise BuildUserError(f"the Nix user should not be a member of '{group}'")
+        # A look holds a shared lock, which is no user's: it never gives one out.
+        if looks or has_processes(uid):
+            os.close(fd)
+            busy.append(uid)
+            continue
         # `SimpleUserLock::acquire` (`user-lock.cc:117`): Linux only; elsewhere the builder keeps no other group.
         groups = tuple(g for g in os.getgrouplist(name, user.pw_gid) if g != entry.gr_gid) if LINUX else ()
         return BuildUser(uid, entry.gr_gid, fd, groups)
+    if busy and not held:
+        raise BuildUsersBusyError(busy)
     return None
 
 
 def acquire_auto(
     pool: Path, group: str, *, start_id: int, id_count: int, user_namespace: bool, ids: int = 1
 ) -> BuildUser | None:
-    """``AutoUserLock::acquire`` (``user-lock.cc:165``): a free slot of ``userpool2``, locked, or ``None`` when each one
-    builds already. A slot's uid has no account; in a user namespace its gid is the uid too. The build owns
-    *ids* of the slot's ids: 65536 with ``uid-range``, else 1 (``linux-derivation-builder.cc:444``).
+    """``AutoUserLock::acquire`` (``user-lock.cc:165``): a free slot of ``userpool2``, locked, or ``None``, as
+    :func:`acquire`. Of a slot, only the first uid is asked for processes. A slot's uid has no account; in a user
+    namespace its gid is the uid too. The build owns *ids* of the slot's ids: 65536 with ``uid-range``, else 1
+    (``linux-derivation-builder.cc:444``).
 
     Blocking: it reads the user and group databases.
     """
     pool.mkdir(parents=True, exist_ok=True)
+    busy, held = [], False
     for slot in range(id_count // IDS_PER_BUILD):
-        fd = os.open(pool / f"slot-{slot}", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
-            os.close(fd)
-            if e.errno != errno.EWOULDBLOCK:
-                raise
-            continue
         uid = start_id + slot * IDS_PER_BUILD
+        fd = os.open(pool / f"slot-{slot}", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        looks = has_processes(uid)
+        if not _lock(fd, look=looks):
+            held = True
+            continue
         try:
             name = pwd.getpwuid(uid).pw_name
         except KeyError:
@@ -126,6 +177,11 @@ def acquire_auto(
         else:
             os.close(fd)
             raise BuildUserError(f"auto-allocated UID {uid} clashes with existing user account '{name}'")
+        # A look holds a shared lock, which is no user's: it never gives one out.
+        if looks or has_processes(uid):
+            os.close(fd)
+            busy.append(uid)
+            continue
         if user_namespace:
             return BuildUser(uid, uid, fd, count=ids)
         try:
@@ -134,6 +190,8 @@ def acquire_auto(
             os.close(fd)
             raise BuildUserError(f"the group '{group}' specified in 'build-users-group' does not exist") from None
         return BuildUser(uid, gid, fd, count=ids)
+    if busy and not held:
+        raise BuildUsersBusyError(busy)
     return None
 
 

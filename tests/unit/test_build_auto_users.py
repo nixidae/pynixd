@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store.builder.users import IDS_PER_BUILD, BuildUserError, acquire_auto
+from pynixd_store.builder import users
+from pynixd_store.builder.users import IDS_PER_BUILD, BuildUserError, BuildUsersBusyError, acquire_auto
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -64,3 +65,70 @@ def test_a_uid_with_an_account_is_refused(tmp_path: Path) -> None:
     name = pwd.getpwuid(own).pw_name
     with pytest.raises(BuildUserError, match=f"auto-allocated UID {own} clashes with existing user account '{name}'"):
         acquire_auto(tmp_path, "", start_id=own, id_count=IDS_PER_BUILD, user_namespace=True)
+
+
+def _uid_of(tmp_path: Path) -> int | None:
+    """The uid of the slot that a build takes of two, released again."""
+    user = acquire_auto(tmp_path, "", start_id=START, id_count=2 * IDS_PER_BUILD, user_namespace=True)
+    if user is None:
+        return None
+    user.release()
+    return user.uid
+
+
+@pytest.mark.skipif(not users.LINUX, reason="on darwin pynixd ends the processes of the uid")
+def test_a_slot_whose_uid_runs_a_process_is_passed_over(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another program's build may run under it. nixidae/nixidae#2387."""
+    busy = {START}
+    monkeypatch.setattr(users, "has_processes", lambda uid: uid in busy)
+    assert _uid_of(tmp_path) == START + IDS_PER_BUILD
+    held = acquire_auto(tmp_path, "", start_id=START, id_count=2 * IDS_PER_BUILD, user_namespace=True)
+    assert held is not None
+    assert _uid_of(tmp_path) is None, "a build of this pool holds a slot: its end frees one"
+    held.release()
+    busy.add(START + IDS_PER_BUILD)
+    with pytest.raises(BuildUsersBusyError, match=f"{START}, {START + IDS_PER_BUILD}"):
+        _uid_of(tmp_path)
+    busy.clear()
+    assert _uid_of(tmp_path) == START, "a slot that was passed over stays free to take"
+
+
+@pytest.mark.skipif(not users.LINUX, reason="on darwin pynixd ends the processes of the uid")
+def test_two_builds_that_look_at_a_busy_slot_do_not_hold_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each took the other for a build of this pool, whose end is awaited with no limit."""
+    lock, looks = users._lock, 0
+
+    def locked(fd: int, *, look: bool) -> bool:
+        nonlocal looks
+        got = lock(fd, look=look)
+        looks += 1
+        if looks == 1:
+            with pytest.raises(BuildUsersBusyError):
+                _uid_of(tmp_path)
+        return got
+
+    monkeypatch.setattr(users, "has_processes", lambda _uid: True)
+    monkeypatch.setattr(users, "_lock", locked)
+    with pytest.raises(BuildUsersBusyError):
+        _uid_of(tmp_path)
+    assert looks == 4
+
+
+@pytest.mark.skipif(not users.LINUX, reason="on darwin pynixd ends the processes of the uid")
+def test_a_uid_has_processes_when_the_kernel_finds_one() -> None:
+    assert users.has_processes(os.getuid())
+    assert not users.has_processes(START + 12345)
+
+
+@pytest.mark.skipif(not users.LINUX, reason="on darwin pynixd ends the processes of the uid")
+def test_a_look_gives_no_user_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process ends right after the look: the shared lock would let a second build have the same user."""
+    answers = iter([True])
+    monkeypatch.setattr(users, "has_processes", lambda _uid: next(answers, False))
+    first = acquire_auto(tmp_path, "", start_id=START, id_count=2 * IDS_PER_BUILD, user_namespace=True)
+    second = acquire_auto(tmp_path, "", start_id=START, id_count=2 * IDS_PER_BUILD, user_namespace=True)
+    assert first is not None
+    assert second is not None
+    assert (first.uid, second.uid) == (START + IDS_PER_BUILD, START)
+    first.release()
+    second.release()

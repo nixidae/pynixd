@@ -123,8 +123,7 @@ Nix's does (`useBuildUsers`, `user-lock.cc:237`):
 - The helper unshares as root. Before that, it forks a process that stays
   outside the namespace and writes the uid and gid maps (`1000` to the build
   user): a process inside the new namespace can map no uid but its own. The helper sets up the chroot as root, then becomes uid
-  1000 before it runs the builder. It kills the user's processes first
-  (`killUser`), and drops root's supplementary groups.
+  1000 before it runs the builder. It drops root's supplementary groups first.
 - An output, and each file in it, must belong to the build user; a hard link
   to a file of the same build passes (`canonicalisePathMetaData`).
 
@@ -151,6 +150,101 @@ Without the sandbox, without `auto-allocate-uids` as root, or without the
 experimental feature `cgroups`, Nix refuses the build, and pynixd refuses it
 too. A build VM maps one build user, and a `uid-range` build uses the
 namespaces of the host.
+
+### A user that other processes have
+
+nixidae/nixidae#2387. Nix ends every process of the uid before it gives the
+uid to a build (`prepareUser`). The uid does not say whose they are. A pool's
+lock is a file in the state directory, so two pools on one machine can give one
+uid to two builds. `kill(-1)` also reaches each PID namespace below the
+caller's. So a pod with `hostPID` ended the builds of the containers on its
+node.
+
+- Shown in the root guest (`tests/root/test_two_pools.py`): both pools took uid
+  30013. The first build failed with "signal 9" when the second one began.
+- On one cluster, 7 of 2,849 attempts in builder Jobs ended with signal 9 in
+  17.5 hours, and 0 of 889 on node builders, which share the host's pool. That
+  the seven have this cause is an inference from their times.
+
+**On Linux, pynixd ends no process before a build.** Under the lock of a user it
+asks the kernel if a process has that real uid: `getpriority(PRIO_USER, uid)`,
+`ESRCH` for none (`users.has_processes`). The call needs no right and sees the
+PID namespaces below. If one has it, pynixd takes the next user. The process
+belongs to another pool, or to a build whose pynixd died. pynixd cannot tell
+which, and does not need to. A build that only looks at such a user takes a
+shared lock. With an exclusive one, two builds that wait take each other for a
+build that holds a user, and the limit below never comes.
+
+**After a build**, the kill by uid stays where the sandbox has no PID namespace
+of its own: nothing else ends what holds the build's log open. It can then end a
+build of another pool that took the same uid in the window below. Where the
+sandbox has one, pynixd does not kill, also when the build failed. When the
+helper died, a build cgroup is enough too.
+
+| wait | what ends it | limit |
+| --- | --- | --- |
+| a build holds each user that is left | its lock is free, or the client cancels | none, as in Nix. Another pynixd in a hand-over holds locks too |
+| no user is locked, and each has processes of others | a uid is free, or the client cancels | 60 s without a break. The build then fails as a fault of the machine, and names the uids |
+| a stopped build's processes, in its PID namespace | the kernel has ended them | 2 s |
+
+What the check does not do:
+
+- It is no lock. No process has the uid until the builder starts, some time
+  later. Two pools can take one uid in between, and both begin their search at
+  the first user. Without a sandbox the two builds can reach each other.
+- A container does not see a process outside its PID namespace.
+- A zombie counts. A container whose pid 1 does not reap loses that user.
+- It asks for the first id of a `uid-range` slot only.
+
+A nix-daemon without `use-cgroups`, and an older pynixd, still kill by uid. Only
+other ids prevent that. So nixkube's builder Jobs allocate automatically, from a
+`start-id` after the host's slots. The node pod and the node builder with the
+host's store keep the host's ids and locks.
+
+On darwin, pynixd kills by uid as Nix does: two pools with the same users on one
+Mac end each other's builds.
+
+Seen from outside: the log says `build_user_busy` when the wait with the limit
+begins. The wait for a lock says nothing, as before.
+Upgrade and way back: no setting, schema or protocol of pynixd changes.
+
+Ways not taken:
+
+- *One pool for the machine* (a lock directory that all pods mount): it gives
+  each uid once. It needs a host path in each Job, and root in one pod could
+  hold every lock of the node.
+- *Other ids alone:* right only while no setting is wrong.
+- *A user namespace for each Job* (`hostUsers: false`): the best end state. The
+  store volume refuses it today, because the kernel cannot map an overlay.
+- *Kill only processes of this PID namespace:* a scan of `/proc`, not atomic,
+  and it cannot tell two pools in one namespace apart.
+
+Two fresh reviewers read the design, one for faults (F) and one for a simpler
+way (S):
+
+| finding | answer |
+| --- | --- |
+| S: land the ids and the check first, apart from the rest | accepted |
+| S: one range for all Jobs is enough | accepted: two Jobs do not see each other |
+| S, F: a record of the cgroup for each uid | dropped: its path means something else in each container |
+| F: the check has a window as long as the set-up | accepted as a limit. A second check in the helper is refused: smaller, not zero |
+| F: one client can make every user busy | accepted: a limit for that wait. A build in a cgroup or a PID namespace leaves nothing |
+| F: `getpriority` counts zombies, and real uids alone | accepted: written above |
+| F: the other ids of a `uid-range` slot | written above. 65,536 calls are too many, and such a build has a cgroup |
+
+A third fresh reviewer (D) read the change:
+
+| finding | answer |
+| --- | --- |
+| D: builds that wait reset each other's limit | fixed: the shared lock. Measured before: with 16 such builds and 128 slots, 4 had not given up after twice the limit |
+| D: the helper still kills by uid after a build with no PID namespace | the text was wrong. It stays until the helper can end its own processes |
+| D: a random start of the search fails builds on one bad account that Nix seldom reaches | the random start is dropped |
+| D: a host with a larger `id-count` meets the Jobs' range; nodes with few ids | in nixkube's guide |
+| D: a user's own nix.conf lines lost to nixkube's | fixed, with a check |
+
+Tests: `test_two_pools.py`, `test_builds_at_once.py` (four builds at once beside
+a second program, with a planted fault), `test_build_without_sandbox.py`,
+`test_build_auto_users.py`.
 
 ## Without the sandbox
 
