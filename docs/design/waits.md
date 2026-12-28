@@ -1,6 +1,6 @@
 # Waits: nobody can stop the others
 
-**Status:** proposed, 2026-12-28, version 4. Change 1 is written for builds; nothing else is built. The issues are named with each
+**Status:** proposed, 2026-12-28, version 4. Change 1 is built for builds, and the metric of change 2; nothing else is. The issues are named with each
 change. Those in nixidae/security are private until their fix is live, and this page then gets their measurements.
 
 One pynixd process serves every client of a machine. On 2026-12-28 two waits with no end stopped a whole machine. The way chosen
@@ -131,7 +131,7 @@ still ends its collection**, as today and as in Nix. A collection is that client
 added go out after the path's lock is free, too.
 
 **Metric (2).** `pynixd_worker_threads{limiter,use}` and `pynixd_worker_thread_waiters` say what is so now. Two counters have the seconds that
-threads were used, by `use`, and the seconds that calls waited. `use` is one of eight words, such as `optimise`, `nar`, `lock`. The counters matter more
+threads were used, by `use`, and the seconds that calls waited. `use` is one of a small fixed set, such as `optimise`, `nar`, `lock`. The counters matter more
 than the gauges: a full pool of two seconds is lost between two scrapes. A task samples anyio's limiter four times a second, so none of
 the 286 calls changes. The log line `worker_threads_full` comes when calls have waited for 1 s.
 

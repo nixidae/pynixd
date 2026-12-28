@@ -206,6 +206,35 @@ EVENT_LOOP_LAG_MAX_AT = Gauge(
     "Unix time at which the largest event loop stall was observed",
 )
 
+# --- Worker threads ---
+#
+# `pynixd.worker_threads` samples these. The seconds tell a full pool from one kind of work that is slow, also between two
+# scrapes, where a gauge misses a peak.
+
+WORKER_THREADS = Gauge(
+    "pynixd_worker_threads",
+    "Worker threads in use now, by what they do. The database has threads of its own",
+    ["limiter", "use"],
+)
+
+WORKER_THREAD_WAITERS = Gauge(
+    "pynixd_worker_thread_waiters",
+    "Calls that wait for a worker thread now. One can be the probe of /healthz",
+    ["limiter"],
+)
+
+WORKER_THREAD_SECONDS = Counter(
+    "pynixd_worker_thread_seconds_total",
+    "Seconds that worker threads were in use, by what they did, from samples",
+    ["limiter", "use"],
+)
+
+WORKER_THREAD_WAIT_SECONDS = Counter(
+    "pynixd_worker_thread_wait_seconds_total",
+    "Seconds that calls waited for a worker thread, from samples",
+    ["limiter"],
+)
+
 # --- Daemon protocol ---
 #
 # `DaemonProxy.op_loop` already times every operation and prints the total when

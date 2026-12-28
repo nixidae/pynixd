@@ -84,6 +84,7 @@ from .tcp_listen import adopt_tcp
 from .tracing import NO_TRACING
 from .tracing_log import LoggedTracing
 from .unix_server import UnixServer, bind_unix_server, serve_adopted, serve_unix_clients
+from .worker_threads import WorkerThreadUse
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -425,6 +426,7 @@ class Server:
         )
         self.ctx.loop_lag = self.loop_lag
         self.worker_threads = WorkerThreadMonitor()
+        self.worker_thread_use = WorkerThreadUse()
         self.http_bound_port: int | None = None
         self.https_server: web.AppRunner | None = None
         self.https_bound_port: int | None = None
@@ -1822,6 +1824,7 @@ class Server:
             self.stall_watchdog.start(asyncio.get_running_loop())
         self._spawn(self.loop_lag.run)
         self._spawn(self.worker_threads.run)
+        self._spawn(self.worker_thread_use.run)
         self._spawn(self._warn_silent_upstreams)
         if self.ctx.session_builders is not None:
             self._spawn(self.ctx.session_builders.run)

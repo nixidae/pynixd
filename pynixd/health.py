@@ -31,7 +31,8 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from types import AsyncGeneratorType
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -228,7 +229,7 @@ class StallWatchdog:
         lines = [f"Running task {task.get_name()}, await chain outermost first:"]
         lines.extend(
             f'  File "{frame.f_code.co_filename}", line {frame.f_lineno}, in {frame.f_code.co_qualname}'
-            for frame in _await_chain(task.get_coro())
+            for frame in await_chain(task.get_coro())
         )
         return lines
 
@@ -335,7 +336,10 @@ class StallWatchdog:
             self._owned_fault_stream = None
 
 
-def _await_chain(awaitable: object) -> Iterator[FrameType]:
+_ASYNC_GENERATOR_STEPS: Final = frozenset({"async_generator_asend", "async_generator_athrow"})
+
+
+def await_chain(awaitable: object) -> Iterator[FrameType]:
     """Each frame of a coroutine and of what it awaits, down to the innermost."""
     seen: set[int] = set()
     while awaitable is not None and id(awaitable) not in seen:
@@ -347,6 +351,10 @@ def _await_chain(awaitable: object) -> Iterator[FrameType]:
         )
         if frame is not None:
             yield frame
+        if type(awaitable).__name__ in _ASYNC_GENERATOR_STEPS:
+            # The step of an `async for` or an `anext`. It names its generator to the collector only.
+            awaitable = next((o for o in gc.get_referents(awaitable) if isinstance(o, AsyncGeneratorType)), None)
+            continue
         awaitable = (
             getattr(awaitable, "cr_await", None)
             or getattr(awaitable, "gi_yieldfrom", None)
