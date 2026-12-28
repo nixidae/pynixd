@@ -95,11 +95,7 @@ in
     fallbackSubstituters = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = standbySubstituters;
-      defaultText = lib.literalMD ''
-        `nix.settings.substituters` and the HTTP caches in `settings.stores`,
-        without those on localhost; `https://cache.nixos.org` when all were
-        on localhost
-      '';
+      defaultText = lib.literalExpression "config.nix.settings.substituters ++ [ /* the caches in settings.stores */ ]";
       description = ''
         The substituters of `nix-daemon-fallback.service`, Nix's own daemon
         beside a store that pynixd manages. Nothing starts it: an operator
@@ -107,7 +103,9 @@ in
 
             systemctl start nix-daemon-fallback.socket
 
-        It must not read pynixd's own HTTP cache, which fails with pynixd.
+        It must not read pynixd's own HTTP cache, which fails with pynixd. So
+        the default leaves out each cache on localhost, and is
+        `https://cache.nixos.org` when no other cache is left.
       '';
     };
   };
