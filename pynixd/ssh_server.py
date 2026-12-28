@@ -27,7 +27,7 @@ from .proxy import DaemonProxy
 from .serde.auth import Role
 from .sftp_server import PSIMonitorSFTPServer
 from .ssh_auth import listed_key, write_private_key
-from .ssh_startups import Startups, StartupSlot
+from .ssh_startups import Startups, StartupSlot, peer_address
 from .trust import warning_text
 from .wire import SSHNixReader, SSHNixWriter
 
@@ -124,8 +124,10 @@ class _NixSSHServer(asyncssh.SSHServer):
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
-        if not self._slot.take():
-            log.warning("ssh_startups_full", limit=self._startups.limit)
+        address = peer_address(conn.get_extra_info("peername"))
+        # `abort` and not `close`: a peer that reads nothing would hold a closing socket.
+        if not self._slot.take(address, conn.abort):
+            log.warning("ssh_startups_full", limit=self._startups.limit, peer=address)
             conn.close()
 
     def auth_completed(self) -> None:
@@ -144,7 +146,7 @@ class _NixSSHServer(asyncssh.SSHServer):
         conn = self._conn
         if conn is None:
             return False
-        peer = str((conn.get_extra_info("peername") or ("",))[0])
+        peer = peer_address(conn.get_extra_info("peername"))
         login = await self._keyring.login_of(key, peer, username)
         log.info(
             "ssh_key_auth",
@@ -201,7 +203,8 @@ async def start_ssh_server(
         admin_keys: ``authorized_keys`` files whose keys get :attr:`Role.ADMIN`
         admin_users: Deprecated. Usernames that raise a *user_keys* key to
             :attr:`Role.ADMIN`.
-        max_startups: Connections that may wait unauthenticated at once; one more is closed.
+        max_startups: Connections that may wait unauthenticated at once. One more is closed, or takes the place
+            of one from an address that holds more (:mod:`pynixd.ssh_startups`).
         login_timeout: Seconds a connection has to authenticate.
 
         sock: A listening socket to serve instead of binding *host* and *port*

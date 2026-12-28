@@ -1662,7 +1662,8 @@ class ReverseAcceptorSettings(BaseModel):
     answers. Issue #80.
     """
     max_startups: int = 100
-    """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's ``MaxStartups``)."""
+    """Builders that may dial in and wait for admission at once (OpenSSH's ``MaxStartups``). One more is closed, or takes
+    the place of one from an address that holds more."""
     login_timeout: float = 120.0
     """Seconds a builder has for the SSH login, and again for its registration answer."""
     node_drain_seconds: float = Field(default=600.0, ge=0)
@@ -2713,8 +2714,9 @@ class PynixdSettings(BaseSettings):
     """The private key file the SSH listener presents, made when it is not there. ``None`` makes a key for each
     start."""
     ssh_max_startups: int = Field(default=100, ge=1)
-    """Connections that may wait unauthenticated at once, on each listening socket; one more is
-    closed. OpenSSH's ``MaxStartups`` drops every new one at 100 by default."""
+    """Connections that may wait unauthenticated at once, on each listening socket. OpenSSH's ``MaxStartups`` drops
+    every new one at 100 by default. pynixd closes one more too, but an address that holds fewer places than another
+    takes one from it. All clients behind one address, such as a load balancer's, count as one."""
     ssh_login_timeout: float = Field(default=120.0, gt=0)
     """Seconds a connection has to authenticate: OpenSSH's ``LoginGraceTime``, 120 by default."""
     ssh_user_keys: list[Path] = Field(default_factory=list)

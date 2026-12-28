@@ -29,7 +29,7 @@ from .config import BuilderNode, ReverseAcceptorSettings, ReverseStoreSpec
 from .constants import SSH_ENCRYPTION_ALGS, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .provisioning.ticket import LEASE_COMMAND
 from .ssh_auth import load_pinned_keys, write_private_key
-from .ssh_startups import Startups, StartupSlot
+from .ssh_startups import Startups, StartupSlot, peer_address
 from .store.reverse import ReverseStore
 
 if TYPE_CHECKING:
@@ -269,8 +269,9 @@ class _Dialler(asyncssh.SSHClient):
         self.slot = StartupSlot(startups)
 
     def connection_made(self, conn: asyncssh.SSHClientConnection) -> None:
-        if not self.slot.take():
-            log.warning("reverse_startups_full", limit=self._startups.limit)
+        address = peer_address(conn.get_extra_info("peername"))
+        if not self.slot.take(address, conn.abort):
+            log.warning("reverse_startups_full", limit=self._startups.limit, peer=address)
             conn.close()
 
     def connection_lost(self, exc: Exception | None) -> None:
