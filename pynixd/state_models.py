@@ -161,6 +161,24 @@ class DeferredOptimiseRow(_Model):
     """Wall clock."""
 
 
+class SyncRow(_Model):
+    """How a store syncs its new paths (:class:`~pynixd_store.background_sync.SyncState`)."""
+
+    configured: str
+    """The store's ``sync`` setting: ``path`` or ``background``."""
+    covering: bool = False
+    """A step ended, so new paths skip their own sync."""
+    failed: bool = False
+    """A ``syncfs`` failed: each path syncs on its own until the next start checks the store."""
+    mark: int | None = None
+    """The largest ``ValidPaths`` id the last ``syncfs`` covered."""
+    step_at: float | None = None
+    """Wall clock: when the last step that ended began."""
+    synced_at: float | None = None
+    """Wall clock: when the last ``syncfs`` began. A step with no new path runs none."""
+    sync_seconds: float | None = None
+
+
 class StoreRow(_Model):
     healthy: bool
     managed: bool | None = None
@@ -170,6 +188,8 @@ class StoreRow(_Model):
     limit: LimitRow | None = None
     deferred_optimise: DeferredOptimiseRow | None = None
     """``None`` for a store that links its outputs before the build answers, or not at all."""
+    sync: SyncRow | None = None
+    """``None`` for a store that writes no files here."""
 
 
 class LoopRow(_Model):

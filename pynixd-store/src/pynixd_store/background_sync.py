@@ -13,7 +13,8 @@ time: the heartbeat says when the last step that ended began, which misses a cop
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 
 import anyio.to_thread
 import structlog
@@ -28,6 +29,16 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class SyncState:
+    """How a store syncs its new paths now, for ``pynixd state``."""
+
+    configured: Literal["path", "background"]
+    failed: bool = False
+    """A ``syncfs`` failed: each path syncs on its own until the next start checks the store."""
+    steps: BackgroundSync | None = None
+
+
 class BackgroundSync:
     """The steps of one process, and how far they reached."""
 
@@ -40,6 +51,8 @@ class BackgroundSync:
         """When the last step that ended had started, before it read the largest id."""
         self.synced: float | None = None
         """When the last ``syncfs`` that ended had started."""
+        self.sync_seconds: float | None = None
+        """How long the last ``syncfs`` that ended took."""
 
     @property
     def covers(self) -> bool:
@@ -57,9 +70,10 @@ class BackgroundSync:
         # A hung `syncfs` keeps its thread; a caller's deadline still ends the step, and the mark stays.
         await anyio.to_thread.run_sync(sync_filesystem, self._store_dir, abandon_on_cancel=True)
         self.synced = started
+        self.sync_seconds = time.monotonic() - began
         self.mark = newest if self.mark is None else max(self.mark, newest)
         self.finished = started
-        log.debug("background_sync_step", mark=self.mark, seconds=round(time.monotonic() - began, 3))
+        log.debug("background_sync_step", mark=self.mark, seconds=round(self.sync_seconds, 3))
 
     async def flush(self) -> None:
         """``syncfs`` with no read of the database, for a stop: the server closes the store's database first.
@@ -67,6 +81,8 @@ class BackgroundSync:
         The mark does not move: nothing read the largest id before this ``syncfs``.
         """
         started = time.time()
+        began = time.monotonic()
         await anyio.to_thread.run_sync(sync_filesystem, self._store_dir, abandon_on_cancel=True)
         self.synced = started
+        self.sync_seconds = time.monotonic() - began
         self.finished = started

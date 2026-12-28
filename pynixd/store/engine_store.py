@@ -24,7 +24,7 @@ from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartR
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
-from pynixd_store.background_sync import BackgroundSync
+from pynixd_store.background_sync import BackgroundSync, SyncState
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
 from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
@@ -229,6 +229,12 @@ class EngineStore(Store):
     def optimise_progress(self) -> OptimiseProgress | None:
         optimiser = self.engine.optimiser
         return None if optimiser is None else optimiser.progress
+
+    @property
+    def sync_state(self) -> SyncState | None:
+        if not self.engine.keeps_files:
+            return None
+        return SyncState(configured=self._sync, failed=self._sync_failed, steps=self.engine.background_sync)
 
     @property
     def local_builder(self) -> NoDaemonStore | None:

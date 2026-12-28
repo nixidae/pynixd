@@ -42,6 +42,7 @@ from .state_models import (
     StateReport,
     StoreRow,
     StoreTransfer,
+    SyncRow,
     Totals,
     Transfers,
     UpstreamRow,
@@ -50,6 +51,7 @@ from .state_models import (
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.ids import RequestId
+    from pynixd_store.background_sync import SyncState
     from pynixd_store.deferred_optimise import OptimiseProgress
 
     from .build_queue import QueuedBuild
@@ -276,6 +278,7 @@ def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
             },
             limit=_limit_of(store.daemon_client, now),
             deferred_optimise=_deferred_optimise_of(store.optimise_progress),
+            sync=_sync_of(store.sync_state),
         )
         for store_id, store in ctx.stores.items()
     }
@@ -294,6 +297,23 @@ def _deferred_optimise_of(progress: OptimiseProgress | None) -> DeferredOptimise
         wait_seconds=round(progress.wait_seconds, 3),
         drain_started_at=progress.drain_started_at,
         drain_finished_at=progress.drain_finished_at,
+    )
+
+
+def _sync_of(state: SyncState | None) -> SyncRow | None:
+    if state is None:
+        return None
+    steps = state.steps
+    if steps is None:
+        return SyncRow(configured=state.configured, failed=state.failed)
+    return SyncRow(
+        configured=state.configured,
+        covering=steps.covers,
+        failed=state.failed,
+        mark=steps.mark,
+        step_at=steps.finished,
+        synced_at=steps.synced,
+        sync_seconds=None if steps.sync_seconds is None else round(steps.sync_seconds, 3),
     )
 
 

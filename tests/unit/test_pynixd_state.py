@@ -6,6 +6,7 @@ import json
 import time
 import tracemalloc
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -36,9 +37,12 @@ from pynixd.state_models import (
     QueueCounts,
     StateReport,
     StoreRow,
+    SyncRow,
 )
 from pynixd.wire import BytesReader, BytesWriter
+from pynixd_store.background_sync import BackgroundSync, SyncState
 from pynixd_store.deferred_optimise import OptimiseProgress
+from pynixd_store.nix_tables import NixTables
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import (
     _options as _slot_options,
@@ -132,6 +136,7 @@ def test_collect_names_stores_and_sessions() -> None:
         feature_matrix={"x86_64-linux": {"kvm"}},
         daemon_client=None,
         optimise_progress=None,
+        sync_state=None,
     )
     ctx = _ctx(stores={StoreId("builder-a"): store})
     report = state_collector.collect(cast("PynixdContext", ctx), ["stores", "sessions", "no-such-section"])
@@ -143,7 +148,12 @@ def test_collect_names_stores_and_sessions() -> None:
 def test_a_store_row_says_whether_pynixd_manages_the_store() -> None:
     rows: dict[object, object] = {
         name: SimpleNamespace(
-            is_healthy=True, managed=managed, feature_matrix={}, daemon_client=None, optimise_progress=None
+            is_healthy=True,
+            managed=managed,
+            feature_matrix={},
+            daemon_client=None,
+            optimise_progress=None,
+            sync_state=None,
         )
         for name, managed in (("local", True), ("relay", False), ("far", None))
     }
@@ -157,13 +167,45 @@ def test_a_store_row_shows_its_deferred_optimise_pass() -> None:
         busy=True, paths=2, files_linked=30, bytes_freed=4096, link_seconds=1.5, drain_started_at=100.0
     )
     store = SimpleNamespace(
-        is_healthy=True, managed=None, feature_matrix={}, daemon_client=None, optimise_progress=progress
+        is_healthy=True,
+        managed=None,
+        feature_matrix={},
+        daemon_client=None,
+        optimise_progress=progress,
+        sync_state=None,
     )
     report = state_collector.collect(cast("PynixdContext", _ctx(stores={LOCAL_STORE_ID: store})), ["stores"])
     assert report.stores is not None
     assert report.stores[str(LOCAL_STORE_ID)].deferred_optimise == DeferredOptimiseRow(
         busy=True, paths=2, files_linked=30, bytes_freed=4096, link_seconds=1.5, drain_started_at=100.0
     )
+
+
+def test_a_store_row_shows_how_it_syncs_new_paths() -> None:
+    steps = BackgroundSync(cast(NixTables, None), Path("/nix/store"))
+    steps.mark, steps.finished, steps.synced, steps.sync_seconds = 42, 200.0, 190.0, 0.12345
+    rows: dict[object, object] = {
+        name: SimpleNamespace(
+            is_healthy=True,
+            managed=True,
+            feature_matrix={},
+            daemon_client=None,
+            optimise_progress=None,
+            sync_state=state,
+        )
+        for name, state in (
+            ("starting", SyncState(configured="background")),
+            ("running", SyncState(configured="background", steps=steps)),
+            ("relay", None),
+        )
+    }
+    report = state_collector.collect(cast("PynixdContext", _ctx(stores=rows)), ["stores"])
+    assert report.stores is not None
+    assert report.stores["starting"].sync == SyncRow(configured="background")
+    assert report.stores["running"].sync == SyncRow(
+        configured="background", covering=True, mark=42, step_at=200.0, synced_at=190.0, sync_seconds=0.123
+    )
+    assert report.stores["relay"].sync is None
 
 
 def test_the_loop_section_shows_the_largest_stall_and_when() -> None:
@@ -290,7 +332,7 @@ async def test_handler_refuses_an_untrusted_client() -> None:
 @pytest.mark.anyio
 async def test_handler_collects_local_sections() -> None:
     store = SimpleNamespace(
-        is_healthy=False, managed=None, feature_matrix={}, daemon_client=None, optimise_progress=None
+        is_healthy=False, managed=None, feature_matrix={}, daemon_client=None, optimise_progress=None, sync_state=None
     )
     ctx = _ctx(builds=[_build()], stores={StoreId("builder-a"): store})
     proxy = FakeProxy(await _body(["queue", "stores"], False), ctx, {})

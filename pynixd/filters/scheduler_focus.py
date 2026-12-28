@@ -89,6 +89,9 @@ KEEP_LOGGERS = frozenset(
         # `staging_imported`: at most one line per build with deferred inputs, the only record of which ones the
         # local store downloaded after all (nixidae/nixidae#2022).
         "pynixd.staging",
+        # The background sync's start, its failure, and the start check after a crash: rare lines, and the only
+        # record of whether new paths skipped their own sync (nixidae/nixidae#1080).
+        "pynixd.store.engine_store",
     },
 )
 

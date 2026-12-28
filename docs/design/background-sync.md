@@ -231,13 +231,28 @@ guest so that the kernel does not write a file back first.
    checked, so it must be valid with good contents. Red if a step moves the mark
    without a `syncfs`.
 
-## Measurements before it lands
+## Measurements
 
-- The evaluator case through pynixd: `nix-instantiate --read-write-mode` of 3,000
-  new `.drv` files, `path` against `background`, on dynhetz. This comes first.
-- The cost of one step under build load, and the hashing rate of the check, for
-  the bytes bound (registrations per active minute on dynhetz: p50 11 MB, p90
-  302 MB, p99 2.7 GB).
+The evaluator case in a guest whose disk syncs (`diskFlush`), seconds for 3,000
+new `.drv` files, three rounds each (nixidae/nixidae#1080):
+
+| daemon | seconds |
+| --- | --- |
+| `nix-daemon` | 1.9, 2.1, 1.5 |
+| pynixd, `path` | 190, 206, 118 |
+| pynixd, no sync at all | 20, 27, 10 |
+
+The third row also had SQLite's `synchronous = OFF`, so 7.6 to 12 times is an
+upper bound of what `background` gains, and only on a disk where a sync is slow.
+
+On dynhetz, `background` removed every per-path sync, and one add still took 72
+to 226 ms. Of that, 50 to 70 % was two database transactions
+(nixidae/nixidae#2364). There the sync is not the main cost of an add; the
+database is.
+
+Still to measure: the cost of one step under build load, and the hashing rate of
+the check, for the bytes bound (registrations per active minute on dynhetz: p50
+11 MB, p90 302 MB, p99 2.7 GB).
 
 ## Open
 

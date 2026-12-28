@@ -1077,7 +1077,9 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     ``path`` syncs each path before its row. ``background`` registers it at once and runs ``syncfs`` on the store's
     file system each heartbeat, every 60 s (:mod:`pynixd_store.background_sync`). That is opt-in, and no weaker than
-    ``nix-daemon`` with its default ``fsync-store-paths = false``, which never syncs a path's files.
+    ``nix-daemon`` with its default ``fsync-store-paths = false``, which never syncs a path's files. It helps most on
+    a disk where a sync is slow; on dynhetz the database, not the sync, is most of the cost of an add
+    (nixidae/nixidae#2364).
 
     A power cut or a kernel crash can leave a path of the last minute with empty or short files. The start after it
     hashes again each path registered from 120 s before the last step that ended, and drops a damaged one that nothing
