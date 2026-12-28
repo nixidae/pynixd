@@ -13,9 +13,14 @@ or on Kubernetes, write it yourself:
 PYNIXD_CONFIG=pynixd.json pynixd daemon
 ```
 
+The store at `/` needs `managed`, and pynixd does not start without it. `true`: pynixd
+[serves the store itself](guides/no-daemon.md), with no nix-daemon. `false`: it passes the
+work on to the nix-daemon of the machine.
+
 The defaults on this page are those of the program. The modules set three of their own:
 `ssh_port` and `http_port` are `null` there, and `unix_path` is `/run/pynixd/pynixd.sock`,
-or the socket of nix-daemon with `mode = "replace"`.
+or the socket of nix-daemon with `mode = "replace"`. On NixOS, that mode also sets
+`stores.local.managed` to `true`.
 
 A setting on the first level is also an environment variable, with `PYNIXD_` in
 front: `PYNIXD_HTTP_PORT=8080`. The environment wins over the file. The value of

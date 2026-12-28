@@ -3,6 +3,10 @@
   "http_port": 8080,
   "log_level": "INFO",
   "stores": {
+    "local": {
+      "type": "local-socket",
+      "managed": true
+    },
     "builder": {
       "type": "ssh-socket",
       "host": "builder.example.org",
