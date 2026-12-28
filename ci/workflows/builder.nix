@@ -31,6 +31,11 @@
       description = "The URL of the installer tarball";
       required = true;
     };
+    installer_sha256 = {
+      description = "The SHA-256 of the installer tarball, in hex; empty checks nothing";
+      required = false;
+      default = "";
+    };
     idle_seconds = {
       description = "The job ends after this many seconds with no build";
       required = true;
@@ -59,12 +64,17 @@
         timeout-minutes = "\${{ fromJSON(inputs.bootstrap_minutes) }}";
         env = {
           INSTALLER = "\${{ inputs.installer }}";
+          INSTALLER_SHA256 = "\${{ inputs.installer_sha256 }}";
           PYNIXD_TICKET = "\${{ inputs.ticket }}";
           PYNIXD_TICKET_CONTEXT = "\${{ inputs.tags }}";
           PYNIXD_TICKET_KEY = "\${{ secrets.PYNIXD_TICKET_KEY }}";
         };
         run = ''
-          curl --fail --silent --show-error --location "$INSTALLER" | zstd -dc | sudo tar -x -C /
+          tarball=$(mktemp)
+          curl --fail --silent --show-error --location --output "$tarball" "$INSTALLER"
+          [ -z "$INSTALLER_SHA256" ] || printf '%s  %s\n' "$INSTALLER_SHA256" "$tarball" | sha256sum --check
+          zstd -dc < "$tarball" | sudo tar -x -C /
+          rm "$tarball"
           sudo --preserve-env=PYNIXD_TICKET,PYNIXD_TICKET_CONTEXT,PYNIXD_TICKET_KEY /nix/.pynixd/install --sealed-join-ticket
         '';
       }

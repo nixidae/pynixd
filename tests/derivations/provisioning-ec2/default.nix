@@ -231,9 +231,13 @@ vivariumLib.mkTest {
     script = ../../provisioning/ec2_guard.py;
     after = [ "bootstrap-fails" ];
   };
-  # Last: it restarts the controller with settings of its own.
+  # The last two restart the controller, each with settings of its own.
   phases.no-chroot = {
     script = ../../provisioning/ec2_no_chroot.py;
     after = [ "guard-ends" ];
+  };
+  phases.installer-digest = {
+    script = ../../provisioning/ec2_installer_digest.py;
+    after = [ "no-chroot" ];
   };
 }

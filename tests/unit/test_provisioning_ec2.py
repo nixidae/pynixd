@@ -494,6 +494,29 @@ def test_the_bootstrap_mounts_the_store_volume_before_the_installer_unpacks() ->
     assert "STORE_DEVICE = None" in bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
 
 
+def test_the_bootstrap_compares_the_installer_before_it_unpacks_it() -> None:
+    digest = "ab" * 32
+    named = Ec2TemplateSettings(instance_types=["c7g.xlarge"], installer_url="https://e.org/i", installer_sha256=digest)
+    script = bootstrap(TICKET, named)
+    ast.parse(script)
+    assert f"SHA256 = {digest!r}" in script
+    assert script.index("raise InstallerMismatch") < script.index('["zstd", "-dc"]')
+    assert "SHA256 = None" in bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
+
+
+@pytest.mark.parametrize("digest", ["ab" * 31, "AB" * 32, "sha256:" + "ab" * 32, ""])
+def test_an_installer_digest_is_64_hex_digits(digest: str) -> None:
+    with pytest.raises(ValueError, match="installer_sha256"):
+        Ec2TemplateSettings(instance_types=["x"], installer_url="https://e.org/i", installer_sha256=digest)
+
+
+@pytest.mark.parametrize("template", [{"instance_types": ["x"]}, {"instance_types": ["x"], "installer_url": None}])
+def test_the_default_installer_takes_no_digest(template: dict[str, object]) -> None:
+    """Its content changes with each release, so a digest would soon refuse every machine."""
+    with pytest.raises(ValueError, match="needs an installer_url"):
+        Ec2TemplateSettings.model_validate({**template, "installer_sha256": "ab" * 32})
+
+
 def test_the_instance_s_own_disk_holds_the_store() -> None:
     script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c8id.2xlarge"], instance_store=True))
     ast.parse(script)

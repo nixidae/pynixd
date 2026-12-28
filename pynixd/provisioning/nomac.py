@@ -58,7 +58,11 @@ if [ ! -d /nix ]; then
   sudo diskutil apfs addVolume "$(diskutil info -plist / | plutil -extract ParentWholeDisk raw -)" "$PYNIXD_VOLUME" Nix -mountpoint /nix > /dev/null
   sudo diskutil enableOwnership /nix > /dev/null
 fi
-curl --fail --silent --show-error --location "$PYNIXD_INSTALLER" | sudo tar -x -C /
+tarball=$(mktemp)
+curl --fail --silent --show-error --location --output "$tarball" "$PYNIXD_INSTALLER"
+[ -z "$PYNIXD_INSTALLER_SHA256" ] || printf '%s  %s\n' "$PYNIXD_INSTALLER_SHA256" "$tarball" | shasum -a 256 --check
+sudo tar -x -C / < "$tarball"
+rm "$tarball"
 sudo mkdir -p /etc/pynixd
 printf '%s' "$PYNIXD_TICKET" | sudo sh -c 'umask 077 && cat > /etc/pynixd/join-ticket.json'
 printf '%s' "$PYNIXD_INITIATOR" | sudo sh -c 'cat > /etc/pynixd/reverse-initiator.json'
@@ -291,7 +295,8 @@ class NomacProvider:
                     "PYNIXD_INITIATOR": initiator,
                     "PYNIXD_EXTRA_CONF": extra,
                     "PYNIXD_PLUGINS": plugins,
-                    "PYNIXD_INSTALLER": template.installer_url,
+                    "PYNIXD_INSTALLER": template.installer,
+                    "PYNIXD_INSTALLER_SHA256": template.installer_sha256 or "",
                     "PYNIXD_VOLUME": template.volume_format,
                 },
                 "timeout_seconds": template.bootstrap_seconds,

@@ -52,6 +52,36 @@ planner of pydd. The installer does not turn those features on
 
 The [settings](../settings.md) have all fields, under `provisioning`.
 
+## Name the exact installer
+
+Each machine downloads an installer and unpacks it as root. By default that is the
+newest one that nixidae released, so what a machine runs changes with each release.
+Name one file and its digest to decide it yourself:
+
+```nix
+services.pynixd.settings.provisioning.ec2.templates.graviton = {
+  installer_url = "https://example.org/pynixd-aarch64-linux.tar.zst";
+  installer_sha256 = "<64 hex digits>";
+};
+```
+
+The machine compares the file before it unpacks it. With another digest it installs
+nothing and ends, and pynixd logs `provisioning_ending` with the reason `gone`. The
+console output of the machine then has `InstallerMismatch` and both digests.
+
+- **Use an address whose content never changes.** The release
+  [`pynixd-installers`](https://github.com/nixidae/nixidae/releases/tag/pynixd-installers)
+  has such names for Linux. It keeps a file for 90 days, so copy the file to a place of
+  your own if you use it for longer.
+- **Take the digest from a file that you trust**, with `sha256sum`. The digest that the
+  same address shows proves only that the download is complete.
+- **Change both settings together.** An upload to the same address with another content
+  stops every new machine until you change the digest.
+
+The templates of `gha` and `nomac` have the same two settings. For `gha`, the copy of the
+workflow must have the input `installer_sha256`; GitHub refuses the launch without it.
+The check on a Mac has not run on a real one yet.
+
 ## Try it
 
 Start a build that no other machine can do. Here that is a build for `aarch64-linux`.

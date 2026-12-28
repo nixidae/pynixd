@@ -8,7 +8,7 @@ import shlex
 from typing import TYPE_CHECKING, Any
 
 import anyio
-from daemon_helpers import as_tester, store_path
+from daemon_helpers import as_tester, restart_and_wait, store_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -48,6 +48,30 @@ async def rows(vm: Machine) -> list[dict[str, Any]]:
         )
     ).stdout
     return list(json.loads(out or "[]"))
+
+
+async def pynixd_config(vm: Machine) -> dict[str, Any]:
+    """The settings the controller's guest was built with, whatever a phase set since."""
+    return dict(json.loads(await vm.files.read_text("/etc/pynixd/pynixd.json")))
+
+
+async def restart_with(vm: Machine, config: Mapping[str, Any]) -> None:
+    """Restart the controller's pynixd with *config*."""
+    await vm.succeed("mkdir -p /run/phase-config /run/systemd/system/pynixd.service.d")
+    await vm.files.write_text("/run/phase-config/pynixd.json", json.dumps(config))
+    await vm.files.write_text(
+        "/run/systemd/system/pynixd.service.d/phase-config.conf",
+        "[Service]\nEnvironment=PYNIXD_CONFIG=/run/phase-config/pynixd.json\n",
+    )
+    await vm.units.daemon_reload()
+    await restart_and_wait(vm)
+
+
+async def installer_digests(vm: Machine, url: str) -> tuple[str, str]:
+    """The SHA-256 of the installer that the ``file://`` *url* names, and another one."""
+    said = (await vm.succeed(f"sha256sum {shlex.quote(url.removeprefix('file://'))}")).stdout
+    right = said.split()[0]
+    return right, right[1:] + ("1" if right[0] == "0" else "0")
 
 
 async def exists(vm: Machine, path: str) -> bool:

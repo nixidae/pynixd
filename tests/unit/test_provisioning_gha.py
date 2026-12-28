@@ -11,7 +11,14 @@ import pytest
 from aiohttp import web
 
 from pynixd.config import GhaSettings, GhaTemplateSettings, ProvisioningSettings
-from pynixd.provisioning.gha import RUN_NAME_PREFIX, GhaProvider, created_since, run_tags, tags_text
+from pynixd.provisioning.gha import (
+    RUN_NAME_PREFIX,
+    GhaProvider,
+    created_since,
+    dispatch_inputs,
+    run_tags,
+    tags_text,
+)
 from pynixd.provisioning.provider import MachineState, NotFound, ProviderError
 from pynixd.provisioning.ticket import SealError, ticket_key, unseal
 
@@ -112,6 +119,13 @@ async def test_a_launch_dispatches_the_workflow_with_the_ticket_sealed_to_its_ta
     with pytest.raises(SealError):
         unseal(inputs["ticket"], ticket_key(KEY), tags_text({**TAGS, "pynixd-pool": "other"}))
     assert fake.authorization == {"Bearer ghp_fake"}
+
+
+def test_the_installer_digest_is_sent_only_when_the_template_has_one() -> None:
+    """GitHub refuses an input that a workflow does not declare: a copy of an older one still serves without it."""
+    assert "installer_sha256" not in dispatch_inputs(GhaTemplateSettings(), TAGS, "sealed")
+    named = GhaTemplateSettings(installer_url="https://e.org/i", installer_sha256="ab" * 32)
+    assert dispatch_inputs(named, TAGS, "sealed")["installer_sha256"] == "ab" * 32
 
 
 async def test_a_missing_workflow_is_not_found(gha: tuple[FakeGitHub, GhaProvider]) -> None:

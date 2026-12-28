@@ -2105,7 +2105,24 @@ class Ec2StoreVolumeSettings(BaseModel):
         return self
 
 
-class Ec2TemplateSettings(BaseModel):
+class InstallerCheckSettings(BaseModel):
+    """Which installer a template's machines download, for each provider whose machines do."""
+
+    installer_url: str | None = None
+    """``None``: the tarball of the ``pynixd-installer`` release for the machine's system."""
+    installer_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    """The SHA-256 of the file at :attr:`installer_url`, in hex as ``sha256sum`` prints it. The machine compares it
+    before it unpacks the file, and on a difference it installs nothing and ends. ``None``: the machine installs what
+    the address serves. It needs an ``installer_url`` whose content never changes."""
+
+    @model_validator(mode="after")
+    def _digest_of_a_named_file(self) -> Self:
+        if self.installer_sha256 is not None and self.installer_url is None:
+            raise ValueError("installer_sha256 needs an installer_url: the content of the default one changes")
+        return self
+
+
+class Ec2TemplateSettings(InstallerCheckSettings):
     """One kind of EC2 spot builder: a stock image that installs pynixd at boot. nixidae/nixidae#1198."""
 
     model_config = ConfigDict(extra="forbid")
@@ -2124,8 +2141,6 @@ class Ec2TemplateSettings(BaseModel):
     """``None`` takes the default VPC's subnet in a zone EC2 picks."""
     security_group_ids: list[str] = Field(default_factory=list)
     """A builder only dials out; the default VPC's default group allows that."""
-    installer_url: str | None = None
-    """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_poweroff: float = Field(default=600.0, gt=0)
     """The builder's own guard: it powers off, and so terminates, after this many quiet seconds, until the
     controller sends its idle limit at registration (:class:`Lease`). Then the guard uses that limit and one minute
@@ -2186,7 +2201,7 @@ class Ec2Settings(BaseModel):
     """``None`` takes the region's public endpoint."""
 
 
-class GhaTemplateSettings(BaseModel):
+class GhaTemplateSettings(InstallerCheckSettings):
     """One kind of GitHub Actions job builder: a runner that installs pynixd from the tarball. nixidae/nixidae#1473.
 
     Linux runners only: the job holds itself open with the idle guard, which needs systemd.
@@ -2198,8 +2213,6 @@ class GhaTemplateSettings(BaseModel):
     """The job's ``runs-on`` labels: GitHub's runners, or another service's that runs GitHub Actions jobs."""
     arch: Literal["x86_64", "aarch64"] = "x86_64"
     """The runners' CPU: it picks the default installer."""
-    installer_url: str | None = None
-    """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_seconds: float = Field(default=600.0, gt=0)
     """The job's own guard ends it after this many quiet seconds, until the controller sends its idle
     limit at registration (:class:`Lease`). Then the guard uses that limit and one minute more. Quiet is as for
@@ -2239,16 +2252,12 @@ class GhaSettings(BaseModel):
     runner's job after 6 h."""
 
 
-class NomacTemplateSettings(BaseModel):
+class NomacTemplateSettings(InstallerCheckSettings):
     """One kind of NoMac Mac: its limits and how it becomes a builder. Every limit is set on each start, so
     NoMac's own defaults never apply."""
 
     model_config = ConfigDict(extra="forbid")
 
-    installer_url: str = (
-        "https://github.com/nixidae/nixidae/releases/download/pynixd-installer/pynixd-aarch64-darwin.tar.xz"
-    )
-    """The archive that installs pynixd on the Mac."""
     volume: Literal["case-insensitive", "case-sensitive"] = "case-insensitive"
     """The /nix volume's format, as ghanix's ``macosVolume``."""
     max_duration_seconds: int = Field(default=8 * 3600, ge=60)
@@ -2262,6 +2271,12 @@ class NomacTemplateSettings(BaseModel):
     """Start beside a Mac the account already runs. Without it, a start while one runs is ``NoCapacity``."""
     bootstrap_seconds: int = Field(default=600, ge=60, le=3600)
     """The bootstrap job's own limit. The pool's :attr:`launch_timeout` ends a Mac that has not joined sooner."""
+
+    @property
+    def installer(self) -> str:
+        return self.installer_url or (
+            "https://github.com/nixidae/nixidae/releases/download/pynixd-installer/pynixd-aarch64-darwin.tar.xz"
+        )
 
     @property
     def volume_format(self) -> str:

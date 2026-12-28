@@ -6,8 +6,11 @@ Field names follow the API's answers as measured on 2026-11-19: `session`, `stat
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import stat
+import subprocess
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -163,9 +166,46 @@ async def test_a_ready_mac_gets_one_bootstrap_job_that_carries_the_ticket_in_its
     }
     assert env["PYNIXD_EXTRA_CONF"] == "extra-system-features = nomac big\n"
     assert env["PYNIXD_INSTALLER"].endswith("/pynixd-installer/pynixd-aarch64-darwin.tar.xz")
+    assert env["PYNIXD_INSTALLER_SHA256"] == ""
     assert env["PYNIXD_VOLUME"] == "APFS"
     [entry] = json.loads(settings.state_file.read_text())["entries"].values()
     assert entry["ticket"] is None, "a used ticket is not kept"
+
+
+FAKE_MAC = {
+    "curl": 'while [ "$1" != --output ]; do shift; done; cp "$SOURCE" "$2"',
+    "shasum": 'shift 2; exec sha256sum "$@"',
+    "sudo": 'echo "$*" >> "$CALLS"; cat > /dev/null',
+}
+"""A Mac's programs, as far as the job uses them. `sudo` records what root would do, and does none of it."""
+
+
+@pytest.mark.skipif(not os.path.isdir("/nix"), reason="without /nix the job makes a volume first")
+@pytest.mark.parametrize(("digest", "unpacks"), [("", True), ("right", True), ("wrong", False)])
+def test_the_job_unpacks_no_installer_with_another_digest(tmp_path: Path, digest: str, unpacks: bool) -> None:
+    source, calls, programs = tmp_path / "installer", tmp_path / "calls", tmp_path / "bin"
+    source.write_bytes(b"tarball")
+    calls.touch()
+    programs.mkdir()
+    for name, body in FAKE_MAC.items():
+        (programs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (programs / name).chmod(0o755)
+    given = {"": "", "right": hashlib.sha256(b"tarball").hexdigest(), "wrong": "ab" * 32}[digest]
+    names = ("TICKET", "INITIATOR", "EXTRA_CONF", "PLUGINS", "VOLUME", "INSTALLER")
+    env = {
+        **{f"PYNIXD_{name}": "" for name in names},
+        "PYNIXD_INSTALLER_SHA256": given,
+        "PATH": f"{programs}:{os.environ['PATH']}",
+        "TMPDIR": str(tmp_path),
+        "SOURCE": str(source),
+        "CALLS": str(calls),
+    }
+    done = subprocess.run(
+        ["bash", "-c", BOOTSTRAP], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+    )
+    did = calls.read_text().splitlines()
+    assert (done.returncode == 0) is unpacks, done
+    assert did[:1] == (["tar -x -C /"] if unpacks else []), did
 
 
 @pytest.mark.parametrize("plugins", [[], [{"kind": "impure-cache"}]])

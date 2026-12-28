@@ -13,8 +13,8 @@ import shlex
 from typing import TYPE_CHECKING, Any
 
 import anyio
-from cloud_helpers import call, feature_drv
-from daemon_helpers import attempt, restart_and_wait
+from cloud_helpers import call, feature_drv, pynixd_config, restart_with
+from daemon_helpers import attempt
 from vivarium_runner import Machines
 
 if TYPE_CHECKING:
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
 
 POOL = "open"
 FEATURE = "ec2-open"
-CONFIG = "/run/no-chroot/pynixd.json"
 KEY = "/run/no-chroot/key"
 HOOK = "/run/no-chroot/hook"
 HOOKED = "/run/no-chroot/hooked"
@@ -40,10 +39,10 @@ machine's pynixd says to the build as a client."""
 
 async def _open_the_pool(vm: Machine) -> str:
     """Restart pynixd with the pool and without `enforce_sandbox`; answer the public key it signs with."""
-    await vm.succeed("mkdir -p /run/no-chroot /run/systemd/system/pynixd.service.d")
+    await vm.succeed("mkdir -p /run/no-chroot")
     await vm.succeed(f"nix-store --generate-binary-cache-key test-1 {KEY} {KEY}.pub")
     await vm.files.write_text(HOOK, f"#!/bin/sh\necho $OUT_PATHS >> {HOOKED}\n", mode=0o755)
-    config: dict[str, Any] = json.loads(await vm.files.read_text("/etc/pynixd/pynixd.json"))
+    config = await pynixd_config(vm)
     local = config["stores"]["local"]
     local["enforce_sandbox"] = False
     local["extra_env"] = {"NIX_CONFIG": f"secret-key-files = {KEY}\npost-build-hook = {HOOK}"}
@@ -60,12 +59,7 @@ async def _open_the_pool(vm: Machine) -> str:
             "max_instances": 2,
         }
     ]
-    await vm.files.write_text(CONFIG, json.dumps(config))
-    await vm.files.write_text(
-        "/run/systemd/system/pynixd.service.d/no-chroot.conf", f"[Service]\nEnvironment=PYNIXD_CONFIG={CONFIG}\n"
-    )
-    await vm.units.daemon_reload()
-    await restart_and_wait(vm)
+    await restart_with(vm, config)
     return (await vm.files.read_text(f"{KEY}.pub")).strip()
 
 

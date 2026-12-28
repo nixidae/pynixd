@@ -217,9 +217,14 @@ vivariumLib.mkTest {
     script = ../../provisioning/gha_guard.py;
     after = [ "gha" ];
   };
+  # It restarts the controller, and the next phase runs with its settings.
+  phases.installer-digest = {
+    script = ../../provisioning/gha_installer_digest.py;
+    after = [ "guard-ends" ];
+  };
   # Last: it changes the fake's secret.
   phases.wrong-key = {
     script = ../../provisioning/gha_wrong_key.py;
-    after = [ "guard-ends" ];
+    after = [ "installer-digest" ];
   };
 }

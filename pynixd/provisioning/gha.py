@@ -82,8 +82,12 @@ def machine(run: Run) -> Machine | None:
 
 
 def dispatch_inputs(template: GhaTemplateSettings, tags: Mapping[str, str], sealed: str) -> dict[str, str]:
-    """The ``workflow_dispatch`` inputs of one launch. ``ci/workflows/builder.nix`` declares the same names."""
-    return {
+    """The ``workflow_dispatch`` inputs of one launch. ``ci/workflows/builder.nix`` declares the same names.
+
+    The installer's digest only when set. GitHub refuses a dispatch with an input that the workflow does not declare,
+    so a workflow that cannot check the digest starts no machine for a template that has one.
+    """
+    inputs = {
         "tags": tags_text(tags),
         "ticket": sealed,
         "runs_on": json.dumps(template.runs_on),
@@ -91,6 +95,9 @@ def dispatch_inputs(template: GhaTemplateSettings, tags: Mapping[str, str], seal
         "idle_seconds": f"{template.idle_seconds:g}",
         "bootstrap_minutes": str(template.bootstrap_minutes),
     }
+    if template.installer_sha256 is not None:
+        inputs["installer_sha256"] = template.installer_sha256
+    return inputs
 
 
 def created_since(now: datetime.datetime, seconds: float) -> str:

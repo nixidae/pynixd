@@ -152,16 +152,21 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
         [] if volume_id is None or template.store_volume is None else store_install_flags(template.store_volume)
     )
     return f"""#!/usr/bin/env python3
-import glob, json, os, shutil, subprocess, sys, time, urllib.request
+import glob, hashlib, json, os, subprocess, sys, tempfile, time, urllib.request
 
 TICKET = {ticket!r}
 URL = {template.installer!r}
+SHA256 = {template.installer_sha256!r}
 IDLE = {template.idle_poweroff!r}
 DEADLINE = {template.bootstrap_deadline!r}
 LIFETIME = {template.max_lifetime!r}
 STORE_DEVICE = {device!r}
 STORE_FLAGS = {store_flags!r}
 KVM = {template.nested_virtualization!r}
+
+
+class InstallerMismatch(Exception):
+    pass
 
 
 def poweroff():
@@ -218,14 +223,24 @@ try:
         os.chmod("/dev/kvm", 0o666)
     if STORE_DEVICE is not None:
         mount_store(STORE_DEVICE)
-    unzstd = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    untar = subprocess.Popen(["tar", "-x", "-C", "/"], stdin=unzstd.stdout)
-    unzstd.stdout.close()
-    with urllib.request.urlopen(URL, timeout=60) as response:
-        shutil.copyfileobj(response, unzstd.stdin)
-    unzstd.stdin.close()
-    if unzstd.wait() or untar.wait():
-        raise RuntimeError("unpacking the installer failed")
+    # The whole file before the first byte is unpacked. It has no name, so no other process can change it.
+    with tempfile.TemporaryFile(dir="/var/tmp") as tarball:
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(URL, timeout=60) as response:
+            while chunk := response.read(1 << 20):
+                digest.update(chunk)
+                tarball.write(chunk)
+        if SHA256 is not None and digest.hexdigest() != SHA256:
+            # Here, because the traceback often comes after the console closed.
+            found = digest.hexdigest()
+            print(f"pynixd-bootstrap: the installer's SHA-256 is {{found}}, not {{SHA256}}", file=sys.stderr, flush=True)
+            raise InstallerMismatch
+        tarball.seek(0)
+        unzstd = subprocess.Popen(["zstd", "-dc"], stdin=tarball, stdout=subprocess.PIPE)
+        untar = subprocess.Popen(["tar", "-x", "-C", "/"], stdin=unzstd.stdout)
+        unzstd.stdout.close()
+        if unzstd.wait() or untar.wait():
+            raise RuntimeError("unpacking the installer failed")
     subprocess.run(
         [
             "/nix/.pynixd/install",
