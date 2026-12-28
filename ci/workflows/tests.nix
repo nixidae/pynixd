@@ -121,7 +121,9 @@ in
         {
           name = "Every suite in its guest, slow tests too";
           env.PYNIXD_SLOW = "check";
-          run = "nix run --file . internal.tests.guest.driver -- --out ./out";
+          # Left out: a build VM in a QEMU guest on a runner, a VM itself. It took from 88 s to over
+          # 600 s there, and 13 s on a host with one level less (nixidae/nixidae#2350).
+          run = "nix run --file . internal.tests.guest.driver -- --out ./out -- --deselect=tests/root/test_build_vm_users.py::test_a_build_user_builds_in_the_vm_and_owns_what_it_writes";
         }
         (ghalib.steps.uploadArtifact {
           name = "Keep the run's evidence";
