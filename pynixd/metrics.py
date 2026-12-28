@@ -196,7 +196,8 @@ EVENT_LOOP_LAG_MAX = Gauge(
 EVENT_LOOP_LAG_SAMPLES = Histogram(
     "pynixd_event_loop_lag_sample_seconds",
     "Every event loop lag sample, so a stall can be located in time",
-    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+    # One small fetch takes about 100 turns of the loop, so turns of 2 ms count. uvloop's timers are in whole milliseconds.
+    buckets=(0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
 )
 
 # Wall clock, not monotonic: the point is to line the peak up against a pod
