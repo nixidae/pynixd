@@ -112,17 +112,25 @@ async def test_a_cancelled_wait_takes_nothing(make: Make) -> None:
             pass
 
 
-async def test_a_closed_holder_frees_its_locks(make: Make) -> None:
-    """A process that dies closes its connection or its file: the next one enters."""
+async def test_a_closed_holder_frees_its_locks(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process that dies closes its connection or its file: a waiter enters at its next try.
+
+    The end of a PostgreSQL session wakes nobody, and it comes after the client's close returns, so a waiter that tried
+    in between enters by its retry alone.
+    """
+    monkeypatch.setattr(postgres_locks, "RETRY_SECONDS", 0.1)
     first, second = make(), make()
     entered = anyio.Event()
     async with anyio.create_task_group() as tg:
         tg.start_soon(_holding, first, KEY, entered, anyio.Event())
         await entered.wait()
+        assert await _stays_out(second, KEY)
+        waiter = anyio.Event()
+        tg.start_soon(_holding, second, KEY, waiter, anyio.Event())
+        await anyio.wait_all_tasks_blocked()
         await first.close()
-        with anyio.fail_after(ENTERS + postgres_locks.ANSWER_SECONDS):
-            async with second.hold(KEY):
-                pass
+        with anyio.fail_after(postgres_locks.PING_SECONDS - 1):
+            await waiter.wait()
         tg.cancel_scope.cancel()
 
 
