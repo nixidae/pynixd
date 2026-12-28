@@ -251,16 +251,18 @@ async def _collected_mid_build(tmp_path: Path, route: Side) -> tuple[int, int, s
             built.append(await run_subproc(realise, expected_retcode=None))
 
         started = os.open(sync / "started", os.O_RDONLY | os.O_NONBLOCK)
+        # Open until the build ends: a FIFO that nobody holds open loses what was written to it, and the builder may
+        # open its end after the write.
+        go = os.open(sync / "go", os.O_RDWR)
         try:
             async with anyio.create_task_group() as tg:
                 tg.start_soon(build)
                 with anyio.fail_after(60):
                     await anyio.wait_readable(started)
                 await run_subproc([NIX_BIN, "store", "gc", "--store", url])
-                go = os.open(sync / "go", os.O_RDWR)
                 os.write(go, b"\n")
-                os.close(go)
         finally:
+            os.close(go)
             os.close(started)
         valid, _out, _err, _both = await run_subproc(
             [nix_store, "--store", url, "--check-validity", drv], expected_retcode=None
