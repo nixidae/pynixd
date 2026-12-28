@@ -357,15 +357,21 @@ def test_a_larger_slowdown_lets_a_slow_neighbour_wait_longer(
     assert clock.limit.limit > 20 * LEAST
 
 
-def test_a_build_with_small_ios_gets_out_of_its_limit(builds: Path, lvm: dict[str, Path]) -> None:
+def test_a_build_with_small_ios_gets_out_of_its_limit(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The limit on their number holds them, so their bytes never come near the limit."""
+    now = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
     limit = DiskYield(builds, lvm["store"], Give(2))
     ios = 1000
     lvm["store"].joinpath("stat").write_text(f"{ios} 0 {ios * 8} {ios} 0 0 0 0 0 0 0")
     lvm["etcd"].joinpath("stat").write_text("0 0 0 0 10 0 80 500 0 0 0")
+    now += 0.2
     limit.step()
     first = limit.limit
     for sample in range(1, 20):
+        now += 0.2
         ios += 1000
         lvm["store"].joinpath("stat").write_text(f"{ios} 0 {ios * 8} {ios} 0 0 0 0 0 0 0")
         lvm["etcd"].joinpath("stat").write_text(f"0 0 0 0 {10 + sample * 10} 0 80 {500 + sample} 0 0 0")
