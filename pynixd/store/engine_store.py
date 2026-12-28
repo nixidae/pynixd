@@ -10,7 +10,7 @@ import contextlib
 import functools
 import os
 import time
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 import anyio
 import anyio.from_thread
@@ -24,6 +24,7 @@ from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartR
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
+from pynixd_store.background_sync import BackgroundSync
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
 from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
@@ -87,6 +88,9 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+SYNC_STOP_SECONDS: Final = 60.0
+"""The bound of the last ``background`` step at a clean stop. Past it the marker stays, and the next start checks."""
+
 _MAX_FREED = 2**63 - 1
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
@@ -129,6 +133,9 @@ class EngineStore(Store):
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
         self._deferred_optimise = spec.deferred_optimise
+        self._sync = spec.sync
+        #: A step of the ``background`` sync failed: paths sync one at a time again, and a stop keeps the marker.
+        self._sync_failed = False
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
@@ -1160,6 +1167,7 @@ class EngineStore(Store):
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
             self._share_bucket_locks()
             await self._check_unclean_stop()
+            await self._start_background_sync()
             self._background.spawn(self._heartbeat)
             if (
                 self._deferred_optimise
@@ -1245,6 +1253,44 @@ class EngineStore(Store):
             if checked:
                 await anyio.to_thread.run_sync(unclean.remove, found.dead)
 
+    async def _start_background_sync(self) -> None:
+        """Run the first step of the ``background`` sync; until it ends, each new path syncs on its own."""
+        if self._sync != "background":
+            return
+        if not (await self.engine.settings()).fsync_metadata:
+            # `fsync-metadata = false` sets SQLite's `synchronous = OFF`: a crash can damage the database, and no mark
+            # in it proves anything.
+            raise PynixdError(f"store {self.store_id}: sync = background needs fsync-metadata")
+        if not self.engine.keeps_files:
+            log.info("background_sync_ignored", store_id=str(self.store_id), reason="the store keeps no files here")
+            return
+        background = BackgroundSync(self.engine.db.nix, self.layout.real_store_dir)
+        await background.step()
+        self.engine.background_sync = background
+        log.info("background_sync_started", store_id=str(self.store_id), mark=background.mark)
+
+    async def _sync_step(self) -> int:
+        """A step of the ``background`` sync: the time the marker may say, when the step began. Else the present."""
+        background = self.engine.background_sync
+        if background is not None:
+            try:
+                await background.step()
+            except OSError:
+                # Linux marks the pages of a failed write back clean and reports the error once: the next `syncfs`
+                # can succeed with the data lost. So the mark stops here until a start of the next boot checks.
+                log.exception("background_sync_failed", store_id=str(self.store_id))
+                self.engine.background_sync = None
+                self._sync_failed = True
+            except DatabaseError:
+                # No largest id, so no `syncfs`: the marker keeps the time of the last step that ended.
+                log.warning("background_sync_step_skipped", store_id=str(self.store_id), exc_info=True)
+                if background.finished is not None:
+                    return int(background.finished)
+            else:
+                if background.finished is not None:
+                    return int(background.finished)
+        return int(time.time())
+
     async def _check_paths_since(self, since: int) -> bool:
         """Whether the store could be checked."""
         started = time.monotonic()
@@ -1264,6 +1310,27 @@ class EngineStore(Store):
             log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
         return True
 
+    async def _last_sync_step(self) -> bool:
+        """Whether this run's paths are on the disk at a clean stop: in the ``background`` mode, after a ``syncfs``.
+
+        Not a step: :meth:`Server.close <pynixd.instance.Server.close>` closes the store's database before the store,
+        and a step that reads no largest id runs no ``syncfs``.
+        """
+        background = self.engine.background_sync
+        if self._sync_failed:
+            return False
+        if background is None:
+            return True
+        with anyio.move_on_after(SYNC_STOP_SECONDS):
+            try:
+                await background.flush()
+            except OSError:
+                log.exception("background_sync_failed", store_id=str(self.store_id))
+                return False
+            return True
+        log.warning("background_sync_stop_step_late", store_id=str(self.store_id), seconds=SYNC_STOP_SECONDS)
+        return False
+
     async def _heartbeat(self) -> None:
         while True:
             await anyio.sleep(unclean.HEARTBEAT_SECONDS)
@@ -1271,7 +1338,7 @@ class EngineStore(Store):
                 if self._marker is None:
                     return
                 try:
-                    await anyio.to_thread.run_sync(self._marker.beat, int(time.time()))
+                    await anyio.to_thread.run_sync(self._marker.beat, await self._sync_step())
                 except OSError:
                     log.exception("unclean_marker_not_written", store_id=str(self.store_id))
 
@@ -1280,7 +1347,7 @@ class EngineStore(Store):
         with anyio.CancelScope(shield=True):
             async with self._marker_lock:
                 marker, self._marker = self._marker, None
-                if marker is not None:
+                if marker is not None and await self._last_sync_step():
                     await anyio.to_thread.run_sync(marker.clear)
         await self.db.close()
         if self.engine.lower is not None:

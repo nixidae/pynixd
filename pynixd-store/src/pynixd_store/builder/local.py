@@ -37,7 +37,7 @@ from nix_daemon_protocol.store_path import StorePath
 
 from .. import native, optimise
 from ..active_builds import ActiveBuild
-from ..add import PathLock, acquire_all, delete_path, one_unit, release_locks, sync_store_path
+from ..add import PathLock, acquire_all, delete_path, one_unit, release_locks, sync_store_path, syncs_each_path
 from ..content_address import Method, fixed_output_address, output_method
 from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
@@ -1321,7 +1321,7 @@ async def build(
                     times.optimise_ms = ms_since(started)
                     times.optimise_backend = native.backend()
                 started = time.monotonic()
-                if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
+                if settings.fsync_store_paths or syncs_each_path(engine, await engine.settings()):
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
                     # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`

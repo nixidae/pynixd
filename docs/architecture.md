@@ -119,6 +119,7 @@ this table to the declarations.
 | `bucket` | each path's NAR and narinfo in a binary cache, and no file here; no daemon, no local build |
 | `seed` | another Nix store whose paths this one takes in when a read names one |
 | `deferred_optimise` | with `auto-optimise-store`, each built output linked after its build answers, while no build runs on the store; a provisioning pool gives it to its builders, and `pynixd state --federated` shows each pass |
+| `sync` | `background`: with `fsync-metadata`, a new path registers at once and `syncfs` runs each heartbeat (nixidae/nixidae#1080); opt-in, no weaker than `nix-daemon`'s default `fsync-store-paths = false` |
 | `read_only` | a read-only store; `immutable` when its storage cannot change |
 | `build_vm` | sandboxed builds in a libkrun microVM |
 | `darwin_build_vm` | sandboxed darwin builds in a macOS guest |

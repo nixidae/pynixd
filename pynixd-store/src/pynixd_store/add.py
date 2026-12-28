@@ -934,7 +934,8 @@ async def placement_for(
     """``auto-optimise-store`` and ``fsync-store-paths``: each the session's override, else the store's setting.
 
     A store with ``fsync-metadata`` on syncs every path, whatever a session asks: a durable row over files a crash
-    can lose is a valid path with wrong contents (nixidae/nixidae#1699).
+    can lose is a valid path with wrong contents (nixidae/nixidae#1699). In the ``background`` mode its steps do that
+    instead, once the first has ended (:mod:`background_sync`).
     """
     settings = await engine.settings()
     optimising = settings.auto_optimise_store if auto_optimise is None else auto_optimise
@@ -942,8 +943,14 @@ async def placement_for(
         ignored_acls,
         engine.layout.links_dir if optimising else None,
         repair,
-        settings.fsync_metadata or (settings.fsync_store_paths if fsync is None else fsync),
+        syncs_each_path(engine, settings) or (settings.fsync_store_paths if fsync is None else fsync),
     )
+
+
+def syncs_each_path(engine: StoreEngine, settings: ImportSettings) -> bool:
+    """Whether ``fsync-metadata`` makes each new path sync before its row: on, and no background step covers it."""
+    background = engine.background_sync
+    return settings.fsync_metadata and (background is None or not background.covers)
 
 
 def recursive_sync(path: Path) -> tuple[int, int]:

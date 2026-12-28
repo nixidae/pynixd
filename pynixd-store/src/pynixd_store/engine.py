@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
+    from .background_sync import BackgroundSync
     from .content import Content
     from .content_address import Method
     from .deferred_optimise import DeferredOptimiser
@@ -120,6 +121,8 @@ class StoreEngine:
         self.hashes_self_reference_positions = True
         #: The pass that links a built output after its build answers; ``None`` links it before (:mod:`deferred_optimise`).
         self.optimiser: DeferredOptimiser | None = None
+        #: The ``background`` sync of new paths; ``None`` syncs each path before its row (:mod:`background_sync`).
+        self.background_sync: BackgroundSync | None = None
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
         #: What clients were told of (:attr:`GCOptions.spare <collect.GCOptions>`).

@@ -21,6 +21,8 @@ class NixSql:
     path_info_with_refs: str
     all_valid_paths: str
     paths_registered_since: str
+    newest_valid_path_id: str
+    """The largest ``ValidPaths.id``, or ``NULL`` for an empty store."""
     referrers: str
     valid_derivers: str
     derivation_outputs: str
@@ -112,6 +114,7 @@ def sqlite(*, provenance: bool) -> NixSql:
         path_info_with_refs=_SQLITE_PATH_INFO_WITH_REFS.format(provenance=column.format(table="v")),
         all_valid_paths="SELECT path FROM ValidPaths",
         paths_registered_since="SELECT path FROM ValidPaths WHERE registrationTime >= ? ORDER BY id DESC",
+        newest_valid_path_id="SELECT max(id) FROM ValidPaths",
         # Nix's own statement, `local-store.cc:364`. A path the store does not hold
         # has no id, so it has no referrers, and a path that refers to itself is one.
         referrers="select path from Refs join ValidPaths on referrer = id where reference = (select id from ValidPaths where path = ?)",
@@ -260,6 +263,7 @@ WHERE v.path = %s
 """,
     all_valid_paths="SELECT path FROM ValidPaths",
     paths_registered_since="SELECT path FROM ValidPaths WHERE registrationTime >= %s ORDER BY id DESC",
+    newest_valid_path_id="SELECT max(id) FROM ValidPaths",
     referrers=(
         "select path from Refs join ValidPaths on referrer = id where reference = (select id from ValidPaths where path = %s)"
     ),

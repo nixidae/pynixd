@@ -56,6 +56,7 @@ def test_the_store_spec_declares_its_experiments() -> None:
         "bucket",
         "seed",
         "deferred_optimise",
+        "sync",
         "read_only",
         "build_vm",
         "darwin_build_vm",
