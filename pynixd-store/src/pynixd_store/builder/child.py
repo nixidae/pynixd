@@ -786,7 +786,8 @@ def _end_group(pid: int) -> None:
     Before ``wait4``, which frees the group's id. A poll: the kernel tells nobody that a process group is empty.
     """
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    while _others_in_group(pid):
+    # Twice: one look misses a process that forks and exits between the listing and the read of its own `stat`.
+    while _others_in_group(pid) or _others_in_group(pid):
         if signal.sigtimedwait({signal.SIGTERM}, GROUP_POLL_SECONDS) is not None:
             _kill_group(pid)
             break

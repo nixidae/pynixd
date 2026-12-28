@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import socket as socket_module
+import sys
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -183,6 +184,45 @@ async def test_an_unsandboxed_build_runs_on_the_host_as_the_daemons_does(tmp_pat
         assert here["valid"] == there["valid"]
         assert here["refs"] == there["refs"]
         assert here["log"] == there["log"] == ["unsandboxed-probe> built on host"]
+
+
+async def test_a_process_that_left_the_builders_group_does_not_hold_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/nixidae#2387: the log ends with the helper. A process that a build left, and that no signal of the helper
+    reaches, holds the terminal open. The build ends without it, and its log is whole.
+    """
+    # A build cgroup would end the process after the build.
+    monkeypatch.setattr(build_cgroup, "_make", lambda: None)
+    pid_file = tmp_path / "pid"
+    leftover = (
+        "import os, pathlib, time; os.setsid(); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(90)"
+    )
+    body = f"""{sys.executable} -I -c "{leftover}" &
+while ! [ -s {pid_file} ]; do :; done
+echo done > $out
+n=0
+while [ $n -lt 3000 ]; do n=$((n+1)); echo line $n; done"""
+    async with _serve(tmp_path, Side.pynixd, "false") as (nix, env, _state):
+        try:
+            with anyio.fail_after(45):
+                _rc, _out, err, _both = await run_subproc(
+                    [
+                        *(*nix[:1], "build", *nix[1:], "--no-link", "--print-build-logs"),
+                        *("--expr", _drv("unsandboxed-leftover", body)),
+                    ],
+                    env=dict(env),
+                    nix_config=ALONE,
+                )
+            # Without this, the build could have ended because the process did.
+            os.kill(int(pid_file.read_text()), 0)
+        finally:
+            if pid_file.exists():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+    said = [line.removeprefix("unsandboxed-leftover> ") for line in err.splitlines() if "> line " in line]
+    assert said == [f"line {n}" for n in range(1, 3001)]
 
 
 async def test_a_stale_scratch_path_of_a_floating_output_is_deleted_before_the_build(tmp_path: Path) -> None:

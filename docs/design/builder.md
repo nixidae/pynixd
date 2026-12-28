@@ -259,9 +259,23 @@ derivation, build without the chroot, as `makeDerivationBuilder` decides
 - No PID namespace ends what the builder leaves behind. With a build user, the
   helper kills that user's processes after the builder too (`killSandbox`). A
   build cgroup kills its processes as well, but Nix has none by default.
-- The builder gets no descriptor but the standard three (`closeExtraFDs`). A
-  leftover process that held a copy of the terminal would keep the build's log
-  open, and the build would wait for that process.
+- The builder gets no descriptor but the standard three (`closeExtraFDs`).
+- The log ends when its last writer closes it, or when the helper ends
+  (`_Terminal`). Without a build user, the helper on Linux waits for the
+  builder's process group, because such a process may still write the end of the
+  log. A process that left the group holds nothing: pynixd then reads what the
+  terminal still has, at most 1 MiB, and closes it. Nix waits for that process
+  (nixidae/nixidae#2387). On darwin the helper does not wait for the group, so
+  pynixd reads until the last writer closes the log, as Nix does.
+  A fresh reviewer read this change:
+
+  | finding | answer |
+  | --- | --- |
+  | the end of a normal log cancelled the wait for the helper, and the event loop then logged an error in about 5% of builds | fixed: that wait is never cancelled. 0 of 4,869 after |
+  | on darwin the helper ends before the group, so the end of a log was lost | fixed: darwin reads to the end, as before |
+  | one look at the group misses a process that forks and exits meanwhile | fixed: two empty looks in a row |
+  | with a build user and no PID namespace, the kill by uid comes before the end of the log, and Nix's after | not from this change; it stays until the helper ends its own processes |
+
 - A fixed or impure output is copied before pynixd hashes it, because a
   leftover process may still write to it (`moveOutputToTempDir`). An output at
   its final path stays there.

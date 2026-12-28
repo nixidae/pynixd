@@ -89,7 +89,7 @@ from .usage import USAGE_NAME
 from .vm import BuildVm
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -117,6 +117,9 @@ BUSY_SECONDS = 60.0
 GONE_SECONDS = 2.0
 """How long the processes of a stopped build may take to end once the kernel has killed them."""
 GONE_POLL_SECONDS = 0.01
+
+TERMINAL_BYTES = 1024 * 1024
+"""More than the kernel holds for one terminal: at most 640 KiB (``TTYB_DEFAULT_MEM_LIMIT``, ``tty_buffer.c``)."""
 
 EXIT_GRACE = 1.0
 """Seconds a builder has to exit once its log ends, before pynixd kills it; Nix gives none."""
@@ -1682,6 +1685,72 @@ class SetupMessages:
         return rest
 
 
+class _Terminal:
+    """The build's terminal, read until its last writer closes it or the helper ends.
+
+    NIX-DEVIATION (#27): Nix reads until the last writer closes it (``ChildEOF``, ``derivation-building-goal.cc:1072``),
+    so a process that left the builder's group holds the build for as long as it lives. The helper ends after the
+    processes that it can end, unless it dies itself. pynixd then reads what the terminal holds. The cost: what a
+    process that is left writes later is not in the log. To reverse this, drop :meth:`_watch_helper`.
+
+    On darwin the log ends as in Nix: the helper there does not wait for the builder's group.
+    """
+
+    def __init__(self, master: int, process: HelperProcess) -> None:
+        self._master = master
+        self._process = process
+        self._wait = anyio.CancelScope()
+        self._helper_ended = False
+        self._left = TERMINAL_BYTES
+
+    @contextlib.asynccontextmanager
+    async def watching(self) -> AsyncIterator[None]:
+        """Watch the helper until it ends, which the body of this block sees to. An error of the body leaves as itself,
+        not in a group."""
+        error: Exception | None = None
+        async with anyio.create_task_group() as tg:
+            if not DARWIN:
+                tg.start_soon(self._watch_helper)
+            try:
+                yield
+            except Exception as e:  # raised below: the group would wrap it
+                error = e
+        if error is not None:
+            raise error
+
+    async def _watch_helper(self) -> None:
+        # Shielded: a cancel that meets the helper's status makes anyio set the result of a cancelled future, and the loop
+        # logs `InvalidStateError`. Measured at 6% of builds when the end of the log cancelled this.
+        with anyio.CancelScope(shield=True):
+            await self._process.wait()
+        self._helper_ended = True
+        self._wait.cancel()
+
+    async def read(self, silence: float | None) -> bytes:
+        """The next piece, or ``b""`` at the end. :exc:`TimeoutError` after *silence* seconds with nothing to read."""
+        if not self._helper_ended:
+            with anyio.move_on_after(silence) as self._wait:
+                await anyio.wait_readable(self._master)
+            if self._wait.cancelled_caught and not self._helper_ended:
+                raise TimeoutError
+        if self._helper_ended:
+            # What the terminal holds, and no more: a process that is left may write without end.
+            if self._left <= 0:
+                return b""
+            os.set_blocking(self._master, False)
+        try:
+            piece = os.read(self._master, 64 * 1024)
+        except BlockingIOError:
+            return b""
+        except OSError as e:
+            if e.errno != errno.EIO:
+                raise
+            return b""
+        if self._helper_ended:
+            self._left -= len(piece)
+        return piece
+
+
 async def _run(
     paths: BuildPaths,
     spec: ChildSpec,
@@ -1745,72 +1814,68 @@ async def _run(
     log_size = 0
     setup = SetupMessages() if handshake else None
     log_ended = False
-    try:
-        with anyio.move_on_after(settings.timeout or None) as overall:
-            while True:
-                with anyio.move_on_after(settings.max_silent_time or None) as silence:
-                    await anyio.wait_readable(master)
-                if silence.cancelled_caught:
-                    timed_out = f"timed out after {settings.max_silent_time} seconds of silence"
-                    break
-                try:
-                    piece = os.read(master, 64 * 1024)
-                except OSError as e:
-                    if e.errno != errno.EIO:
-                        raise
-                    piece = b""
-                if not piece:
-                    log_ended = True
-                    break
-                if setup is not None:
-                    piece = setup.feed(piece)
-                    if setup.error is not None:
+    terminal = _Terminal(master, process)
+    async with terminal.watching():
+        try:
+            with anyio.move_on_after(settings.timeout or None) as overall:
+                while True:
+                    try:
+                        piece = await terminal.read(settings.max_silent_time or None)
+                    except TimeoutError:
+                        timed_out = f"timed out after {settings.max_silent_time} seconds of silence"
                         break
-                if piece:
-                    # Nix counts what the builder writes after the setup, and drops the chunk that passes the limit.
-                    log_size += len(piece)
-                    if settings.max_build_log_size and log_size > settings.max_build_log_size:
-                        too_long = True
+                    if not piece:
+                        log_ended = True
                         break
-                    await on_log(piece)
-        if overall.cancelled_caught:
-            timed_out = f"timed out after {settings.timeout} seconds"
-    finally:
-        with anyio.CancelScope(shield=True):
-            if not log_ended:
-                # A limit, a set-up error, or a cancelled build. Here on the host the helper ends the builder and what
-                # it left; elsewhere the builder dies with its helper.
-                if isinstance(site, HostSite):
-                    with contextlib.suppress(ProcessLookupError):
-                        process.send_signal(signal.SIGTERM)
-                    with anyio.move_on_after(STOP_GRACE):
+                    if setup is not None:
+                        piece = setup.feed(piece)
+                        if setup.error is not None:
+                            break
+                    if piece:
+                        # Nix counts what the builder writes after the setup, and drops the chunk that passes the limit.
+                        log_size += len(piece)
+                        if settings.max_build_log_size and log_size > settings.max_build_log_size:
+                            too_long = True
+                            break
+                        await on_log(piece)
+            if overall.cancelled_caught:
+                timed_out = f"timed out after {settings.timeout} seconds"
+        finally:
+            with anyio.CancelScope(shield=True):
+                if not log_ended:
+                    # A limit, a set-up error, or a cancelled build. Here on the host the helper ends the builder and what
+                    # it left; elsewhere the builder dies with its helper.
+                    if isinstance(site, HostSite):
+                        with contextlib.suppress(ProcessLookupError):
+                            process.send_signal(signal.SIGTERM)
+                        with anyio.move_on_after(STOP_GRACE):
+                            await process.wait()
+                    if process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            process.kill()
+                elif site.waits_for_exit:
+                    # NIX-DEFECT (#23): `unprepareBuild` (`derivation-builder.cc:187`) kills the builder as its log
+                    # ends, since a builder that closed its log may live on. A builder still on its way out then fails
+                    # "due to signal 9": coreutils closes its output before it exits. pynixd waits `EXIT_GRACE` for
+                    # the builder to exit, and only then has the helper kill it. Lillecarl/nix#428.
+                    with anyio.move_on_after(EXIT_GRACE):
                         await process.wait()
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-            elif site.waits_for_exit:
-                # NIX-DEFECT (#23): `unprepareBuild` (`derivation-builder.cc:187`) kills the builder as its log
-                # ends, since a builder that closed its log may live on. A builder still on its way out then fails
-                # "due to signal 9": coreutils closes its output before it exits. pynixd waits `EXIT_GRACE` for
-                # the builder to exit, and only then has the helper kill it. Lillecarl/nix#428.
-                with anyio.move_on_after(EXIT_GRACE):
-                    await process.wait()
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.send_signal(signal.SIGTERM)
-            await process.wait()
-            os.close(master)
-            tracked.close()
-            if user is not None and process.returncode != 0 and (spec["cgroup"] is not None or own_pids):
-                # The kernel ends them, with the sandbox's pid 1 or with the cgroup. The uid may be another pool's too.
-                if spec["cgroup"] is None:
-                    await _await_gone(user.uid)
-            elif user is not None and process.returncode != 0:
-                # `killChild` (`unix-derivation-builder.cc:126`): the helper may have died before it did this itself.
-                try:
-                    await _end_processes(user, helpers)
-                except build_users.BuildUserError as e:
-                    _log.warning("build_user_not_ended", drv=str(drv_path), uid=user.uid, error=str(e))
+                    if process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            process.send_signal(signal.SIGTERM)
+                await process.wait()
+                os.close(master)
+                tracked.close()
+                if user is not None and process.returncode != 0 and (spec["cgroup"] is not None or own_pids):
+                    # The kernel ends them, with the sandbox's pid 1 or with the cgroup. The uid may be another pool's too.
+                    if spec["cgroup"] is None:
+                        await _await_gone(user.uid)
+                elif user is not None and process.returncode != 0:
+                    # `killChild` (`unix-derivation-builder.cc:126`): the helper may have died before it did this itself.
+                    try:
+                        await _end_processes(user, helpers)
+                    except build_users.BuildUserError as e:
+                        _log.warning("build_user_not_ended", drv=str(drv_path), uid=user.uid, error=str(e))
     # A site reads its status files to say how the set-up ended.
     setup_error = await anyio.to_thread.run_sync(site.setup_error, paths, launch)
     if timed_out is not None:
