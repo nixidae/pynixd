@@ -62,6 +62,16 @@ def text(data: bytes) -> str:
     return data.decode(errors="surrogateescape")
 
 
+def _name_fault(name: bytes) -> str:
+    """Why *name*, a refused entry name, is no file name: Nix master's ``BadFilename::whyInvalid`` (``filename.hh:57``)
+    in the words of its ``describe`` (``filename.cc:9``). Nix 2.35 gives no reason."""
+    if not name:
+        return "cannot be empty"
+    if name in (b".", b".."):
+        return f"cannot be '{text(name)}'"
+    return "cannot contain '/'" if b"/" in name else "cannot contain a NUL byte"
+
+
 @dataclass(frozen=True, slots=True)
 class Directory:
     """A directory starts: :class:`Entry` and its node, once per entry, then :class:`End`."""
@@ -379,7 +389,7 @@ class NarParser:
             stack.append(_TAG[b"("])
         elif step is _Step.NAME:
             if word in (b"", b".", b"..") or b"/" in word or b"\0" in word:
-                raise BadArchive(f"NAR contains invalid file name '{text(word)}'")
+                raise BadArchive(f"NAR contains invalid file name '{text(word)}': {_name_fault(word)}")
             listing = frame.listing
             if listing is None:
                 raise TypeError("a name outside a directory")

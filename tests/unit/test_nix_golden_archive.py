@@ -41,10 +41,10 @@ NOT_PORTED: dict[str, str] = {}
 INVALID = {
     "invalid-tag-instead-of-contents": "bad archive: expected tag 'contents', got 'AAAAAAAA'",
     "nul-character": "bad archive: NAR contains invalid file name 'f",
-    "dot": "bad archive: NAR contains invalid file name '.'",
-    "dotdot": "bad archive: NAR contains invalid file name '..'",
-    "slash": "bad archive: NAR contains invalid file name 'x/y'",
-    "empty": "bad archive: NAR contains invalid file name ''",
+    "dot": "bad archive: NAR contains invalid file name '.': cannot be '.'",
+    "dotdot": "bad archive: NAR contains invalid file name '..': cannot be '..'",
+    "slash": "bad archive: NAR contains invalid file name 'x/y': cannot contain '/'",
+    "empty": "bad archive: NAR contains invalid file name '': cannot be empty",
     "executable-after-contents": "bad archive: expected tag ')', got 'executable'",
     "name-after-node": "bad archive: expected tag 'name'",
 }

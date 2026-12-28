@@ -11,6 +11,7 @@ end Nix's `copyNAR` finds.
 
 from __future__ import annotations
 
+import re
 import struct
 import tempfile
 from pathlib import Path
@@ -22,7 +23,7 @@ from hypothesis import example, given, strategies as st
 
 from pynixd.nar import nar_size
 from pynixd_store.nar_fs import MAX_DEPTH, ArchiveEnded, ArchiveError, restore_path
-from tests.client.parsers import ANSI, EXTENDED, STANDARD, Accepted, Refused
+from tests.client.parsers import ANSI, EXTENDED, STANDARD, Accepted, Refused, every_lane
 
 ENDED = "<end of the stream>"
 _NIX_ENDED = "the Source ended"
@@ -159,6 +160,28 @@ def pynixd(data: bytes, into: Path) -> Accepted[Restored] | Refused:
     return Accepted((_packed(into), len(left[0])))
 
 
+def _with_name(name: bytes) -> bytes:
+    file = [b"(", b"type", b"regular", b"contents", b"", b")"]
+    return nar_of(
+        [b"nix-archive-1", b"(", b"type", b"directory", b"entry", b"(", b"name", name, b"node", *file, b")", b")"]
+    )
+
+
+def _gives_the_reason() -> bool:
+    with tempfile.TemporaryDirectory() as tmp:
+        refused = nix(_with_name(b""), Path(tmp) / "nix")
+    return isinstance(refused, Refused) and refused.why.endswith("cannot be empty")
+
+
+GIVES_THE_REASON = _gives_the_reason()
+"""Whether this lane's Nix says why it refuses a file name, as master and pynixd do (`filename.cc:9`)."""
+_REASON = re.compile(r"\A(bad archive: NAR contains invalid file name '.*'): cannot (?:be|contain) [^:]*\Z", re.DOTALL)
+
+
+def _lane_words(ours: str) -> str:
+    return ours if GIVES_THE_REASON else _REASON.sub(r"\1", ours)
+
+
 def nix_end(data: bytes) -> int | None:
     """Where `copyNAR` ends, or `None` if it refuses *data*."""
     source = _Give(data)
@@ -174,7 +197,7 @@ def compare(data: bytes) -> None:
         ours, theirs = pynixd(data, Path(tmp) / "pynixd"), nix(data, Path(tmp) / "nix")
     assert ours == theirs
     if isinstance(ours, Refused) and isinstance(theirs, Refused):
-        assert ours.why == theirs.why
+        assert _lane_words(ours.why) == theirs.why
     end = nix_end(data)
     if end is not None:
         assert nar_size(data) == end
@@ -188,6 +211,12 @@ def compare(data: bytes) -> None:
 @example(data=nar_of([b"nix-archive-1", b"(", b"type", b"symlink", b"target", b"a", b"\xff"]))  # bytes in the words
 def test_a_nar_reads_the_same_sample(data: bytes) -> None:
     compare(data)
+
+
+@every_lane
+@pytest.mark.parametrize("name", [b"", b".", b"..", b"a/b", b"a\0", b"/\0"])
+def test_an_invalid_name_is_refused_the_same(name: bytes, run: str) -> None:
+    compare(_with_name(name))
 
 
 @pytest.mark.extended
