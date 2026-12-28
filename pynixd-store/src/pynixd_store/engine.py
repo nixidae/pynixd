@@ -716,6 +716,7 @@ class StoreEngine:
             # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
             await anyio.to_thread.run_sync(os.sync)
         await self.db.nix.register_valid_paths(registrations, optimise)
+        register.remember_hashes(registrations)
         for registration in registrations:
             self._on_change(StorePath(path=registration.path))
 

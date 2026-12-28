@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
@@ -26,7 +26,14 @@ from .content_address import (
     parse_any_sha256,
     store_path_name,
 )
-from .drv_hash import has_deferred_input, make_output_path, output_hashes, output_path_name
+from .drv_hash import (
+    has_deferred_input,
+    hashes_as_input,
+    make_output_path,
+    output_hashes,
+    output_path_name,
+    remember,
+)
 from .drv_parser import BUILDER_RPC, parse_store_drv, read_drv_file
 from .errors import PynixdError
 from .hintfmt import WARNING_PREFIX, magenta, missing_feature
@@ -37,6 +44,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .database import Session
+    from .drv_hash import KeptHashes
     from .drv_parser import Derivation
     from .store_layout import StoreLayout
 
@@ -65,6 +73,15 @@ class Registration:
     provenance: str | None = None
     #: What Nix's ``warn`` prints while it checks the path, in order, prefix and colours included.
     warnings: tuple[str, ...] = ()
+    #: The hashes of a ``.drv`` as an input of others. :func:`remember_hashes` keeps them once the path is valid.
+    hashes_as_input: KeptHashes | None = field(default=None, compare=False)
+
+
+def remember_hashes(registrations: Iterable[Registration]) -> None:
+    """Only after the commit: until then nothing says that the bytes checked are what the store holds at the path."""
+    for row in registrations:
+        if row.path.endswith(_DRV_EXTENSION):
+            remember(row.path, row.hashes_as_input)
 
 
 def _signatures(sigs: Iterable[Signature]) -> tuple[str, ...]:
@@ -128,8 +145,10 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
 
     outputs: dict[str, str] = {}
     warnings: list[str] = []
+    as_input: KeptHashes | None = None
     if path.endswith(_DRV_EXTENSION):
-        outputs = await derivation_outputs(path, store_dir, features, warnings, read)
+        parsed, outputs = await _checked_derivation(path, store_dir, features, warnings, read)
+        as_input = await hashes_as_input(parsed, read)
 
     deriver = str(unkeyed.deriver) if unkeyed.deriver else None
     return Registration(
@@ -145,6 +164,7 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
         derivation_outputs=outputs,
         provenance=unkeyed.provenance or None,
         warnings=tuple(warnings),
+        hashes_as_input=as_input,
     )
 
 
@@ -156,6 +176,13 @@ async def derivation_outputs(
     Only an output with a path gets a row: a floating, deferred or impure one has none. The parse requires
     the store's own *features*.
     """
+    return (await _checked_derivation(drv_path, store_dir, features, warnings, read))[1]
+
+
+async def _checked_derivation(
+    drv_path: str, store_dir: str, features: Collection[str], warnings: list[str], read: DrvReader
+) -> tuple[Derivation, dict[str, str]]:
+    """The derivation at *drv_path*, and :func:`derivation_outputs` of it."""
     parsed = await read(drv_path)
     if parsed is None:
         raise RegistrationError(f"getting status of '{magenta(drv_path)}': No such file or directory")
@@ -165,7 +192,7 @@ async def derivation_outputs(
     if (missing := _missing_feature(parsed, drv_name, features)) is not None:
         raise RegistrationError(missing)
     try:
-        return await _check_invariants(parsed, drv_path, drv_name, store_dir, warnings, read)
+        return parsed, await _check_invariants(parsed, drv_path, drv_name, store_dir, warnings, read)
     except RegistrationError as error:
         # `Derivation::checkInvariants(store, drvPath)` (`derivations.cc:1398`) traces every check below the name.
         raise error.with_trace(f"while checking derivation '{magenta(drv_path)}'") from None

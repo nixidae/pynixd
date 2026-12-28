@@ -169,6 +169,10 @@ async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: 
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
         return None
+    return await _kept_hashes(parsed, read, cache)
+
+
+async def _kept_hashes(parsed: Derivation, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
     # A fixed output's hash is over its own path and content hash (`derivations.cc:902`), so its inputs, a whole
     # bootstrap for each `fetchurl`, stay unread.
     inputs = {} if parsed.is_fixed_output else await input_hashes(parsed, read, cache)
@@ -176,6 +180,40 @@ async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: 
         return None
     hashes = await _hash(parsed, inputs, mask_outputs=False)
     return tuple(text for pair in hashes.items() for text in pair)
+
+
+async def hashes_as_input(
+    parsed: Derivation, read: DerivationReader, cache: Memo[KeptHashes] | None = None
+) -> KeptHashes | None:
+    """What a walk will ask of *parsed* as an input, for :func:`remember`; ``None`` for one it has to read.
+
+    Only for a derivation whose output paths were checked: of an input-addressed one that means that no input is deferred.
+    Its input hashes are in *cache* from that check, so this reads no file.
+    """
+    if not parsed.is_fixed_output and set(parsed.output_kinds()) != {OutputKind.INPUT_ADDRESSED}:
+        return None
+    return await _kept_hashes(parsed, read, HASHES if cache is None else cache)
+
+
+def remember(
+    drv_path: str, hashes: KeptHashes | None, cache: Memo[KeptHashes] | None = None, deferred: Memo[bool] | None = None
+) -> None:
+    """Keep the *hashes* of :func:`hashes_as_input` for the valid path *drv_path*, in place of what is kept for it.
+
+    A trusted client can add a ``.drv`` with no content address, so the path does not fix the text: ``None`` forgets.
+
+    An evaluation adds a derivation right before the ones that use it. Without this, the next add read the file back and
+    parsed it, once for each memo: on dynhetz an add that read five inputs or more took 21 ms, and one that read none
+    2.4 ms (nixidae/nixidae#2364).
+    """
+    cache = HASHES if cache is None else cache
+    deferred = DEFERRED if deferred is None else deferred
+    if hashes is None:
+        cache.forget(drv_path)
+        deferred.forget(drv_path)
+        return
+    cache.put(drv_path, hashes)
+    deferred.put(drv_path, False)
 
 
 async def input_hashes(

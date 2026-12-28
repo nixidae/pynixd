@@ -122,6 +122,11 @@ class Memo[T]:
         self.stats.entries += 1
         self.stats.bytes += size
 
+    def forget(self, key: str) -> None:
+        entry = self._entries.get(key)
+        if entry is not None:
+            self._remove(key, entry)
+
     def sweep(self) -> int:
         """Remove every entry idle past the lifetime; the count removed. The oldest use is first, so this stops early."""
         cutoff = self._clock() - self.idle_seconds
