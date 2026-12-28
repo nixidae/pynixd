@@ -119,11 +119,13 @@ async def server(
     side: str,
     *,
     upstream: str | None = None,
+    keep_sqlite: bool = False,
     **config: Any,
 ) -> AsyncIterator[None]:
     """The store in *root* on *socket*: pynixd's on the `pynixd` side, a plain Nix daemon's on the `daemon` side.
 
-    *upstream* is a binary cache the store substitutes from, unsigned.
+    *upstream* is a binary cache the store substitutes from, unsigned. *keep_sqlite* keeps pynixd's store on
+    `db.sqlite` in the PostgreSQL lane, for a test of what only SQLite does.
     """
     if side == "daemon":
         substitutes = {} if upstream is None else {"substituters": (upstream,), "require_sigs": False}
@@ -139,7 +141,11 @@ async def server(
             yield
         return
     spec = make_test_spec(
-        store_id="local", store_path=root, no_probe=True, nix_config=for_test_store(substituters=(), **config)
+        store_id="local",
+        store_path=root,
+        no_probe=True,
+        nix_config=for_test_store(substituters=(), **config),
+        **({"postgres": None} if keep_sqlite else {}),
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}

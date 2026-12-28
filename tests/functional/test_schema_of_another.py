@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 
 
 def _server(root: Path, *, migrate: bool, http_port: int | None = None) -> Server:
-    spec = make_test_spec(store_path=root, no_probe=True, migrate=migrate)
+    # `migrate = false` is SQLite's alone, and the module reads `db.sqlite` itself.
+    spec = make_test_spec(store_path=root, no_probe=True, migrate=migrate, postgres=None)
     return Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=None, ssh_port=None, http_port=http_port)
 
 
@@ -119,7 +120,7 @@ async def test_a_store_with_no_database_waits_for_one(tmp_path: Path, monkeypatc
 
 
 async def test_a_program_that_opens_the_store_itself_is_refused(older: Path) -> None:
-    store = local_store_for(make_test_spec(store_path=older, no_probe=True, migrate=False))
+    store = local_store_for(make_test_spec(store_path=older, no_probe=True, migrate=False, postgres=None))
     with pytest.raises(PynixdError, match="'migrate' is off"):
         await store.start()
     assert _recorded(older) == REQUIRED_VERSION - 1

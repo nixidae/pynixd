@@ -178,7 +178,8 @@ async def test_a_second_add_reads_through_the_sessions_own_reader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An evaluation adds each of its derivations again, and most are valid. The two reads of such an add took 3.6 of
-    its 5.3 ms through the pool (nixidae/nixidae#1080)."""
+    its 5.3 ms through the pool (nixidae/nixidae#1080). The session's reader is SQLite's alone: it skips the thread of
+    :mod:`aiosqlite`, and PostgreSQL's reads take no such thread."""
     pooled: list[str] = []
     for method in ("is_valid_path", "path_info"):
         read = getattr(NixTables, method)
@@ -189,7 +190,7 @@ async def test_a_second_add_reads_through_the_sessions_own_reader(
 
         monkeypatch.setattr(NixTables, method, counted)
     b, socket = tmp_path / "b", tmp_path / "b.sock"
-    async with server(b, socket, "pynixd"), client(socket) as conn:
+    async with server(b, socket, "pynixd", keep_sqlite=True), client(socket) as conn:
         first = await _send(conn, "note", "text:sha256", b"a note\n")
         path = str(first.info.path)
         assert path in pooled, "the first add checks again under the path's lock"
