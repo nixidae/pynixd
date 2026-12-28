@@ -34,6 +34,7 @@ from pynixd_store.database import DatabaseBusy
 from pynixd_store.db_migrations import REQUIRED_VERSION
 from pynixd_store.developer import Subsystem
 from pynixd_store.drv_hash import configure_memos, sweep_memos
+from pynixd_store.drv_parser import PARSED
 from pynixd_store.errors import BucketFault
 from pynixd_store.gc import LivenessWatch, over_target
 from pynixd_store.instance_db import InstanceDB
@@ -1049,10 +1050,11 @@ class Server:
 
     async def _sweep_memos(self) -> None:
         """Free memo entries idle past their lifetime: with no request, nothing else would, and memory would stay held."""
-        interval = min(600.0, self.ctx.settings.drv_hash_memo_idle_seconds)
+        interval = min(PARSED.idle_seconds, self.ctx.settings.drv_hash_memo_idle_seconds)
         while True:
             await anyio.sleep(interval)
             sweep_memos()
+            PARSED.sweep()
 
     async def _prune_path_access(self, db: LocalStoreDB) -> None:
         """Drop the access times of deleted paths. Not after each pass: a client's own collection leaves them too."""

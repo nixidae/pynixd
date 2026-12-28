@@ -37,13 +37,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict
+import sys
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Final, TypedDict
 
 import anyio
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
-from nix_daemon_protocol.derivation_env import DerivationEnv, check_structured_attrs, off_loop
+from nix_daemon_protocol.derivation_env import INLINE_CHARS, DerivationEnv, check_structured_attrs
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind, check_output
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.store_dir_config import parse_store_path_canonical as parse_store_path_canonical
@@ -57,6 +58,7 @@ from .content_address import (
 )
 from .errors import NotARegularFile, PynixdError
 from .hintfmt import magenta
+from .memo import Memo
 from .store_path import DrvOutput, StorePath
 
 if TYPE_CHECKING:
@@ -1238,7 +1240,48 @@ async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
     store path with ``BadStorePath`` (``aterm.cc:314``), so ``path '' is not in the Nix store`` names no derivation.
     pynixd names it there too, as Nix 2.35 did. Lillecarl/nix#454.
     """
-    return await off_loop(len(raw), lambda: _parse_store_drv(name, raw, store_dir))
+    if len(raw) < INLINE_CHARS:
+        return _parse_store_drv(name, raw, store_dir)
+    key = await anyio.to_thread.run_sync(_parsed_key, name.rpartition("/")[2][HASH_LEN + 1 :], raw)
+    parsed = await PARSED.get_or_compute(key, lambda: anyio.to_thread.run_sync(_parse_store_drv, name, raw, store_dir))
+    if parsed is None:
+        raise RuntimeError(f"no answer for {name}")
+    return _own_copy(parsed)
+
+
+PARSED: Final[Memo[Derivation]] = Memo(
+    max_bytes=256 * 1024**2,
+    idle_seconds=60.0,
+    sizeof=lambda drv: sum(map(sys.getsizeof, drv.env.values())),
+)
+"""The large derivations parsed in the last minute, by name and hash of their bytes, so an entry is never stale.
+
+A client adds a derivation and builds it right after, and pynixd adds the resolved one: three parses of the same text,
+each 0.6 s for 37 MB (nixidae/nixidae#2319). A small one parses faster than a thread hashes it."""
+
+
+def _parsed_key(name: str, raw: bytes) -> str:
+    # The file name without its hash too: it must end in `.drv`, and a fixed output's path is checked against it.
+    return f"{hashlib.sha256(raw).hexdigest()}-{name}"
+
+
+async def keep_parsed(name: str, raw: bytes, parsed: Derivation) -> None:
+    """Answer the next parse of *raw* in the file *name* (``foo.drv``) with *parsed*, which the caller printed as *raw*."""
+    if len(raw) >= INLINE_CHARS:
+        PARSED.put(await anyio.to_thread.run_sync(_parsed_key, name, raw), _own_copy(parsed))
+
+
+def _own_copy(drv: Derivation) -> Derivation:
+    """*drv* in containers of its own, for a caller that may change it. The strings are shared."""
+    return replace(
+        drv,
+        outputs=list(drv.outputs),
+        input_drvs={path: list(names) for path, names in drv.input_drvs.items()},
+        input_srcs=set(drv.input_srcs),
+        args=list(drv.args),
+        env=DerivationEnv(drv.env),
+        dynamic_input_drvs=dict(drv.dynamic_input_drvs),
+    )
 
 
 def _parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:

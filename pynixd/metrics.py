@@ -35,7 +35,7 @@ from prometheus_client import (
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 from nix_daemon_protocol.store_dir import real_store_dir
-from pynixd_store import drv_hash
+from pynixd_store import drv_hash, drv_parser
 from pynixd_store.liveness import TEMP_ROOTS_REAPED
 
 from .state_models import WaitReason
@@ -719,11 +719,12 @@ REGISTRY.register(TempRootsReapedCollector())
 
 
 class DrvHashMemoCollector:
-    """The memos of :mod:`pynixd_store.drv_hash` count in plain integers; this exports them. nixidae/nixidae#1761."""
+    """The memos of :mod:`pynixd_store.drv_hash`, and the large derivations kept parsed, count in plain integers; this
+    exports them. nixidae/nixidae#1761."""
 
     def collect(self) -> Iterable[Metric]:
         """Yield each count, labelled by memo."""
-        memos = (("hashes", drv_hash.HASHES), ("deferred", drv_hash.DEFERRED))
+        memos = (("hashes", drv_hash.HASHES), ("deferred", drv_hash.DEFERRED), ("parsed", drv_parser.PARSED))
         for name, help_text, read in _MEMO_COUNTERS:
             family = CounterMetricFamily(f"pynixd_drv_hash_memo_{name}", help_text, labels=["memo"])
             for memo_name, memo in memos:

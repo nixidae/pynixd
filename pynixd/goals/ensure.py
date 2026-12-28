@@ -16,7 +16,7 @@ from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNam
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from pynixd_store.drv_hash import basic_output_hashes, output_hashes
-from pynixd_store.drv_parser import ChildMapNode, from_basic_derivation, outline, to_basic_derivation
+from pynixd_store.drv_parser import ChildMapNode, from_basic_derivation, keep_parsed, outline, to_basic_derivation
 from pynixd_store.hintfmt import (
     ANSI_NORMAL as _ANSI_NORMAL,
     ANSI_RED as _ANSI_RED,
@@ -1297,6 +1297,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """
         name = f"{_nix_drv_name(StorePath(str(original)))}.drv"
         text = await off_loop(text_size(basic.env), lambda: unparse_basic_derivation(basic))
+        # The registration checks the derivation at the path, and would parse this text back.
+        await keep_parsed(name, text, from_basic_derivation(basic))
         references = {str(path) for path in basic.input_srcs}
         try:
             with detached():
