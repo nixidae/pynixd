@@ -145,6 +145,18 @@ with `gc_allow_execute`.
 | One path of many fails in `nix copy` | the error of that path | the paths before it stay |
 | You delete a path that something needs | `Cannot delete path`, on a managed store with the reason | the path stays |
 | pynixd cannot read a file while it sends the NAR | The answer has already begun, so the error text lands in the NAR, and the connection closes. The client reports a damaged NAR or a lost connection, not the reason. nixidae/nixidae#2124 | the path stays; `sudo nix store verify` can find the damage |
+| The machine or pynixd stops without a clean stop, on a managed store | `unclean_stop_checked` in the log of the next start, with the lists `removed` and `kept` | see below |
+
+**After an unclean stop, pynixd checks a managed store before it opens it.** It looks for
+the files of every valid path, and hashes the paths that came in last. A path with
+missing or damaged files stops being valid, so Nix can build or download it again. If a
+good path refers to it, it stays valid, and the log names it in
+`unclean_stop_damaged_path_kept`. Repair that one with `sudo nix store repair <path>`.
+
+If the store directory has none of the valid paths, pynixd removes nothing and logs
+`unclean_stop_store_directory_empty`. The usual cause is a file system that is not
+mounted. Mount it, and restart pynixd. The next start does not check again, so run
+`sudo nix-store --verify`: it removes the paths whose files are gone.
 
 ## Where in the code
 
