@@ -130,6 +130,18 @@ async def test_a_check_of_a_path_in_sandbox_paths_builds_it_anew(tmp_path: Path,
         assert rc == 0, err
 
 
+@pytest.mark.parametrize("arm", list(Arm))
+async def test_a_failed_build_leaves_its_output_in_the_store_only_with_nix(tmp_path: Path, arm: Arm) -> None:
+    """`chroot-derivation-builder.cc:85` moves it there, not valid. pynixd's NIX-DEVIATION; nixidae/nixidae#2290."""
+    src = _sources(tmp_path)
+    expr = f'with import {src}/config.nix; mkDerivation {{ name = "half-made"; buildCommand = "echo half > $out; exit 1"; }}'
+    async with arm_store(tmp_path, arm, _config(), server_lines=NO_CA) as store:
+        rc, _out, err = await _build(store, "-E", expr)
+        assert rc != 0, err
+        left = [path.name for path in (tmp_path / "store").iterdir() if path.name.endswith("-half-made")]
+        assert len(left) == (1 if arm is Arm.local else 0), left
+
+
 # (`linux-sandbox.sh` line, expectation, mode, cert file name)
 CERTS = (
     (72, "missing", "normal", "cert"),

@@ -1375,6 +1375,12 @@ async def build(
         with anyio.CancelScope(shield=True):
             started = time.monotonic()
             if paths is not None:
+                # NIX-DEVIATION (#27): after a failure `ChrootDerivationBuilder::cleanupBuild`
+                # (`unix/build/chroot-derivation-builder.cc:85`) moves the outputs that the build made into the store
+                # directory, "for easier debugging". They are not valid there: a garbage collection deletes them, and
+                # until then a name in the store holds what no build finished. pynixd deletes them with the chroot, and
+                # `keep-failed` keeps the build directory. To reverse: a user who needs the outputs of a failed build,
+                # which are at `$out` in the sandbox alone. `tests/functional/test_nixft_linux_sandbox.py` holds both.
                 # A builtin's directory may hold privileged files, such as a copy of netrc (`:1695`).
                 if settings.keep_failed and not built and not drv.builder.startswith("builtin:"):
                     await anyio.to_thread.run_sync(paths.keep)
