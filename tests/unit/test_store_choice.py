@@ -40,7 +40,15 @@ from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd.substitutes import Substitutes
-from pynixd_store.build_stats import ExpectedBytes, StoreEstimate, StoreLink, slot_wait_seconds, transfer_seconds
+from pynixd_store.build_stats import (
+    SPEED_TRANSFERS,
+    ExpectedBytes,
+    StoreEstimate,
+    StoreLink,
+    measured_speed,
+    slot_wait_seconds,
+    transfer_seconds,
+)
 from pynixd_store.memory_model import MemoryModel
 from tests._conftest.placement import (
     FakeBuild,
@@ -97,6 +105,73 @@ class TestTheTransferCost:
         assert transfer_seconds(ExpectedBytes(inputs=10 * MB), link, 1.0) == pytest.approx(2.0)
         assert transfer_seconds(ExpectedBytes(), StoreLink(), 1.0) == pytest.approx(1.0)
         assert StoreEstimate(build_ms=230, setup_seconds=1.0).total_seconds() == pytest.approx(1.23)
+
+
+class TestTheSpeedOfTransfers:
+    """A transfer waits about 2 s before its bytes flow, so a small one says nothing about the rate. #2337."""
+
+    def test_small_transfers_give_the_start_and_large_ones_the_rate(self) -> None:
+        transfers = [(1000, 2000)] * 60 + [(1000 * MB, 12_000)]
+
+        start_ms, rate = measured_speed(transfers)
+        assert start_ms == 2000
+        assert rate == pytest.approx(100 * MB)
+
+    def test_only_small_transfers_leave_the_rate_unknown(self) -> None:
+        assert measured_speed([(1000, 2000), (3000, 4000)]) == (3000, None)
+
+    def test_only_large_transfers_leave_the_start_unknown(self) -> None:
+        start_ms, rate = measured_speed([(100 * MB, 1000)])
+        assert start_ms is None
+        assert rate == pytest.approx(100 * MB)
+
+    def test_the_largest_transfers_decide(self) -> None:
+        transfers = [(100 * MB, 1000)] * SPEED_TRANSFERS + [(2 * MB, 60_000)] * 30
+
+        start_ms, rate = measured_speed(transfers)
+        assert start_ms is None
+        assert rate == pytest.approx(100 * MB)
+
+    def test_large_transfers_quicker_than_a_start_give_a_rate_of_their_whole_time(self) -> None:
+        start_ms, rate = measured_speed([(1000, 2000), (3 * MB, 1500)])
+        assert start_ms == 2000
+        assert rate == pytest.approx(2 * MB)
+
+    def test_one_large_transfer_near_the_start_does_not_make_the_rate_absurd(self) -> None:
+        """19 beat the start and one took 1 ms longer: 100 MB in 1 ms was 100 GB/s."""
+        _, rate = measured_speed([(1000, 2000), *[(5 * MB, 1500)] * 19, (5 * MB, 2001)])
+
+        assert rate == pytest.approx(100 * MB / 28.501)
+
+    def test_no_transfer_leaves_both_unknown(self) -> None:
+        assert measured_speed([]) == (None, None)
+
+    def test_the_estimate_and_the_ranking_price_a_transfer_the_same(self) -> None:
+        link = StoreLink(
+            send_start_ms=1000, send_bytes_per_s=10 * MB, receive_start_ms=2000, receive_bytes_per_s=20 * MB
+        )
+        estimate = StoreEstimate(inputs_bytes=100 * MB, pull_bytes=40 * MB, link=link)
+
+        assert estimate.ship_seconds == pytest.approx(11.0)
+        assert estimate.pull_seconds == pytest.approx(4.0)
+        assert transfer_seconds(ExpectedBytes(inputs=100 * MB, pull=40 * MB), link) == pytest.approx(15.0)
+
+    def test_no_bytes_need_no_transfer_and_no_start(self) -> None:
+        link = StoreLink(send_start_ms=1000, send_bytes_per_s=10 * MB)
+
+        assert transfer_seconds(ExpectedBytes(inputs=0), link) == 0.0
+        assert StoreEstimate(inputs_bytes=0, link=link).ship_seconds == 0.0
+
+    def test_a_start_alone_prices_a_small_transfer_and_no_large_one(self) -> None:
+        """Sends of 1 MB and more with none before them took 10 s in the median, and the start said 0.6 s."""
+        link = StoreLink(send_start_ms=2000, receive_start_ms=2000)
+
+        assert link.receive_seconds(1000) == pytest.approx(2.0)
+        assert link.receive_seconds(MB) is None
+        assert StoreEstimate(inputs_bytes=100 * MB, link=link).ship_seconds is None
+
+    def test_a_rate_alone_prices_every_transfer(self) -> None:
+        assert StoreLink(send_bytes_per_s=10 * MB).send_seconds(5 * MB) == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize(("setup", "expected"), [(1.0, [LOCAL_STORE_ID, REMOTE]), (0.0, [REMOTE, LOCAL_STORE_ID])])

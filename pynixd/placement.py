@@ -315,7 +315,7 @@ class TransferEstimator:
             build.transfer_seconds[store.store_id] = transfer_seconds(
                 ExpectedBytes(inputs=missing, pull=expected.pull), link, setup
             )
-            if missing is not None and (missing == 0 or link.send_bytes_per_s):
+            if missing is not None and (missing == 0 or link.send_seconds(missing) is not None):
                 build.inputs_measured.add(store.store_id)
             ms, source = await build_ms(store.store_id)
             build.estimates[store.store_id] = StoreEstimate(

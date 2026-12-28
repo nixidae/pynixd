@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+import pytest
+
 from nix_daemon_protocol.build_resources import ResourceSample
 from pynixd_store.build_stats import (
     BuildEstimateSource,
@@ -14,7 +16,7 @@ from pynixd_store.build_stats import (
     StoreLink,
 )
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
-from pynixd_store.instance_state import OBSERVATIONS_KEPT, InstanceState
+from pynixd_store.instance_state import DISPATCH_ROWS, OBSERVATIONS_KEPT, InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.sql import SQLITE
 from pynixd_store.store_layout import StoreLayout
@@ -27,6 +29,7 @@ HELLO = DerivationIdentity(name="hello", system="x86_64-linux", shape="s1", keys
 RESHAPED = DerivationIdentity(name="hello", system="x86_64-linux", shape="s2", keys=("out",), features=())
 BUILT = 0
 FAILED = 1
+MB = 1_000_000
 
 
 def _built(store: str, build_ms: int) -> BuildObservation:
@@ -91,16 +94,50 @@ async def test_an_observation_keeps_its_cores(store_db: LocalStoreDB) -> None:
 
 async def test_the_link_and_the_bytes_read_the_store_s_rows(store_db: LocalStoreDB) -> None:
     remote = BuildObservation(
-        store_id="remote", status=BUILT, build_ms=50, inputs_bytes=1000, inputs_ms=1000, pull_bytes=4000, pull_ms=2000
+        store_id="remote",
+        status=BUILT,
+        build_ms=50,
+        inputs_bytes=1000 * MB,
+        inputs_ms=1000,
+        pull_bytes=4000 * MB,
+        pull_ms=2000,
     )
     await InstanceState(store_db).record_build_observation(HELLO, remote)
     local = BuildObservation(store_id="local", status=BUILT, build_ms=7, pull_bytes=0, pull_ms=1)
     await InstanceState(store_db).record_build_observation(HELLO, local)
 
     link = await InstanceState(store_db).store_link("remote")
-    assert (link.send_bytes_per_s, link.receive_bytes_per_s) == (1000.0, 2000.0)
+    assert (link.send_bytes_per_s, link.receive_bytes_per_s) == (1000.0 * MB, 2000.0 * MB)
     expected = await InstanceState(store_db).expected_bytes(HELLO, "remote", local_id="local")
-    assert (expected.inputs, expected.pull) == (1000, 4000)
+    assert (expected.inputs, expected.pull) == (1000 * MB, 4000 * MB)
+
+
+async def test_a_large_transfer_counts_after_many_small_ones(store_db: LocalStoreDB) -> None:
+    """60 builds that pulled 1 kB each in 2 s, after one that pulled 1 GB in 12 s. nixidae/nixidae#2337."""
+    records = InstanceState(store_db)
+    large = BuildObservation(store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000 * MB, pull_ms=12_000)
+    await records.record_build_observation(HELLO, large)
+    for number in range(DISPATCH_ROWS + 10):
+        identity = DerivationIdentity(name=f"small-{number}", system="x86_64-linux", shape="s", keys=(), features=())
+        small = BuildObservation(store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000, pull_ms=2000)
+        await records.record_build_observation(identity, small)
+
+    link = await records.store_link("remote")
+
+    assert link.receive_seconds(1000) == pytest.approx(2.0, abs=0.01)
+    assert link.receive_seconds(1000 * MB) == pytest.approx(12.0)
+
+
+async def test_the_round_trip_forgets_what_the_speed_still_reads(store_db: LocalStoreDB) -> None:
+    """Most builds that built nothing took 60 s, and the newest :data:`DISPATCH_ROWS` took 1 s."""
+    records = InstanceState(store_db)
+    slow = DISPATCH_ROWS + 10
+    for number in range(slow + DISPATCH_ROWS):
+        identity = DerivationIdentity(name=f"none-{number}", system="x86_64-linux", shape="s", keys=(), features=())
+        built_nothing = BuildObservation(store_id="remote", status=2, build_ms=60_000 if number < slow else 1000)
+        await records.record_build_observation(identity, built_nothing)
+
+    assert (await records.store_link("remote")).dispatch_ms == 1000
 
 
 async def test_the_history_keeps_its_newest_rows_and_its_newest_built_row(store_db: LocalStoreDB) -> None:

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
+from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink, measured_speed
 from .builder.usage import UsageSource
 from .builder_platform_tables import BuilderPlatformTables
 from .database import DatabaseError
@@ -34,15 +34,11 @@ OBSERVATIONS_KEPT = 20
 """Rows kept per identity and store. Enough for a median that one outlier
 cannot move, and few enough that a store's history stays a few MB."""
 
-LINK_ROWS = 50
-"""A store's newest rows that its link rates read: recent enough to follow a
-change of network, many enough that one stalled transfer does not decide."""
-
-
-def _bytes_per_s(transfers: list[tuple[int, int]]) -> float | None:
-    """Total bytes over total time, for ``(bytes, ms)`` pairs."""
-    total_ms = sum(ms for _, ms in transfers)
-    return sum(size for size, _ in transfers) * 1000 / total_ms if total_ms else None
+LINK_ROWS = 1000
+"""A store's newest rows that its transfer speed reads. Most builds move little: with 50 rows, no large transfer
+was among them for hours. nixidae/nixidae#2337."""
+DISPATCH_ROWS = 50
+"""The newest of them that the dispatch round trip reads."""
 
 
 class InstanceState:
@@ -238,11 +234,9 @@ class InstanceState:
         return None, None
 
     async def store_link(self, store_id: str) -> StoreLink:
-        """The store's send and receive rates and dispatch round trip, from its newest rows.
+        """The store's transfer speed each way and its dispatch round trip, from its newest rows.
 
-        A rate is total bytes over total time, so a large transfer weighs
-        what it moved. The round trip is the median build time of the
-        successes that built nothing: their whole time is delegation.
+        The round trip is the median build time of the successes that built nothing: their whole time is delegation.
         """
         if not self.usable:
             return StoreLink()
@@ -251,13 +245,15 @@ class InstanceState:
         except DatabaseError:
             log.debug("store_link_failed", store_id=store_id, exc_info=True)
             return StoreLink()
-        sent = [(int(r[1]), int(r[2])) for r in rows if r[1] and r[2]]
-        pulled = [(int(r[3]), int(r[4])) for r in rows if r[3] and r[4]]
-        round_trips = [int(r[5]) for r in rows if r[0] != 0 and r[5] is not None]
+        send_start_ms, send_bytes_per_s = measured_speed((int(r[1]), int(r[2])) for r in rows if r[1] and r[2])
+        receive_start_ms, receive_bytes_per_s = measured_speed((int(r[3]), int(r[4])) for r in rows if r[3] and r[4])
+        round_trips = [int(r[5]) for r in rows[:DISPATCH_ROWS] if r[0] != 0 and r[5] is not None]
         return StoreLink(
-            send_bytes_per_s=_bytes_per_s(sent),
-            receive_bytes_per_s=_bytes_per_s(pulled),
+            send_bytes_per_s=send_bytes_per_s,
+            receive_bytes_per_s=receive_bytes_per_s,
             dispatch_ms=int(statistics.median(round_trips)) if round_trips else None,
+            send_start_ms=send_start_ms,
+            receive_start_ms=receive_start_ms,
         )
 
     async def expected_bytes(self, identity: DerivationIdentity, store_id: str, *, local_id: str) -> ExpectedBytes:

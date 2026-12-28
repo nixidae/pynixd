@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import statistics
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 
@@ -115,11 +116,54 @@ def identity_of(derivation: BasicDerivation) -> DerivationIdentity:
 
 @dataclass(frozen=True)
 class StoreLink:
-    """How fast a store's recent transfers ran, and its dispatch round trip."""
+    """How fast a store's recent transfers ran (:func:`measured_speed`), and its dispatch round trip."""
 
     send_bytes_per_s: float | None = None
     receive_bytes_per_s: float | None = None
     dispatch_ms: int | None = None
+    send_start_ms: float | None = None
+    receive_start_ms: float | None = None
+
+    def send_seconds(self, size: int) -> float | None:
+        return _seconds_for(size, self.send_start_ms, self.send_bytes_per_s)
+
+    def receive_seconds(self, size: int) -> float | None:
+        return _seconds_for(size, self.receive_start_ms, self.receive_bytes_per_s)
+
+
+SMALL_TRANSFER_BYTES: Final = 1_000_000
+"""Below this, a transfer's time is its start: the bytes themselves take a few ms."""
+SPEED_TRANSFERS: Final = 20
+"""The largest transfers that give the rate. More of them bring in smaller ones, whose time is less about the bytes."""
+
+
+def measured_speed(transfers: Iterable[tuple[int, int]]) -> tuple[float | None, float | None]:
+    """The milliseconds before the bytes flow, and the bytes a second after that, of ``(bytes, ms)`` pairs.
+
+    One rate over all bytes and all times does not work: 50 small pulls of 2 s each made a store look 100 times
+    slower than it was. In a replay of 5 weeks of builds, a pull of over 100 MB from sg1 was missed by 1,213 s in the
+    mean that way, and by 19 s this way. nixidae/nixidae#2337. An answer is ``None`` when no transfer of its size was
+    measured.
+    """
+    ordered = sorted(transfers)
+    small = [ms for size, ms in ordered if size < SMALL_TRANSFER_BYTES]
+    start_ms = statistics.median(small) if small else None
+    largest = [pair for pair in ordered if pair[0] >= SMALL_TRANSFER_BYTES][-SPEED_TRANSFERS:]
+    # One that beat the start had a shorter one: its whole time counts. At 0 ms its bytes would make the rate absurd.
+    flow_ms = sum(ms - start_ms if start_ms is not None and ms > start_ms else ms for _, ms in largest)
+    return start_ms, sum(size for size, _ in largest) * 1000 / flow_ms if flow_ms else None
+
+
+def _seconds_for(size: int, start_ms: float | None, bytes_per_s: float | None) -> float | None:
+    """``None`` when nothing measured a transfer of this size: the start alone gave 0.6 s for sends that took 10 s.
+
+    The ranking leaves an unknown part out, as for a store with no history: the first such transfer measures it.
+    """
+    if size == 0:
+        return 0.0
+    if bytes_per_s:
+        return (start_ms or 0.0) / 1000 + size / bytes_per_s
+    return start_ms / 1000 if start_ms is not None and size < SMALL_TRANSFER_BYTES else None
 
 
 @dataclass(frozen=True)
@@ -160,17 +204,13 @@ class StoreEstimate:
     def ship_seconds(self) -> float | None:
         if self.inputs_bytes == 0:
             return 0.0
-        if self.inputs_bytes is None or not self.link.send_bytes_per_s:
-            return None
-        return self.inputs_bytes / self.link.send_bytes_per_s
+        return None if self.inputs_bytes is None else self.link.send_seconds(self.inputs_bytes)
 
     @property
     def pull_seconds(self) -> float | None:
         if self.pull_bytes == 0:
             return 0.0
-        if self.pull_bytes is None or not self.link.receive_bytes_per_s:
-            return None
-        return self.pull_bytes / self.link.receive_bytes_per_s
+        return None if self.pull_bytes is None else self.link.receive_seconds(self.pull_bytes)
 
     @property
     def dispatch_seconds(self) -> float | None:
@@ -216,11 +256,11 @@ def transfer_seconds(expected: ExpectedBytes, link: StoreLink, setup_seconds: fl
 
     ``None`` when no part is known: an unmeasured store keeps today's ranking.
     """
-    parts: list[float] = [setup_seconds] if setup_seconds else []
-    if expected.inputs is not None and link.send_bytes_per_s:
-        parts.append(expected.inputs / link.send_bytes_per_s)
-    if expected.pull is not None and link.receive_bytes_per_s:
-        parts.append(expected.pull / link.receive_bytes_per_s)
-    if link.dispatch_ms is not None:
-        parts.append(link.dispatch_ms / 1000)
-    return sum(parts) if parts else None
+    parts = [
+        setup_seconds or None,
+        None if expected.inputs is None else link.send_seconds(expected.inputs),
+        None if expected.pull is None else link.receive_seconds(expected.pull),
+        None if link.dispatch_ms is None else link.dispatch_ms / 1000,
+    ]
+    known = [part for part in parts if part is not None]
+    return sum(known) if known else None
