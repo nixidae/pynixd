@@ -14,7 +14,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import anyio
 import msgspec
@@ -57,6 +57,13 @@ class _Entry[T](msgspec.Struct, gc=False):
     used: float
 
 
+class Found[T](NamedTuple):
+    """An answer, and whether it is *proved*: true for ever, so a memo may keep it."""
+
+    value: T
+    proved: bool
+
+
 class _Ending(Enum):
     ANSWERED = "answered"
     ABANDONED = "abandoned"
@@ -67,7 +74,7 @@ class _Ending(Enum):
 class _Flight[T]:
     done: anyio.Event = field(default_factory=anyio.Event)
     ending: _Ending = _Ending.ABANDONED
-    value: T | None = None
+    found: Found[T] | None = None
 
 
 class Memo[T]:
@@ -160,28 +167,38 @@ class Memo[T]:
         wakes its waiters, and one of them computes again: no waiter hangs, and none inherits the owner's
         cancellation or error.
         """
+
+        async def proved() -> Found[T] | None:
+            value = await compute()
+            return None if value is None else Found(value, proved=True)
+
+        found = await self.get_or_find(key, proved)
+        return None if found is None else found.value
+
+    async def get_or_find(self, key: str, compute: Callable[[], Awaitable[Found[T] | None]]) -> Found[T] | None:
+        """:meth:`get_or_compute`, which keeps a proved answer alone. The callers waiting then share one that is not."""
         while True:
             value = self.get(key)
             if value is not None:
-                return value
+                return Found(value, proved=True)
             flight = self._flights.get(key)
             if flight is None:
                 return await self._own(key, compute)
             await flight.done.wait()
             if flight.ending is _Ending.ANSWERED:
                 self.stats.joined += 1
-                return flight.value
+                return flight.found
 
-    async def _own(self, key: str, compute: Callable[[], Awaitable[T | None]]) -> T | None:
+    async def _own(self, key: str, compute: Callable[[], Awaitable[Found[T] | None]]) -> Found[T] | None:
         flight: _Flight[T] = _Flight()
         self._flights[key] = flight
         try:
-            value = await compute()
-            if value is not None:
-                self.put(key, value)
-            flight.value = value
+            found = await compute()
+            if found is not None and found.proved:
+                self.put(key, found.value)
+            flight.found = found
             flight.ending = _Ending.ANSWERED
-            return value
+            return found
         finally:
             del self._flights[key]
             flight.done.set()

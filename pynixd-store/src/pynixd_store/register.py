@@ -28,6 +28,7 @@ from .content_address import (
     store_path_name,
 )
 from .drv_hash import (
+    Known,
     has_deferred_input,
     hashes_as_input,
     make_output_path,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from .database import Session
     from .drv_hash import KeptHashes
     from .drv_parser import Derivation
+    from .memo import Found
     from .store_layout import StoreLayout
 
 _DRV_EXTENSION = ".drv"
@@ -153,8 +155,9 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
     warnings: list[str] = []
     as_input: KeptHashes | None = None
     if path.endswith(_DRV_EXTENSION):
-        parsed, outputs = await _checked_derivation(path, store_dir, features, warnings, read)
-        as_input = await hashes_as_input(parsed, read)
+        known = Known()
+        parsed, outputs, deferred = await _checked_derivation(path, store_dir, features, warnings, read, known)
+        as_input = await hashes_as_input(parsed, read, deferred, known=known)
 
     deriver = str(unkeyed.deriver) if unkeyed.deriver else None
     return Registration(
@@ -182,13 +185,18 @@ async def derivation_outputs(
     Only an output with a path gets a row: a floating, deferred or impure one has none. The parse requires
     the store's own *features*.
     """
-    return (await _checked_derivation(drv_path, store_dir, features, warnings, read))[1]
+    return (await _checked_derivation(drv_path, store_dir, features, warnings, read, Known()))[1]
 
 
 async def _checked_derivation(
-    drv_path: str, store_dir: str, features: Collection[str], warnings: list[str], read: DrvReader
-) -> tuple[Derivation, dict[str, str]]:
-    """The derivation at *drv_path*, and :func:`derivation_outputs` of it."""
+    drv_path: str,
+    store_dir: str,
+    features: Collection[str],
+    warnings: list[str],
+    read: DrvReader,
+    known: Known,
+) -> tuple[Derivation, dict[str, str], Found[bool] | None]:
+    """The derivation at *drv_path*, :func:`derivation_outputs` of it, and whether an input is deferred."""
     parsed = await read(drv_path)
     if parsed is None:
         raise RegistrationError(f"getting status of '{magenta(drv_path)}': No such file or directory")
@@ -198,16 +206,25 @@ async def _checked_derivation(
     if (missing := _missing_feature(parsed, drv_name, features)) is not None:
         raise RegistrationError(missing)
     try:
-        return parsed, await _check_invariants(parsed, drv_path, drv_name, store_dir, warnings, read)
+        return parsed, *await _check_invariants(parsed, drv_path, drv_name, store_dir, warnings, read, known)
     except RegistrationError as error:
         # `Derivation::checkInvariants(store, drvPath)` (`derivations.cc:1398`) traces every check below the name.
         raise error.with_trace(f"while checking derivation '{magenta(drv_path)}'") from None
 
 
 async def _check_invariants(
-    parsed: Derivation, drv_path: str, drv_name: str, store_dir: str, warnings: list[str], read: DrvReader
-) -> dict[str, str]:
-    """``Derivation::checkInvariants(store)``: the output types and paths, and the variable that names each."""
+    parsed: Derivation,
+    drv_path: str,
+    drv_name: str,
+    store_dir: str,
+    warnings: list[str],
+    read: DrvReader,
+    known: Known,
+) -> tuple[dict[str, str], Found[bool] | None]:
+    """``Derivation::checkInvariants(store)``: the output types and paths, and the variable that names each.
+
+    With what it learned of the inputs: whether one is deferred, ``None`` when no output asks.
+    """
     _check_output_types(parsed)
     # `checkInvariants` of Nix master (`derivations.cc:381`, `:397`): a builder-rpc-v0 builder sees no output path,
     # so no variable names one, and only a content-addressed derivation may use it.
@@ -221,20 +238,20 @@ async def _check_invariants(
         )
 
     hashes: dict[str, str] | None = None
-    deferred: bool | None = None
+    deferred: Found[bool] | None = None
     outputs: dict[str, str] = {}
     for output in parsed.outputs:
         kind = DerivationOutput(path=output.path, method=output.hash_algo, hash_digest=output.hash_value).kind
         if kind in {OutputKind.INPUT_ADDRESSED, OutputKind.DEFERRED} and deferred is None:
             if isinstance(read, OnDisk):
-                await drv_walk.fill(parsed, read.layout)
+                await drv_walk.fill(parsed, read.layout, known)
             # No masked hash (`derivations.cc:441`): an input's outputs are known only once it is built.
-            deferred = await has_deferred_input(parsed, read)
+            deferred = await has_deferred_input(parsed, read, known=known)
         if kind is OutputKind.INPUT_ADDRESSED:
-            if deferred:
+            if deferred is not None and deferred.value:
                 raise RegistrationError(f"derivation has incorrect output '{magenta(output.path)}', should be deferred")
             if hashes is None:
-                hashes = await output_hashes(parsed, read)
+                hashes = await output_hashes(parsed, read, known=known)
                 if hashes is None:
                     raise RegistrationError(f"cannot hash the inputs of derivation '{magenta(drv_path)}'")
             digest = hashes.get(output.name)
@@ -252,10 +269,10 @@ async def _check_invariants(
             # With inputs that hash (`DrvHash`), Nix makes the path a deferred output would have, refuses a name
             # no path may carry, and warns that the output should have that path (`derivations.cc:1334`).
             # A deferred output needs no row.
-            if deferred:
+            if deferred is not None and deferred.value:
                 continue
             if hashes is None:
-                hashes = await output_hashes(parsed, read)
+                hashes = await output_hashes(parsed, read, known=known)
             digest = None if hashes is None else hashes.get(output.name)
             if digest is not None:
                 try:
@@ -283,7 +300,7 @@ async def _check_invariants(
                 f"derivation has incorrect environment variable '{magenta(output.name)}', "
                 f"should be '{magenta(expected)}' but is actually '{magenta(actual)}'"
             )
-    return outputs
+    return outputs, deferred
 
 
 def _missing_feature(parsed: Derivation, drv_name: str, features: Collection[str]) -> str | None:

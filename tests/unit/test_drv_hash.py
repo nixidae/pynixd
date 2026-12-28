@@ -21,7 +21,7 @@ import anyio
 import pytest
 
 from pynixd_store.drv_hash import hashes_memo, make_output_path, output_hashes
-from pynixd_store.drv_parser import parse_drv
+from pynixd_store.drv_parser import parse_drv, parse_store_drv
 
 if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
@@ -47,7 +47,7 @@ TOP_TEXT = (
 
 
 async def _read(drv_path: str) -> Derivation | None:
-    return parse_drv(BASE_TEXT) if drv_path == BASE_PATH else None
+    return await parse_store_drv(BASE_PATH, BASE_TEXT.encode(), "/nix/store") if drv_path == BASE_PATH else None
 
 
 async def _read_nothing(drv_path: str) -> None:

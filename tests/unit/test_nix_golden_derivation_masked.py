@@ -109,8 +109,9 @@ def every_golden() -> Written:
 
 async def masked(written: Written, drv: Derivation) -> str:
     """`fullyMaskDerivation` (`masked.cc:190`), unparsed: the text whose hash is the input address."""
-    inputs = await input_hashes(drv, written.read, hashes_memo())
-    assert inputs is not None, "an input derivation is missing"
+    found = await input_hashes(drv, written.read, hashes_memo())
+    assert found is not None, "an input derivation is missing"
+    inputs = found.value
     return drv.unparse(maskOutputs=True, actualInputs={digest: (outs, {}) for digest, outs in inputs.items()})
 
 
@@ -177,8 +178,9 @@ async def test_pynixd_masks_the_inputs_as_nix_masks_them(stem: str) -> None:
     """`inputMaskDerivation` (`masked.cc:200`): the input derivations masked, the outputs kept. Its hash is what a
     dependent takes as this derivation's hash (`_compute_closure_hashes`)."""
     drv = named(stem)
-    inputs = await input_hashes(drv, every_golden().read, hashes_memo())
-    assert inputs is not None, "an input derivation is missing"
+    found = await input_hashes(drv, every_golden().read, hashes_memo())
+    assert found is not None, "an input derivation is missing"
+    inputs = found.value
     text = drv.unparse(maskOutputs=False, actualInputs={digest: (outs, {}) for digest, outs in inputs.items()})
     assert text == data(f"{stem}-input-masked.drv")
     digest = hashlib.sha256(text.encode()).hexdigest()

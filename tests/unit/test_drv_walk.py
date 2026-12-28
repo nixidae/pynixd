@@ -11,7 +11,7 @@ import pytest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd_store import drv_hash, drv_walk
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
-from pynixd_store.drv_hash import deferred_memo, hashes_memo
+from pynixd_store.drv_hash import Known, deferred_memo, hashes_memo
 from pynixd_store.drv_parser import ChildMapNode, Derivation, DerivationFormatError, load_drv_file, read_drv_file
 from pynixd_store.register import RegistrationError, derivation_outputs, on_disk
 from pynixd_store.store_layout import StoreLayout
@@ -115,8 +115,10 @@ async def test_the_walk_keeps_what_the_readers_would(
     assert callable(closure)
     top = closure(store)
     monkeypatch.setattr(drv_walk, "SLICE_SECONDS", seconds)
-    await drv_walk.fill(top, store.layout)
+    known = Known()
+    await drv_walk.fill(top, store.layout, known)
     hashes, deferred = _kept()
+    assert all(found.proved for found in (*known.hashes.values(), *known.deferred.values())), "each text is its path's"
 
     async def read(path: str) -> Derivation | None:
         pytest.fail(f"the walk left {path} to be read")
@@ -210,10 +212,10 @@ async def test_a_bound_that_holds_the_hashes_of_a_closure_holds_its_deferred_ans
     drv_hash.configure_memos(max_bytes=count * 500, idle_seconds=3600)
     top = _drv("top", *(store.add(f"input-{number}") for number in range(count)))
 
-    await drv_walk.fill(top, store.layout)
+    await drv_walk.fill(top, store.layout, Known())
     assert len(reads) == count
     assert drv_hash.HASHES.stats.evictions == 0, "the bound is large enough for the hashes"
-    await drv_walk.fill(top, store.layout)
+    await drv_walk.fill(top, store.layout, Known())
     assert len(reads) == count
 
 
@@ -229,6 +231,6 @@ async def test_a_registration_during_the_walk_wins(store: _Store, monkeypatch: p
         return found
 
     monkeypatch.setattr(drv_walk._Walk, "advance", registered_meanwhile)
-    await drv_walk.fill(_drv("top", base), store.layout)
+    await drv_walk.fill(_drv("top", base), store.layout, Known())
 
     assert drv_hash.HASHES.peek(base) == newer

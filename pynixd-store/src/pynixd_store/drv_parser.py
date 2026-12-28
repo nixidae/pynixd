@@ -223,6 +223,11 @@ class Derivation:
     )
     """{drv_path: ChildMapNode} for DrvWithVersion dynamic inputs."""
 
+    proved: bool = field(default=False, init=False, compare=False, repr=False)
+    """The store path it was read from is the one that its text gives, so that path never stands for another text.
+
+    Of one read, and so no argument: :func:`dataclasses.replace` drops it."""
+
     def __post_init__(self) -> None:
         if not isinstance(self.env, DerivationEnv):
             self.env = DerivationEnv(self.env)
@@ -441,9 +446,12 @@ class Derivation:
         derivations, dynamic ones included, in one sorted set. The name is the derivation's own, not an
         environment variable: a derivation needs none called ``name``.
         """
-        address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(self.unparse_bytes()).digest())
+        return StorePath(self.path_of_text(hashlib.sha256(self.unparse_bytes()).digest(), f"{name}.drv", store_dir()))
+
+    def path_of_text(self, digest: bytes, file_name: str, store_dir: str) -> str:
+        """The store path of a text with the SHA-256 *digest* that parses to this derivation."""
         references = {str(p) for p in (*self.input_srcs, *self.input_drvs, *self.dynamic_input_drvs)}
-        return StorePath(content_addressed_path(address, f"{name}.drv", references, store_dir()))
+        return content_addressed_path(ContentAddress(Method.TEXT, "sha256", digest), file_name, references, store_dir)
 
     @staticmethod
     def _print_unquoted_string(s: str) -> str:
@@ -1222,7 +1230,7 @@ def load_drv_file(name: str, layout: StoreLayout) -> Derivation | None:
         raw = _file_of(name, layout).read_bytes()
     except FileNotFoundError:
         return None
-    return _parse_store_drv(name, raw, str(layout.store_dir))
+    return _read_store_drv(name, raw, str(layout.store_dir))
 
 
 def _file_of(name: str, layout: StoreLayout) -> Path:
@@ -1246,12 +1254,14 @@ async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
     pynixd names it there too, as Nix 2.35 did. Lillecarl/nix#454.
     """
     if len(raw) < INLINE_CHARS:
-        return _parse_store_drv(name, raw, store_dir)
+        return _read_store_drv(name, raw, store_dir)
     key = await anyio.to_thread.run_sync(_parsed_key, name.rpartition("/")[2][HASH_LEN + 1 :], raw)
     parsed = await PARSED.get_or_compute(key, lambda: anyio.to_thread.run_sync(_parse_store_drv, name, raw, store_dir))
     if parsed is None:
         raise RuntimeError(f"no answer for {name}")
-    return _own_copy(parsed)
+    # The kept one may come from another path with this text, so the proof is of the copy.
+    digest = bytes.fromhex(key.partition("-")[0])
+    return await anyio.to_thread.run_sync(_with_proof, _own_copy(parsed), name, digest, store_dir)
 
 
 PARSED: Final[Memo[Derivation]] = Memo(
@@ -1287,6 +1297,19 @@ def _own_copy(drv: Derivation) -> Derivation:
         env=DerivationEnv(drv.env),
         dynamic_input_drvs=dict(drv.dynamic_input_drvs),
     )
+
+
+def _read_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
+    return _with_proof(_parse_store_drv(name, raw, store_dir), name, hashlib.sha256(raw).digest(), store_dir)
+
+
+def _with_proof(drv: Derivation, name: str, digest: bytes, store_dir: str) -> Derivation:
+    """*drv*, marked when *digest* is of the text that the store path *name* stands for."""
+    try:
+        drv.proved = drv.path_of_text(digest, name.rpartition("/")[2][HASH_LEN + 1 :], store_dir) == name
+    except ValueError:  # no path can have this name
+        drv.proved = False
+    return drv
 
 
 def _parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:

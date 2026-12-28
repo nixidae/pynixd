@@ -23,6 +23,7 @@ Issue nixidae/nixidae#218 gives the answer that needs it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 import structlog
@@ -33,7 +34,7 @@ from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 
 from .content_address import make_store_path
 from .drv_parser import from_basic_derivation
-from .memo import Memo
+from .memo import Found, Memo
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -84,11 +85,34 @@ def deferred_memo(max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEF
 # repeat walk of a 36,632-derivation closure read 46,631 of them again
 # (nixidae/nixidae#1761).
 #
-# A store path is a content address of the text of the derivation, and the
-# hash reads that text alone, so an entry can never go stale: a path that GC
-# deleted and a client added again holds the same text.
+# Each entry is proved: the text that was read is the one its store path is
+# the content address of, and so is each text below that the answer reads. So
+# an entry can never go stale: a path that GC deleted and a client added again
+# holds the same text. A trusted client or a damaged disk can put another text
+# there, and :class:`Known` holds what follows from that (nixidae/nixidae#2371).
 HASHES: Memo[KeptHashes] = hashes_memo()
 DEFERRED: Memo[bool] = deferred_memo()
+
+
+@dataclass(slots=True)
+class Known:
+    """The answers that one request found, by path, proved or not. They end with the request.
+
+    A memo refuses an answer that is not proved, and one that it has no room for. Without this table, each layer of a
+    closure above such an input reads the layers below once for each path down: 12 layers of two files, 8,190 reads.
+    """
+
+    hashes: dict[str, Found[KeptHashes]] = field(default_factory=dict)
+    deferred: dict[str, Found[bool]] = field(default_factory=dict)
+
+
+async def _find[T](
+    path: str, memo: Memo[T], known: dict[str, Found[T]], compute: Callable[[], Awaitable[Found[T] | None]]
+) -> Found[T] | None:
+    found = known.get(path)
+    if found is None and (found := await memo.get_or_find(path, compute)) is not None:
+        known[path] = found
+    return found
 
 
 def configure_memos(*, max_bytes: int, idle_seconds: float) -> None:
@@ -102,28 +126,43 @@ def sweep_memos() -> int:
     return HASHES.sweep() + DEFERRED.sweep()
 
 
-async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: Memo[bool] | None = None) -> bool:
+async def has_deferred_input(
+    parsed: Derivation, read: DerivationReader, cache: Memo[bool] | None = None, known: Known | None = None
+) -> Found[bool]:
     """True when Nix master gives *parsed* no masked hash: ``maskInputDrvs`` (``derivation/masked.cc:93``) answers none.
 
     An input with a dynamic output does that, and so does an input that is neither fixed nor input-addressed, at
     any depth: its outputs are not known until it is built. Its dependents' outputs are then deferred too.
     :func:`output_hashes` still answers for such a derivation, because a daemon of Nix 2.x keys its realisations by
-    that hash. A missing input answers no here; :func:`output_hashes` reports it.
+    that hash. A missing input answers no here, which proves nothing; :func:`output_hashes` reports it.
+
+    *known* is the request's own, for a caller that asks more than once.
     """
     if has_dynamic_output_input(parsed):
-        return True
+        return Found(value=True, proved=parsed.proved)
     memo = DEFERRED if cache is None else cache
+    known = known or Known()
+    proved = parsed.proved
     for path, _names in wanted_inputs(parsed):
-        if await memo.get_or_compute(path, lambda path=path: _is_deferred(path, read, memo)):
-            return True
-    return False
+        found = await _find(path, memo, known.deferred, lambda path=path: _is_deferred(path, read, memo, known))
+        if found is None:
+            proved = False  # what is missing now can come back deferred
+        elif found.value:
+            return Found(value=True, proved=parsed.proved and found.proved)
+        else:
+            proved = proved and found.proved
+    return Found(value=False, proved=proved)
 
 
-async def _is_deferred(path: str, read: DerivationReader, memo: Memo[bool]) -> bool | None:
+async def _is_deferred(path: str, read: DerivationReader, memo: Memo[bool], known: Known) -> Found[bool] | None:
     drv = await read(path)
     if drv is None:
         return None
-    return not drv.is_fixed_output and (has_unknown_output(drv) or await has_deferred_input(drv, read, memo))
+    if drv.is_fixed_output:
+        return Found(value=False, proved=drv.proved)
+    if has_unknown_output(drv):
+        return Found(value=True, proved=drv.proved)
+    return await has_deferred_input(drv, read, memo, known)
 
 
 def has_dynamic_output_input(drv: Derivation) -> bool:
@@ -140,6 +179,7 @@ async def output_hashes(
     parsed: Derivation,
     read: DerivationReader,
     cache: Memo[KeptHashes] | None = None,
+    known: Known | None = None,
 ) -> OutputHashes | None:
     """Return the hash of each output of *parsed*, as hexadecimal.
 
@@ -150,11 +190,12 @@ async def output_hashes(
     *cache* holds the answer for each input derivation, and it lasts as long
     as the caller keeps it. The default is the one of this module, which lasts
     as long as the process. A test that wants no memory passes its own.
+    *known* is the request's own, for a caller that asks more than once.
     """
-    inputs = await input_hashes(parsed, read, HASHES if cache is None else cache)
+    inputs = await input_hashes(parsed, read, HASHES if cache is None else cache, known)
     if inputs is None:
         return None
-    return await _hash(parsed, inputs, mask_outputs=True)
+    return await _hash(parsed, inputs.value, mask_outputs=True)
 
 
 async def basic_output_hashes(derivation: BasicDerivation) -> OutputHashes:
@@ -169,47 +210,66 @@ async def _hash(parsed: Derivation, inputs: dict[str, list[str]] | None, *, mask
     )
 
 
-async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
+async def _closure_hashes(
+    drv_path: str, read: DerivationReader, cache: Memo[KeptHashes], known: Known
+) -> Found[KeptHashes] | None:
     """The hashes of one input derivation, with the output paths in place, computed once for concurrent askers."""
-    return await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
+    return await _find(drv_path, cache, known.hashes, lambda: _compute_closure_hashes(drv_path, read, cache, known))
 
 
 def kept(hashes: OutputHashes) -> KeptHashes:
     return tuple(text for pair in hashes.items() for text in pair)
 
 
-async def _compute_closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
+async def _compute_closure_hashes(
+    drv_path: str, read: DerivationReader, cache: Memo[KeptHashes], known: Known
+) -> Found[KeptHashes] | None:
     parsed = await read(drv_path)
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
         return None
-    return await _kept_hashes(parsed, read, cache)
+    return await _kept_hashes(parsed, read, cache, known)
 
 
-async def _kept_hashes(parsed: Derivation, read: DerivationReader, cache: Memo[KeptHashes]) -> KeptHashes | None:
+async def _kept_hashes(
+    parsed: Derivation, read: DerivationReader, cache: Memo[KeptHashes], known: Known
+) -> Found[KeptHashes] | None:
     # A fixed output's hash is over its own path and content hash (`derivations.cc:902`), so its inputs, a whole
     # bootstrap for each `fetchurl`, stay unread.
-    inputs = {} if parsed.is_fixed_output else await input_hashes(parsed, read, cache)
+    inputs: Found[dict[str, list[str]]] | None = Found({}, proved=True)
+    if not parsed.is_fixed_output:
+        inputs = await input_hashes(parsed, read, cache, known)
     if inputs is None:
         return None
-    return kept(await _hash(parsed, inputs, mask_outputs=False))
+    hashes = kept(await _hash(parsed, inputs.value, mask_outputs=False))
+    return Found(hashes, proved=parsed.proved and inputs.proved)
 
 
 async def hashes_as_input(
-    parsed: Derivation, read: DerivationReader, cache: Memo[KeptHashes] | None = None
+    parsed: Derivation,
+    read: DerivationReader,
+    deferred: Found[bool] | None,
+    cache: Memo[KeptHashes] | None = None,
+    known: Known | None = None,
 ) -> KeptHashes | None:
     """What a walk will ask of *parsed* as an input, for :func:`remember`; ``None`` for one it has to read.
 
-    Only for a derivation whose output paths were checked: of an input-addressed one that means that no input is deferred.
-    Its input hashes are in *cache* from that check, so this reads no file.
+    Only a proved answer, of a derivation with no deferred input: *deferred* is what :func:`has_deferred_input` said of
+    it, ``None`` for a fixed output, which nobody asks. For one whose output paths were checked, the inputs' hashes are
+    in the memo or in *known* from that check, so this reads no file.
     """
+    if not parsed.proved:
+        return None
     if not parsed.is_fixed_output and set(parsed.output_kinds()) != {OutputKind.INPUT_ADDRESSED}:
         return None
     # The hash prints the whole text once more, and few use a large one as an input: a rendered manifest is the last of
     # its closure. A walk reads it when one does.
     if text_size(parsed.env) >= INLINE_CHARS:
         return None
-    return await _kept_hashes(parsed, read, HASHES if cache is None else cache)
+    if not parsed.is_fixed_output and (deferred is None or deferred.value or not deferred.proved):
+        return None
+    found = await _kept_hashes(parsed, read, HASHES if cache is None else cache, known or Known())
+    return found.value if found is not None and found.proved else None
 
 
 def remember(
@@ -217,7 +277,7 @@ def remember(
 ) -> None:
     """Keep the *hashes* of :func:`hashes_as_input` for the valid path *drv_path*, in place of what is kept for it.
 
-    A trusted client can add a ``.drv`` with no content address, so the path does not fix the text: ``None`` forgets.
+    ``None`` forgets: a trusted client can add a ``.drv`` with no content address, whose text is not the path's.
 
     An evaluation adds a derivation right before the ones that use it. Without this, the next add read the file back and
     parsed it, once for each memo: on dynhetz an add that read five inputs or more took 21 ms, and one that read none
@@ -237,7 +297,8 @@ async def input_hashes(
     parsed: Derivation,
     read: DerivationReader,
     cache: Memo[KeptHashes],
-) -> dict[str, list[str]] | None:
+    known: Known | None = None,
+) -> Found[dict[str, list[str]]] | None:
     """Collect ``{hexadecimal hash: [output name, ...]}`` for the input derivations.
 
     **A dynamic input takes part, and its tree does not.**
@@ -257,14 +318,18 @@ async def input_hashes(
     ``pathDerivationModulo`` runs for every entry of the map, and the derivation
     that it names has to be there.
     """
+    known = known or Known()
     wanted = wanted_inputs(parsed)
     found: dict[str, KeptHashes] = {}
+    proved = True
     for input_drv, _names in wanted:
-        hashes = await _closure_hashes(input_drv, read, cache)
+        hashes = await _closure_hashes(input_drv, read, cache, known)
         if hashes is None:
             return None
-        found[input_drv] = hashes
-    return names_by_digest(wanted, found)
+        found[input_drv] = hashes.value
+        proved = proved and hashes.proved
+    inputs = names_by_digest(wanted, found)
+    return None if inputs is None else Found(inputs, proved)
 
 
 def wanted_inputs(parsed: Derivation) -> list[tuple[str, list[str]]]:
