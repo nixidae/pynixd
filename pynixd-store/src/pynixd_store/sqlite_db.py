@@ -25,6 +25,7 @@ from .db_migrations import SchemaState, apply_migrations
 from .db_slots import DatabaseSlots
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
+from .wal_checkpoint import FALLBACK_PAGES, NOOP_SINCE, WalCheckpointer
 from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
@@ -278,12 +279,19 @@ class SqliteDatabase:
     """The :class:`Database` of one ``db.sqlite``."""
 
     def __init__(
-        self, db_path: Path, sql: Statements = SQLITE, *, immutable: bool = False, synchronous: str | None = None
+        self,
+        db_path: Path,
+        sql: Statements = SQLITE,
+        *,
+        immutable: bool = False,
+        synchronous: str | None = None,
+        checkpoint_pages: int = _AUTOCHECKPOINT_PAGES,
     ) -> None:
         self.db_path = db_path
         self.sql = sql
         self.immutable = immutable
         self.synchronous = synchronous
+        self.checkpoint_pages = checkpoint_pages
 
     @asynccontextmanager
     async def snapshot(self) -> AsyncIterator[Session]:
@@ -314,7 +322,7 @@ class SqliteDatabase:
             session = SqliteSyncSession(conn, self.sql, self.db_path)
             session.execute(f"PRAGMA busy_timeout = {_THREAD_BUSY_MS}")
             if write:
-                for pragma in _writer_pragmas(self.synchronous):
+                for pragma in _writer_pragmas(self.synchronous, self.checkpoint_pages):
                     session.execute(pragma)
             yield session
         finally:
@@ -458,6 +466,9 @@ class SqliteBackend:
         self.synchronous: str | None = None
         """``pragma synchronous`` for a writing connection: ``NORMAL``, or ``OFF`` without ``fsync-metadata``
         (``local-store.cc:536``). ``None`` until the engine reads its settings; SQLite's default stands until then."""
+        self.checkpoint_pages = _AUTOCHECKPOINT_PAGES
+        """How many pages the WAL holds before a checkpoint."""
+        self._checkpointer: WalCheckpointer | None = None
         self._pragmas_of: dict[aiosqlite.Connection, tuple[str, ...]] = {}
 
         self._all_conns: list[TimedConnection] = []
@@ -509,7 +520,7 @@ class SqliteBackend:
 
     async def _apply_writer_pragmas(self, conn: aiosqlite.Connection) -> None:
         """The pragmas are the connection's own, so each writing connection takes them once."""
-        pragmas = _writer_pragmas(self.synchronous)
+        pragmas = _writer_pragmas(self.synchronous, self._writer_checkpoint_pages)
         if self.read_only or self._pragmas_of.get(conn) == pragmas:
             return
         for pragma in pragmas:
@@ -559,7 +570,13 @@ class SqliteBackend:
                 yield SqliteSession(conn, self.sql, self.db_path)
 
     def database(self) -> SqliteDatabase:
-        return SqliteDatabase(self.db_path, self.sql, immutable=self.immutable, synchronous=self.synchronous)
+        return SqliteDatabase(
+            self.db_path,
+            self.sql,
+            immutable=self.immutable,
+            synchronous=self.synchronous,
+            checkpoint_pages=self._writer_checkpoint_pages,
+        )
 
     def sync_reader(self) -> SyncReader:
         return SyncReader(self.db_path, self.sql.nix, immutable=self.immutable)
@@ -611,6 +628,21 @@ class SqliteBackend:
 
     async def migrate(self) -> SchemaState:
         return await apply_migrations(self.db_path, read_only=self.read_only, immutable=self.immutable)
+
+    @property
+    def _writer_checkpoint_pages(self) -> int:
+        keeper = self._checkpointer
+        return FALLBACK_PAGES if keeper is not None and keeper.works else self.checkpoint_pages
+
+    async def checkpoint_loop(self) -> None:
+        """Copy a full WAL for the writers (:class:`WalCheckpointer`), until the caller is cancelled."""
+        if sqlite3.sqlite_version_info < NOOP_SINCE:
+            log.info("db_checkpoint_loop_needs_newer_sqlite", version=sqlite3.sqlite_version)
+            return
+        self._checkpointer = WalCheckpointer(
+            self.db_path, full_pages=self.checkpoint_pages, synchronous=self.synchronous
+        )
+        await self._checkpointer.run()
 
     async def checkpoint_wal(self) -> bool:
         """Checkpoint the whole WAL into the database and truncate it to zero.
@@ -674,9 +706,9 @@ class SqliteBackend:
             self._idle_conns.clear()
 
 
-def _writer_pragmas(synchronous: str | None) -> tuple[str, ...]:
+def _writer_pragmas(synchronous: str | None, checkpoint_pages: int) -> tuple[str, ...]:
     """What Nix sets on its own connection. SQLite's default, ``FULL``, syncs each commit with the write lock held."""
-    pragmas = (f"PRAGMA wal_autocheckpoint = {_AUTOCHECKPOINT_PAGES}",)
+    pragmas = (f"PRAGMA wal_autocheckpoint = {checkpoint_pages}",)
     return pragmas if synchronous is None else (*pragmas, f"PRAGMA synchronous = {synchronous}")
 
 

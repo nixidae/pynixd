@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28, not built.** nixidae/nixidae#2364, part A. No step of it is on `main`. Three reviews are worked in, see
+**Status: accepted on 2026-12-28, step 1 is built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -96,16 +96,32 @@ A **write** is a function of a `Session`. It runs statements and returns a value
 
 ### Step 1: a checkpoint that no client waits for
 
-A loop of the store looks at the WAL every 5 s, on a connection of its own. At 40,000 pages (Nix's number, 160 MB) it copies the WAL
-into the database: up to three times with `PASSIVE`, which keeps nobody out, then once with `RESTART`, so that the WAL starts again.
-`RESTART` copies the last pages with the write lock held, and waits 100 ms at most for each lock. Writers waited 0.15 to 0.17 s for it
-in a test with eight busy ones, and longer on a disk that syncs slowly. Beside a reader of an older state the loop stops after
-`PASSIVE`, because it cannot help. The writers' own checkpoint moves to 400,000 pages, for a loop that fails. `checkpoint_wal` after a
-collection keeps its `TRUNCATE`. The loop does not copy earlier than at 40,000 pages, because the first write after each copy syncs the
-head of the WAL with the lock held, up to 0.4 s.
+Built: `WalCheckpointer` in `pynixd-store/src/pynixd_store/wal_checkpoint.py`. It looks at the WAL every 5 s, on a connection of its
+own. At 40,000 pages (Nix's number, 160 MB) it does this:
+
+1. Three times: a copy with `PASSIVE`, which keeps nobody out, then a sync of the database file. SQLite syncs the file itself only after a
+   copy during which nobody wrote. Beside steady writers that is the last step alone, and then all writers wait for the disk.
+2. One more `PASSIVE`, for what the writers added during the last sync. When it leaves more than 1,000 pages, a reader still uses an old
+   state, such as the plan of a collection. The loop stops here, and tries again after 15 s.
+3. Once `RESTART`: it takes the write lock, copies the pages that are left, and waits up to 100 ms for the readers. Then the WAL starts
+   again. When a reader stays, it tries again after 15 s.
+
+| 40,000 pages, one writer every 2 ms, six readers of 5 ms, load 71 | slowest COMMIT, two runs |
+| --- | --- |
+| before: the copy inside a COMMIT | 362 and 383 ms |
+| `RESTART` without the sync before it | 242 and 350 ms |
+| as built | 110 and 91 ms |
+
+- The sync uses one descriptor that stays open for the life of the process. To close any descriptor of the file drops all locks that
+  SQLite has on it in this process.
+- The writers' own checkpoint moves to 400,000 pages while the loop works, and back to 40,000 when it fails. It needs SQLite 3.51.3:
+  3.51.0 has `NOOP`, which only counts, and 3.51.3 repairs a race between a checkpoint and a writer that can corrupt a database. With an
+  older one the loop does not start.
+- A WAL of three times its limit gets the warning `db_wal_grows`, every 10 minutes at most.
+- `checkpoint_wal` after a collection keeps its `TRUNCATE`. The loop does not copy earlier than at 40,000 pages, because the first write
+  after each copy syncs the head of the WAL with the lock held, up to 0.4 s.
 
 This step is safe alone. It comes first: behind one queue, all writers would wait for a slow COMMIT.
-With 32 clients for 20 s, the slowest write went from 575 to 92 ms.
 
 ### Step 2: one queue for all writers
 
@@ -248,7 +264,7 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | 8. a caller of a shared read, for the leader | the event of the batch | asks again | an error of its own | its own 120 s, then `DatabaseBusy` | leaves; it was promised nothing |
 | 9. a leader, for the leader before it | that read is over | gives the lock back | the same | its own 120 s, then an error for its batch | waits to the end: two reads, or its 120 s |
 | 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | as 8 | keeps the files | 120 s, then keeps the files | shielded, so this limit is its end |
-| 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock | the store closes: interrupted, then closed |
+| 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock, again after 15 s | the store closes: interrupted, then closed |
 | 12. `close`, for running writes | they are over; who waits for a slot gets an error at once | as 1 | goes on | 30 s, then a warning; systemd ends the process | shielded |
 | 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all | shielded |
 | 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A question of a shared read ends after its 120 s | as today |
@@ -272,7 +288,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 | a collection | writes of 1,000 rows | one such write at a time |
 | another process that holds the lock | every write waits | writes fail after 5 min or 30 s. Reads go on |
 | a client that leaves at any moment | — | nothing |
-| a reader that stays open | the WAL grows | disk space, as today; the log says so |
+| a reader that stays open | the WAL grows | disk space, as today; the warning `db_wal_grows` |
 | a PostgreSQL server that stops answering | its statements wait | the store does not answer until the server does, as today: nixidae/nixidae#2400 |
 
 ## Seen from outside
@@ -313,7 +329,7 @@ two in a row.
 | wait 10 | the pool is full while an add fails: the files stay | no limit |
 | wait 12 | close with waiting writes, a running one, a foreign lock, and twice | a waiter that is not told |
 | wait 13 | a stop behind a foreign lock ends after one limit | three tries with a limit each |
-| step 1 | the pragmas and the modes of the checkpoints; a reader of an old state; a loop that raises | the automatic checkpoint at 40,000 pages |
+| step 1 | the size of the WAL beside a steady writer, short reads, an old reader, a slow sync; no writer waits for the sync; SQLite's lock stays; a loop that raises | twelve, in `test_wal_checkpoint.py`: no last step, no sync, a closed descriptor, and others |
 | order of locks | the check over the syntax tree, and the error at run time | a transaction inside a connection |
 | after a commit | a build that is cancelled in its registration: its outputs are linked | the wake after `execute` |
 | harm | 16 clients, one with 10,000 paths: no other waits longer than that one write and its own | `.links` rows in one transaction |

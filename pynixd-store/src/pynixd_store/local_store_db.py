@@ -207,6 +207,7 @@ class LocalStoreDB:
         """
 
         self.flush_scope: anyio.CancelScope | None = None
+        self._checkpoint_scope: anyio.CancelScope | None = None
         self._flush_ended: anyio.Event | None = None
 
         self.schema = SchemaState(version=0, usable=False, reason="the schema was never checked")
@@ -802,10 +803,12 @@ class LocalStoreDB:
         return {str(row[0]) for row in await db.fetchall(query, (self.sql.codec.path_set(sorted(seeds)),))}
 
     def start(self, background: Background) -> None:
-        """Flush the references in *background*, the loops of the store that owns this database."""
+        """Flush the references, and checkpoint SQLite's WAL, in *background*: the loops of the store that owns this database."""
         if not self.active or self.flush_scope is not None or self.read_only:
             return
         self.flush_scope = background.spawn(self.flush_loop, anyio.Event())
+        if isinstance(self._backend, SqliteBackend):
+            self._checkpoint_scope = background.spawn(self._backend.checkpoint_loop)
 
     async def flush_loop(self, ended: anyio.Event) -> None:
         """Flush every interval. :meth:`close` flushes what is left."""
@@ -828,6 +831,9 @@ class LocalStoreDB:
         if self.flush_scope is not None:
             self.flush_scope.cancel()
             self.flush_scope = None
+        if self._checkpoint_scope is not None:
+            self._checkpoint_scope.cancel()
+            self._checkpoint_scope = None
         # The loop may be inside a flush, on a connection the pool closes below.
         if self._flush_ended is not None:
             await self._flush_ended.wait()

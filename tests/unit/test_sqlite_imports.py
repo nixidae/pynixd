@@ -21,6 +21,7 @@ ALLOWED = {
     "pynixd-store/src/pynixd_store/db_migrations.py": "the schema of pynixd's own tables",
     "pynixd-store/src/pynixd_store/create_store.py": "a new store's database, with Nix's schema",
     "pynixd-store/src/pynixd_store/sqlite_db.py": "the SQLite engine: its pool, its sessions and the session reader",
+    "pynixd-store/src/pynixd_store/wal_checkpoint.py": "the engine's checkpoint loop, on a connection that no client waits for",
     "pynixd-store/src/pynixd_store/database_move.py": "the move reads db.sqlite row by row, with no engine open on it",
 }
 
