@@ -11,6 +11,7 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.content_address import ContentAddress
+from nix_daemon_protocol.derivation_env import INLINE_CHARS
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.store_path import StorePath
@@ -88,6 +89,15 @@ async def test_a_derivation_whose_outputs_are_unknown_is_not_kept(drv: Derivatio
         return drv
 
     assert await drv_hash._is_deferred("asked", read, drv_hash.DEFERRED) is True
+
+
+async def test_a_large_derivation_is_not_hashed_ahead(monkeypatch: pytest.MonkeyPatch) -> None:
+    """28 MB of manifest would be printed and hashed for nothing: `test_large_derivation` counts it."""
+    parsed = parse_drv(BASE_TEXT)
+    parsed.env["text"] = "x" * INLINE_CHARS
+    monkeypatch.setattr(Derivation, "hash_derivation_modulo", lambda *_a, **_k: pytest.fail("hashed"))
+
+    assert await hashes_as_input(parsed, _read, hashes_memo()) is None
 
 
 async def _add(engine: StoreEngine, name: str, text: str, references: frozenset[str] = frozenset()) -> str:

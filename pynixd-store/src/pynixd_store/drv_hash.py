@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 
 import structlog
 
-from nix_daemon_protocol.derivation_env import off_loop, text_size
+from nix_daemon_protocol.derivation_env import INLINE_CHARS, off_loop, text_size
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 
@@ -200,6 +200,10 @@ async def hashes_as_input(
     Its input hashes are in *cache* from that check, so this reads no file.
     """
     if not parsed.is_fixed_output and set(parsed.output_kinds()) != {OutputKind.INPUT_ADDRESSED}:
+        return None
+    # The hash prints the whole text once more, and few use a large one as an input: a rendered manifest is the last of
+    # its closure. A walk reads it when one does.
+    if text_size(parsed.env) >= INLINE_CHARS:
         return None
     return await _kept_hashes(parsed, read, HASHES if cache is None else cache)
 
