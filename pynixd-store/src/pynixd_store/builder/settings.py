@@ -11,11 +11,13 @@ from typing import Any, Final
 import structlog
 
 from nix_daemon_protocol.basic_derivation import bool_attr
+from nix_daemon_protocol.store_path import canon_path
 
 from ..hintfmt import magenta
 from ..signing import key_settings
 from .capabilities import granted
 from .cgroup import default_cores
+from .env import SANDBOX_BUILD_DIR
 
 _log = structlog.get_logger(__name__)
 
@@ -201,7 +203,10 @@ class BuildSettings:
     external_builders_feature: bool = False
     """``Xp::ExternalBuilders``, which ``ExternalDerivationBuilder`` requires (``external-derivation-builder.cc:19``)."""
     allowed_impure_host_deps: tuple[str, ...] = ()
-    """``allowed-impure-host-deps``: the prefixes a derivation's ``__impureHostDeps`` may name (darwin)."""
+    """``allowed-impure-host-deps``: the prefixes a derivation's ``__impureHostDeps`` may name."""
+    sandbox_build_dir: str = SANDBOX_BUILD_DIR
+    """``sandbox-build-dir``: the build directory as a builder in the Linux sandbox sees it. An external builder
+    gets the default, as with Nix, and so does a build pod's runner, whose manifest has the path."""
     darwin_log_sandbox_violations: bool = False
     enforce_sandbox: bool = False
     """The store's own, from pynixd's settings and never from Nix's: a build that would run outside the sandbox
@@ -330,6 +335,7 @@ class BuildSettings:
             external_builders=external_builders(),
             external_builders_feature="external-builders" in features,
             allowed_impure_host_deps=tuple(words(value("allowed-impure-host-deps", ()))),
+            sandbox_build_dir=canon_path(str(value("sandbox-build-dir", SANDBOX_BUILD_DIR))),
             darwin_log_sandbox_violations=boolean(value("darwin-log-sandbox-violations", False)),
             enforce_sandbox=enforce_sandbox,
         )

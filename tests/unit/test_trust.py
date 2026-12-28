@@ -139,6 +139,22 @@ class TestRestrictOverrides:
         assert restrict_overrides({"trusted-public-keys": "k:abc"}, self.POLICY)[0] == {}
         assert restrict_overrides({"require-sigs": "false"}, self.POLICY)[0] == {}
 
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("allowed-impure-host-deps", "/"),
+            ("extra-allowed-impure-host-deps", "/"),
+            ("sandbox-build-dir", "/etc"),
+        ],
+    )
+    def test_what_a_sandbox_shows_of_the_host_is_refused(self, name: str, value: str) -> None:
+        kept, warnings = restrict_overrides({name: value}, self.POLICY)
+        assert kept == {}
+        assert warnings == [
+            f"ignoring the client-specified setting '{name}', because it is a restricted setting "
+            "and you are not a trusted user"
+        ]
+
     def test_substituters_keep_the_trusted_ones_and_add_a_slash(self) -> None:
         kept, warnings = restrict_overrides(
             {"substituters": "https://cache.nixos.org https://t.example/ https://evil.example"}, self.POLICY

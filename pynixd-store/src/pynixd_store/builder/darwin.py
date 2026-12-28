@@ -16,9 +16,9 @@ import struct
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.basic_derivation import bool_attr, structured_attrs
-from nix_daemon_protocol.store_path import canon_path
 
 from ..hintfmt import magenta
+from .env import check_build_dir, impure_host_paths
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -182,11 +182,6 @@ def allow_local_networking(env: Mapping[str, str]) -> bool:
     return bool_attr(env, "__darwinAllowLocalNetworking", default=False)
 
 
-def _in_dir(path: str, directory: str) -> bool:
-    """``isDirOrInDir``."""
-    return path == directory or path.startswith(directory.rstrip("/") + "/")
-
-
 def paths_in_sandbox(
     defaults: Mapping[str, tuple[str, bool]],
     build_dir: str,
@@ -199,21 +194,11 @@ def paths_in_sandbox(
 
     *defaults* is ``sandbox-paths`` and the closure of its store paths. Raises :exc:`ValueError` with Nix's message.
     """
-    if store_dir.startswith(build_dir):
-        raise ValueError("`sandbox-build-dir` must not contain the storeDir")
+    check_build_dir(build_dir, store_dir)
     paths = dict(defaults)
     paths[build_dir] = (build_dir, False)
-    allowed = [canon_path(a) for a in allowed_prefixes]
-    for dep in impure_host_deps:
-        canon = canon_path(dep)
-        if not any(_in_dir(canon, prefix) for prefix in allowed):
-            raise ValueError(
-                f"derivation '{magenta(drv_path)}' requested impure path '{magenta(dep)}', "
-                "but it was not in allowed-impure-host-deps"
-            )
-        # macOS 11 and later have no `/usr/lib/libSystem*.dylib`, so an impure host dependency may be absent.
-        paths[dep] = (dep, True)
-    return paths
+    # macOS 11 and later have no `/usr/lib/libSystem*.dylib`, so an impure host dependency may be absent.
+    return paths | {dep: (dep, True) for dep in impure_host_paths(drv_path, impure_host_deps, allowed_prefixes)}
 
 
 def _ancestry(paths: Mapping[str, tuple[str, bool]], store_dir: str) -> list[str]:

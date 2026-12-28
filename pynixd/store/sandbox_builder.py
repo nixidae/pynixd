@@ -111,6 +111,7 @@ _WARNED = frozenset(
         "impure-env",
         "post-build-hook",
         "sandbox",
+        "sandbox-build-dir",
         "sandbox-paths",
     }
 )

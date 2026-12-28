@@ -26,7 +26,8 @@ what pynixd does now.
   fixed-output, and the user namespace when the kernel allows. The parent
   maps sandbox uid 1000 and gid 100 to the build user, or to the caller
   without one (`:430`), and writes `/etc/passwd` and `/etc/group`. The child
-  (`enterChroot`, `:684`) binds the input closure and `sandbox-paths`, mounts
+  (`enterChroot`, `:684`) binds the input closure, `sandbox-paths` and the derivation's
+  `__impureHostDeps` that `allowed-impure-host-deps` permits, mounts
   the real store directory at `storeDir` (`:724-745`), then `pivot_root`.
   `setupSeccomp` (`:79`) refuses setuid and setgid modes and extended
   attributes.

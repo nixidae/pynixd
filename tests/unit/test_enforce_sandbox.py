@@ -63,6 +63,7 @@ CLOSED = {
     "post-build-hook": "/evil",
     "require-drop-supplementary-groups": "false",
     "sandbox": "false",
+    "sandbox-build-dir": "/etc",
     "sandbox-dev-shm-size": "100%",
     "sandbox-paths": "/etc",
     "secret-key-files": "/etc/shadow",

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.derivation_env import STRUCTURED_ATTRS, DerivationEnv, off_loop, text_size
-from nix_daemon_protocol.store_path import StorePath
+from nix_daemon_protocol.store_path import StorePath, canon_path
 
 from ..hintfmt import magenta
 from ..signing import nar_hash_for_a_fingerprint
@@ -36,11 +36,11 @@ NETWORK_NSSWITCH = "hosts: files dns\nservices: files\n"
 """The sandbox's ``/etc/nsswitch.conf`` when the build has the network."""
 
 
-def sandbox_passwd(uid: int, gid: int) -> str:
+def sandbox_passwd(uid: int, gid: int, build_dir: str = SANDBOX_BUILD_DIR) -> str:
     """``setupBuildChroot``'s ``/etc/passwd`` (``chroot.cc``)."""
     return (
-        f"root:x:0:0:Nix build user:{SANDBOX_BUILD_DIR}:/noshell\n"
-        f"nixbld:x:{uid}:{gid}:Nix build user:{SANDBOX_BUILD_DIR}:/noshell\n"
+        f"root:x:0:0:Nix build user:{build_dir}:/noshell\n"
+        f"nixbld:x:{uid}:{gid}:Nix build user:{build_dir}:/noshell\n"
         "nobody:x:65534:65534:Nobody:/:/noshell\n"
     )
 
@@ -48,6 +48,35 @@ def sandbox_passwd(uid: int, gid: int) -> str:
 def sandbox_group(gid: int) -> str:
     """``setupBuildChroot``'s ``/etc/group`` (``chroot.cc``)."""
     return f"root:x:0:\nnixbld:!:{gid}:\nnogroup:x:65534:\n"
+
+
+def _in_dir(path: str, directory: str) -> bool:
+    """``isDirOrInDir``."""
+    return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def impure_host_paths(drv_path: str, wanted: Iterable[str], allowed_prefixes: Iterable[str]) -> list[str]:
+    """The ``__impureHostDeps`` a sandbox gets (``getPathsInSandbox``, ``unix/build/unix-derivation-builder.cc:417``).
+
+    Each may be absent on the host. Raises :exc:`ValueError` with Nix's message for one that
+    ``allowed-impure-host-deps`` does not permit.
+    """
+    allowed = [canon_path(prefix) for prefix in allowed_prefixes]
+    paths = list(wanted)
+    for path in paths:
+        canon = canon_path(path)
+        if not any(_in_dir(canon, prefix) for prefix in allowed):
+            raise ValueError(
+                f"derivation '{magenta(drv_path)}' requested impure path '{magenta(path)}', "
+                "but it was not in allowed-impure-host-deps"
+            )
+    return paths
+
+
+def check_build_dir(build_dir: str, store_dir: str) -> None:
+    """``getPathsInSandbox``: the build directory must not hide the store. Raises :exc:`ValueError`."""
+    if store_dir.startswith(build_dir):
+        raise ValueError("`sandbox-build-dir` must not contain the storeDir")
 
 
 def hash_placeholder(output_name: str) -> str:

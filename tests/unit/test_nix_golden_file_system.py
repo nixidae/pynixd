@@ -1,7 +1,7 @@
 """Paths against `src/libutil-tests/file-system.cc` (nixidae/nixidae#1693).
 
 `absPath` and `canonPath` are `roots.abs_path` and `canon_path`: a GC root's link name goes through both. The
-darwin builder has `_in_dir` (`isDirOrInDir`) for the sandbox profile, and calls it
+builder has `_in_dir` (`isDirOrInDir`) for the sandbox profile, and calls it
 only on canonical paths, so its cases run through `canon_path` first. The other cases test C++ file helpers, where
 pynixd uses `os`, `pathlib` and `tempfile`.
 """
@@ -15,7 +15,7 @@ import pytest
 
 from nix_daemon_protocol.store_path import canon_path
 from pynixd_store import roots
-from pynixd_store.builder import darwin
+from pynixd_store.builder import env
 from tests._conftest.nix_golden import unaccounted
 
 SOURCE = "libutil-tests/file-system.cc"
@@ -38,11 +38,11 @@ PORTED = {
 }
 
 HELPER = "a C++ file helper; pynixd uses `os`, `pathlib` and `tempfile`"
-NO_IS_IN_DIR = "pynixd has only `isDirOrInDir` (`builder/darwin.py`); nothing asks whether a path is strictly below"
+NO_IS_IN_DIR = "pynixd has only `isDirOrInDir` (`builder/env.py`); nothing asks whether a path is strictly below"
 
 NOT_PORTED: dict[str, str] = {
     "absPath.usesOptionalBasePathWhenGiven": "`abs_path` takes no base: pynixd resolves a path only against the cwd",
-    "isDirOrInDir.trueForEmptyPaths": "darwin canonicalises a path before `_in_dir`, and an empty path has no canonical form",
+    "isDirOrInDir.trueForEmptyPaths": "a build canonicalises a path before `_in_dir`, and an empty path has no canonical form",
     **dict.fromkeys(
         (
             "isInDir.trivialCase",
@@ -124,7 +124,7 @@ def test_a_relative_path_has_no_canonical_form(path: str) -> None:
     ],
 )
 def test_a_path_is_the_directory_or_below_it(path: str, directory: str, expected: bool) -> None:
-    assert darwin._in_dir(canon_path(path), canon_path(directory)) is expected
+    assert env._in_dir(canon_path(path), canon_path(directory)) is expected
 
 
 def test_a_link_replaced_twice_leaves_only_the_link(tmp_path: Path) -> None:

@@ -142,6 +142,69 @@ async def test_a_failed_build_leaves_its_output_in_the_store_only_with_nix(tmp_p
         assert len(left) == (1 if arm is Arm.local else 0), left
 
 
+@pytest.mark.parametrize("arm", list(Arm))
+async def test_a_derivation_sees_a_host_path_only_when_the_settings_allow_it(tmp_path: Path, arm: Arm) -> None:
+    """`getPathsInSandbox` (`unix-derivation-builder.cc:417`). No Nix test has the case; nixidae/nixidae#2287."""
+    src = _sources(tmp_path)
+    allowed = tmp_path / "host"
+    allowed.mkdir()
+    (allowed / "file").write_text("of the host")
+
+    def expr(name: str, *wanted: Path) -> str:
+        paths = " ".join(f'"{path}"' for path in wanted)
+        return f"""with import {src}/config.nix; mkDerivation {{
+          name = "{name}";
+          __impureHostDeps = [ {paths} ];
+          buildCommand = "cat {allowed}/file > $out";
+        }}"""
+
+    permit = ("--option", "allowed-impure-host-deps", str(allowed))
+    async with arm_store(tmp_path, arm, _config(), server_lines=NO_CA) as store:
+        # A path that is absent on the host is no error.
+        rc, out, err = await _build(store, *permit, "-E", expr("seen", allowed / "file", allowed / "absent"))
+        assert rc == 0, err
+        assert "of the host" in await _ok(store, 0, "nix", "store", "cat", out.strip())
+        for name, wanted, options in (
+            ("not-allowed", allowed / "file", ()),
+            ("beside", tmp_path / "hostile", permit),
+            ("above", allowed / ".." / "src", permit),
+        ):
+            rc, _out, err = await _build(store, *options, "-E", expr(name, wanted))
+            assert rc != 0, name
+            assert "but it was not in allowed-impure-host-deps" in err, f"{name}: {err}"
+
+
+@pytest.mark.parametrize("arm", list(Arm))
+async def test_a_build_runs_in_the_sandbox_build_dir(tmp_path: Path, arm: Arm) -> None:
+    """`sandbox-build-dir`: where the builder is, what its environment says, and the home of its user.
+
+    No Nix test has the case; nixidae/nixidae#2288.
+    """
+    src = _sources(tmp_path)
+    script = (
+        "echo made > here; read -r made < /work/dir/here; "
+        "{ echo $made $PWD $NIX_BUILD_TOP $TMPDIR $TEMP; [ -e /build ] || echo no other; "
+        "while IFS=: read -r name _ _ _ _ home _; do echo $name $home; done < /etc/passwd; } > $out"
+    )
+    expr = f'with import {src}/config.nix; mkDerivation {{ name = "where"; buildCommand = "{script}"; }}'
+    async with arm_store(tmp_path, arm, _config(), server_lines=NO_CA) as store:
+        rc, out, err = await _build(store, "--option", "sandbox-build-dir", "/work/dir", "-E", expr)
+        assert rc == 0, err
+        said = (await _ok(store, 0, "nix", "store", "cat", out.strip())).splitlines()
+        assert said == [
+            "made /work/dir /work/dir /work/dir /work/dir",
+            "no other",
+            "root /work/dir",
+            "nixbld /work/dir",
+            "nobody /",
+        ]
+        rc, _out, err = await _build(
+            store, "--option", "sandbox-build-dir", "/tmp", "-E", expr.replace("where", "hidden")
+        )
+        assert rc != 0
+        assert "`sandbox-build-dir` must not contain the storeDir" in err, err
+
+
 # (`linux-sandbox.sh` line, expectation, mode, cert file name)
 CERTS = (
     (72, "missing", "normal", "cert"),

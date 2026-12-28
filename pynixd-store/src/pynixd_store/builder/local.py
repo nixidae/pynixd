@@ -52,7 +52,9 @@ from .env import (
     SANDBOX_BUILD_DIR,
     SANDBOX_HOSTS,
     build_env,
+    check_build_dir,
     export_requests,
+    impure_host_paths,
     rewrite_strings,
     sandbox_group,
     sandbox_passwd,
@@ -554,7 +556,7 @@ def _prepare(
     if id_range:
         build_users.chown_to(user, etc)
     uid, gid = (0, 0) if id_range else (SANDBOX_UID, SANDBOX_GID)
-    (etc / "passwd").write_text(sandbox_passwd(uid, gid))
+    (etc / "passwd").write_text(sandbox_passwd(uid, gid, settings.sandbox_build_dir))
     (etc / "group").write_text(sandbox_group(gid))
     dev = root / "dev"
     _mkdir(dev, 0o755)
@@ -606,7 +608,7 @@ def _binds(
     binds: dict[str, tuple[str, bool]] = {p.target: (p.source, p.optional) for p in settings.sandbox_paths}
     for path in sandbox_closure:
         binds[str(path)] = (str(engine.files_of(path)), False)
-    binds[SANDBOX_BUILD_DIR] = (str(paths.tmp), False)
+    binds[settings.sandbox_build_dir] = (str(paths.tmp), False)
     for path in inputs:
         binds[str(path)] = (str(engine.files_of(path)), False)
     # `chroot-derivation-builder.cc:62`: a rebuild of a path that `sandbox-paths` needs, such as `/bin/sh`'s.
@@ -784,9 +786,10 @@ async def build(
     darwin_host = DARWIN and not linux_guest
     if linux_guest and isinstance(vm, BuildVm):
         # A Mac's `sandbox-paths` are darwin's (`/usr/lib`, `/private/tmp`, ...): bound in a Linux chroot,
-        # `/private/tmp` hides a test store's paths under it. A Linux build gets Linux's default instead.
+        # `/private/tmp` hides a test store's paths under it. A Linux build gets Linux's default instead, and
+        # so for `allowed-impure-host-deps`.
         shell = () if vm.sandbox_shell is None else (SandboxPath("/bin/sh", str(vm.sandbox_shell), False),)
-        settings = replace(settings, sandbox_paths=shell)
+        settings = replace(settings, sandbox_paths=shell, allowed_impure_host_deps=())
     # NIX-DEVIATION (#27): a Mac's `sandbox` setting is for darwin builds; Nix's Linux builder has its own
     # nix.conf, whose default is the sandbox. The build VM runs a sandboxed build only, so a Linux build always
     # gets the sandbox. Measure how many Linux builds on a Mac need `__noChroot` to reverse it.
@@ -899,6 +902,16 @@ async def build(
         # in a store at `?root=`. pynixd binds valid paths alone; `/bin/sh` itself is there in both
         # (nixidae/nixidae#2294).
         sandbox_closure = await engine.query_closure(sorted(_sandbox_store_paths(settings, store_dir)))
+        if chroot or runner is not None:
+            wanted = darwin.string_set_attr(drv.env, "__impureHostDeps") or []
+            try:
+                check_build_dir(settings.sandbox_build_dir, store_dir)
+                impure_paths = impure_host_paths(str(drv_path), wanted, settings.allowed_impure_host_deps)
+            except ValueError as e:
+                return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
+            # After the closure of `sandbox-paths`, which has no such path in it.
+            host_paths = tuple(SandboxPath(path, path, optional=True) for path in impure_paths)
+            settings = replace(settings, sandbox_paths=(*settings.sandbox_paths, *host_paths))
         try:
             exported = await _export_references(engine, export_requests(drv.env, store_dir), inputs)
         except BuildFailure as e:
@@ -957,7 +970,10 @@ async def build(
             }
         rewrites = output_rewrites(scratch, redirected)
         # `tmpDirInSandbox` (`external-derivation-builder.cc:22`): an external builder's environment names `/build`.
-        build_dir = SANDBOX_BUILD_DIR if chroot or external is not None or runner is not None else str(paths.tmp)
+        if chroot:
+            build_dir = settings.sandbox_build_dir
+        else:
+            build_dir = SANDBOX_BUILD_DIR if external is not None or runner is not None else str(paths.tmp)
         make_env = functools.partial(
             build_env,
             drv.env,
