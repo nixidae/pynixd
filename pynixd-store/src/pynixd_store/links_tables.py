@@ -18,7 +18,7 @@ from .utils import NIX32_CHARS, nix32_decode, nix32_encode
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable
 
-    from .database import Row, SyncSession
+    from .database import Row, Session, SyncSession
     from .local_store_db import LocalStoreDB
 
 log = structlog.get_logger(__name__)
@@ -62,6 +62,14 @@ async def _converted[T](count: int, convert: Callable[[], T]) -> T:
     return convert() if count <= _LOOP_ROWS else await run_sync(convert)
 
 
+async def _record(session: Session, *, rows: list[dict[str, object]]) -> None:
+    await session.executemany(session.sql.links.record, rows)
+
+
+async def _forget(session: Session, *, rows: list[dict[str, object]]) -> None:
+    await session.executemany(session.sql.links.forget, rows)
+
+
 class LinkTables:
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
@@ -78,8 +86,9 @@ class LinkTables:
         rows = await _converted(len(links), partial(_rows, links))
         try:
             for start in range(0, len(rows), _TRANSACTION_ROWS):
-                async with self._db.transaction() as session:
-                    await session.executemany(session.sql.links.record, rows[start : start + _TRANSACTION_ROWS])
+                await self._db.run_write(
+                    "LinkTables.record", partial(_record, rows=rows[start : start + _TRANSACTION_ROWS])
+                )
         except DatabaseError:
             log.warning("links_not_recorded", count=len(links), exc_info=True)
 
@@ -105,8 +114,9 @@ class LinkTables:
         rows = await _converted(len(links), partial(_rows, links))
         try:
             for start in range(0, len(rows), _TRANSACTION_ROWS):
-                async with self._db.transaction() as session:
-                    await session.executemany(session.sql.links.forget, rows[start : start + _TRANSACTION_ROWS])
+                await self._db.run_write(
+                    "LinkTables.forget", partial(_forget, rows=rows[start : start + _TRANSACTION_ROWS])
+                )
         except DatabaseError:
             log.warning("links_not_forgotten", count=len(links), exc_info=True)
 

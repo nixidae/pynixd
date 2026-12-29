@@ -1392,15 +1392,17 @@ async def build(
                 built = compared.status is BuildResultStatus.BUILT
                 return compared
             # `registerOutputs` (`derivation-builder.cc:1600`) skips an output that is valid already.
-            fresh = [
-                info.path.name
-                for info in collected.infos.values()
-                if not await engine.is_valid_path_uncached(str(info.path))
-            ]
+            with anyio.CancelScope(shield=repair):
+                fresh = [
+                    info.path.name
+                    for info in collected.infos.values()
+                    if not await engine.is_valid_path_uncached(str(info.path))
+                ]
             deferred = [f"{store_dir}/{name}" for name in fresh] if settings.auto_optimise_store else []
-            optimiser = engine.optimiser if deferred else None
-            async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
-                if settings.auto_optimise_store and optimiser is None:
+            later = bool(deferred) and engine.optimiser is not None
+            placed = {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}
+            async with one_unit(engine, placed, repair=repair):
+                if settings.auto_optimise_store and not later:
                     started = time.monotonic()
                     with measured(times.optimise_cpu):
                         linked = await anyio.to_thread.run_sync(
@@ -1437,16 +1439,11 @@ async def build(
                 )
                 times.check_ms = ms_since(started)
                 if failure is not None:
-                    with anyio.CancelScope(shield=True):
-                        await engine.register_valid_paths(collected.early, synced=synced)
+                    await engine.register_valid_paths(collected.early, synced=synced)
                     return LocalBuildResult(failure.status, failure.message, start, stop, output_times=times)
                 started = time.monotonic()
-                with anyio.CancelScope(shield=True):
-                    if optimiser is None:
-                        await engine.register_valid_paths(collected.infos.values(), synced=synced)
-                    else:
-                        await engine.register_valid_paths(collected.infos.values(), optimise=deferred, synced=synced)
-                        optimiser.wake()
+                queued = deferred if later else []
+                await engine.register_valid_paths(collected.infos.values(), optimise=queued, synced=synced)
                 times.register_ms = ms_since(started)
         finally:
             await release_locks(collected.locks, delete=True)

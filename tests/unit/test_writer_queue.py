@@ -735,6 +735,7 @@ async def test_the_statements_of_a_whole_write_wait_for_their_session_alone() ->
     texts = {path.name: path.read_text() for path in Path(pynixd_store.__file__).parent.rglob("*.py")}
     engines = {"database.py", "local_store_db.py", "sqlite_db.py", "postgres_db.py"}
     writes = {name for name, text in texts.items() if "run_write(" in text} - engines | {"register.py"}
+    assert writes >= {"nix_tables.py", "links_tables.py", "register.py"}
     assert {name: found for name in writes if (found := _writes_that_wait(ast.parse(texts[name])))} == {}
     planted = "async def f(session):\n  await session.execute(q)\n  await g(session)\n  await anyio.sleep(1)"
     assert _writes_that_wait(ast.parse(planted)) == [4]

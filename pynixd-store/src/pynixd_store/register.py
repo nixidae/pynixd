@@ -4,8 +4,8 @@
 2.34) does before it writes, and reads no table. :func:`register_valid_paths` then
 writes every prepared path in one transaction (``local-store.cc:896``).
 
-Each write takes the session of one :meth:`LocalStoreDB.transaction`, which commits
-or rolls back the whole function.
+Each write takes the session of one :meth:`LocalStoreDB.run_write`, which commits
+or rolls back the whole function. It runs in a thread, and waits for nothing but its session.
 """
 
 from __future__ import annotations

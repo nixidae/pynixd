@@ -653,8 +653,10 @@ async def stage_into_place(
                 lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
             )
             refuse_ca(path, specified_ca, actual)
-        created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
-        await engine.db.links.record(created)
+        # From here on a repair has the new files under the old row. The caller goes on with a shield of its own.
+        with anyio.CancelScope(shield=placement.repair):
+            created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
+            await engine.db.links.record(created)
     finally:
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(temp.remove)
@@ -772,7 +774,7 @@ async def add_dump(
                 placement = await placement_for(
                     engine, [path], ignored_acls=ignored_acls, repair=repair, auto_optimise=auto_optimise, fsync=fsync
                 )
-                async with one_unit(engine, {path: real}):
+                async with one_unit(engine, {path: real}, repair=repair):
                     created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
                     await engine.db.links.record(created)
                     # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
@@ -793,8 +795,7 @@ async def add_dump(
                             provenance=provenance,
                         ),
                     )
-                    with anyio.CancelScope(shield=True):
-                        await engine.register_valid_paths([info], report, synced=placement.fsync)
+                    await engine.register_valid_paths([info], report, synced=placement.fsync)
             delete_lock = True
         finally:
             await release_locks([lock], delete=delete_lock)
@@ -912,8 +913,7 @@ async def add_placed(
         async with one_unit(engine, {path: real[path] for path in placing}):
             await engine.db.links.record(await anyio.to_thread.run_sync(place))
             if placing:
-                with anyio.CancelScope(shield=True):
-                    await register([by_path[path].registration for path in placing], placement.fsync)
+                await register([by_path[path].registration for path in placing], placement.fsync)
         delete_locks = True
     finally:
         await release_locks(locks, delete=delete_locks)
@@ -927,16 +927,21 @@ def _dump_path(ca: ContentAddress, name: str, references: frozenset[str], engine
 
 
 @asynccontextmanager
-async def one_unit(engine: StoreEngine, real: Mapping[str, Path]) -> AsyncIterator[None]:
+async def one_unit(engine: StoreEngine, real: Mapping[str, Path], *, repair: bool = False) -> AsyncIterator[None]:
     """Files moved into place and their rows: on any failure, a path with no row loses its files.
 
-    The caller holds each path's lock and shields the commit, so a row either committed or did not. A path whose
+    The caller holds each path's lock, and no cancellation cuts a commit
+    (:meth:`Backend.run_write <pynixd_store.database.Backend.run_write>`), so a row either committed or did not. A path whose
     row committed keeps its files whatever failed after: deleting them would make the damage of nixidae/nixidae#1699.
     So do all files when the database does not answer. The caller frees the locks only when the removal is over: it would
     take the files of the next add.
+
+    With *repair* no cancellation cuts the block: the row is there already, and until the block writes the new one it names
+    the hash of files that are gone.
     """
     try:
-        yield
+        with anyio.CancelScope(shield=repair):
+            yield
     except BaseException as failed:
         cancelled = None
         with anyio.CancelScope(shield=True):

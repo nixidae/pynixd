@@ -7,14 +7,17 @@ keeps the files under each row durable as well.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import pytest
 
-from pynixd_store import engine as engine_module, native, nix_tables
+from pynixd_store import engine as engine_module, native, nix_tables, register
 from pynixd_store.add import add_dump, delete_path
 from pynixd_store.background_sync import BackgroundSync
 from pynixd_store.content_address import Method
@@ -22,6 +25,7 @@ from pynixd_store.db_migrations import SchemaState
 from pynixd_store.gc import GarbagePlanner
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
+from tests._conftest.sqlite import sqlite_backend
 from tests.unit.test_import_off_loop import CONFIG, PATH, _engine, _info, _pieces, _tree
 
 if TYPE_CHECKING:
@@ -159,27 +163,144 @@ async def test_a_failed_registration_of_a_dump_leaves_no_files(tmp_path: Path) -
         assert not os.path.lexists(engine.layout.real_store_dir / made[-1].rsplit("/", 1)[-1])
 
 
-async def test_a_cancel_during_registration_keeps_the_row_and_the_files(tmp_path: Path) -> None:
-    """A cancel may not split the unit: the commit under way finishes, and its files stay."""
+@pytest.mark.parametrize("how", ["scope", "task"])
+async def test_a_cancel_during_registration_keeps_the_row_and_the_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A cancel may not split the unit: the write under way finishes, its files stay, and what follows a commit runs."""
     nar = _tree(tmp_path / "src")
+    writing, go = threading.Event(), threading.Event()
+    write = register.register_valid_paths
+
+    async def slow(*args: Any) -> None:  # noqa: ANN401 -- passes the real call through
+        writing.set()
+        go.wait(30)
+        await write(*args)
+
+    monkeypatch.setattr(register, "register_valid_paths", slow)
+    changed: list[str] = []
     async with _engine(tmp_path / "root") as engine:
-        committing = anyio.Event()
+        engine._on_change = lambda path: changed.append(str(path))
+        scope = anyio.CancelScope()
 
-        async def slow() -> None:
-            committing.set()
-            await anyio.sleep(0.2)
-
-        _wrap_commit(engine, slow)
-        async with anyio.create_task_group() as tg:
-
-            async def add() -> None:
+        async def add() -> None:
+            with scope:
                 await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
 
-            tg.start_soon(add)
-            await committing.wait()
-            tg.cancel_scope.cancel()
+        task = asyncio.create_task(add())  # noqa: TID251 -- `Task.cancel()` is a subject here
+        assert await anyio.to_thread.run_sync(writing.wait, 30)
+        if how == "scope":
+            scope.cancel()
+        else:
+            task.cancel()
+        await anyio.sleep(0.05)
+        assert not task.done()
+        go.set()
+        with anyio.fail_after(30):
+            await asyncio.wait({task})
         assert await engine.is_valid_path_uncached(str(PATH))
         assert (engine.layout.real_path(PATH) / "data").stat().st_size == 100_000
+    assert changed == [str(PATH)]
+
+
+async def test_a_client_that_leaves_while_its_write_waits_for_its_turn_leaves_nothing(tmp_path: Path) -> None:
+    """It kept the lock of its path until its turn came, for up to five minutes."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        backend = sqlite_backend(engine.db)
+        turn = await backend.writers.acquire()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(partial(engine.add_to_store, _info(nar), Nar(Pieces(_pieces(nar))), repair=False))
+            while not backend.writers.waiting:
+                await anyio.sleep(0.01)
+            assert os.path.lexists(engine.layout.real_path(PATH))
+            with anyio.fail_after(10):
+                tg.cancel_scope.cancel()
+        assert not os.path.lexists(engine.layout.real_path(PATH))
+        assert not await engine.is_valid_path_uncached(str(PATH))
+        backend.writers.release(turn)
+        with anyio.fail_after(10):
+            await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
+        assert await engine.is_valid_path_uncached(str(PATH))
+
+
+@pytest.mark.parametrize("way", ["nar", "links", "dump"])
+async def test_a_repair_whose_client_leaves_gets_its_row(tmp_path: Path, way: str) -> None:
+    """The path is valid, so its new files stay. Without the new row they stood under the hash of the old ones.
+
+    With links, the first write that waits after the files are in place is that of the links.
+    """
+    dump = way == "dump"
+    nar = _tree(tmp_path / "src")
+    data = b"x" * 1000
+    made: list[str] = []
+
+    async def root(path: str) -> None:
+        made.append(path)
+
+    async with _engine(tmp_path / "root") as engine:
+
+        async def put(*, repair: bool) -> None:
+            if dump:
+                source = Pieces(_pieces(data))
+                await add_dump(engine, "f", Method.FLAT, "sha256", frozenset(), source, root=root, repair=repair)
+            else:
+                links = repair and way == "links"
+                await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=repair, auto_optimise=links)
+
+        await put(repair=False)
+        path = made[0] if dump else str(PATH)
+        # What a damaged row or another build of the path leaves.
+        await engine.db.nix.update_path_hashes(path, nar_hash=bytes(range(32)), nar_size=1)
+        backend = sqlite_backend(engine.db)
+        turn = await backend.writers.acquire()
+        left = anyio.Event()
+
+        async def client() -> None:
+            try:
+                await put(repair=True)
+            finally:
+                left.set()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(client)
+            while not backend.writers.waiting:
+                await anyio.sleep(0.01)
+            tg.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.05)
+                assert not left.is_set()
+                backend.writers.release(turn)
+        found = await engine.db.nix.path_info(path)
+        assert found is not None
+        current, _size = await engine.content.hash_of(path)
+        assert str(found.info.nar_hash) == current
+
+
+async def test_the_optimiser_wakes_for_a_build_that_is_cancelled_in_its_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its outputs are queued with their rows, and nothing else tells the optimiser before the next start."""
+    nar = _tree(tmp_path / "src")
+    write = register.register_valid_paths
+    woken: list[int] = []
+    async with _engine(tmp_path / "root") as engine:
+        engine.optimiser = cast("Any", SimpleNamespace(wake=lambda: woken.append(1)))
+        loop = asyncio.get_running_loop()
+        task = asyncio.create_task(  # noqa: TID251 -- `Task.cancel()` is a subject here
+            engine.register_valid_paths([_info(nar)], optimise=[str(PATH)], synced=True)
+        )
+
+        async def cancelled(*args: Any) -> None:  # noqa: ANN401 -- passes the real call through
+            loop.call_soon_threadsafe(partial(task.cancel, None))
+            await write(*args)
+
+        monkeypatch.setattr(register, "register_valid_paths", cancelled)
+        with anyio.fail_after(30):
+            await asyncio.wait({task})
+        assert task.cancelled()
+        assert await engine.is_valid_path_uncached(str(PATH))
+    assert woken == [1]
 
 
 async def _async(value: dict[str, Any]) -> dict[str, Any]:

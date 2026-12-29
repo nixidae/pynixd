@@ -27,9 +27,9 @@ from .coalesce import CoalescedReads
 from .database import DatabaseBusy
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+    from collections.abc import AsyncIterator, Callable, Collection, Iterable
 
-    from .database import Params, Row, Session
+    from .database import Params, Row, Session, Write
     from .local_store_db import LocalStoreDB
     from .sql import Codec
 
@@ -179,9 +179,10 @@ class NixTables:
             maps.setdefault(StorePath(path=drv_path), {})[output_name] = StorePath(path=output_path)
         return maps
 
-    # Each write is one transaction of its own, in `register.py`. A caller never holds a connection.
+    # Each write is one transaction of its own, in `register.py`. A caller never holds a connection. *committed* runs after
+    # the COMMIT, also for a caller that is cancelled (:meth:`Backend.run_write <pynixd_store.database.Backend.run_write>`).
 
-    async def _write[T](self, name: str, body: Callable[[Session], Awaitable[T]]) -> T:
+    async def _write[T](self, name: str, body: Write[T], committed: Callable[[T], None] | None = None) -> T:
         """Run *body* in one transaction, with much patience.
 
         The files are in the store by now: a client's whole evaluation, or a finished build, would fail for a lock
@@ -190,8 +191,7 @@ class NixTables:
         until = time.monotonic() + _LOCK_PATIENCE_S
         while True:
             try:
-                async with self._db.transaction(name, until) as session:
-                    return await body(session)
+                return await self._db.run_write(name, body, until, committed)
             except DatabaseBusy:
                 if time.monotonic() + _LOCK_RETRY_S >= until:
                     raise
@@ -202,6 +202,7 @@ class NixTables:
         registrations: list[register.Registration],
         optimise: Collection[str] = (),
         unsynced: Collection[str] = (),
+        committed: Callable[[None], None] | None = None,
     ) -> None:
         """*optimise* names the paths the deferred optimise pass links later, and *unsynced* the ones whose files a
         later ``syncfs`` covers: a crash keeps both."""
@@ -216,29 +217,35 @@ class NixTables:
             if unsynced:
                 await session.executemany(session.sql.unsynced.add, [{"path": path} for path in unsynced])
 
-        await self._write("register_valid_paths", body)
+        await self._write("register_valid_paths", body, committed)
 
-    async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> bool:
+    async def add_signatures(
+        self, path: str, sigs: Iterable[Signature], committed: Callable[[bool], None] | None = None
+    ) -> bool:
         """Merge *sigs* into the path's signatures; ``False`` when the path is not valid."""
-        return await self._write("add_signatures", lambda session: register.add_signatures(session, path, sigs))
+        sigs = list(sigs)  # The write can run twice.
+        return await self._write(
+            "add_signatures", lambda session: register.add_signatures(session, path, sigs), committed
+        )
 
     async def register_drv_output(
         self, drv: str, output_name: str, out_path: str, sigs: Iterable[Signature], *, by_path: bool
     ) -> None:
+        sigs = list(sigs)  # The write can run twice.
         await self._write(
             "register_drv_output",
             lambda session: register.register_drv_output(session, drv, output_name, out_path, sigs, by_path=by_path),
         )
 
-    async def invalidate_path(self, path: str) -> None:
+    async def invalidate_path(self, path: str, committed: Callable[[None], None] | None = None) -> None:
         async with self._deleting(path):
-            await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
+            await self._write("invalidate_path", lambda session: register.invalidate_path(session, path), committed)
 
-    async def invalidate_path_checked(self, path: str) -> set[str]:
+    async def invalidate_path_checked(self, path: str, committed: Callable[[set[str]], None] | None = None) -> set[str]:
         """Invalidate *path* unless another valid path refers to it; those referrers."""
         async with self._deleting(path):
             return await self._write(
-                "invalidate_path_checked", lambda session: register.invalidate_path_checked(session, path)
+                "invalidate_path_checked", lambda session: register.invalidate_path_checked(session, path), committed
             )
 
     @asynccontextmanager
@@ -284,8 +291,11 @@ class NixTables:
         async with self._db.transaction() as session:
             return await register.forget_dead_drv_traces(session, dead)
 
-    async def update_path_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
+    async def update_path_hashes(
+        self, path: str, *, nar_hash: bytes, nar_size: int, committed: Callable[[None], None] | None = None
+    ) -> None:
         await self._write(
             "update_path_hashes",
             lambda session: register.update_path_hashes(session, path, nar_hash=nar_hash, nar_size=nar_size),
+            committed,
         )

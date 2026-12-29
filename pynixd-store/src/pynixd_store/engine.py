@@ -554,16 +554,16 @@ class StoreEngine:
         options: PutOptions,
         report: Report | None,
     ) -> None:
-        """The add under the path's lock: the bytes, the checks of registration, the publish, then the rows.
-
-        Only the rows' commit is shielded: a publish to a bucket stays cancellable.
-        """
+        """The add under the path's lock: the bytes, the checks of registration, the publish, then the rows."""
         async with self.content.put(info, payload, repair=repair, valid=valid, options=options) as placed:
-            await self._register_lower_first([placed.info])
-            registrations = await self.prepare_registrations([placed.info], report, placed.read)
-            await self.content.publish(placed.info)
-            with anyio.CancelScope(shield=True):
-                await self._register(registrations, synced=placed.synced)
+            # A repair has replaced the bytes of a valid path: a client that leaves now would leave them under the old hash.
+            with anyio.CancelScope(shield=valid):
+                await self._register_lower_first([placed.info])
+                registrations = await self.prepare_registrations([placed.info], report, placed.read)
+                await self.content.publish(placed.info)
+                # The readers of a bucket see a published path, valid or not.
+                with anyio.CancelScope(shield=not self.keeps_files):
+                    await self._register(registrations, synced=placed.synced)
 
     async def import_nar(
         self,
@@ -671,7 +671,7 @@ class StoreEngine:
         Over a lower store (``local-overlay-store.cc:189``), a path the lower store holds and this one does not
         takes the lower info first, so the request updates that row.
 
-        *optimise* names the paths that :attr:`optimiser` links later, queued in the same transaction.
+        *optimise* names the paths that :attr:`optimiser` links later, queued in the same transaction. It wakes then.
 
         *synced* says that the caller has the files on the disk. It decided that before it moved them: a step of
         :attr:`background_sync` can fail in between, which changes the answer for the next path.
@@ -681,15 +681,14 @@ class StoreEngine:
         await self._register(await self.prepare_registrations(infos, report, read), optimise, synced=synced)
 
     async def _register_lower_first(self, infos: list[ValidPathInfo]) -> None:
-        """Copy up the lower store's info of each of *infos* it holds and this store does not, shielded."""
+        """Copy up the lower store's info of each of *infos* it holds and this store does not."""
         if self.lower is None:
             return
         _upper, rest = await self._split(str(info.path) for info in infos)
         held = sorted(str(path) for path in await self.lower.engine.query_valid_paths(rest))
         if held:
-            with anyio.CancelScope(shield=True):
-                infos = await self.lower.engine.query_path_infos(held)
-                await self._register(await self.prepare_registrations(infos), synced=True)
+            infos = await self.lower.engine.query_path_infos(held)
+            await self._register(await self.prepare_registrations(infos), synced=True)
 
     async def prepare_registrations(
         self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
@@ -751,10 +750,15 @@ class StoreEngine:
         if settings.sync_before_registering:
             # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
             await anyio.to_thread.run_sync(os.sync)
-        await self.db.nix.register_valid_paths(registrations, optimise, unsynced)
-        self.db.drv_hashes.note(register.remember_hashes(registrations))
-        for registration in registrations:
-            self._on_change(StorePath(path=registration.path))
+
+        def committed(_answer: None) -> None:
+            for registration in registrations:
+                self._on_change(StorePath(path=registration.path))
+            if optimise and self.optimiser is not None:
+                self.optimiser.wake()
+            self.db.drv_hashes.note(register.remember_hashes(registrations))
+
+        await self.db.nix.register_valid_paths(registrations, optimise, unsynced, committed)
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> None:
         """``LocalStore::addSignatures`` (``local-store.cc:1583``): merge *sigs* into the path's signature set.
@@ -771,11 +775,12 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         sigs = list(sigs)
 
+        def committed(is_valid: bool) -> None:
+            if is_valid:
+                self.invalidate_path_info_cache_for(path)
+
         async def merge() -> bool:
-            if not await self.db.nix.add_signatures(path, sigs):
-                return False
-            self._on_change(StorePath(path=path))
-            return True
+            return await self.db.nix.add_signatures(path, sigs, committed)
 
         if not await self.content.signed(path, sigs, merge):
             raise register.RegistrationError(
@@ -980,8 +985,7 @@ class StoreEngine:
 
     async def invalidate_path(self, path: str) -> None:
         """Remove *path*'s row, and tell the cache above the engine."""
-        await self.db.nix.invalidate_path(path)
-        self._on_change(StorePath(path=path))
+        await self.db.nix.invalidate_path(path, lambda _: self.invalidate_path_info_cache_for(path))
 
     async def _check_store_hashes(self, valid: set[str], report: Report, repair: Repair | None = None) -> bool:
         """The store-hash pass of ``verifyStore`` (``local-store.cc:1415``): a modified path is an error.
@@ -1035,8 +1039,9 @@ class StoreEngine:
         return errors
 
     async def _fill_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
-        await self.db.nix.update_path_hashes(path, nar_hash=nar_hash, nar_size=nar_size)
-        self._on_change(StorePath(path=path))
+        await self.db.nix.update_path_hashes(
+            path, nar_hash=nar_hash, nar_size=nar_size, committed=lambda _: self.invalidate_path_info_cache_for(path)
+        )
 
 
 def _forget_nothing(_path: StorePath) -> None:

@@ -50,10 +50,7 @@ from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
-    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
-
-    from pynixd_store.database import Session
 
     RootsOf = Callable[[Path], Awaitable[TempRoots]]
 
@@ -816,14 +813,14 @@ async def test_a_referrer_registered_as_its_reference_goes_keeps_it(
     lines = _Lines()
 
     async with _engine(store) as engine:
-        transaction = engine.db.transaction
+        run_write = engine.db.run_write
 
-        def late_referrer(name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
-            if name is not None and name.startswith("invalidate_path") and not store.valid(B):
+        async def late_referrer(name: str, *args: Any) -> object:  # noqa: ANN401 -- passes the real call through
+            if name.startswith("invalidate_path") and not store.valid(B):
                 store.add(B, refs=(A,))
-            return transaction(name, until)
+            return await run_write(name, *args)
 
-        monkeypatch.setattr(engine.db, "transaction", late_referrer)
+        monkeypatch.setattr(engine.db, "run_write", late_referrer)
         options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, C}))
         results = await engine.collect_garbage(options, settings=GCSettings(), report=lines.report)
 

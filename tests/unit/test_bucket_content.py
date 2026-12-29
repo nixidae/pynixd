@@ -57,6 +57,7 @@ from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
+from tests._conftest.sqlite import sqlite_backend
 from tests.unit.test_nix_golden_derivation_invariants import golden
 
 if TYPE_CHECKING:
@@ -512,6 +513,34 @@ async def test_an_add_puts_back_a_shared_object_the_bucket_lost(tmp_path: Path) 
         await _add(engine, await _info(HELLO, nar), nar)
         assert await _read(engine, HELLO) == nar
         assert await _read(engine, TWIN) == nar
+
+
+async def test_a_published_path_gets_its_row_though_its_client_leaves(tmp_path: Path) -> None:
+    """The readers of the bucket have its narinfo by then, and a collection would take what it refers to."""
+    async with _lab(tmp_path) as (engine, _cache):
+        content, writers = _content(engine), sqlite_backend(engine.db).writers
+        publish = content.publish
+        published, go = anyio.Event(), anyio.Event()
+
+        async def then_wait(info: ValidPathInfo) -> None:
+            await publish(info)
+            published.set()
+            await go.wait()
+
+        content.publish = then_wait  # type: ignore[method-assign]
+        nar = _nar(b"hello")
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_add, engine, await _info(HELLO, nar), nar)
+            await published.wait()
+            turn = await writers.acquire()
+            go.set()
+            while not writers.waiting:
+                await anyio.sleep(0.01)
+            tg.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.05)
+                writers.release(turn)
+        assert await engine.is_valid_path_uncached(HELLO)
 
 
 async def test_an_add_whose_question_fails_leaves_no_row(tmp_path: Path) -> None:

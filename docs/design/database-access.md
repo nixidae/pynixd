@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28. Steps 1 and 2.1 are built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1, 2.1 and 3 are built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -160,21 +160,25 @@ up to three. A registration goes from 13 calls to 8.
 
 ### Step 3: a whole write in one call
 
-`LocalStoreDB.execute(name, body, patience, committed)` takes the slot and a connection, and gives the thread of that connection one
-call: BEGIN, the function, COMMIT, or ROLLBACK after any error. The registration of paths, signatures, the build trace and `.links` rows
-move to it. All others stay as after step 2.
+Built: `LocalStoreDB.run_write(name, write, until, committed)`. It takes the slot and a connection, and gives the thread of that connection
+one call: BEGIN, the function, COMMIT, or ROLLBACK after any error. The writes that a client or a build waits for (`NixTables._write`:
+registration, signatures, the build trace, invalidation, hashes) and the `.links` rows use it. All others stay as after step 2.
 
 - **The function stays `async`, and pynixd steps through it in the thread**, where the session answers at once. So one function serves both
-  databases. A wait for something else raises at once and rolls back, and the check over the syntax tree finds it before that. Refused:
+  databases. A wait for something else raises at once and rolls back, and a check over the syntax tree finds it before that. Refused:
   plain functions. They need a second `register.py` for PostgreSQL, or PostgreSQL in threads, which nobody can end from outside.
-- **A write that has the lock runs to its end.** A cancelled caller waits for it, and then gets its cancellation. While it waits for the
-  slot, or between two tries of BEGIN, it leaves at once and has written nothing.
-- **`committed` runs right after the COMMIT**, before the caller hears of a cancellation. It holds all that must follow a commit: the caches above the store
-  (`_on_change`), `remember_hashes`, and `optimiser.wake()`. An error in it, or in a log line, is logged. The write stays a success.
-- **The shields around a registration go** (`engine.py` in `_put_held` and `_register_lower_first`, `add.py`, `builder/local.py`). They
-  cover the queue as well, so a client that left keeps the lock of its path for the whole patience. `execute` makes them needless.
-  When the cancellation comes after the COMMIT, `one_unit` reads that the path is valid and keeps its files. A bucket keeps the object; after a repair the old object stays as a stray, as after other errors today.
-- **On PostgreSQL**, `execute` runs the statements as today, and keeps the shield around the transaction that the engine has today.
+- **A write that asked for the lock and got it runs to its end.** A cancelled caller waits for it, and then gets its cancellation. While it
+  waits for the slot, or between two tries of BEGIN, it leaves at once and has written nothing.
+- **`committed` runs in the event loop right after the COMMIT**, once, before the caller hears of a cancellation. It holds all that must follow
+  a commit: the caches above the store (`_on_change`), `optimiser.wake()`, and the notes for the table of `.drv` hashes. An error in it is
+  logged as `db_after_commit_failed`. The write stays a success.
+- **No shield is around the registration of a new path** (`engine.py`, `add.py`, `builder/local.py`). It would cover the queue as well, so a
+  client that left would keep the lock of its path for the whole patience. When the cancellation comes after the COMMIT, `one_unit` reads that
+  the path is valid and keeps its files. Two kinds keep their shield, queue included. **A repair**, from the moment that its files are in
+  place: the path is valid, so `one_unit` would keep the new files under the hash of the old ones. **A bucket**, from its published narinfo
+  on: others read it, and it would name a path that is not valid.
+- **On PostgreSQL**, `run_write` sends the statements one by one. A cancellation cuts them and rolls back, so a limit of the caller holds, as
+  today. Only COMMIT is shielded: one that is cut can still land. `Task.cancel()` goes through that shield: nixidae/nixidae#2400.
 
 ### Step 4: the `.links` rows in the registration
 
@@ -192,9 +196,9 @@ and the thread sets a future when it is over.
 - `pynixd_store/uncut.py` `until_done` is this wait.
 - There is **no task** in between. At the end of the event loop, `asyncio` cancels every task that is left, and an inner task would end
   before its write.
-- Then the slots go back and `committed` runs, in code that does not wait. After that the caller gets its cancellation.
-- **A cancellation wins over an error.** The error is logged. `asyncio` cancels only once, so a caller that saw only the error would go on
-  working.
+- Then `committed` runs and the slots go back, in code that does not wait. After that the caller gets its cancellation.
+- **A cancellation by `asyncio` wins over an error.** The error is logged. `asyncio` cancels only once, so a caller that saw only the error
+  would go on working. A scope of `anyio` cancels again at the next wait, so there the caller gets the error.
 - `one_unit` keeps the files when its question to the database fails, and raises the first error, not that one.
 
 A probe of this form was right in all cases: three kinds of cancel, each before the lock, in the function, in a statement and together with an
@@ -239,7 +243,7 @@ question: a COMMIT that a limit cuts can still land later, so the files must sta
 
 | thing | owner | ends |
 | --- | --- | --- |
-| the writer slot | the caller of `transaction` or `execute` | when its connection is back in the pool or closed; no cancellation cuts that short |
+| the writer slot | the caller of `transaction` or `run_write` | when its connection is back in the pool or closed; no cancellation cuts that short |
 | a write that runs | the thread of its connection. The caller waits for it always, so nothing outlives its caller | COMMIT, or ROLLBACK |
 | a pooled connection | who has its slot, else the pool | closed after an error or a cancellation, and at `close` |
 | the write lock of SQLite | the running write | COMMIT, ROLLBACK, or the end of the connection |
@@ -303,8 +307,9 @@ call and not from the last report. `pynixd state` shows the holder too.
 | one write holds the slot | log `db_slots_waited_for`, every 10 s: which write, since when. `pynixd state` | only when somebody waits |
 | another process holds the lock | log `db_write_lock_timeout` after 30 s, with pid and command; the error of the client has them too | the log only |
 | a write held the lock for over 1 s | log `db_write_lock_held` | the same |
-| where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, and `commit` is new. For one operation: [Slow operations](slow-operations.md) | no `commit` |
+| where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, `commit` a part of `sqlite`. For one operation: [Slow operations](slow-operations.md) | the same |
 | the checkpoint loop fails | log `db_checkpoint_loop_failed` | — |
+| what follows a commit fails | log `db_after_commit_failed` | — |
 
 ## Upgrade
 
@@ -334,7 +339,7 @@ two in a row.
 | wait 13 | a stop behind a foreign lock ends after one limit | three tries with a limit each |
 | step 1 | the size of the WAL beside a steady writer, short reads, an old reader, a slow sync; no writer waits for the sync; SQLite's lock stays; a loop that raises | twelve, in `test_wal_checkpoint.py`: no last step, no sync, a closed descriptor, and others |
 | order of locks | the check over the syntax tree, and the error at run time | a transaction inside a connection |
-| after a commit | a build that is cancelled in its registration: its outputs are linked | the wake after `execute` |
+| after a commit | a build that is cancelled in its registration: its outputs are linked | the wake after `run_write` |
 | harm | 16 clients, one with 10,000 paths: no other waits longer than that one write and its own | `.links` rows in one transaction |
 | all at once | random, with a seed, on a real file: writers, readers, shared questions, callers that leave, functions that raise, a second process with the lock. Every caller has an answer, the rows fit the answers, no slot is taken, `close` returns | each fault above, one at a time |
 
