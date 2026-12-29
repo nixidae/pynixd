@@ -18,8 +18,7 @@ what it costs.
 | keys with a name, a system and a variant; a source manifest; a lease in the database | research only |
 
 "Research only" means that no code follows it. The unit tests cover the plugin's
-key, its configuration, and that a cache in use stays. No test in the repository makes the mount in a
-real build: Domicile's engine builds are the evidence for it.
+key, its configuration, and that a cache in use stays. `tests/root/test_impure_cache.py` makes the mount for real builds.
 
 ## Use
 

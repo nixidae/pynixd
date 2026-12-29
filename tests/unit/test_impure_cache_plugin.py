@@ -26,6 +26,7 @@ from pynixd_store.builder.impure_cache import (
     open_key,
 )
 from pynixd_store.builder.plugin import PluginBuild, PluginContext
+from tests._conftest.full_pool import full_pool_of_threads
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -92,6 +93,22 @@ def test_a_cache_in_use_is_not_deleted(tmp_path: Path) -> None:
     assert delete_cache(tmp_path, "k") is not None
     assert not (tmp_path / "k").exists()
     assert [piece.name for piece in caches(tmp_path)] == []
+
+
+async def test_a_full_pool_of_threads_keeps_no_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The builds that wait for the key fill the pool, and the one that has it wants to give it back."""
+    monkeypatch.setattr(impure_cache, "_TEARDOWN_SECONDS", 1)
+    there: list[str] = []
+    monkeypatch.setattr(impure_cache, "mount_clone", lambda *_, **__: there.append("clone") or tmp_path / "clone")
+    monkeypatch.setattr(impure_cache, "unmount", lambda _: there.pop())
+    build = PluginBuild(StorePath(f"/nix/store/{'0' * 32}-x.drv"), _drv({"impureCacheKey": "k"}), None, on_host=True)
+    async with full_pool_of_threads():
+        with anyio.fail_after(5):
+            async with ImpureCachePlugin(tmp_path).prepare(build):
+                assert there == ["clone"]
+                assert delete_cache(tmp_path, "k") is None, "the control"
+        assert there == []
+        assert delete_cache(tmp_path, "k") is not None
 
 
 async def test_a_build_that_leaves_while_it_waits_does_not_keep_the_key(
