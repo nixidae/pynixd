@@ -278,9 +278,8 @@ def _walk_tree(
                         _walk_link(Path(entry.path), target, found, kind, store_dir, host_root)
                 elif entry.is_dir(follow_symlinks=False):
                     todo.append(entry.path)
-                elif entry.is_file(follow_symlinks=False):
-                    if _STORE_BASENAME.match(entry.name):
-                        found[entry.path] = (f"{store_dir}/{entry.name}", kind)
+                elif entry.is_file(follow_symlinks=False) and _STORE_BASENAME.match(entry.name):
+                    found[entry.path] = (f"{store_dir}/{entry.name}", kind)
             except OSError as exc:
                 if not _skipped(exc):
                     raise
