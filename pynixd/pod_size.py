@@ -23,6 +23,14 @@ MIN_MEMORY_BYTES: Final = 128 * 2**20
 GROWTH: Final = 2
 """What takes a build that was killed for memory next has this many times what it was killed at: a larger pod, or a
 machine with that much free."""
+
+
+def most_growth(held_bytes: int, most_memory: int | None = None) -> int:
+    """What a build that was killed while it held *held_bytes* may take next: no more than *most_memory*, its own limit."""
+    wanted = GROWTH * held_bytes
+    return wanted if most_memory is None else min(wanted, most_memory)
+
+
 LIMIT_HEADROOM: Final = 1.25
 """A pod with a limit asks for this much of what the runner and the build hold. Close to its limit a build does not
 end, it reads its own binaries from disk again and again: GNU hello in 160 MiB took 160 s until the OOM kill,

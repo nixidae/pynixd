@@ -271,6 +271,8 @@ error: building '/nix/store/…-webkitgtk-2.50.drv' timed out after 3600 seconds
   ```
 
 - **It is a limit, and no reservation.** The build gets no more than without the key. When the machine itself runs out of memory, the build can end before its limit.
+- **It counts for builds that you ask for.** A builder with `fetch_fixed_inputs_from` downloads some inputs again itself. No rule is asked for these downloads, so none of its
+  limits counts there.
 - **Only pynixd's own sandbox on Linux can hold a build to it**: not a Nix daemon, a build pod, a build VM or a Mac. The build runs on a builder that can, or fails. It never
   runs without the limit. A builder that can has the feature `pynixd-memory-limit`; it needs a pynixd that knows it, and a cgroup from systemd (`Delegate=`), as
   the NixOS module sets it.

@@ -49,7 +49,7 @@ from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
 from ..system_features import terms_of
-from ..terms import TERM_FEATURES
+from ..terms import NO_TERMS, TERM_FEATURES
 from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
@@ -479,7 +479,10 @@ class SandboxBuilder:
         activity = BuildActivity(drv_path, on_log, verbosity, checking=checking, repairing=repairing)
         used: list[BuildUsage] = []
         killed: BuildUsage | None = None
-        most_memory = terms_of(request).memory
+        terms = terms_of(request)
+        most_memory = terms.memory
+        if terms != NO_TERMS:
+            log.info("build_terms", drv=drv_path, terms=terms.words())
         own_limit = False
         await activity.start()
         self.running += 1

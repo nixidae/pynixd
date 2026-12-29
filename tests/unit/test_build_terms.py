@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
 import pytest
 
 from nix_daemon_protocol.build_resources import BuildResources
@@ -11,13 +15,14 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from pynixd.allocator import CoreChoice, choose_cores
 from pynixd.build_queue import BuildQueue
-from pynixd.config import PynixdSettings
+from pynixd.config import ExternalUnixStoreSpec, PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.daemon_extensions import BuildWithTermsRequest
-from pynixd.execution import fewer_cores_on_a_daemon, killed_for_memory, machine_fault
+from pynixd.execution import fewer_cores_on_a_daemon, killed_for_memory, machine_fault, outgrew
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde import BuildDerivationRequest, BuildDerivationResponse, BuildResult, BuildResultStatus
 from pynixd.serde.auth import Role
+from pynixd.store import ExternalUnixStore
 from pynixd.store.probe import advertised_matrix
 from pynixd.store.scheduled import ScheduledStore
 from pynixd.system_features import derivation_features, effective_required_features, terms_of, with_terms
@@ -153,3 +158,35 @@ async def test_a_daemon_that_does_not_name_the_operation_never_reads_it(named: b
     assert any(isinstance(call, BuildWithTermsRequest) for call in store.conn.calls) is named
     assert not any(type(call) is BuildDerivationRequest for call in store.conn.calls)
     assert (store.store_id in build.store_failures) is not named
+
+
+@pytest.mark.parametrize(("limit", "wants", "leaves"), [(None, 14 << 30, True), (8 << 30, 8 << 30, False)])
+async def test_a_build_that_the_machine_killed_wants_no_more_than_its_limit(
+    limit: int | None, wants: int, leaves: bool
+) -> None:
+    """Else it leaves a machine that could hold it, and fails when there is no other."""
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(with_terms(request("x"), Terms(memory=limit)))
+    build = queue.by_id[build_id]
+    killed = BuildDerivationResponse(result=BuildResult(resources=BuildResources(peak_memory_bytes=7 << 30)))
+    monitor = cast("Any", SimpleNamespace(most_room_bytes=10 << 30))
+
+    build.was_killed_for_room(7 << 30)
+
+    assert build.needs_room_bytes == wants
+    assert outgrew(killed, monitor, limit) is leaves
+
+
+@pytest.mark.parametrize("offers", [True, False])
+def test_the_settings_of_a_store_do_not_hide_its_memory_limit(offers: bool) -> None:
+    """`systems` in the settings replaces what the store says of itself, and nobody can know this feature for it."""
+    spec = ExternalUnixStoreSpec(
+        store_id=StoreId("far"), socket_path=Path("/s"), systems={X86}, system_features={"big", MEMORY_LIMIT_FEATURE}
+    )
+    store = ExternalUnixStore(spec)
+    named = {BuildWithTermsRequest.name, f"feature_matrix:{X86}:{MEMORY_LIMIT_FEATURE}"} if offers else set()
+
+    store._on_connection_created(cast("Any", SimpleNamespace(version=0, nix_version="", features=named)))  # noqa: SLF001 -- what a handshake does
+
+    assert store.supports_derivation(X86, {"big"})
+    assert store.supports_derivation(X86, {MEMORY_LIMIT_FEATURE}) is offers

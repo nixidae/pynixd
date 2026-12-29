@@ -125,7 +125,8 @@ def _with_the_rule(
     result = response.result
     if not limits or result_succeeded(result):
         return response
-    said = what_ended(str(result.error_msg), limits, of_another=of_another)
+    timed_out = result.status == BuildResultStatus.TIMED_OUT
+    said = what_ended(str(result.error_msg), limits, timed_out=timed_out, of_another=of_another)
     if said is None:
         return response
     return response.model_copy(

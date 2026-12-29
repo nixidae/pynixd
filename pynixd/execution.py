@@ -45,7 +45,7 @@ from .exceptions import (
     leaves,
 )
 from .placement import client_forbids_local, ms_since, takes_after_kill
-from .pod_size import GROWTH
+from .pod_size import most_growth
 from .serde import (
     AddTempRootRequest,
     AddTempRootsRequest,
@@ -59,7 +59,7 @@ from .serde import (
 from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
 from .store.build_pod_parts import NoNodeNow, PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
-from .system_features import effective_required_features, vouched_for
+from .system_features import effective_required_features, terms_of, vouched_for
 from .tracing import Phase
 from .trust import warning_text
 from .wire import FEATURE_ADD_TEMP_ROOTS
@@ -615,12 +615,15 @@ def killed_for_memory(resp: BuildDerivationResponse) -> bool:
     )
 
 
-def outgrew(resp: BuildDerivationResponse, monitor: Monitor | None) -> bool:
-    """Whether the killed build needs a larger machine: twice what it held is more than this one ever had for builds.
+def outgrew(resp: BuildDerivationResponse, monitor: Monitor | None, most_memory: int | None = None) -> bool:
+    """Whether the killed build needs a larger machine: twice what it held, and no more than *most_memory*, its own limit,
+    is more than this one ever had for builds.
 
     So a build that eats memory without end leaves at once, and one that other work squeezed waits for its room.
     """
-    return monitor is not None and GROWTH * held_at_kill(resp.result.resources) > monitor.most_room_bytes
+    return (
+        monitor is not None and most_growth(held_at_kill(resp.result.resources), most_memory) > monitor.most_room_bytes
+    )
 
 
 def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
@@ -1447,7 +1450,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """
         killed = killed_for_memory(resp)
         if killed:
-            build.outgrew = outgrew(resp, store.monitor)
+            build.outgrew = outgrew(resp, store.monitor, terms_of(build.request).memory)
             build.leaves_machine = (build.outgrew and not build.had_company) or not build.may_wait_for_room()
             build.was_killed_for_room(held_at_kill(resp.result.resources))
         if killed and not build.leaves_machine:

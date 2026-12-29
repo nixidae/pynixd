@@ -86,6 +86,8 @@ class BuildRow(_Model):
     store; ``None``: pynixd's own."""
     rule: str | None = None
     """The rule that named the pools or builders: a file of the host (``rules.files``), or a client's option."""
+    terms: str | None = None
+    """What its builder must hold it to beside the derivation, such as ``a memory limit of 16 GiB`` (docs/design/build-terms.md)."""
     guest: bool = False
     """Whether it runs on a machine that a client's rule rented for another build, and does not keep it."""
     leaves_in_s: dict[int, float] = {}

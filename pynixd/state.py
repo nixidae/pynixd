@@ -48,6 +48,8 @@ from .state_models import (
     UpstreamRow,
     WaitReason,
 )
+from .system_features import terms_of
+from .terms import NO_TERMS
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.ids import RequestId
@@ -179,6 +181,7 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
                 pools=list(build.pools),
                 builders=None if build.builders is None else sorted(build.builders),
                 rule=build.rule,
+                terms=None if (terms := terms_of(build.request)) == NO_TERMS else terms.words(),
                 guest=build.is_building and build.guest,
                 leaves_in_s={int(r): round(left, 1) for r, left in sorted(build.patience(now).items())},
                 waits_for=None if build.is_building else pending_reason(scheduler, build, wanters),

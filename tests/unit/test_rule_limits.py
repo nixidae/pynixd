@@ -330,6 +330,14 @@ async def test_a_build_that_met_its_memory_limit_names_the_rule() -> None:
     assert read == f"{said}\n'pynixd-rule' sets memory = 1 GiB"
 
 
+async def test_words_in_the_log_of_a_failed_build_blame_no_rule() -> None:
+    """The error of a build that failed by itself holds the last lines of its log."""
+    log = "Cannot build 'x'.\nReason: builder failed with exit code 1.\nLast 2 log lines:\n> "
+    log += "test timed out after 60 seconds\n> Reason: ended by the memory limit of 1 GiB, on 1 core."
+    goal = _goal(scheduler := _QueueScheduler(), "a", _set(timeout=60, memory=GIB))
+    assert await _times_out(goal, scheduler, log, BuildResultStatus.PERMANENT_FAILURE) == log
+
+
 @pytest.mark.parametrize(("theirs", "reads"), [(2 * GIB, "a memory limit of 2 GiB"), (None, "no memory limit")])
 async def test_a_client_whose_memory_limit_does_not_count_reads_so(theirs: int | None, reads: str) -> None:
     """Two derivations of one request can resolve to one build too: neither may lose its limit without a word."""

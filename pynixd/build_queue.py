@@ -22,12 +22,13 @@ from .answer import Answer
 from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
-from .pod_size import GROWTH
+from .pod_size import most_growth
 from .reach import ANYWHERE, Reach, agreed, place_words
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
 from .session import NO_SESSION, SharedGroup
 from .state_models import QueueCounts
+from .system_features import terms_of
 from .tracing import NO_TRACE, NO_TRACING, BuildTrace, Ending, Tracing
 
 if TYPE_CHECKING:
@@ -564,7 +565,9 @@ class QueuedBuild:
     @property
     def needs_room_bytes(self) -> int | None:
         """The free memory a store needs to take this build after a kill, with no other build there."""
-        return None if self.room_wanted_since is None else GROWTH * (self.killed_at_bytes or 0)
+        if self.room_wanted_since is None:
+            return None
+        return most_growth(self.killed_at_bytes or 0, terms_of(self.request).memory)
 
     @property
     def needs_room_beside_others(self) -> int | None:

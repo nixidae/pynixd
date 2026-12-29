@@ -152,7 +152,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 
 | | |
 | --- | --- |
-| A build with terms | the plan, `route_taken`, `pynixd state` and the builder's log (`build_terms`) name them: `memory = 16 GiB, plugin sccache` |
+| A build with terms | the plan, `route_taken`, `pynixd state` and the builder's log (`build_terms`) name them: `a memory limit of 16 GiB` |
 | Nobody can hold a term | the build fails and names the term, and for a plugin the setting `derivation_plugins` |
 | A build that ends at its limit | `ended by the memory limit of 16 GiB, set by 'FILE'` |
 
@@ -208,6 +208,16 @@ Two reviews on 2026-12-29, one for faults and one for a simpler design. Each was
 | An error for a second client with other terms | dropped | it depends on who came first |
 | Do the plugins before the memory | refused | Domicile keeps its cached build a derivation of its own on purpose, so the plugins have no user today either. The memory limit is smaller and proves the operation |
 | Drop variables | refused | the maintainer asked for them. They are part of `extra` |
+
+A review of the code of step 2, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A rule's `timeout` is blamed for a failed build whose log says `timed out after 60 seconds` | accepted | the status decides now, and the words of the memory limit are read only where pynixd writes them |
+| Nothing on the builder names the terms | accepted | `build_terms` in the log, and `terms` in `pynixd state` |
+| A builder with `systems` in the settings never offers a term | accepted | its handshake decides about terms, whatever the settings say |
+| A build that the machine killed asks for more room than its limit | accepted | capped, as in placement |
+| A builder fetches a fixed-output input again without the limit | documented | no rule is asked for such a download, and each limit is lost there. The guide says so |
 
 ## Open
 

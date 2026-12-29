@@ -76,16 +76,21 @@ def plan_words(builds: Iterable[tuple[str, Mapping[Limit, SetLimit]]]) -> list[t
 _TIMED_OUT: Final = re.compile(r"timed out after (\d+) seconds( of silence)?")
 """Nix's words (``derivation-building-goal.cc``), and those of pynixd's sandbox, which say which limit it was."""
 
-_AT_THE_MEMORY_LIMIT: Final = re.compile(r"ended by the memory limit of (.+?), on ")
+_AT_THE_MEMORY_LIMIT: Final = re.compile(r"\nReason: (?:\x1b\[[0-9;]*m)*ended by the memory limit of (.+?), on ")
 """:func:`~pynixd_store.builder.local.memory_limit_message`, of this host or of a builder."""
 
 
-def what_ended(message: str, limits: Mapping[Limit, SetLimit], *, of_another: bool = False) -> str | None:
+def what_ended(
+    message: str, limits: Mapping[Limit, SetLimit], *, timed_out: bool = True, of_another: bool = False
+) -> str | None:
     """The rule among *limits* that ended a build which failed with *message*, or ``None`` when it was no rule.
+
+    *timed_out*: Nix says that a time ended it. The message of another failure holds lines of the build's log, which can
+    say that something timed out too.
 
     *of_another*: the limits are of the client that started the build, and not of the one that reads this.
     """
-    if (ended := _TIMED_OUT.search(message)) is not None:
+    if timed_out and (ended := _TIMED_OUT.search(message)) is not None:
         ways = [Limit.MAX_SILENT] if ended[2] else [Limit.TIMEOUT, Limit.MAX_SILENT]
     elif (ended := _AT_THE_MEMORY_LIMIT.search(message)) is not None:
         ways = [Limit.MEMORY]

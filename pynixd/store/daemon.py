@@ -47,6 +47,7 @@ from ..serde import (
 )
 from ..session import current, detached
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
+from ..terms import TERM_FEATURES
 from ..unix_socket import open_unix_connection
 from .abilities import GcStore, LogStore, OptimiseStore, SignatureStore, VerifyStore
 from .daemon_writes import DaemonWrites
@@ -589,6 +590,12 @@ class DaemonStore(
                     systems=sorted(fm.keys()),
                     feature_matrix={k: sorted(v) for k, v in fm.items()},
                 )
+        else:
+            # The settings name the systems and features of this store. Whether it holds a term, only the store can say.
+            self._feature_matrix = {
+                system: (features - TERM_FEATURES) | (fm.get(system, set()) & TERM_FEATURES)
+                for system, features in self._feature_matrix.items()
+            }
 
     async def probe(self) -> None:
         """Ensure the store has been probed, performing probing if needed."""
