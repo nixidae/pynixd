@@ -285,7 +285,7 @@ class GoalEngine:
         host = self.ctx.host_rules if clients and self.role >= Role.ADMIN else ()
         builders = any(client.options is not None and "builders" in client.options.overrides for client in clients)
         options = [client.pynixd_options for client in clients]
-        rules = rules_of(host, options, builders=builders)
+        rules = rules_of(host, options, builders=builders, enabled=self.ctx.settings.rules.enabled)
         if not clients:
             return rules
         # A request has one client; a goal with more is shared inside of it.

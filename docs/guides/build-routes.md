@@ -63,6 +63,9 @@ What you say with a command goes before the files: first [a rule of your own](#a
 **To go on without them.** `--option pynixd-host-rules false` leaves the files out for one command. The client must send pynixd's
 options, as `pynix` does. For the whole host, start pynixd with `PYNIXD_RULES='{"files": []}'` in its environment.
 
+**Only when a command asks for them.** Set `rules.enabled = false`. Then the files count only for a command with
+`--option pynixd-host-rules true`. Only a trusted client can use this option, in both directions.
+
 **When one fails.** The command that builds prints Nix's message with the name of the file, and so does its dry run. The log of
 pynixd has the same text: `route_failed` for a build, `route_plan_failed` for a dry run, and `host_rules_refused` when pynixd does not
 start with a file.

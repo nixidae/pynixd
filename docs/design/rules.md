@@ -158,7 +158,8 @@ one to the build wins.
 way, to go on without the rule, builds Chromium in the wrong place and says it in one line that nobody reads. The message names the file and both ways out:
 
 - `--option pynixd-host-rules false`, for one command. Only a client that sends pynixd's options has it, such as pynix; a stock `nix` does not send it;
-- for all: `PYNIXD_RULES='{"files": []}'` in the unit's environment, and a restart. The environment goes over the file key by key, so the plugin stays. The step that builds this tries it.
+- for all: `rules.enabled = false`, and then `--option pynixd-host-rules true` for the command that wants them;
+- for all, without a build of the host: `PYNIXD_RULES='{"files": []}'` in the unit's environment, and a restart. The environment goes over the file key by key, so the plugin stays. The step that builds this tries it.
 
 **Each build comes to the host's rule, so it has to match narrowly.** Checked on 2026-12-29 against the 173,052 derivations in dynhetz' store: the first rule asked for
 names alone, and matched domicile's five derivations and three small fakes of a test with the name `chromium-unwrapped`. The rule asks for features and attributes too now.

@@ -977,6 +977,9 @@ class RulesSettings(BaseModel):
     """Rules of the host, one in each file, for the builds of every trusted client. The last one that names a pool
     decides, and a client's own rule or option goes before them. pynixd reads the files once, at its start. It refuses a
     file that another user than root, or the one that pynixd runs as, can change or put in place."""
+    enabled: bool = True
+    """Whether the rules in :attr:`files` count for a client that does not say so. A trusted client says it with the option
+    ``pynixd-host-rules``: ``true`` asks them, ``false`` leaves them out. A rule that a client sends itself always counts."""
 
     @model_validator(mode="after")
     def _files_need_a_plugin(self) -> RulesSettings:

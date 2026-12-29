@@ -43,7 +43,8 @@ class PynixdOption(StrEnum):
     ROUTE = "pynixd-route"
     """A second name of :attr:`RULE`. A session sends one of the two."""
     HOST_RULES = "pynixd-host-rules"
-    """A Nix boolean, true by default: whether the rules of the host (``rules.files``) count for the session's builds."""
+    """A Nix boolean: whether the rules of the host (``rules.files``) count for the session's builds. The setting
+    ``rules.enabled`` is the default."""
 
 
 TRUSTED_ONLY: frozenset[PynixdOption] = frozenset(PynixdOption)

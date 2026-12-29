@@ -180,16 +180,17 @@ class RulesOfRequest:
 
 
 def rules_of(
-    host: tuple[Rule, ...], options: Sequence[Mapping[PynixdOption, str]], *, builders: bool
+    host: tuple[Rule, ...], options: Sequence[Mapping[PynixdOption, str]], *, builders: bool, enabled: bool = True
 ) -> RulesOfRequest:
     """What the sessions with *options* ask: the rules of the *host*, and the first rule that one of them sent.
 
-    *builders*: whether one of them sent Nix's option ``builders``. Raises :exc:`RouteError` for options that contradict each other or say nothing.
+    *builders*: whether one of them sent Nix's option ``builders``. *enabled*: whether the rules of the host count when no
+    session says so (``rules.enabled``). Raises :exc:`RouteError` for options that contradict each other or say nothing.
     """
     client = next((rule for rule in map(client_rule, options) if rule is not None), None)
-    said = next((one[PynixdOption.HOST_RULES] for one in options if PynixdOption.HOST_RULES in one), "true")
+    said = next((one[PynixdOption.HOST_RULES] for one in options if PynixdOption.HOST_RULES in one), None)
     try:
-        wanted = said_yes(PynixdOption.HOST_RULES, said)
+        wanted = enabled if said is None else said_yes(PynixdOption.HOST_RULES, said)
         # By its value: `pynixd-pool-only false` names no place.
         named = builders or any(
             one.get(PynixdOption.POOL) or said_yes(PynixdOption.POOL_ONLY, one.get(PynixdOption.POOL_ONLY, "false"))

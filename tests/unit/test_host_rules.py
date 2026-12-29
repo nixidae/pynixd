@@ -284,6 +284,24 @@ async def test_a_client_can_leave_the_rules_of_the_host_out() -> None:
         rules_of((), [{PynixdOption.HOST_RULES: "flase"}], builders=False)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("option", [None, "true", "false"])
+async def test_the_setting_is_the_default_and_the_option_wins(enabled: bool, option: str | None) -> None:
+    world = World()
+    world.ctx.rule_plugin, world.ctx.host_rules = Texts(), _host(BIG)
+    world.ctx.settings.rules.enabled = enabled
+    engine = GoalEngine(world.ctx, Role.ADMIN)
+    client = _client({} if option is None else {PynixdOption.HOST_RULES: option})
+    async with engine.running():
+        reach = await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)
+    assert (reach is not None) == (enabled if option is None else option == "true")
+
+
+async def test_a_rule_of_the_client_counts_also_when_those_of_the_host_are_off() -> None:
+    rules = rules_of(_host(BIG), [{PynixdOption.RULE: "r"}], builders=False, enabled=False)
+    assert (rules.host, rules.client) == ((), Rule("pynixd-rule", "r"))
+
+
 async def test_a_rule_that_hangs_touches_no_other_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "RULE_LIMIT", 0.2)
     host = _host(BIG, "hang")
