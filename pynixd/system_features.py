@@ -11,11 +11,14 @@ arbitrary/custom feature strings (not in this module) are fully supported.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.derivation_output import OutputKind
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE
+
+from .daemon_extensions import BuildWithTermsRequest
+from .terms import NO_TERMS, Terms, read_terms
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Set as AbstractSet
@@ -98,7 +101,25 @@ def pool_asks(mandatory: AbstractSet[str], *, named: bool) -> AbstractSet[str]:
     return mandatory & {SystemFeature.UNSANDBOXED} if named else mandatory
 
 
-def effective_required_features(derivation: BasicDerivation) -> set[str]:
+class Derived(Protocol):
+    """A request to build one derivation."""
+
+    @property
+    def derivation(self) -> BasicDerivation: ...
+
+
+def terms_of(request: Derived) -> Terms:
+    """What *request* asks of its builder beside the derivation. Raises :exc:`~pynixd.terms.TermsError`."""
+    return read_terms(request.terms) if isinstance(request, BuildWithTermsRequest) else NO_TERMS
+
+
+def effective_required_features(request: Derived) -> set[str]:
+    """What a store must offer for *request*: the features of its derivation (:func:`derivation_features`), and those of
+    its terms (:attr:`Terms.features <pynixd.terms.Terms.features>`)."""
+    return derivation_features(request.derivation) | terms_of(request).features
+
+
+def derivation_features(derivation: BasicDerivation) -> set[str]:
     """What a backend still has to advertise for this derivation.
 
     **A function of pynixd and not a property of the wire model.** The set it
@@ -124,7 +145,7 @@ def effective_required_features(derivation: BasicDerivation) -> set[str]:
 
 
 def required_features(required: set[str], *, known_paths: bool) -> set[str]:
-    """:func:`effective_required_features` from the parts a parsed ``.drv`` has too: its features, and whether every
+    """:func:`derivation_features` from the parts a parsed ``.drv`` has too: its features, and whether every
     output's path is known."""
     features = required - PYNIXD_HANDLED_FEATURES
     if not known_paths:

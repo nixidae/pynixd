@@ -56,7 +56,7 @@ from ..serde import (
 )
 from ..serde.auth import Role
 from ..store.engine_store import EngineStore
-from ..system_features import BUILTIN_SYSTEM, SystemFeature
+from ..system_features import BUILTIN_SYSTEM, SystemFeature, terms_of
 from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
@@ -666,7 +666,7 @@ class GoalEngine:
         """Return a deduplicated BuildDerivationGoal for the given build request."""
         derivation = request.derivation
         fingerprint = await off_loop(text_size(derivation.env), lambda: _derivation_fingerprint(derivation))
-        key = BuildDerivationKey(str(request.drv_path), fingerprint, request.build_mode)
+        key = BuildDerivationKey(str(request.drv_path), fingerprint, request.build_mode, terms_of(request))
         async with self._lock:
             goal = self._goals.get(key)
             if goal is None:

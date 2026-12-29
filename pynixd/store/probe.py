@@ -19,7 +19,9 @@ from nix_daemon_protocol.store_dir import store_prefix
 from pynixd_store.builder.capabilities import BUILT_FEATURES
 from pynixd_store.utils import random_nix32_hash
 
+from ..daemon_extensions import BuildWithTermsRequest
 from ..serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, DerivationOutput, StorePath
+from ..terms import TERM_FEATURES
 
 __all__ = [
     "ACCEPTED",
@@ -81,7 +83,14 @@ Without it, no entry is "advertised nothing", and an empty proof could not be to
 
 
 def advertised_matrix(features: Iterable[str]) -> dict[str, set[str]]:
-    """The matrix a handshake's ``feature_matrix:<system>[:<feature>]`` entries name."""
+    """The matrix a handshake's ``feature_matrix:<system>[:<feature>]`` entries name.
+
+    Without the features of terms when the peer does not take the operation that carries them: a pynixd in front of the
+    builders repeats their features, and it can be older than they are.
+    """
+    features = set(features)
+    if BuildWithTermsRequest.name not in features:
+        features = {name for name in features if name.rpartition(":")[2] not in TERM_FEATURES}
     matrix: dict[str, set[str]] = {}
     for feature in features:
         parts = feature.split(":")

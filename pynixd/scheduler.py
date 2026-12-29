@@ -74,7 +74,7 @@ from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
-from .system_features import effective_required_features
+from .system_features import derivation_features, effective_required_features
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence, Set
@@ -600,7 +600,7 @@ class Scheduler:
         return target is not None and any(
             b.is_pending
             and target.store_id not in b.store_failures
-            and not hands_off(target, b, effective_required_features(b.request.derivation))
+            and not hands_off(target, b, effective_required_features(b.request))
             for b in self.queue.queue
         )
 
@@ -614,7 +614,7 @@ class Scheduler:
             and not b.is_done
             and b.started_at is None
             and b.assigned_store_id not in (None, target.store_id)
-            and hands_off(target, b, effective_required_features(b.request.derivation))
+            and hands_off(target, b, effective_required_features(b.request))
         ]
         for build in moving:
             log.info("build_taken_back", build_id=build.build_id, store_id=build.assigned_store_id, reason=reason)
@@ -765,7 +765,7 @@ class Scheduler:
         seconds = await self.expected_seconds(derivation)
         kind = AheadKind(
             platform=derivation.platform,
-            features=frozenset(effective_required_features(derivation)),
+            features=frozenset(derivation_features(derivation)),
             build_mode=build_mode,
             build_local=derivation.build_local,
             builders=reach.builders,

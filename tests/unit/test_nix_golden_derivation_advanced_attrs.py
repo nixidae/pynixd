@@ -18,7 +18,7 @@ from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from pynixd.goals.query_missing import substitutes_allowed
 from pynixd.goals.resolution import downstream_placeholder
-from pynixd.system_features import effective_required_features
+from pynixd.system_features import derivation_features
 from pynixd_store.builder import darwin
 from pynixd_store.builder.env import export_requests
 from pynixd_store.builder.outputs import OutputChecks, output_checks
@@ -261,7 +261,7 @@ def test_pynixd_reads_the_options_nix_reads(kind: str, stem: str) -> None:
     """`derivationOptionsFromStructuredAttrs`, `getRequiredSystemFeatures`, `substitutesAllowed`, `useUidRange`."""
     drv = basic(parse_drv(golden(kind, f"{stem}.drv"), name=stem))
     want = expected(kind, stem)
-    assert effective_required_features(drv) == want.required_features
+    assert derivation_features(drv) == want.required_features
     assert ("uid-range" in drv.required_system_features) == ("uid-range" in want.required_features)
     assert substitutes_allowed(parse_drv(golden(kind, f"{stem}.drv"), name=stem), None) == want.substitutes
     assert drv.build_local == want.prefer_local

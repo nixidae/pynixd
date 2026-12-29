@@ -27,6 +27,7 @@ from ..monitor import build_volume, local_disk
 from ..pressure import BuildLimit
 from ..serde import DrvOutput, Realisation, StorePath
 from ..system_features import BUILTIN_SYSTEM
+from ..terms import TERM_FEATURES
 from .base import Store
 
 if TYPE_CHECKING:
@@ -299,8 +300,7 @@ class ScheduledStore(Store):
             return features.issubset(sys_features)
         if not features:
             return True
-        _platform_specific = frozenset({"kvm", "apple-virt"})
-        return features.isdisjoint(_platform_specific)
+        return features.isdisjoint({"kvm", "apple-virt"} | TERM_FEATURES)
 
     # ── Resource metrics ────────────────────────────────────────────
 

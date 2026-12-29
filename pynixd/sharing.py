@@ -107,7 +107,7 @@ def _may_be_a_guest(build: QueuedBuild, store: PlacedStore) -> bool:
         build.builders is None
         and store.pool not in build.pools
         and build.request.build_mode == BuildMode.NORMAL
-        and not store.mandatory_features <= effective_required_features(build.request.derivation)
+        and not store.mandatory_features <= effective_required_features(build.request)
     )
 
 
@@ -117,6 +117,6 @@ def _could_use(build: QueuedBuild, store: PlacedStore) -> bool:
         store.pool in build.pools
         and not build.is_blacklisted(store.store_id)
         and store.supports_derivation(
-            derivation.platform, steered_features(store, build, effective_required_features(derivation))
+            derivation.platform, steered_features(store, build, effective_required_features(build.request))
         )
     )

@@ -503,3 +503,13 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
    :members:
    :no-index:
 ```
+
+---
+
+### Op 120 — BuildWithTerms
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.build_with_terms
+   :members:
+   :no-index:
+```

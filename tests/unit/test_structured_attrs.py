@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from pynixd.allocator import BuildAllocator
 from pynixd.serde import BasicDerivation
-from pynixd.system_features import effective_required_features
+from pynixd.system_features import derivation_features
 from pynixd_store.build_stats import identity_of
 
 
@@ -43,7 +43,7 @@ class TestRequiredSystemFeatures:
         """A `kvm` build otherwise matched every store, kvm or not."""
         drv = _structured(requiredSystemFeatures=["kvm", "big-parallel"])
 
-        assert effective_required_features(drv) == {"kvm", "big-parallel"}
+        assert derivation_features(drv) == {"kvm", "big-parallel"}
 
     def test_a_value_that_is_not_a_list_reads_as_none(self) -> None:
         """The builder refuses it with Nix's message; the scheduler must not raise."""

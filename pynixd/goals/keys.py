@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from pynixd_store.signing import key_overrides
 
+from ..terms import NO_TERMS, Terms
+
 if TYPE_CHECKING:
     from pynixd_store.signing import KeyOverrides
 
@@ -42,6 +44,8 @@ class BuildDerivationKey:
     drv_path: str
     derivation_fingerprint: str
     build_mode: BuildMode
+    terms: Terms = NO_TERMS
+    """Two derivations of one request can resolve to one build, and a rule can give each its own terms."""
 
 
 @dataclass(frozen=True)

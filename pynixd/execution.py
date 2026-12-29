@@ -164,6 +164,8 @@ class BuildConn(Protocol):
     @property
     def standard_features(self) -> frozenset[str]: ...
 
+    features: set[str]
+    """What the daemon named in the handshake, pynixd's own operations among it."""
     holds_roots: bool
 
     async def call(
@@ -1391,7 +1393,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         if fault is None:
             return None
         platform = build.request.derivation.platform
-        features = effective_required_features(build.request.derivation)
+        features = effective_required_features(build.request)
         local_forbidden = client_forbids_local(self.queue, build)
         untried = [
             other

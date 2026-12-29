@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from .config import StoreRankingSettings
-from .system_features import PYNIXD_HANDLED_FEATURES, effective_required_features, pool_asks
+from .system_features import PYNIXD_HANDLED_FEATURES, Derived, effective_required_features, pool_asks
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
     from .build_queue import QueuedBuild
     from .psi import CpuUtil, DiskSpace, SystemHealth
-    from .serde import BasicDerivation
 
 log = structlog.get_logger(__name__)
 
@@ -114,11 +113,6 @@ class Capable(Protocol):
     """A store as far as its platforms and features go."""
 
     def supports_derivation(self, system: str, features: set[str], /) -> bool: ...
-
-
-class Derived(Protocol):
-    @property
-    def derivation(self) -> BasicDerivation: ...
 
 
 class Placeable(Protocol):
@@ -788,7 +782,7 @@ class BuildAllocator[S: Candidate]:
         expected_build_seconds: float | None = None,
     ) -> RankedStores[S]:
         """Rank stores for a build using the injected ranker."""
-        build_features = effective_required_features(build.request.derivation)
+        build_features = effective_required_features(build.request)
 
         # The local store is a candidate like the others. The sort is stable,
         # so its place in this list decides a tie: last by default, as when it

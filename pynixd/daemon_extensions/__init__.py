@@ -4,6 +4,7 @@ These operations intentionally do not belong to the reusable Nix daemon
 protocol package: upstream Nix daemons do not define their opcodes.
 """
 
+from .build_with_terms import BuildWithTermsRequest as BuildWithTermsRequest
 from .delta import (
     DELTA_ZSTD_FEATURE as DELTA_ZSTD_FEATURE,
     AddDeltaFilesRequest as AddDeltaFilesRequest,

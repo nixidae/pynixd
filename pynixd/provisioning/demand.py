@@ -66,7 +66,7 @@ def counts_without_store(build: QueuedBuild) -> bool:
 def want_of(build: QueuedBuild, held_for: float | None = None, waited: float | None = None) -> Want:
     return Want(
         build.request.derivation.platform,
-        frozenset(effective_required_features(build.request.derivation)),
+        frozenset(effective_required_features(build.request)),
         held_for=held_for,
         pools=build.pools,
         alone=build.share is False,

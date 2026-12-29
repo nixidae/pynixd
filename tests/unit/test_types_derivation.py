@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from pynixd.serde import BasicDerivation, DerivationOutput, OutputKind
-from pynixd.system_features import effective_required_features
+from pynixd.system_features import derivation_features
 from pynixd_store.store_path import StorePath
 
 
@@ -185,10 +185,10 @@ class TestBasicDerivation:
 
         assert drv.has_text_hashed
 
-    def test_effective_required_features(self) -> None:
+    def test_derivation_features(self) -> None:
 
         drv = BasicDerivation(env={"requiredSystemFeatures": "kvm ca-derivations"}, platform="", builder="")
-        effective = effective_required_features(drv)
+        effective = derivation_features(drv)
         # Not stripped: a backend that cannot serve CA must stay excluded.
         assert "ca-derivations" in effective
         assert effective == {"kvm", "ca-derivations"}

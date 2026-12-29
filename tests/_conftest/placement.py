@@ -63,6 +63,7 @@ class FakeConn:
 
     def __init__(self, features: frozenset[str] = frozenset(), events: list[str] | None = None) -> None:
         self.standard_features = features
+        self.features = set(features)
         self.holds_roots = False
         self.calls: list[WireRequest] = []
         self.events = events

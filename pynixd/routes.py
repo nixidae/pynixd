@@ -26,7 +26,7 @@ from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
 from .limits import Limit, SetLimit
 from .reach import Reach, RouteSource
-from .system_features import effective_required_features
+from .system_features import derivation_features
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -352,7 +352,7 @@ def facts_of(
         pname=pname if isinstance(pname, str) and pname else package_of(name),
         system=derivation.platform,
         builder=derivation.builder,
-        features=sorted(effective_required_features(derivation)),
+        features=sorted(derivation_features(derivation)),
         outputs={each.output_name: each.path or None for each in parsed.outputs},
         inputs=[InputFacts(name=each, path=path) for each, path in inputs],
         attrs=sorted(derivation.env) if structured is None else list(structured.names),

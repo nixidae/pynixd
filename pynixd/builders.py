@@ -28,8 +28,9 @@ from .activity import next_activity_id
 from .build_grant import admitted
 from .build_result import result_succeeded
 from .constants import HANDSHAKE_TIMEOUT
+from .daemon_extensions import BuildWithTermsRequest
 from .deferred import DeferredPath
-from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
+from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text
 from .execution import (
     RemoteOutcome,
     add_temp_roots,
@@ -630,6 +631,9 @@ class RemoteBuild[T: Talks, L: Answers]:
         :class:`_OutputClock` posts each message to the build's log as it arrives. The response keeps only the
         terminating :class:`LogError`, which is never streamed.
         """
+        if isinstance(build.request, BuildWithTermsRequest) and build.request.name not in conn.features:
+            # Placement leaves such a store out by its features. The settings can name one that the daemon never named.
+            raise StoreRefuses(f"{store.store_id} does not take a build with terms")
         log.debug("build_executing", build_id=build.build_id, store_id=store.store_id)
         build.last_output_at = time.monotonic()
         if not queues:

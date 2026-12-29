@@ -64,6 +64,7 @@ derivation_plugins = [
 
 Each term needs one feature of the builder: `pynixd-memory-limit`, or the feature of the plugin (`impure-cache`, `extra-sccache`). The features of a build are those that its derivation requires and those of its terms.
 `effective_required_features` takes the request in place of the derivation, so all that ask it get both. The derivation itself does not change, and the build does not see them.
+`derivation_features` reads the derivation alone: for the facts of a rule, which come before the ruling.
 
 - A pool predicts the features of its plugins as today, and `pynixd-memory-limit` for Linux machines that build in the sandbox. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
   A template can pin an old installer, so this is no rare case.
@@ -76,7 +77,8 @@ Each term needs one feature of the builder: `pynixd-memory-limit`, or the featur
 
 - `EnsureDerivedPathGoal` makes it once. Queue, placement, execution and wire handle one object.
 - **Administrators only.** The handler refuses each other client before it does anything, as the delta operations do. A name that is missing in a handshake stops nobody. The operation is named to administrators only.
-- pynixd names it when it, one of its stores or one of its pools can hold a term. So an instance that builds nothing itself passes terms on. The sender looks for the name too, as an older instance in front repeats the features of its builders.
+- Each pynixd that knows the operation names it, also one that builds nothing itself: it passes the terms on. The *features* say who can hold a term.
+  An older instance in front of a builder repeats the builder's features and does not know the operation. So without the name, the sender drops the features of terms from what that instance offers (`advertised_matrix`).
 - The terms are part of the key of a build goal. Two derivations of one request can resolve to the same build, and today the limits of the last one win there. With the key, both reach the queue, and it decides.
 - A hand-over: a successor without the operation is no candidate, and the build stays with the old process.
 

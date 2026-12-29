@@ -23,6 +23,7 @@ from __future__ import annotations
 import pynixd.protocol  # noqa: F401 -- the import is what registers each extension
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.wire_ops import WIRE_REGISTRY
+from pynixd.daemon_extensions import BuildWithTermsRequest
 
 _STANDARD_CODES = frozenset(operation.code for operation in STANDARD_OPERATIONS)
 
@@ -63,7 +64,9 @@ def test_pynixd_advertises_each_operation_it_adds() -> None:
         pynixd.protocol.get_extension_features()
         | pynixd.protocol.delta_sink_features()
         | pynixd.protocol.delta_source_features()
+        | {BuildWithTermsRequest.name}
     )
+    assert BuildWithTermsRequest.name not in pynixd.protocol.get_extension_features(), "for administrators only"
     assert named == added
 
 

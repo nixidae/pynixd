@@ -381,7 +381,7 @@ class TransferEstimator:
     def _unpriced(self, build: QueuedBuild) -> _Unpriced | None:
         """What *build* lacks a price for, or ``None``."""
         platform = build.request.derivation.platform
-        features = effective_required_features(build.request.derivation)
+        features = effective_required_features(build.request)
         local_id = self.local_store.store_id
         stores = [
             store
@@ -915,7 +915,7 @@ class Placer[S: PlacedStore]:
         if target is None:
             return True
         try:
-            return not hands_off(target, build, effective_required_features(build.request.derivation))
+            return not hands_off(target, build, effective_required_features(build.request))
         except Exception:  # noqa: BLE001 -- `_place` asks the same, and fails this build alone
             return False
 
@@ -981,7 +981,7 @@ class Placer[S: PlacedStore]:
         *,
         lane: bool = False,
     ) -> bool:
-        build_features = effective_required_features(build.request.derivation)
+        build_features = effective_required_features(build.request)
         running_builds = with_lent_slots(self.queue, build, running_builds)
 
         # **A build that no live request wants does not take a slot.**

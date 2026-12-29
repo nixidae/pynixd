@@ -33,7 +33,7 @@ from ._lazy import ssh_connection_lost
 from .command_options import PynixdOption
 from .config import ScheduleMode
 from .connection import ClientConn
-from .daemon_extensions import DELTA_ZSTD_FEATURE
+from .daemon_extensions import DELTA_ZSTD_FEATURE, BuildWithTermsRequest
 from .exceptions import (
     ClosingError,
     OpNotImplementedError,
@@ -605,6 +605,8 @@ class DaemonProxy:
             our_features.add(wire.FEATURE_QUERY_ACTIVE_BUILDS)
         # A peer moves a delta only with a pynixd that names the ops; any other store gets the NAR, as from Nix.
         # The ops are for administrators, and a peer that sees them named tries them: a refusal ends its session.
+        if self.role >= Role.ADMIN:
+            our_features.add(BuildWithTermsRequest.name)
         if self.role >= Role.ADMIN and delta_sink(self.local_store) is not None:
             our_features |= delta_sink_features()
         if self.role >= Role.ADMIN and delta_source(self.local_store) is not None:

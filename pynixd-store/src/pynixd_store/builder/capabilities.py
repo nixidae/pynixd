@@ -47,6 +47,9 @@ SWITCHES: Final[Mapping[str, str]] = MappingProxyType(
 )
 """Each software feature, by the experimental feature that grants it (``getDefaultSystemFeatures``, ``store-api.cc:392``)."""
 
+MEMORY_LIMIT_FEATURE: Final = "pynixd-memory-limit"
+"""What a sandbox offers that can hold one build to a number of bytes. pynixd's own name; a rule asks for it, and no derivation."""
+
 RECURSIVE_FEATURES: Final[frozenset[str]] = frozenset({"recursive-nix", BUILDER_RPC})
 """The features whose builder talks to a store through a socket the sandbox serves."""
 

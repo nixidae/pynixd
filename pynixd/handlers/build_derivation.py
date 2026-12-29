@@ -1,4 +1,4 @@
-"""Handler for BuildDerivation (op 36)."""
+"""Handlers for BuildDerivation (op 36), and for BuildWithTerms (op 120), which administrators alone may send."""
 
 from __future__ import annotations
 
@@ -12,12 +12,15 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.store_path import StorePath
 
 from ..build_result import failure, success
-from ..exceptions import DelegationLoopError
+from ..daemon_extensions import BuildWithTermsRequest
+from ..exceptions import ClosingError, DelegationLoopError
 from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basic_derivation
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode
 from ..serde.auth import Role
 from ..serde.context import ReadContext
 from ..store.sandbox_builder import input_rejected
+from ..system_features import terms_of
+from ..terms import TermsError
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -56,7 +59,9 @@ class BuildDerivationHandler(Handler):
         """Decode BuildDerivation request, enqueue via scheduler or fallback to daemon, return result."""
         logger.debug("received_op")
 
-        self_req = await read_request(BuildDerivationRequest, ReadContext.from_request(ctx))
+        return await self._build(ctx, await read_request(BuildDerivationRequest, ReadContext.from_request(ctx)))
+
+    async def _build(self, ctx: RequestContext, self_req: BuildDerivationRequest) -> WireResponse | None:
         if ctx.role < Role.ADMIN:
             # Before Nix's own checks, so a refused derivation is never written. The path is the client's word,
             # and only names the derivation in the refusal.
@@ -104,6 +109,9 @@ class BuildDerivationHandler(Handler):
             return BuildDerivationResponse(result=answer_here.for_the_wire(ctx.proxy.standard_features))
 
         if not ctx.proxy.use_scheduler_for_builds:
+            if isinstance(self_req, BuildWithTermsRequest):
+                refused = "pynixd: a build with terms needs a scheduler, and this instance has none"
+                return BuildDerivationResponse(result=failure(refused).for_the_wire(ctx.proxy.standard_features))
             logger.debug("handle_local_mode_fallback")
             result: BuildDerivationResponse = await ctx.proxy.local_store.execute(self_req)
 
@@ -166,3 +174,20 @@ class BuildDerivationHandler(Handler):
                 # The request answered and this client left the stream: a finished
                 # build nobody else streams can go, log buffer and all.
                 await ctx.proxy.scheduler.queue.prune()
+
+
+class BuildWithTermsHandler(BuildDerivationHandler):
+    """Server handler for BuildWithTerms: the build of op 36, with what its builder must give it."""
+
+    op: ClassVar[int] = 120
+
+    async def handle(self, ctx: RequestContext) -> WireResponse | None:
+        if ctx.role < Role.ADMIN:
+            # Not only a name that is missing in the handshake: that stops nobody.
+            raise ClosingError(f"Operation '{BuildWithTermsRequest.name}' requires administrative privileges.")
+        request = await read_request(BuildWithTermsRequest, ReadContext.from_request(ctx))
+        try:
+            terms_of(request)
+        except TermsError as error:
+            return BuildDerivationResponse(result=failure(str(error)).for_the_wire(ctx.proxy.standard_features))
+        return await self._build(ctx, request)

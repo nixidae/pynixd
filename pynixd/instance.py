@@ -1136,8 +1136,7 @@ class Server:
         return [
             b
             for b in scheduler.queue.queue
-            if b.is_pending
-            and (target is None or not hands_off(target, b, effective_required_features(b.request.derivation)))
+            if b.is_pending and (target is None or not hands_off(target, b, effective_required_features(b.request)))
         ]
 
     async def _drain_watch(self) -> None:

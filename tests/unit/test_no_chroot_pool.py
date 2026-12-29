@@ -149,7 +149,7 @@ async def test_naming_the_pool_does_not_bring_it_a_build_that_does_not_ask_to_le
         build.builders, build.pools = frozenset(), (pool.name,)
 
     assert launchable([pool], build) is taken
-    asked = effective_required_features(build.request.derivation)
+    asked = effective_required_features(build.request)
     assert machine.supports_derivation(SYSTEM, steered_features(machine, build, asked)) is taken
 
 

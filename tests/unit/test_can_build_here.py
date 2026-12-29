@@ -12,7 +12,7 @@ import pytest
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd.allocator import can_build_here, can_build_locally
 from pynixd.serde import BasicDerivation
-from pynixd.system_features import effective_required_features
+from pynixd.system_features import derivation_features
 from tests._conftest.placement import FakeStore
 
 X86 = "x86_64-linux"
@@ -23,7 +23,7 @@ def _drv(platform: str, features: str = "") -> tuple[str, set[str]]:
     """The platform and the effective features of such a derivation, as the goal hands them on."""
     env = {"requiredSystemFeatures": features} if features else {}
     drv = BasicDerivation(platform=platform, builder="/bin/sh", env=env)
-    return drv.platform, effective_required_features(drv)
+    return drv.platform, derivation_features(drv)
 
 
 @pytest.mark.parametrize(
