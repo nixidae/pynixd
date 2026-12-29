@@ -119,13 +119,13 @@ async def test_a_build_that_names_a_pool_waits_for_it() -> None:
     scheduler.launchable = functools.partial(launchable, (SPOT,))
     steered = await _enqueue(scheduler, "1", "aarch64-linux")
     steered.builders = frozenset()
-    steered.pools = frozenset({"spot"})
+    steered.pools = ("spot",)
 
     await scheduler.schedule()
 
     assert steered.build_id in scheduler.no_candidate
     assert not steered.answer.done()
-    assert _waiting(scheduler) == [Want("aarch64-linux", pools=frozenset({"spot"}))]
+    assert _waiting(scheduler) == [Want("aarch64-linux", pools=("spot",))]
 
 
 def _steering_scheduler() -> Scheduler:
@@ -176,7 +176,7 @@ async def test_a_pool_named_on_the_ssh_command_steers_the_build() -> None:
         _request("1"), options=_options(4), askers=[_asker(**{"pynixd-pool": "spot"})]
     )
     build = scheduler.queue.by_id[build_id]
-    assert (build.builders, build.pools) == (frozenset(), frozenset({"spot"}))
+    assert (build.builders, build.pools) == (frozenset(), ("spot",))
 
     await scheduler.schedule()
 
@@ -241,7 +241,7 @@ async def test_an_empty_builders_still_takes_a_named_pool() -> None:
         _request("1"), options=set_options(overrides={"builders": ""}), askers=[_asker(**{"pynixd-pool": "spot"})]
     )
     build = scheduler.queue.by_id[build_id]
-    assert (build.builders, build.pools) == (frozenset(), frozenset({"spot"}))
+    assert (build.builders, build.pools) == (frozenset(), ("spot",))
 
 
 async def test_a_build_that_prefers_a_local_store_there_is_not_waits_for_a_launch() -> None:

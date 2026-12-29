@@ -54,7 +54,7 @@ class SessionTarget:
     """Where a client's ``builders`` lets its builds go, besides the local store."""
 
     stores: frozenset[StoreId]
-    pools: frozenset[str] = frozenset()
+    pools: tuple[str, ...] = ()
 
 
 class SessionBuilderError(MachinesError):
@@ -190,13 +190,14 @@ class SessionBuilders:
         # reopen during the close registers a store that the close then forgets.
         self._lock = anyio.Lock()
 
-    def named_pools(self, names: Iterable[str]) -> frozenset[str]:
-        """*names* as provisioning pools; raises :exc:`SessionBuilderError` for a name no pool has."""
+    def named_pools(self, names: Iterable[str]) -> tuple[str, ...]:
+        """*names* as provisioning pools, in the order of the settings; raises :exc:`SessionBuilderError` for a name no
+        pool has."""
         wanted = frozenset(names)
-        known = {pool.name for pool in self.settings.provisioning.pools}
-        for name in sorted(wanted - known):
+        known = [pool.name for pool in self.settings.provisioning.pools]
+        for name in sorted(wanted.difference(known)):
             raise SessionBuilderError(f"pynixd has no provisioning pool '{name}'")
-        return wanted
+        return tuple(name for name in known if name in wanted)
 
     async def stores_for(self, builders: str) -> SessionTarget | None:
         """The stores and pools of *builders*, or ``None`` when it names neither; raises :exc:`MachinesError`."""
@@ -213,10 +214,10 @@ class SessionBuilders:
             if not machines:
                 return None
             ids: set[StoreId] = set()
-            pools: set[str] = set()
+            pools: tuple[str, ...] = ()
             for machine in machines:
                 if machine.reference.scheme == POOL_SCHEME:
-                    pools |= self.named_pools([machine.reference.authority])
+                    pools = self.named_pools([*pools, machine.reference.authority])
                     continue
                 if self._enforce_sandbox:
                     # Whichever machine it names: an SSH address may lead back to this one, and the client chooses
@@ -238,7 +239,7 @@ class SessionBuilders:
                     self._open[spec.store_id] = store
                 self._last_needed[spec.store_id] = time.monotonic()
                 ids.add(spec.store_id)
-            result = SessionTarget(frozenset(ids), frozenset(pools))
+            result = SessionTarget(frozenset(ids), pools)
             self._by_value[builders] = result
             return result
 

@@ -209,9 +209,13 @@ class PoolRoute(BaseModel):
     name: str
     """The ``name`` of a pool in ``provisioning.pools``. A pool that does not exist, or cannot build for the ``system`` and the
     ``features`` of the derivation, fails the build."""
+    next: list[str] = Field(default_factory=list)
+    """More pools, the first choice first, for when ``name`` has no machine to give: its ``max_instances`` are all at work, or its
+    provider has none. A machine that is up takes the build, whichever of the pools it belongs to. ``share`` and ``timeout`` count
+    for all of them. Each one must be able to build the derivation."""
     only: bool = True
     """Whether the build runs on the pool and nowhere else. With ``false`` it may also run on this host and on each builder that
-    it could use without the rule. The pool then starts a machine when all of them are busy for its ``pressure_wait``, or when
+    it could use without the rule. A pool then starts a machine when all of them are busy for its ``pressure_wait``, or when
     none of them can build the derivation."""
     share: bool = True
     """Whether other builds may use the machine too. ``false`` waits for a machine with nothing else on it."""

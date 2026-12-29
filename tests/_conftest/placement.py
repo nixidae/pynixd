@@ -235,16 +235,14 @@ class FakeBuild:
     builders: frozenset[StoreId] | None = None
     failed_on: frozenset[StoreId] = frozenset()
     external_systems: frozenset[str] = frozenset()
-    pools: frozenset[str] = frozenset()
+    pools: tuple[str, ...] = ()
     not_here: bool = False
     guest_on: frozenset[StoreId] = frozenset()
     leaves_machine: bool = False
     last_resort_from: float | None = None
 
     @classmethod
-    def on(
-        cls, platform: str, *, builders: frozenset[StoreId] | None = None, pools: frozenset[str] = frozenset()
-    ) -> FakeBuild:
+    def on(cls, platform: str, *, builders: frozenset[StoreId] | None = None, pools: tuple[str, ...] = ()) -> FakeBuild:
         return cls(FakeRequest(BasicDerivation(platform=platform, builder="/bin/sh")), builders, pools=pools)
 
     def is_blacklisted(self, store_id: StoreId) -> bool:

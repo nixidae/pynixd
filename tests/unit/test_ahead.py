@@ -5,8 +5,8 @@ from __future__ import annotations
 from pynixd.ahead import Ahead, AheadKind, Tally
 from pynixd.serde import BuildMode
 
-ARM = AheadKind("aarch64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=frozenset())
-X86 = AheadKind("x86_64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=frozenset())
+ARM = AheadKind("aarch64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=())
+X86 = AheadKind("x86_64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=())
 
 
 def test_builds_ahead_sum_by_kind() -> None:

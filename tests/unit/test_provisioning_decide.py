@@ -140,17 +140,17 @@ def test_a_build_that_names_the_pool_needs_not_its_mandatory_features() -> None:
     """A client's `builders` named the pool: that asks for it. Unnamed, the build must require `aws-spot` (#1425)."""
     assert not SPOT.builds(Want("aarch64-linux"))
     assert SPOT.builds(Want("aarch64-linux", frozenset({"aws-spot"})))
-    assert SPOT.builds(Want("aarch64-linux", pools=frozenset({"spot"})))
+    assert SPOT.builds(Want("aarch64-linux", pools=("spot",)))
 
 
 def test_a_build_that_names_another_pool_never_comes_here() -> None:
-    assert not SPOT.builds(Want("aarch64-linux", frozenset({"aws-spot"}), pools=frozenset({"other"})))
-    assert not ARM.builds(Want("aarch64-linux", pools=frozenset({"spot"})))
+    assert not SPOT.builds(Want("aarch64-linux", frozenset({"aws-spot"}), pools=("other",)))
+    assert not ARM.builds(Want("aarch64-linux", pools=("spot",)))
 
 
 def test_naming_a_pool_waives_no_system_and_no_feature() -> None:
-    assert not SPOT.builds(Want("x86_64-linux", pools=frozenset({"spot"})))
-    assert not SPOT.builds(Want("aarch64-linux", frozenset({"kvm"}), pools=frozenset({"spot"})))
+    assert not SPOT.builds(Want("x86_64-linux", pools=("spot",)))
+    assert not SPOT.builds(Want("aarch64-linux", frozenset({"kvm"}), pools=("spot",)))
 
 
 ONCE = Pool(name="once", systems=frozenset({"x86_64-linux"}), max_instances=2, single_use=True, idle_seconds=60)

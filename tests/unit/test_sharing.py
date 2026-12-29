@@ -36,8 +36,8 @@ if TYPE_CHECKING:
     from pynixd.builders import Builder
 
 ARM = "aarch64-linux"
-SHARED = Reach(frozenset(), frozenset({"arm"}), not_here=True, share=True)
-ALONE = Reach(frozenset(), frozenset({"arm"}), not_here=True, share=False)
+SHARED = Reach(frozenset(), ("arm",), not_here=True, share=True)
+ALONE = Reach(frozenset(), ("arm",), not_here=True, share=False)
 IDLE = 60
 """The pool's `idle_seconds`, in the settings of `_World`."""
 PRESSURE_WAIT = 60

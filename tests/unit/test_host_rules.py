@@ -575,7 +575,7 @@ async def test_the_daemon_keeps_the_rules_that_it_read(root: Path, monkeypatch: 
 
 async def test_the_build_says_whose_rule_named_its_pool() -> None:
     build = await queued(World().scheduler.queue)
-    reach = Reach(frozenset(), frozenset({"big"}), not_here=True, source=RouteSource.HOST, rule="/0.nix")
+    reach = Reach(frozenset(), ("big",), not_here=True, source=RouteSource.HOST, rule="/0.nix")
     build.wishes.clear()
     build.wish(RequestId(1), reach)
     build.settle()

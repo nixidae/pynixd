@@ -30,7 +30,7 @@ class AheadKind:
     build_local: bool
     builders: frozenset[StoreId] | None
     """The stores the client's ``builders`` names, as :meth:`Scheduler.reach` reads them."""
-    pools: frozenset[str]
+    pools: tuple[str, ...]
     not_here: bool = False
 
 

@@ -48,6 +48,29 @@ let
       pkgs.jq
     ];
   };
+  builder = {
+    imports = [
+      (pynixdNode package {
+        reverse_initiator = {
+          enabled = true;
+          join_ticket = "/run/vivarium/user-data";
+          systems = [ pkgs.stdenv.hostPlatform.system ];
+          system_features = [
+            feature
+            spare
+          ];
+          max_jobs = 1;
+          reconnect_min_delay = 1.0;
+          reconnect_max_delay = 5.0;
+        };
+      })
+    ];
+    vivarium.interfaces.eth1.segment = "fleet";
+    nix.settings.system-features = [
+      feature
+      spare
+    ];
+  };
 in
 vivariumLib.mkTest {
   name = "pynixd-provisioning";
@@ -112,6 +135,15 @@ vivariumLib.mkTest {
               idle_max_seconds = 15.0;
               launch_timeout = 300.0;
             }
+            # `nel.py` takes away its capacity: a rule names it before `big`.
+            {
+              name = "scarce";
+              template = "scarce";
+              systems = [ pkgs.stdenv.hostPlatform.system ];
+              features = [ feature ];
+              mandatory_features = [ feature ];
+              max_instances = 1;
+            }
           ];
         };
       })
@@ -134,29 +166,9 @@ vivariumLib.mkTest {
     };
   };
 
-  templates.builder = {
-    imports = [
-      (pynixdNode package {
-        reverse_initiator = {
-          enabled = true;
-          join_ticket = "/run/vivarium/user-data";
-          systems = [ pkgs.stdenv.hostPlatform.system ];
-          system_features = [
-            feature
-            spare
-          ];
-          max_jobs = 1;
-          reconnect_min_delay = 1.0;
-          reconnect_max_delay = 5.0;
-        };
-      })
-    ];
-    vivarium.interfaces.eth1.segment = "fleet";
-    nix.settings.system-features = [
-      feature
-      spare
-    ];
-  };
+  templates.builder = builder;
+  # It never boots: the cloud has none of it.
+  templates.scarce = builder;
 
   phases.provision = {
     script = ../../provisioning/phase.py;

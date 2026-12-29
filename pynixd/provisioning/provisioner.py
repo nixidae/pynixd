@@ -53,8 +53,9 @@ from .decide import (
     InstanceState,
     Pool,
     Want,
-    attribute,
+    assigned,
     backlog_machines,
+    choices,
     claiming_pool,
     decide,
     free_slots,
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskGroup
 
+    from nix_daemon_protocol.ids import BuildId
     from pynixd_store.provisioning_tables import InstanceRow, ProvisioningTables
 
     from ..build_queue import QueuedBuild
@@ -201,6 +203,8 @@ class Provisioner:
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
         self._ending: set[str] = set()
+        self._counts_for: dict[BuildId, str] = {}
+        """The pool that each build of the last step counts against (:func:`assigned`)."""
         self._cooldown: dict[str, float] = {}
         """Pools that may not launch yet, and when they may: the provider refused, or machines ended early."""
         self._early_ends: dict[str, int] = {}
@@ -252,9 +256,12 @@ class Provisioner:
         """The pool whose machine *build* waits for, or None; :func:`claiming_pool`, with this provisioner's state."""
         if self.launches_held or not counts(build):
             return None
-        now = self._clock()
-        cooling = {pool for pool, until in self._cooldown.items() if until > now}
+        cooling = self._cooling(self._clock())
         return claiming_pool(self.pools, want_of(build), expected_seconds, self._boots, taken, cooling, free)
+
+    def _cooling(self, now: float) -> frozenset[str]:
+        """The pools in their back-off: they start no machine at *now*."""
+        return frozenset(pool for pool, until in self._cooldown.items() if until > now)
 
     async def run(self) -> None:
         self.attach()
@@ -349,8 +356,15 @@ class Provisioner:
             busy,
             time.monotonic(),
         )
-        held = [self._retire(row, one, waiting) for row, one in zip(rows, held, strict=True)]
-        decision = decide(self.pools, waiting, held, now, self._paid())
+        cooling = self._cooling(now)
+        firsts = list(zip(waiting, assigned(self.pools, waiting, held, now, cooling), strict=True))
+        held = [self._retire(row, one, firsts) for row, one in zip(rows, held, strict=True)]
+        self._counts_for = {
+            want.build_id: pool.name
+            for want, pool in zip(waiting, assigned(self.pools, waiting, held, now, cooling), strict=True)
+            if pool is not None and want.build_id is not None
+        }
+        decision = decide(self.pools, waiting, held, now, self._paid(), cooling)
         by_id = {row.id: row for row in rows}
         for instance_id, reason in decision.terminate.items():
             await self._end(by_id[instance_id], reason)
@@ -370,7 +384,8 @@ class Provisioner:
                 self._early_end_reason.pop(pool_name, None)
                 self._refused.pop(pool_name, None)
                 if not await self._launch(pool_name, now):
-                    self._cool(pool_name, now + self._settings.heartbeat)
+                    # From now, not from the start of the step: a launch that ran into its limit took longer than this.
+                    self._cool(pool_name, self._clock() + self._settings.heartbeat)
                     break
                 await self._tell_coming(pool_name)
         for pool in self.pools:
@@ -395,7 +410,9 @@ class Provisioner:
             )
             for pool in weighted
         }
-        found = backlogs(self.pools, self._scheduler.queue.queue, self._scheduler.ahead.tallies(), slots)
+        found = backlogs(
+            self.pools, self._scheduler.queue.queue, self._scheduler.ahead.tallies(), slots, self._counts_for
+        )
         paid = {
             pool.name: backlog_machines(pool, found[pool.name], self._boots.get(pool.name, pool.boot_seconds))
             for pool in weighted
@@ -531,8 +548,9 @@ class Provisioner:
             return False
         return one.idle_since is None or self._clock() - one.idle_since < pool.idle_limit(one.boot_seconds)
 
-    def _retire(self, row: InstanceRow, one: Held, waiting: Sequence[Want]) -> Held:
-        """*one*, retiring when a waiting build of its pool needs what its machine lacks.
+    def _retire(self, row: InstanceRow, one: Held, firsts: Sequence[tuple[Want, Pool | None]]) -> Held:
+        """*one*, retiring when a waiting build of its pool needs what its machine lacks. *firsts*: the waiting builds, each
+        with its pool.
 
         A machine that lacks a feature no build waits for stays, and takes the builds it can.
         """
@@ -541,7 +559,6 @@ class Provisioner:
         if row.id not in self._retiring:
             store_id = store_id_of(row.id)
             proof = self._proofs[one.pool]
-            firsts = [(want, next((pool for pool in self.pools if pool.builds(want)), None)) for want in waiting]
             if all(pool is None or pool.name != one.pool or proof.takes(store_id, want) for want, pool in firsts):
                 return one
             log.info("provisioning_retiring", instance=row.id, pool=row.pool, builds=one.builds)
@@ -628,9 +645,12 @@ class Provisioner:
 
     async def _tell_full(self, decision: Decision, waiting: Sequence[Want], held: Sequence[Held]) -> None:
         """Tell the builds that wait for a pool with all its machines at work."""
-        demand = attribute(self.pools, waiting)
         for pool in self.pools:
-            wants = [want for want in waiting if pool.builds(want)]
+            wants = [
+                want
+                for want in waiting
+                if want.build_id is not None and self._counts_for.get(want.build_id) == pool.name
+            ]
             least = pool.slots if any(want.alone for want in wants) else 1
             # As `decide` counts them: one that goes away gives its place to another.
             lasting = [
@@ -642,7 +662,7 @@ class Provisioner:
                 and not one.retiring
             ]
             full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) >= least for one in lasting)
-            if demand[pool.name] and full and pool.name not in decision.launch:
+            if wants and full and pool.name not in decision.launch:
                 await self._tell_waiting(
                     pool.name, f"it may have {pool.max_instances} at once, and each one is at work", pressed=False
                 )
@@ -675,7 +695,7 @@ class Provisioner:
     ) -> None:
         """Tell *why* to the clients of each build that is demand for *pool_name*, unless they read one of *holds* last.
         *only_first*: only when they read nothing of a machine yet. *pressed*: also when another store takes the build
-        too, and all of them are busy. One pool speaks to a build, the one that :func:`attribute` counts it for. The provider's own words stay in the log: they
+        too, and all of them are busy. One pool speaks to a build, the one that :func:`assigned` counts it for. The provider's own words stay in the log: they
         can name the account's subnets and limits, and a client need not be trusted."""
         told = {(pool_name, words) for words in holds | {why}}
         for build in list(self._scheduler.queue.queue):
@@ -691,9 +711,14 @@ class Provisioner:
             ):
                 continue
             want = demand_of(build, not free, time.monotonic())
-            if want is not None and next((one.name for one in self.pools if one.builds(want)), None) == pool_name:
+            if want is not None and self._pool_of(build, want) == pool_name:
                 subject = WAITS_FOR_ANY if others else WAITS
                 await build.tell_wait(f"{subject}'{pool_name}': {why}", (pool_name, why))
+
+    def _pool_of(self, build: QueuedBuild, want: Want) -> str | None:
+        """The pool that *build* counts against: that of the last step, or the first choice of one that came since."""
+        counted = self._counts_for.get(build.build_id)
+        return counted if counted is not None else next((pool.name for pool in choices(self.pools, want)), None)
 
     async def _end(self, row: InstanceRow, reason: EndReason) -> None:
         if row.id in self._ending:

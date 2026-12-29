@@ -29,8 +29,8 @@ class Reach:
     builders: frozenset[StoreId] | None = None
     """The remote stores that the client's ``builders`` or a rule names, the only ones besides *pools*; ``None`` is
     pynixd's own."""
-    pools: frozenset[str] = frozenset()
-    """The provisioning pools that the client or a rule named."""
+    pools: tuple[str, ...] = ()
+    """The provisioning pools that the client or a rule named, the first choice first."""
     not_here: bool = False
     """Whether the build may never run on the local store."""
     share: bool | None = None
@@ -58,8 +58,8 @@ class Reach:
 ANYWHERE = Reach()
 
 
-def place_words(builders: Set[StoreId] | None, pools: Set[str], *, not_here: bool) -> str:
-    pool = f"pool '{', '.join(sorted(pools))}'" if pools else None
+def place_words(builders: Set[StoreId] | None, pools: Sequence[str], *, not_here: bool) -> str:
+    pool = ", else ".join(f"pool '{name}'" for name in pools) or None
     if builders is None:
         return "any builder" if pool is None else f"{pool} or any other builder"
     named = [f"builder '{store_id}'" for store_id in sorted(builders)]

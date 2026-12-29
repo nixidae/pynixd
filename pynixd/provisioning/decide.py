@@ -4,7 +4,8 @@ Pure: the provisioner loop reads the queue and its instance table, calls
 :func:`decide`, and does what the :class:`Decision` says.
 
 A waiting build counts against the first pool, in configuration order, that
-can build it. A pool launches enough instances to give each waiting build a
+can build it. One that names several pools counts against the first of them
+that has a machine for it (:func:`assigned`). A pool launches enough instances to give each waiting build a
 slot, less the slots of instances still booting or idle, up to its maximum.
 An instance under an interruption notice gives no slot: a replacement starts
 before it ends. So does one that lacks what a waiting build needs (:attr:`Held.retiring`). An instance that a build
@@ -40,7 +41,7 @@ from ..system_features import pool_asks
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence, Set
 
-    from nix_daemon_protocol.ids import StoreId
+    from nix_daemon_protocol.ids import BuildId, StoreId
 
     from ..config import ProvisioningPoolSettings
 
@@ -144,14 +145,16 @@ class Want:
     features: frozenset[str] = frozenset()
     held_for: float | None = None
     """For a build a busy store holds, seconds since it was queued; None when no store can take it."""
-    pools: frozenset[str] = frozenset()
-    """The pools the build's client named in ``builders``; empty is any pool whose features it meets."""
+    pools: tuple[str, ...] = ()
+    """The pools that the build's client or a rule named, the first choice first; empty is any pool whose features it
+    meets."""
     alone: bool = False
     """The build takes a whole machine: its client's rule says ``share = false``."""
     waited: float | None = None
     """For a build that a client's rule sends to a pool, seconds since it was queued."""
     gave_up: frozenset[StoreId] = frozenset()
     """The builders the build failed on too often: their free slots are none for it. nixidae/nixidae#2411."""
+    build_id: BuildId | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,18 +195,80 @@ class Decision:
     """Instances to end, by id."""
 
 
-def attribute(pools: Sequence[Pool], waiting: Sequence[Want]) -> Counter[str]:
-    """Waiting builds by the first pool that builds each; a build no pool builds counts nowhere."""
-    return Counter({name: len(wants) for name, wants in _by_pool(pools, waiting).items()})
+def choices(pools: Sequence[Pool], want: Want) -> list[Pool]:
+    """The pools that may start a machine for *want*, the first choice first. One that names no pool has one choice, the
+    first in configuration order."""
+    able = [pool for pool in pools if pool.builds(want)]
+    return sorted(able, key=lambda pool: want.pools.index(pool.name)) if want.pools else able[:1]
 
 
-def _by_pool(pools: Sequence[Pool], waiting: Sequence[Want]) -> dict[str, list[Want]]:
-    wants: dict[str, list[Want]] = {}
-    for want in waiting:
-        pool = next((pool for pool in pools if pool.builds(want)), None)
-        if pool is not None:
-            wants.setdefault(pool.name, []).append(want)
-    return wants
+def assigned(
+    pools: Sequence[Pool],
+    waiting: Sequence[Want],
+    held: Sequence[Held],
+    now: float,
+    cooling: Set[str] = frozenset(),
+) -> list[Pool | None]:
+    """For each of *waiting*, the pool that it counts against; ``None`` for one that no pool builds.
+
+    Of its :func:`choices`: the first with room for it on a machine that is up or boots, else the first that may start
+    one, else the first. A pool in *cooling* starts none now. Each build takes its room from the others, and the builds
+    with one choice go first. Without the first question, a pool whose back-off ends would start a machine beside the one
+    that another pool boots for the same build.
+    """
+    options = [choices(pools, want) for want in waiting]
+    found = [some[0] if some else None for some in options]
+    if all(len(some) < 2 for some in options):
+        return found
+    machines = {pool.name: [one for one in held if one.pool == pool.name and _lasts(pool, one, now)] for pool in pools}
+    slots = {one.id: free_slots(pool, one) for pool in pools for one in machines[pool.name]}
+    lent = {one.id: one.guests for ones in machines.values() for one in ones}
+    startable = {
+        pool.name: 0 if pool.name in cooling else pool.max_instances - len(machines[pool.name]) for pool in pools
+    }
+    planned = dict.fromkeys(startable, 0)
+    """The free slots of the machines that the builds before make their pool start."""
+
+    def takes_room(pool: Pool, want: Want) -> bool:
+        least = pool.slots if want.alone else 1
+        patient = want.waited is not None and want.waited < pool.pressure_wait
+        for one in machines[pool.name]:
+            if one.store_id in want.gave_up and one.store_id is not None:
+                continue
+            if slots[one.id] + (lent[one.id] if patient else 0) >= least:
+                from_guests = max(least - slots[one.id], 0)
+                slots[one.id] -= least - from_guests
+                lent[one.id] -= from_guests
+                return True
+        if planned[pool.name] >= least:
+            planned[pool.name] -= least
+            return True
+        return False
+
+    def starts_one(pool: Pool, want: Want) -> bool:
+        if startable[pool.name] <= 0:
+            return False
+        startable[pool.name] -= 1
+        planned[pool.name] += 0 if want.alone else pool.slots - 1
+        return True
+
+    for index in sorted(range(len(waiting)), key=lambda index: len(options[index])):
+        want = waiting[index]
+        found[index] = next(
+            (pool for ask in (takes_room, starts_one) for pool in options[index] if ask(pool, want)), found[index]
+        )
+    return found
+
+
+def attribute(
+    pools: Sequence[Pool],
+    waiting: Sequence[Want],
+    held: Sequence[Held] = (),
+    now: float = 0.0,
+    cooling: Set[str] = frozenset(),
+) -> Counter[str]:
+    """How many of *waiting* count against each pool (:func:`assigned`)."""
+    return Counter(pool.name for pool in assigned(pools, waiting, held, now, cooling) if pool is not None)
 
 
 def without_slot(pool: Pool, wants: Sequence[Want], held: Sequence[Held]) -> int:
@@ -254,16 +319,17 @@ def claiming_pool(
 ) -> str | None:
     """The pool that keeps *want* off every store outside it, or None. nixidae/nixidae#1736.
 
-    The first pool that builds it, as :func:`attribute` counts demand, claims a build expected to run at least
+    The first of its :func:`choices` claims a build expected to run at least
     :attr:`claim_weight` of its boots: the measured one in *boots*, else :attr:`boot_seconds`. A build of unknown length
     is short. A pool in *cooling* may not launch now, and one whose builds and claims in *taken* fill every
     slot of :attr:`max_instances` has no machine to give: neither claims, so the build goes elsewhere at once.
 
     A pool in *free* claims any build, short or not: one of its registered machines ranks for the build and has
     a free slot, so a machine the pool pays for takes work before the stores outside it, and the build waits
-    for no boot. nixidae/nixidae#1740.
+    for no boot. nixidae/nixidae#1740. Of several choices the first in *free* counts.
     """
-    pool = next((pool for pool in pools if pool.builds(want)), None)
+    some = choices(pools, want)
+    pool = next((pool for pool in some if pool.name in free), some[0] if some else None)
     if pool is None or pool.claim_weight is None:
         return None
     if pool.name in free:
@@ -314,6 +380,13 @@ def free_slots(pool: Pool, one: Held) -> int:
     return max(pool.slots - one.builds, 0)
 
 
+def _lasts(pool: Pool, one: Held, now: float) -> bool:
+    """Whether *one* stays for builds that wait: it is not about to end, and ended by nothing that :func:`decide` sees."""
+    overdue = one.state is InstanceState.PENDING and now - one.launched_at > pool.launch_timeout
+    spent = pool.single_use and one.used and one.builds == 0
+    return not (overdue or spent or one.retiring or one.notice is not None)
+
+
 def _idle(one: Held) -> bool:
     return one.state is InstanceState.RUNNING and one.builds == 0 and one.idle_since is not None
 
@@ -324,9 +397,14 @@ def decide(
     held: Sequence[Held],
     now: float,
     paid: Mapping[str, int] | None = None,
+    cooling: Set[str] = frozenset(),
 ) -> Decision:
-    """*paid*: by pool, the machines its backlog pays for (:func:`backlog_machines`)."""
-    demand = _by_pool(pools, waiting)
+    """*paid*: by pool, the machines its backlog pays for (:func:`backlog_machines`). *cooling*: the pools that start no
+    machine now; the caller holds back what is decided for one."""
+    demand: dict[str, list[Want]] = {}
+    for want, counts_for in zip(waiting, assigned(pools, waiting, held, now, cooling), strict=True):
+        if counts_for is not None:
+            demand.setdefault(counts_for.name, []).append(want)
     paid = paid or {}
     launch: dict[str, int] = {}
     terminate: dict[str, EndReason] = {}
@@ -342,8 +420,7 @@ def decide(
                     terminate[one.id] = EndReason.LACKING
             elif pool.single_use and one.used and one.builds == 0:
                 terminate[one.id] = EndReason.USED
-        live = [one for one in mine if one.id not in terminate]
-        lasting = [one for one in live if one.notice is None and not one.retiring]
+        lasting = [one for one in mine if _lasts(pool, one, now)]
         short_of_slots = without_slot(pool, wants, lasting)
         useless = [one for one in lasting if _idle(one) and all(one.store_id in want.gave_up for want in wants)]
         if short_of_slots and useless and len(lasting) >= pool.max_instances:

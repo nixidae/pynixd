@@ -215,7 +215,7 @@ class QueuedBuild:
 
         This one, :attr:`pools` and :attr:`not_here` are what the requests in :attr:`wishes` agree on.
         """
-        self.pools: frozenset[str] = frozenset()
+        self.pools: tuple[str, ...] = ()
         """The provisioning pools the client's ``builders`` names: their builders take this build, and lack of one
         launches one, whatever the pool's :attr:`mandatory_features`."""
         self.not_here = False

@@ -146,7 +146,7 @@ async def test_naming_the_pool_does_not_bring_it_a_build_that_does_not_ask_to_le
     machine.pool, machine.mandatory_features = pool.name, pool.mandatory_features
     build = await _enqueue(_scheduler(), "1", SYSTEM, requiredSystemFeatures=features)
     if named:
-        build.builders, build.pools = frozenset(), frozenset({pool.name})
+        build.builders, build.pools = frozenset(), (pool.name,)
 
     assert launchable([pool], build) is taken
     asked = effective_required_features(build.request.derivation)
@@ -157,7 +157,7 @@ def test_naming_a_pool_still_waives_its_other_mandatory_features() -> None:
     """The control for the rule above, in one place: `Pool.builds`."""
     plain = Pool("arm", frozenset({SYSTEM}), frozenset({"aws"}), frozenset({"aws"}))
     build = QueuedBuild(BuildId(1), request("x"), Answer())
-    build.builders, build.pools = frozenset(), frozenset({"arm"})
+    build.builders, build.pools = frozenset(), ("arm",)
     assert launchable([plain], build)
 
 

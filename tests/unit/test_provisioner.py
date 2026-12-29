@@ -1248,7 +1248,7 @@ async def test_a_client_reads_that_the_pool_is_full(world: _World, monkeypatch: 
         world.scheduler.on_store_added(store)
         store.build_limit.limit = 0
     build = await world.want("3", seconds=1)
-    build.builders, build.pools, build.not_here = frozenset(), frozenset({"arm"}), True
+    build.builders, build.pools, build.not_here = frozenset(), ("arm",), True
     await world.scheduler.schedule()
     assert build.build_id in world.scheduler.held_by_pressure
     held = world.provisioner._held
@@ -1336,9 +1336,7 @@ async def test_run_attaches_the_pools_to_the_scheduler(tmp_path: Path, monkeypat
         assert placed == {}, f"claimed: {build.build_id} waits"
 
 
-ARM_AHEAD = AheadKind(
-    "aarch64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=frozenset()
-)
+ARM_AHEAD = AheadKind("aarch64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=())
 
 
 def _ahead(world: _World, count: int, kind: AheadKind = ARM_AHEAD) -> None:
@@ -1471,7 +1469,7 @@ async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
         BuildMode.NORMAL,
         build_local=True,
         builders=None,
-        pools=frozenset(),
+        pools=(),
     )
     assert world.scheduler.ahead.tallies() == {kind: Tally(builds=1, unknown=1)}
 

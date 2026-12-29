@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from ..serde import BuildMode
 from ..system_features import effective_required_features
-from .decide import Backlog, Pool, Want
+from .decide import Backlog, Pool, Want, choices
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence, Set
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from ..build_queue import QueuedBuild
 
 
-def reaching(builders: frozenset[StoreId] | None, pools: frozenset[str]) -> bool:
+def reaching(builders: frozenset[StoreId] | None, pools: tuple[str, ...]) -> bool:
     """Whether a build may run on a pool's machine: its client named no builders, or named a pool."""
     return builders is None or bool(pools)
 
@@ -44,7 +44,7 @@ def reaches_pools(build: QueuedBuild) -> bool:
     return reaching(build.builders, build.pools)
 
 
-def counting(builders: frozenset[StoreId] | None, pools: frozenset[str], mode: int, build_local: bool) -> bool:
+def counting(builders: frozenset[StoreId] | None, pools: tuple[str, ...], mode: int, build_local: bool) -> bool:
     """Whether a build is a reason to launch a machine."""
     return reaching(builders, pools) and mode == BuildMode.NORMAL and not build_local
 
@@ -72,6 +72,7 @@ def want_of(build: QueuedBuild, held_for: float | None = None, waited: float | N
         alone=build.share is False,
         waited=waited,
         gave_up=frozenset(store_id for store_id in build.store_failures if build.is_blacklisted(store_id)),
+        build_id=build.build_id,
     )
 
 
@@ -97,15 +98,21 @@ def backlogs(
     queued: Iterable[QueuedBuild],
     ahead: Mapping[AheadKind, Tally],
     slots: Mapping[str, int],
+    counts_for: Mapping[BuildId, str] | None = None,
 ) -> dict[str, Backlog]:
     """Each pool's backlog: the queued builds no store took yet and the builds ahead, by the first pool that builds
-    each, as :func:`attribute` counts. *slots*: by pool, the build slots of the stores outside it that take its builds."""
+    each. *slots*: by pool, the build slots of the stores outside it that take its builds. *counts_for*: the pool of
+    each build that waits for a machine (:func:`~pynixd.provisioning.decide.assigned`), so that no second pool starts one
+    for it."""
+    by_name = {pool.name: pool for pool in pools}
+    counts_for = counts_for or {}
     known: dict[str, float] = {}
     unknown: dict[str, int] = {}
 
     def add(want: Want, seconds: float, without: int) -> None:
-        pool = next((pool for pool in pools if pool.builds(want)), None)
-        if pool is not None:
+        name = counts_for.get(want.build_id) if want.build_id is not None else None
+        found = [by_name[name]] if name is not None else choices(pools, want)
+        for pool in found[:1]:
             known[pool.name] = known.get(pool.name, 0.0) + seconds
             unknown[pool.name] = unknown.get(pool.name, 0) + without
 

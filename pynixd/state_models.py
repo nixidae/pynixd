@@ -80,7 +80,7 @@ class BuildRow(_Model):
     not_here: bool = False
     """Whether the local store may never take it."""
     pools: list[str] = []
-    """The pools that its clients or a rule named."""
+    """The pools that its clients or a rule named, the first choice first."""
     builders: list[str] | None = None
     """The builders that its clients or a rule named, the only ones that may take it besides :attr:`pools` and the local
     store; ``None``: pynixd's own."""

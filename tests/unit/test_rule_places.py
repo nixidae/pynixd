@@ -186,7 +186,7 @@ async def test_rather_the_pool_is_demand_only_after_the_wait_of_a_busy_store(pla
     build = await places.send("a", await places.reach(RATHER_BIG))
     assert build.build_id in places.scheduler.held_by_pressure
     [want] = wants([build], held={build.build_id}, now=build.enqueued_at + 5)
-    assert (want.pools, want.held_for, want.waited) == (frozenset({"big"}), 5, None)
+    assert (want.pools, want.held_for, want.waited) == (("big",), 5, None)
 
     first = places.machine_joins()
     await places.scheduler.schedule()
@@ -226,8 +226,8 @@ def _rule(reach: Reach, name: str) -> Reach:
 
 ON_NEAR = _rule(Reach(frozenset({NEAR}), not_here=True), "near")
 HERE = _rule(Reach(frozenset()), "here")
-RATHER = _rule(Reach(None, frozenset({"big"}), share=True), "rather")
-TIMED = _rule(Reach(frozenset(), frozenset({"big"}), not_here=True, share=True, timeout=300), "timed")
+RATHER = _rule(Reach(None, ("big",), share=True), "rather")
+TIMED = _rule(Reach(frozenset(), ("big",), not_here=True, share=True, timeout=300), "timed")
 
 
 @pytest.mark.parametrize(

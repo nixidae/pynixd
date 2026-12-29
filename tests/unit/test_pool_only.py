@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 
 SYSTEM = "x86_64-linux"
 BIG = Pool("big", frozenset({SYSTEM}), features=frozenset({"aws"}), mandatory_features=frozenset({"aws"}))
-BIG_NAME = frozenset({"big"})
+BIG_NAME = ("big",)
 ONLY_BIG = Reach(frozenset(), BIG_NAME, not_here=True)
 
 
@@ -150,9 +150,7 @@ async def test_a_build_for_the_pool_only_waits_for_a_machine_beside_a_free_local
     build = await world.build(env=env, max_jobs=max_jobs)
     assert world.placed == []
     assert not build.is_done
-    assert [dataclasses.replace(want, waited=None) for want in world.waiting()] == [
-        Want(SYSTEM, pools=frozenset({"big"}))
-    ]
+    assert [dataclasses.replace(want, waited=None) for want in world.waiting()] == [Want(SYSTEM, pools=("big",))]
 
     machine = world.machine_joins()
     await world.scheduler.schedule()
@@ -287,7 +285,7 @@ async def test_it_waits_for_the_pool_again_when_the_other_client_leaves(world: W
 
 
 OPEN = Reach()
-WISHES = st.sampled_from([OPEN, ONLY_BIG, Reach(frozenset(), frozenset({"small"}), not_here=True), Reach(frozenset())])
+WISHES = st.sampled_from([OPEN, ONLY_BIG, Reach(frozenset(), ("small",), not_here=True), Reach(frozenset())])
 
 
 @hypothesis_settings(derandomize=True, max_examples=200)

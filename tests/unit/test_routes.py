@@ -497,7 +497,7 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     async with engine.running():
         assert await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL) == Reach(
             frozenset(),
-            frozenset({"big"}),
+            ("big",),
             not_here=True,
             share=True,
             timeout=300,
@@ -671,7 +671,7 @@ async def _ensure(
 
 
 async def test_the_rule_is_asked_before_the_inputs_and_its_route_reaches_the_build() -> None:
-    reach = Reach(frozenset(), frozenset({"big"}), not_here=True)
+    reach = Reach(frozenset(), ("big",), not_here=True)
     events, _, engine = await _ensure(lambda: reach)
     assert [event for event, _ in events] == ["route", "expect", "input", "queued", "release", "built"]
     assert engine.build_goals[0].route == reach  # type: ignore[attr-defined]  # what the goal sets
@@ -697,7 +697,7 @@ async def test_a_rule_under_both_names_fails_the_build() -> None:
 
 def _waiting_goal(scheduler: _QueueScheduler, timeout: float | None) -> BuildDerivationGoal:
     goal = BuildDerivationGoal(cast("GoalEngine", BuildEngine(cast("Any", scheduler))), request("x"))
-    goal.route = Reach(frozenset(), frozenset({"big"}), not_here=True, timeout=timeout)
+    goal.route = Reach(frozenset(), ("big",), not_here=True, timeout=timeout)
     return goal
 
 
@@ -776,7 +776,7 @@ async def test_a_client_that_gives_up_reads_its_own_pool() -> None:
 
     async def joins() -> None:
         await goal.wait_until_it_reached_the_queue()
-        huge = Reach(frozenset(), frozenset({"huge"}), not_here=True)
+        huge = Reach(frozenset(), ("huge",), not_here=True)
         await scheduler.queue.enqueue(request("x"), from_goal_path=True, goal_request_id=RequestId(2), reach=huge)
 
     async with anyio.create_task_group() as group:

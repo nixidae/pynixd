@@ -280,7 +280,7 @@ def _rank_pools(build: FakeBuild) -> set[StoreId]:
 
 def test_a_client_that_names_a_pool_builds_on_its_builders_and_locally() -> None:
     """The pool's `mandatory_features` yield to the name; another pool's and the fleet do not take the build."""
-    assert _rank_pools(FakeBuild.on(SYSTEM, builders=frozenset(), pools=frozenset({"spot"}))) == {LOCAL_STORE_ID, SPOT}
+    assert _rank_pools(FakeBuild.on(SYSTEM, builders=frozenset(), pools=("spot",))) == {LOCAL_STORE_ID, SPOT}
 
 
 def test_a_build_that_names_no_pool_stays_off_its_builders() -> None:
@@ -291,11 +291,11 @@ def test_a_build_that_names_no_pool_stays_off_its_builders() -> None:
 async def test_a_pool_line_opens_no_store(tmp_path: Path) -> None:
     server = Server(tmp_path, pools=("spot",))
     target = await server.builders.stores_for("pynixd-pool://spot")
-    assert target == SessionTarget(frozenset(), frozenset({"spot"}))
+    assert target == SessionTarget(frozenset(), ("spot",))
     assert server.added == []
     mixed = await server.builders.stores_for(f"pynixd-pool://spot ; {tmp_path}/m2 - - 1 1")
     assert mixed is not None
-    assert (len(mixed.stores), mixed.pools) == (1, frozenset({"spot"}))
+    assert (len(mixed.stores), mixed.pools) == (1, ("spot",))
 
 
 @pytest.mark.parametrize(
@@ -328,7 +328,7 @@ async def test_under_enforce_sandbox_a_client_names_no_machine(uri: str, tmp_pat
 
 async def test_under_enforce_sandbox_a_client_still_names_a_pool(tmp_path: Path) -> None:
     server = Server(tmp_path, pools=("spot",), enforce_sandbox=True)
-    assert await server.builders.stores_for("pynixd-pool://spot") == SessionTarget(frozenset(), frozenset({"spot"}))
+    assert await server.builders.stores_for("pynixd-pool://spot") == SessionTarget(frozenset(), ("spot",))
 
 
 async def test_an_unknown_pool_is_refused(tmp_path: Path) -> None:

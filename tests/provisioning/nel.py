@@ -18,6 +18,7 @@ from vivarium_runner import Machine, Machines
 RULE = """{ drv, lib }:
 let pools = { ${drv.system} = "big"; };
 in lib.optionalAttrs (lib.hasPrefix "nel-heavy" drv.name) { pool = { name = pools.${drv.system}; timeout = 300; }; }"""
+NEXT = """{ ... }: { pool = { name = "scarce"; next = [ "big" ]; timeout = 300; }; }"""
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 
@@ -65,6 +66,7 @@ async def test(vms: Machines) -> None:
           other = drv "nel-other" "echo ${{heavy}} > $out";
           hostHeavy = drv "host-heavy" "read id < {BOOT_ID}; echo $id > $out; echo ${{light}} >> $out";
           hostHere = drv "host-heavy-here" "read id < {BOOT_ID}; echo $id > $out";
+          second = drv "nel-second" "read id < {BOOT_ID}; echo $id > $out";
           hostRefused = drv "host-refused" "echo > $out";
         }}
         """,
@@ -143,3 +145,16 @@ async def test(vms: Machines) -> None:
     said = await controller.files.read_text("/root/nel.err")
     assert "host-rule.nix' sends 'host-heavy' to pool 'big'" in said, said
     print("[test] the rule of the host sent a build to the pool, and the client sent no option")
+
+    # A machine that is up would take the build, whatever the order.
+    for one in await pool_instances(controller):
+        await cloud.wait_ended(one["id"], timeout=180)
+    before = {one["id"] for one in await pool_instances(controller)}
+    cloud.capacity["scarce"] = 0
+    out = await build(controller, "second", NEXT, 600)
+    assert (await controller.files.read_text(out)).strip() != here, "the build ran on the controller"
+    said = await controller.files.read_text("/root/nel.err")
+    assert "sends 1 of 1 builds to pool 'scarce', else pool 'big'" in said, said
+    assert "pool 'scarce': its provider has none free now" in said, said
+    assert len({one["id"] for one in await pool_instances(controller)} - before) == 1, "not one machine of `big`"
+    print("[test] the first pool had no machine, so the second one started it")

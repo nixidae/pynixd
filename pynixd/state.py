@@ -176,7 +176,7 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
                 and build.assigned_store_id is not None
                 and in_the_lane([build], build.assigned_store_id) == 1,
                 not_here=build.not_here,
-                pools=sorted(build.pools),
+                pools=list(build.pools),
                 builders=None if build.builders is None else sorted(build.builders),
                 rule=build.rule,
                 guest=build.is_building and build.guest,

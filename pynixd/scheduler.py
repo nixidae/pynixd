@@ -673,7 +673,7 @@ class Scheduler:
         Raises :exc:`SessionBuilderError` for a pool that does not exist, and for ``pynixd-pool-only`` with no pool.
         """
         builders = None
-        pools: frozenset[str] = frozenset()
+        pools: tuple[str, ...] = ()
         value = options.overrides.get("builders") if options is not None else None
         if value is not None and not value.strip():
             # Nix's word for "no remote builders": the build stays on the local store. An untrusted client may say it
@@ -681,10 +681,10 @@ class Scheduler:
             builders = frozenset()
         elif value and self.ctx.session_builders is not None:
             target = await self.ctx.session_builders.stores_for(value)
-            builders, pools = (target.stores, target.pools) if target is not None else (frozenset(), frozenset())
+            builders, pools = (target.stores, target.pools) if target is not None else (frozenset(), ())
         named = _option(askers, PynixdOption.POOL)
         if named and self.ctx.session_builders is not None:
-            pools |= self.ctx.session_builders.named_pools(name for name in named.split(",") if name)
+            pools = self.ctx.session_builders.named_pools([*pools, *filter(None, named.split(","))])
             if builders is None:
                 # Not `None`: the build runs on its pools and the local store only.
                 builders = frozenset()
@@ -725,17 +725,17 @@ class Scheduler:
         return Reach(builders, not_here=LOCAL_STORE_ID not in names)
 
     def _on_pool(self, route: PoolRoute, platform: str, features: Set[str]) -> Reach:
-        pool = route.name
-        builders = self.ctx.session_builders
-        if builders is None:
-            raise SessionBuilderError(f"pynixd has no provisioning pool '{pool}'")
-        builders.named_pools([pool])
-        [settings] = [one for one in self.ctx.settings.provisioning.pools if one.name == pool]
-        if not pool_of(settings).builds(Want(platform, frozenset(features), pools=frozenset({pool}))):
-            raise SessionBuilderError(f"pool '{pool}' does not build for {_needs(platform, features)}")
+        # The rule's order, not that of the settings.
+        names = tuple(dict.fromkeys([route.name, *route.next]))
+        pools = {pool.name: pool_of(pool) for pool in self.ctx.settings.provisioning.pools}
+        for name in names:
+            if name not in pools:
+                raise SessionBuilderError(f"pynixd has no provisioning pool '{name}'")
+            if not pools[name].builds(Want(platform, frozenset(features), pools=names)):
+                raise SessionBuilderError(f"pool '{name}' does not build for {_needs(platform, features)}")
         return Reach(
             frozenset() if route.only else None,
-            frozenset({pool}),
+            names,
             not_here=route.only,
             share=route.share,
             timeout=route.timeout,
