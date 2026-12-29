@@ -9,25 +9,41 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import anyio
 import anyio.lowlevel
 import pytest
+import structlog
+from pydantic import BaseModel, ValidationError
 
 from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from pynixd import routes
-from pynixd.command_options import PynixdOption
-from pynixd.config import RoutePluginSpec
+from pynixd.__main__ import build_parser
+from pynixd.cli import handover
+from pynixd.command_options import PynixdOption, renewed
+from pynixd.config import PynixdSettings
 from pynixd.connection import ClientConn
 from pynixd.goals import build_derivation, query_missing
 from pynixd.goals.build_derivation import BuildDerivationGoal
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
-from pynixd.plugins import load_route_plugin
+from pynixd.instance import Server
 from pynixd.reach import Reach
-from pynixd.routes import DrvFacts, RequestRule, Route, RouteError, facts_of, package_of, read_route
+from pynixd.routes import (
+    DrvFacts,
+    Facts,
+    RequestRule,
+    Route,
+    RouteError,
+    Rule,
+    client_rule,
+    facts_of,
+    package_of,
+    read_route,
+)
+from pynixd.rule_plugin import rule_plugin
 from pynixd.serde import BasicDerivation, BuildMode, BuildResultStatus, LogNext, QueryMissingRequest
 from pynixd.serde.auth import Role
 from pynixd.session_builders import SessionBuilderError
@@ -48,19 +64,23 @@ from tests.unit.test_query_missing_closure import Queue as MissingQueue, Store a
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
+    from pathlib import Path
 
-    from pynixd.routes import Ask, OpenRule
+    from pynixd.routes import Ask, RulePlugin
 
 DRV = StorePath("/nix/store/00000000000000000000000000000001-chromium-unwrapped-143.0.drv")
 BIG = {"pool": {"name": "big"}}
+RULE = Rule("pynixd-rule", "r")
 
 
-def _facts(path: str = str(DRV)) -> DrvFacts:
-    return DrvFacts(path, "x-1", "x", SYSTEM, [], [], fixedOutput=False, preferLocal=False, expectedSeconds=None)
+def _facts(path: str = str(DRV)) -> Facts:
+    return Facts(DrvFacts(path, "x-1", "x", SYSTEM, [], [], fixedOutput=False, preferLocal=False, expectedSeconds=None))
 
 
 class Plugin:
     """Opens rules that answer what *answer* does, and records what happened."""
+
+    options_model: ClassVar[type[BaseModel]] = BaseModel
 
     def __init__(self, answer: Callable[[DrvFacts], Any] = lambda _facts: {}) -> None:
         self.answer = answer
@@ -69,7 +89,7 @@ class Plugin:
         self.closes: Callable[[], Any] = anyio.lowlevel.checkpoint
 
     @contextlib.asynccontextmanager
-    async def __call__(self, text: str) -> AsyncIterator[Ask]:
+    async def open(self, text: str) -> AsyncIterator[Ask]:
         self.events.append(f"open {text}")
         await self.opens()
         try:
@@ -78,16 +98,16 @@ class Plugin:
             await self.closes()
             self.events.append("closed")
 
-    async def _ask(self, facts: DrvFacts) -> object:
-        self.events.append(f"ask {facts.path.rsplit('-', 1)[-1]}")
+    async def _ask(self, facts: Facts) -> object:
+        self.events.append(f"ask {facts.drv.path.rsplit('-', 1)[-1]}")
         await anyio.lowlevel.checkpoint()
-        answer = self.answer(facts)
+        answer = self.answer(facts.drv)
         return await answer if hasattr(answer, "__await__") else answer
 
 
 @contextlib.asynccontextmanager
-async def _open(plugin: OpenRule) -> AsyncIterator[RequestRule]:
-    rule = RequestRule(plugin, "the rule")
+async def _open(plugin: RulePlugin) -> AsyncIterator[RequestRule]:
+    rule = RequestRule(plugin, Rule("pynixd-rule", "the rule"))
     async with anyio.create_task_group() as group:
         group.start_soon(rule.run)
         try:
@@ -196,7 +216,7 @@ async def test_the_first_limit_ends_the_rule_for_the_request(monkeypatch: pytest
     started = time.monotonic()
     async with _open(plugin) as rule:
         for number in range(50):
-            with pytest.raises(RouteError, match="the rule in pynixd-route took longer than"):
+            with pytest.raises(RouteError, match="the rule in pynixd-rule took longer than"):
                 await rule.route(_facts(f"/nix/store/0-{number}"))
     assert time.monotonic() - started < 2, "each derivation waited for the limit"
     assert [event for event in plugin.events if event.startswith("ask")] == ([] if slow == "opens" else ["ask 0"])
@@ -223,17 +243,174 @@ async def test_a_cancelled_request_still_closes_its_rule() -> None:
     assert plugin.events[-1] == "closed"
 
 
-def open_rules(options: dict[str, Any]) -> object:
-    return options["opens"]
+class _Inner(BaseModel):
+    depth: int = 0
 
 
-def test_the_plugin_is_loaded_from_its_factory() -> None:
-    plugin = Plugin()
-    assert load_route_plugin(RoutePluginSpec(factory=f"{__name__}:open_rules", options={"opens": plugin})) is plugin
-    with pytest.raises(PluginError, match="opens no rule"):
-        load_route_plugin(RoutePluginSpec(factory=f"{__name__}:open_rules", options={"opens": 3}))
-    with pytest.raises(PluginError, match="cannot import the plugin module 'pynixd_nle'"):
-        load_route_plugin(RoutePluginSpec(factory="pynixd_nle:open_rules"))
+class _Options(BaseModel):
+    lib: str = "/lib"
+    inner: _Inner = _Inner()
+
+
+class Configured(Plugin):
+    options_model = _Options
+
+    def __init__(self, options: _Options) -> None:
+        super().__init__()
+        if options.lib == "/nowhere":
+            raise ValueError("no lib /nowhere")
+        self.options = options
+
+
+class OpensNothing:
+    options_model = _Options
+
+    def __init__(self, options: _Options) -> None: ...
+
+
+def _settings(name: str, options: dict[str, Any] | None = None, **more: Any) -> PynixdSettings:  # Any: settings
+    plugin = {"factory": name if ":" in name else f"{__name__}:{name}", "options": options or {}}
+    return PynixdSettings.model_validate({"rules": {"plugin": plugin}, **more})
+
+
+def test_the_plugin_gets_its_own_settings() -> None:
+    chosen = rule_plugin(_settings("Configured", {"lib": "/x", "inner": {"depth": 3}}))
+    assert chosen is not None
+    plugin = chosen.load()
+    assert isinstance(plugin, Configured)
+    assert plugin.options == _Options(lib="/x", inner=_Inner(depth=3))
+    assert rule_plugin(PynixdSettings()) is None
+
+
+@pytest.mark.parametrize(
+    ("factory", "says"),
+    [
+        ("pynixd_nle:Nel", "cannot import the plugin module 'pynixd_nle'"),
+        ("_facts", "_facts' is no plugin for rules: it has no 'options_model'"),
+        ("OpensNothing", "OpensNothing' is no plugin for rules: it has no method 'open'"),
+        ("tests.unit.broken_plugin:Rules", "cannot import the plugin module .*: RuntimeError: no engine here"),
+    ],
+)
+def test_a_wrong_plugin_is_refused_before_it_is_loaded(factory: str, says: str) -> None:
+    """`check-settings` goes this far only."""
+    with pytest.raises(PluginError, match=says):
+        rule_plugin(_settings(factory))
+
+
+def test_a_plugin_that_cannot_use_its_options_says_so() -> None:
+    chosen = rule_plugin(_settings("Configured", {"lib": "/nowhere"}))
+    assert chosen is not None
+    with pytest.raises(PluginError, match="Configured' does not start: ValueError: no lib /nowhere"):
+        chosen.load()
+
+
+def test_an_unknown_option_of_the_plugin_is_an_unknown_setting() -> None:
+    """The model of the options does not forbid it: pynixd does, for each plugin."""
+    options = {"libb": "hunter2", "inner": {"dpeth": 1}}
+    with pytest.raises(ValidationError) as raised:
+        rule_plugin(_settings("Configured", options))
+    assert [(error["type"], error["loc"]) for error in raised.value.errors()] == [
+        ("unknown_setting", ("rules", "plugin", "options", "libb")),
+        ("unknown_setting", ("rules", "plugin", "options", "inner", "dpeth")),
+    ]
+    assert "hunter2" not in str(raised.value)
+    chosen = rule_plugin(_settings("Configured", options, allow_unknown_settings=True))
+    assert chosen is not None
+    assert chosen.unknown_settings == ("rules.plugin.options.libb", "rules.plugin.options.inner.dpeth")
+    assert chosen.options == _Options()
+
+
+def test_the_daemon_loads_the_plugin_and_logs_the_options_that_it_skips() -> None:
+    settings = _settings(
+        "Configured",
+        {"lib": "/x", "libb": 1},
+        allow_unknown_settings=True,
+        unix_path=None,
+        stores={"local": {"type": "local-socket", "managed": False}},
+    )
+    with structlog.testing.capture_logs() as logs:
+        server = Server(settings=settings)
+    assert isinstance(server.ctx.rule_plugin, Configured)
+    assert server.ctx.rule_plugin.options.lib == "/x"
+    skipped = [event["setting"] for event in logs if event["event"] == "unknown_setting_skipped"]
+    assert skipped == ["rules.plugin.options.libb"]
+
+
+@pytest.mark.parametrize("handover_path", ["/run/x", None])
+@pytest.mark.parametrize(
+    ("options", "says"),
+    [({"libb": 1}, "rules.plugin.options.libb"), ({"lib": "/nowhere"}, "no lib /nowhere")],
+)
+def test_a_hand_over_with_a_wrong_option_never_reaches_the_running_daemon(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    handover_path: str | None,
+    options: dict[str, object],
+    says: str,
+) -> None:
+    """The running one can refuse the hand-over, and then the unit restarts: with settings that do not start."""
+    path = tmp_path / "pynixd.json"
+    plugin = {"factory": f"{__name__}:Configured", "options": options}
+    path.write_text(json.dumps({"handover_path": handover_path, "rules": {"plugin": plugin}}))
+    monkeypatch.setenv("PYNIXD_CONFIG", str(path))
+    calls: list[str] = []
+
+    async def hand_over(*_args: object, **_more: object) -> int:
+        calls.append("hand over")
+        return 0
+
+    async def restart_instead(*_args: object) -> int:
+        calls.append("restart")
+        return 0
+
+    monkeypatch.setattr(handover, "hand_over", hand_over)
+    monkeypatch.setattr(handover, "restart_instead", restart_instead)
+    monkeypatch.setattr(handover, "setup_logging", lambda _settings: None)
+
+    def run() -> object:
+        args = build_parser().parse_args(["handover", "--unit", "pynixd.service", "--", "pynixd", "daemon"])
+        with pytest.raises(SystemExit) as ended:
+            args.func(args)
+        return ended.value.code
+
+    assert says in str(run())
+    assert calls == []
+    path.write_text(json.dumps({"handover_path": handover_path, "rules": {"plugin": {**plugin, "options": {}}}}))
+    assert run() == 0
+    assert calls == ["restart" if handover_path is None else "hand over"]
+
+
+def test_a_wrong_option_of_the_plugin_is_named_where_it_stands() -> None:
+    with pytest.raises(ValidationError) as raised:
+        rule_plugin(_settings("Configured", {"inner": {"depth": "{hunter2}"}}))
+    [error] = raised.value.errors()
+    assert error["loc"] == ("rules", "plugin", "options", "inner", "depth")
+    assert "valid integer" in error["msg"]
+    assert "hunter2" not in str(raised.value)
+
+
+def test_the_old_setting_says_where_it_went() -> None:
+    old = {"provisioning": {"route_plugin": {"factory": "pynixd_nel:open_rules"}}, "allow_unknown_settings": True}
+    with pytest.raises(ValidationError, match=r"route_plugin is gone: name the plugin in the setting rules\.plugin"):
+        PynixdSettings.model_validate(old)
+
+
+@pytest.mark.parametrize("name", [PynixdOption.RULE, PynixdOption.ROUTE])
+def test_a_client_names_its_rule_in_one_of_two_ways(name: PynixdOption) -> None:
+    assert client_rule({name: "r", PynixdOption.POOL: "big"}) == Rule(name, "r")
+    assert client_rule({}) is None
+
+
+def test_a_later_rule_replaces_an_earlier_one_under_either_name() -> None:
+    """Such as one on the SSH command, and then one in `SetOptions`."""
+    earlier = {PynixdOption.ROUTE: "old", PynixdOption.POOL: "big"}
+    assert renewed(earlier, {PynixdOption.RULE: "new"}) == {PynixdOption.RULE: "new", PynixdOption.POOL: "big"}
+    assert renewed(earlier, {PynixdOption.POOL: "small"}) == {PynixdOption.ROUTE: "old", PynixdOption.POOL: "small"}
+
+
+def test_a_rule_under_both_names_is_refused() -> None:
+    with pytest.raises(RouteError, match="'pynixd-rule' and 'pynixd-route', two names of one option"):
+        client_rule({PynixdOption.RULE: "r", PynixdOption.ROUTE: "r"})
 
 
 def _parsed(system: str = SYSTEM, env: dict[str, str] | None = None) -> Derivation:
@@ -243,8 +420,8 @@ def _parsed(system: str = SYSTEM, env: dict[str, str] | None = None) -> Derivati
     )
 
 
-def _engine(world: World, plugin: OpenRule | None) -> GoalEngine:
-    world.ctx.open_rule = plugin
+def _engine(world: World, plugin: RulePlugin | None) -> GoalEngine:
+    world.ctx.rule_plugin = plugin
     return GoalEngine(world.ctx, Role.ADMIN)
 
 
@@ -252,7 +429,7 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     plugin = Plugin(lambda _facts: {"pool": {"name": "big", "timeout": 300}})
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route("r", DRV, _parsed()) == Reach(
+        assert await engine.route(RULE, DRV, _parsed()) == Reach(
             frozenset(), frozenset({"big"}), not_here=True, share=True, timeout=300
         )
     assert plugin.events == ["open r", "ask 143.0.drv", "closed"]
@@ -272,7 +449,7 @@ async def test_a_pool_that_cannot_take_the_build_fails_it(
     engine = _engine(World(), Plugin(lambda _facts: answer))
     async with engine.running():
         with pytest.raises(SessionBuilderError, match=says):
-            await engine.route("r", DRV, _parsed(system, env))
+            await engine.route(RULE, DRV, _parsed(system, env))
 
 
 async def test_a_download_is_not_asked_about() -> None:
@@ -280,15 +457,15 @@ async def test_a_download_is_not_asked_about() -> None:
     plugin = Plugin(lambda _facts: BIG)
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route("r", DRV, _parsed("builtin")) is None
+        assert await engine.route(RULE, DRV, _parsed("builtin")) is None
     assert plugin.events == []
 
 
 async def test_without_a_plugin_the_build_fails() -> None:
     engine = _engine(World(), None)
     async with engine.running():
-        with pytest.raises(RouteError, match=r"has no plugin for it \('provisioning.route_plugin'\)"):
-            await engine.route("r", DRV, _parsed())
+        with pytest.raises(RouteError, match=r"has no plugin for them \('rules.plugin'\)"):
+            await engine.route(RULE, DRV, _parsed())
 
 
 async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
@@ -296,10 +473,12 @@ async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
     async with engine.running():
         pass
     with pytest.raises(RouteError, match="the request has ended"):
-        await engine.route("r", DRV, _parsed())
+        await engine.route(RULE, DRV, _parsed())
 
 
-async def _plan(answer: Callable[[DrvFacts], Any], builds: int = 2, *, rule: bool = True) -> tuple[list[str], Plugin]:
+async def _plan(
+    answer: Callable[[DrvFacts], Any], builds: int = 2, *, options: tuple[PynixdOption, ...] = (PynixdOption.RULE,)
+) -> tuple[list[str], Plugin]:
     """What a client reads that asks for the plan of *builds* derivations, each the input of the next one."""
     drvs = [StorePath(f"/nix/store/{number:032}-p{number}-1.drv") for number in range(1, builds + 1)]
     derivations = {}
@@ -312,7 +491,7 @@ async def _plan(answer: Callable[[DrvFacts], Any], builds: int = 2, *, rule: boo
     world.ctx._stores[LOCAL_STORE_ID] = cast("Any", MissingStore(derivations))
     world.scheduler.substitution_queue = cast("Any", MissingQueue({}))
     client = ClientConn(BytesWriter("client"))
-    client.pynixd_options = {PynixdOption.ROUTE: "r"} if rule else {}
+    client.pynixd_options = dict.fromkeys(options, "r")
     response = await _engine(world, plugin).query_missing(
         QueryMissingRequest(derived_paths={DerivedPath(f"{drvs[-1]}!out")}), client
     )
@@ -323,18 +502,18 @@ async def _plan(answer: Callable[[DrvFacts], Any], builds: int = 2, *, rule: boo
 async def test_the_plan_says_where_the_rule_sends_each_build() -> None:
     """Nix asks for the plan before each build and for a dry run, so a rule can be tried with no machine."""
     said, plugin = await _plan(lambda facts: BIG if facts.pname == "p1" else {})
-    assert said == ["'pynixd-route' sends 1 of 2 builds to pool 'big': p1-1\n"]
+    assert said == ["'pynixd-rule' sends 1 of 2 builds to pool 'big': p1-1\n"]
     assert plugin.events[-1] == "closed"
 
 
 async def test_the_plan_says_that_a_rule_names_nothing() -> None:
     said, _ = await _plan(lambda _facts: {})
-    assert said == ["'pynixd-route' sends none of 2 builds to a pool\n"]
+    assert said == ["'pynixd-rule' sends none of 2 builds to a pool\n"]
 
 
 async def test_the_plan_names_ten_builds_and_counts_the_rest() -> None:
     [said], _ = await _plan(lambda _facts: BIG, 12)
-    assert said.startswith("'pynixd-route' sends 12 of 12 builds to pool 'big': p1-1, ")
+    assert said.startswith("'pynixd-rule' sends 12 of 12 builds to pool 'big': p1-1, ")
     assert said.endswith("p10-1 and 2 more\n")
 
 
@@ -343,7 +522,7 @@ async def test_the_plan_names_ten_builds_and_counts_the_rest() -> None:
 )
 async def test_the_plan_warns_of_a_wrong_rule_once_and_goes_on(answer: object, says: str) -> None:
     [said], plugin = await _plan(lambda _facts: answer)
-    assert said.startswith(f"warning: 'pynixd-route' fails for '/nix/store/{1:032}-p1-1.drv': ")
+    assert said.startswith(f"warning: 'pynixd-rule' fails for '/nix/store/{1:032}-p1-1.drv': ")
     assert says in said
     assert sum(event.startswith("ask") for event in plugin.events) == 1
 
@@ -358,23 +537,36 @@ async def test_a_slow_rule_does_not_hold_a_large_plan(monkeypatch: pytest.Monkey
     [said], plugin = await _plan(lambda _facts: slow(), 50)
     asked = sum(event.startswith("ask") for event in plugin.events)
     assert asked < 10
-    assert said == f"'pynixd-route' sends none of the first {asked} of 50 builds to a pool\n"
+    assert said == f"'pynixd-rule' sends none of the first {asked} of 50 builds to a pool\n"
 
 
 async def test_a_plan_without_a_rule_asks_nothing() -> None:
-    said, plugin = await _plan(lambda _facts: BIG, rule=False)
+    said, plugin = await _plan(lambda _facts: BIG, options=())
     assert (said, plugin.events) == ([], [])
 
 
-async def _ensure(answer: Callable[[], Reach | None]) -> tuple[list[tuple[str, str]], Any, _Engine]:
+async def test_the_plan_speaks_of_the_option_that_the_client_sent() -> None:
+    said, _ = await _plan(lambda _facts: {}, options=(PynixdOption.ROUTE,))
+    assert said == ["'pynixd-route' sends none of 2 builds to a pool\n"]
+
+
+async def test_the_plan_warns_of_a_rule_under_both_names() -> None:
+    [said], plugin = await _plan(lambda _facts: BIG, options=(PynixdOption.RULE, PynixdOption.ROUTE))
+    assert said.startswith("warning: the session sends 'pynixd-rule' and 'pynixd-route'")
+    assert plugin.events == []
+
+
+async def _ensure(
+    answer: Callable[[], Reach | None], options: tuple[PynixdOption, ...] = (PynixdOption.RULE,)
+) -> tuple[list[tuple[str, str]], Any, _Engine]:
     """What happens for a derivation with one input, under a client with a rule that gives *answer*."""
     EVENTS.clear()
     engine = _Engine()
     engine.child_goal = _Child
 
-    async def route(text: str, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+    async def route(rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
         del drv_path, parsed
-        EVENTS.append(("route", text))
+        EVENTS.append(("route", rule.text))
         return answer()
 
     engine.route = route  # type: ignore[attr-defined]  # the engine's question
@@ -385,7 +577,7 @@ async def _ensure(answer: Callable[[], Reach | None]) -> tuple[list[tuple[str, s
         substituter_ids=(),
     )
     client = ClientConn(BytesWriter("client"))
-    client.pynixd_options = {PynixdOption.ROUTE: "the rule"}
+    client.pynixd_options = dict.fromkeys(options, "the rule")
     goal._watchers.append(client)
     return EVENTS, await result_of(goal), engine
 
@@ -397,14 +589,22 @@ async def test_the_rule_is_asked_before_the_inputs_and_its_route_reaches_the_bui
     assert engine.build_goals[0].route == reach  # type: ignore[attr-defined]  # what the goal sets
 
 
-async def test_a_wrong_rule_fails_the_build_before_its_inputs_are_built() -> None:
+@pytest.mark.parametrize("name", [PynixdOption.RULE, PynixdOption.ROUTE])
+async def test_a_wrong_rule_fails_the_build_before_its_inputs_are_built(name: PynixdOption) -> None:
     def wrong() -> Reach | None:
         raise RouteError("undefined variable 'drvv'")
 
-    events, result, _ = await _ensure(wrong)
+    events, result, _ = await _ensure(wrong, (name,))
     assert [event for event, _ in events] == ["route"]
     assert result.result.status == BuildResultStatus.MISC_FAILURE
-    assert "Reason: 'pynixd-route': undefined variable 'drvv'" in str(result.result.error_msg)
+    assert f"Reason: '{name}': undefined variable 'drvv'" in str(result.result.error_msg)
+
+
+async def test_a_rule_under_both_names_fails_the_build() -> None:
+    events, result, _ = await _ensure(lambda: None, (PynixdOption.RULE, PynixdOption.ROUTE))
+    assert events == []
+    assert result.result.status == BuildResultStatus.MISC_FAILURE
+    assert "Reason: the session sends 'pynixd-rule' and 'pynixd-route'" in str(result.result.error_msg)
 
 
 def _waiting_goal(scheduler: _QueueScheduler, timeout: float | None) -> BuildDerivationGoal:

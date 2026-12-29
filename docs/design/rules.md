@@ -1,6 +1,6 @@
 # What a rule decides
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. Nothing on this page is built. What exists is one kind of answer: a
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Step 1](#steps) is built: the settings, the option and the plugin's class. What exists besides is one kind of answer: a
 client's rule [sends a build to a pool](build-routes.md).
 
 A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
@@ -31,7 +31,7 @@ does not look at it, so a spelling mistake fails the start of pynixd and not the
 | Part | Where | Why it is not enough |
 | --- | --- | --- |
 | One rule for each request, its limits, one answer for each derivation | `RequestRule`, `Route`, `DrvFacts`, `pynixd/routes.py` | text from a client only; one key |
-| Loading a plugin by `module:callable` | `plugins.find_callable`, `load_route_plugin` | the options have no model |
+| Loading a plugin by `module:callable` | `plugins.find_callable` | the options had no model before step 1 |
 | Unknown settings | `unknown_settings.split_unknown` | walks pydantic models, and `options` is a `dict` |
 | A class with typed options for each plugin | proposal, [](plugins.md) | not built. This page takes its form for the one plugin here, so that the two fit |
 | Where one request lets a build run | `Reach`, `agreed`, `pynixd/reach.py` | has builders, pools and `not_here`; no order of pools |
@@ -74,7 +74,8 @@ does not look at it, so a spelling mistake fails the start of pynixd and not the
 - **The plugin stays `pynixd-nel`.** The name says what it is, Nix's language in pynixd, and nothing about routes. Each new hook point is one more
   question to a rule, so the name `rules` holds for them too.
 - **The settings move to `rules`**, a top level key: `rules.plugin` (`factory`, `options`), `rules.files`, later `rules.allow`.
-- **The option is `pynixd-rule`.** `pynixd-route` stays as a second name, as clients use it. A session that sends both gets an error.
+- **The option is `pynixd-rule`.** `pynixd-route` stays as a second name, as clients use it. A request with both gets an error.
+  What a session sends later replaces what it sent before, under either name.
 - `provisioning.route_plugin` is refused with a sentence that names `rules.plugin`. This needs a validator before the model, as
   `REMOVED_STORE_KEYS` has. One settings file cannot serve a pynixd before and after this change.
 - Metrics and log events keep their names. In the code, `Route` stays the word for the answer.
@@ -96,6 +97,7 @@ class RulePlugin(Protocol):
 
     def __init__(self, options: BaseModel) -> None: ...
     def open(self, text: str) -> AbstractAsyncContextManager[Ask]: ...
+
 
 type Ask = Callable[[Facts], Awaitable[object]]  # Facts: `drv`, and later `client`
 ```
@@ -155,7 +157,7 @@ one to the build wins.
 way, to go on without the rule, builds Chromium in the wrong place and says it in one line that nobody reads. The message names the file and both ways out:
 
 - `--option pynixd-host-rules false`, for one command. Only a client that sends pynixd's options has it, such as pynix; a stock `nix` does not send it;
-- for all: `PYNIXD_RULES` in the unit's environment replaces the settings' value, and a restart. The step that builds this tries it.
+- for all: `PYNIXD_RULES='{"files": []}'` in the unit's environment, and a restart. The environment goes over the file key by key, so the plugin stays. The step that builds this tries it.
 
 **Another client can still move the build.** When a client that no rule was asked for wants the same build, such as an untrusted one, the [route rests](build-routes.md#two-clients-want-the-same-build), and the build may run here. So a host's rule is
 a preference of the host's trusted clients. It is no guard.
@@ -242,7 +244,7 @@ recorded passes with the factor, to see which builds move.
 
 ### Steps
 
-1. **The plugin's class and options, and the names.** Closes the gap in `check-settings`. A host changes its settings once, here.
+1. **The plugin's class and options, and the names.** Built. Closes the gap in `check-settings`. A host changes its settings once, here.
 2. **`rules.files`**, with the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
 3. **Facts and the reference.**
 4. **Places.** In `Reach`.
@@ -292,7 +294,7 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 
 - A settings file with `provisioning.route_plugin` is refused, by `check-settings` when the host is built. The package and the settings change in one commit of the host.
 - The way back is the old generation, with the old key. No table changes.
-- `pynixd-route` works before and after.
+- `pynixd-route` works before and after. A hand-over back to an older pynixd drops the `pynixd-rule` of a session that is still open, and logs it: its next build runs without the rule.
 - A pool in a host's rule makes builds that wait for a machine more frequent. While one waits, an upgrade restarts pynixd, as today.
 - An old pynix sends no `pynixd-host-rules`. A new option to an old pynixd gets the warning of today for unknown `pynixd-` options.
 

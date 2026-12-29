@@ -7,6 +7,6 @@ in
 {
   services.pynixd = {
     package = pkgs.lib.mkForce pynixd.packages.pynixd-nel;
-    settings.provisioning.route_plugin.factory = "pynixd_nel:open_rules";
+    settings.rules.plugin.factory = "pynixd_nel:Nel";
   };
 }

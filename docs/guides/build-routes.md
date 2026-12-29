@@ -30,7 +30,7 @@ lib.optionalAttrs (drv.system == "aarch64-linux" && lib.elem drv.pname chromium)
 ```
 
 ```console
-$ pynix build --option pynixd-route "$(cat chromium-pool.nix)" --file . --attr phone
+$ pynix build --option pynixd-rule "$(cat chromium-pool.nix)" --file . --attr phone
 ```
 
 What happens depends on what is missing:
@@ -99,8 +99,8 @@ shows the names.
 A dry run asks the rule about each build, and rents nothing:
 
 ```console
-$ pynix build --dry-run --file . --attr chromium --option pynixd-route "$(cat chromium-pool.nix)"
-'pynixd-route' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
+$ pynix build --dry-run --file . --attr chromium --option pynixd-rule "$(cat chromium-pool.nix)"
+'pynixd-rule' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
 A real build prints the same line before it starts. `sends none of 57 builds to a pool`
@@ -163,7 +163,7 @@ lib.throwIf (drv.pname == "llvm") "${drv.name} must come from a cache: do not bu
 
 ```text
 error: Cannot build '/nix/store/bz6gc02w…-llvm-1.drv'.
-       Reason: 'pynixd-route': RuleError: error:
+       Reason: 'pynixd-rule': RuleError: error:
        …
               error: llvm-1 must come from a cache: do not build it here
 ```
@@ -198,7 +198,7 @@ them (`shares`).
 A rule that fails stops the build before its dependencies are built, with Nix's message:
 
 ```text
-Reason: 'pynixd-route': error: attribute 'nme' missing
+Reason: 'pynixd-rule': error: attribute 'nme' missing
        at «string»:1:15:
             1| { drv, lib }: drv.nme
              |               ^
@@ -219,7 +219,7 @@ pure. But it runs in pynixd's process, so a rule that uses up the memory stops p
 with it. That is why only trusted clients may send one.
 
 The option `lib` of the plugin takes another `lib` than the package's own:
-`route_plugin.options.lib = "${pkgs.path}/lib"`.
+`rules.plugin.options.lib = "${pkgs.path}/lib"`.
 
 ## From a stock nix
 
@@ -229,7 +229,7 @@ line break one blank, so write no `#` comment, and no `'`:
 
 ```bash
 rule='{ drv, ... }: if drv.pname == "hello" then { pool.name = "big"; } else { }'
-remote="nix-daemon --option pynixd-route '$rule'"
+remote="nix-daemon --option pynixd-rule '$rule'"
 store="ssh-ng://user@builder.example.org?remote-program=$(printf %s "$remote" | jq -sRr @uri)"
 nix build --store "$store" --eval-store auto --file . hello
 ```
@@ -237,4 +237,4 @@ nix build --store "$store" --eval-store auto --file . hello
 ## How it works
 
 pynixd's core knows no language. It gives a plugin the facts of one derivation, and reads the answer as data. NEL is the
-plugin for Nix, and one for another language can take its place (`provisioning.route_plugin`). The design, with what was measured: [A client's rule sends single builds to a pool](../design/build-routes.md).
+plugin for Nix, and one for another language can take its place (`rules.plugin`). The design, with what was measured: [A client's rule sends single builds to a pool](../design/build-routes.md).

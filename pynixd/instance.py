@@ -67,8 +67,8 @@ from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMon
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .operation_parts import PartsObserver, time_the_worker_threads
 from .placement import StartFailure, hands_off
-from .plugins import load_route_plugin
 from .recursive import RecursiveNix
+from .rule_plugin import rule_plugin
 from .scheduler import Scheduler
 from .serde.auth import Role
 from .serde.protocol import PynixdGCAction
@@ -376,7 +376,8 @@ class Server:
             kwargs.setdefault("unix_path", None)
             settings = PynixdSettings(**kwargs)
 
-        for name in settings.unknown_settings:
+        chosen = rule_plugin(settings)
+        for name in (*settings.unknown_settings, *(chosen.unknown_settings if chosen is not None else ())):
             log.warning("unknown_setting_skipped", setting=name)
 
         if stores is None:
@@ -398,8 +399,8 @@ class Server:
         self._mark_starting(stores)
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
-        if (route_plugin := settings.provisioning.route_plugin) is not None:
-            self.ctx.open_rule = load_route_plugin(route_plugin)
+        if chosen is not None:
+            self.ctx.rule_plugin = chosen.load()
         sessions = self.ctx.sessions
         self.ctx.session_builders = SessionBuilders(
             settings,

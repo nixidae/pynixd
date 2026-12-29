@@ -1,4 +1,4 @@
-"""The plugin's one part: :func:`open_rules`, and what each open rule holds."""
+"""The plugin's one part: :class:`Nel`, and what each open rule holds."""
 
 from __future__ import annotations
 
@@ -6,17 +6,19 @@ import dataclasses
 import json
 import os
 import re
-from collections.abc import AsyncGenerator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, ClassVar, Final
 
 import huggorm
 from huggorm.aio import release_memory
 from pydantic import BaseModel, ConfigDict, Field
 
+from pynixd.routes import Facts
+
 if TYPE_CHECKING:
-    from pynixd.routes import Ask, DrvFacts, OpenRule
+    from pynixd.routes import Ask
 
 LIB_VARIABLE: Final = "PYNIXD_NEL_LIB"
 """Names nixpkgs' ``lib`` when the options do not. The Nix package sets it."""
@@ -30,7 +32,7 @@ SETTINGS: Final = {
 }
 """Nix's settings, for the whole process: nothing else in pynixd evaluates Nix."""
 
-ARGUMENTS: Final = frozenset({"drv", "lib"})
+ARGUMENTS: Final = frozenset({"lib", *(each.name for each in dataclasses.fields(Facts))})
 SHAPE: Final = "A rule is a function that names its arguments, such as '{ drv, lib }: { }'"
 
 KEPT_HEAP: Final = 256 << 20
@@ -45,7 +47,7 @@ class RuleError(ValueError):
 
 
 class Options(BaseModel):
-    """``provisioning.route_plugin.options``."""
+    """``rules.plugin.options``."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -53,31 +55,34 @@ class Options(BaseModel):
     """nixpkgs' ``lib``, the directory. A rule reads no other file."""
 
 
-def open_rules(options: Mapping[str, Any]) -> OpenRule:  # Any: JSON, which Options reads
-    """What opens a rule, from the plugin's options. Raises :exc:`ValueError` for wrong ones: pynixd does not start."""
-    lib = Options.model_validate(dict(options)).lib
-    if not (lib / "default.nix").is_file():
-        raise ValueError(f"the option 'lib' of pynixd_nel is no directory with nixpkgs' lib: '{lib}'")
-    for name, value in SETTINGS.items():
-        huggorm.set_setting(name, value)
+class Nel:
+    """The :class:`~pynixd.routes.RulePlugin` for Nix. Raises :exc:`ValueError` for a ``lib`` that is not there."""
+
+    options_model: ClassVar[type[BaseModel]] = Options
+
+    def __init__(self, options: Options) -> None:
+        self._lib = options.lib
+        if not (self._lib / "default.nix").is_file():
+            raise ValueError(f"the option 'lib' of pynixd_nel is no directory with nixpkgs' lib: '{self._lib}'")
+        for name, value in SETTINGS.items():
+            huggorm.set_setting(name, value)
 
     @asynccontextmanager
-    async def open_rule(text: str) -> AsyncGenerator[Ask]:
+    async def open(self, text: str) -> AsyncGenerator[Ask]:
         # The session ends each evaluation in it, and the thread, before it lets go.
         async with huggorm.AsyncSession("dummy://") as session:
             state = session.eval(session.store())
-            mount = await state.mount(huggorm.filesystem_accessor(lib), "lib")
+            mount = await state.mount(huggorm.filesystem_accessor(self._lib), "lib")
             try:
                 rule = await state.eval_expr(text)
                 await _check(rule)
                 arguments = await state.eval_expr(
-                    f'facts: {{ lib = import (builtins.storeDir + "/{await mount.path()}"); '
-                    "drv = builtins.fromJSON facts; }"
+                    f'facts: builtins.fromJSON facts // {{ lib = import (builtins.storeDir + "/{await mount.path()}"); }}'
                 )
             except huggorm.errors.NixError as error:
                 raise RuleError(words(error)) from None
 
-            async def ask(facts: DrvFacts) -> object:
+            async def ask(facts: Facts) -> object:
                 try:
                     given = await arguments(await state.make_string(json.dumps(dataclasses.asdict(facts))))
                     # As Nix's `--arg`: the rule gets the arguments that it names.
@@ -89,8 +94,6 @@ def open_rules(options: Mapping[str, Any]) -> OpenRule:  # Any: JSON, which Opti
         held = huggorm.gc_stats()
         if held["heap_size"] - held["unmapped_bytes"] > KEPT_HEAP:
             await release_memory()
-
-    return open_rule
 
 
 async def _check(rule: huggorm.AsyncValue) -> None:

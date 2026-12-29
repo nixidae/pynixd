@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from .health import LoopLagMonitor
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
-    from .routes import OpenRule
+    from .routes import RulePlugin
     from .scheduler import Scheduler
     from .service import Builds
     from .session_builders import SessionBuilders
@@ -107,8 +107,8 @@ class PynixdContext:
     """What builds for the fronts' service (:obj:`service.served`); ``None`` is the goals. A build pod forwards to central."""
     session_builders: SessionBuilders | None = None
     """The stores of trusted clients' ``builders``; :class:`Server` sets it."""
-    open_rule: OpenRule | None = None
-    """What reads a client's ``pynixd-route`` (``provisioning.route_plugin``); :class:`Server` loads it."""
+    rule_plugin: RulePlugin | None = None
+    """What reads a client's ``pynixd-rule`` (``rules.plugin``); :class:`Server` loads it."""
     provisioner: Provisioner | None = None
     """The builders it launches, for ``pynixd state``; set when ``provisioning.pools`` is."""
     trust: TrustPolicy = field(default_factory=TrustPolicy)

@@ -24,7 +24,8 @@ or the socket of nix-daemon with `mode = "replace"`. On NixOS, that mode also se
 
 A setting on the first level is also an environment variable, with `PYNIXD_` in
 front: `PYNIXD_HTTP_PORT=8080`. The environment wins over the file. The value of
-a list or an object is JSON.
+a list or an object is JSON. An object goes over the one of the file key by key, and a
+list replaces the whole list.
 
 Check a file before you start pynixd with it. The modules do so when they build the
 system:

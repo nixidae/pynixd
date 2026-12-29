@@ -8,6 +8,7 @@ import structlog
 
 from nix_daemon_protocol.logs import LogNext
 
+from ..command_options import renewed
 from ..constants import FEATURE_SET_OPTIONS_BY_NAME
 from ..serde import SetOptionsRequest, SetOptionsResponse
 from ..serde.protocol import Verbosity
@@ -60,7 +61,7 @@ class SetOptionsHandler(Handler):
                 resp.logs.add(LogNext(text=warning_text(warning)))
 
         # A `SetOptions` value wins over one on the SSH command.
-        client.pynixd_options = {**client.pynixd_options, **kept.pynixd_options}
+        client.pynixd_options = renewed(client.pynixd_options, kept.pynixd_options)
         if kept.options is None:
             return resp
         # `ClientSettings::apply` sets the names it is given and leaves every

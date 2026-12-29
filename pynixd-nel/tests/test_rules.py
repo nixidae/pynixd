@@ -12,10 +12,10 @@ import anyio
 import huggorm
 import pytest
 
-from pynixd.config import RoutePluginSpec
-from pynixd.plugins import load_route_plugin
-from pynixd.routes import Ask, DrvFacts, OpenRule, RequestRule, RouteError
-from pynixd_nel import RuleError, open_rules
+from pynixd.config import PynixdSettings
+from pynixd.routes import Ask, DrvFacts, Facts, RequestRule, RouteError, Rule, RulePlugin
+from pynixd.rule_plugin import rule_plugin
+from pynixd_nel import Nel, Options, RuleError
 from pynixd_nel.rules import KEPT_HEAP
 
 pytestmark = pytest.mark.anyio
@@ -30,8 +30,8 @@ KEEPS_A_GIBIBYTE = (
 )
 
 
-def drv(name: str = "chromium-unwrapped-151.0", pname: str = "chromium-unwrapped") -> DrvFacts:
-    return DrvFacts(
+def drv(name: str = "chromium-unwrapped-151.0", pname: str = "chromium-unwrapped") -> Facts:
+    facts = DrvFacts(
         path=f"/nix/store/00000000000000000000000000000000-{name}.drv",
         name=name,
         pname=pname,
@@ -42,33 +42,34 @@ def drv(name: str = "chromium-unwrapped-151.0", pname: str = "chromium-unwrapped
         preferLocal=False,
         expectedSeconds=None,
     )
+    return Facts(drv=facts)
 
 
 @pytest.fixture
-def rules() -> OpenRule:
-    return open_rules({})
+def rules() -> RulePlugin:
+    return Nel(Options())
 
 
-async def answer(rules: OpenRule, text: str, facts: DrvFacts | None = None) -> object:
-    async with rules(text) as ask:
+async def answer(rules: RulePlugin, text: str, facts: Facts | None = None) -> object:
+    async with rules.open(text) as ask:
         return await ask(facts or drv())
 
 
-async def test_the_rule_of_the_guide(rules: OpenRule) -> None:
+async def test_the_rule_of_the_guide(rules: RulePlugin) -> None:
     text = """
       { drv, lib }:
       let arch = { x86_64-linux = "x86"; aarch64-linux = "arm"; }.${drv.system} or null;
       in lib.optionalAttrs (drv.pname == "chromium-unwrapped" && arch != null) {
         pool = { name = "aws-${arch}-big"; timeout = 300; };
       }"""
-    async with rules(text) as ask:
+    async with rules.open(text) as ask:
         assert await ask(drv()) == {"pool": {"name": "aws-arm-big", "timeout": 300}}
         assert await ask(drv("hello-2.12", "hello")) == {}
 
 
-async def test_a_rule_sees_every_fact(rules: OpenRule) -> None:
-    facts = drv()
-    seen = await answer(rules, "{ drv }: drv", facts)
+async def test_a_rule_sees_every_fact(rules: RulePlugin) -> None:
+    facts = drv().drv
+    seen = await answer(rules, "{ drv }: drv", Facts(drv=facts))
     assert seen == {
         "path": facts.path,
         "name": facts.name,
@@ -95,7 +96,7 @@ async def test_a_rule_sees_every_fact(rules: OpenRule) -> None:
         ("{ drv, ... }: { pool = x: x; }", ["cannot convert a function to JSON"]),
     ],
 )
-async def test_a_wrong_rule_says_what_is_wrong(rules: OpenRule, text: str, words: list[str]) -> None:
+async def test_a_wrong_rule_says_what_is_wrong(rules: RulePlugin, text: str, words: list[str]) -> None:
     with pytest.raises(RuleError) as refused:
         await answer(rules, text)
     said = str(refused.value)
@@ -103,8 +104,8 @@ async def test_a_wrong_rule_says_what_is_wrong(rules: OpenRule, text: str, words
     assert "\x1b" not in said
 
 
-async def test_a_derivation_that_fails_does_not_end_the_rule(rules: OpenRule) -> None:
-    async with rules('{ drv, ... }: if drv.pname == "bad" then throw "no" else { }') as ask:
+async def test_a_derivation_that_fails_does_not_end_the_rule(rules: RulePlugin) -> None:
+    async with rules.open('{ drv, ... }: if drv.pname == "bad" then throw "no" else { }') as ask:
         with pytest.raises(RuleError):
             await ask(drv("bad-1", "bad"))
         assert await ask(drv()) == {}
@@ -125,17 +126,17 @@ async def test_a_derivation_that_fails_does_not_end_the_rule(rules: OpenRule) ->
         '{ ... }: "${builtins.toFile "x" "y"}"',
     ],
 )
-async def test_a_rule_reaches_nothing_but_lib(rules: OpenRule, text: str) -> None:
+async def test_a_rule_reaches_nothing_but_lib(rules: RulePlugin, text: str) -> None:
     with pytest.raises(RuleError, match=r"forbidden|pure evaluation|not supported"):
         await answer(rules, text)
 
 
-async def test_a_rule_sees_no_environment_and_no_clock(rules: OpenRule, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_rule_sees_no_environment_and_no_clock(rules: RulePlugin, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET", "swordfish")
     assert await answer(rules, '{ ... }: [ (builtins.getEnv "SECRET") (builtins ? currentTime) ]') == ["", False]
 
 
-async def test_a_rule_with_no_end_stops_when_it_is_cancelled(rules: OpenRule) -> None:
+async def test_a_rule_with_no_end_stops_when_it_is_cancelled(rules: RulePlugin) -> None:
     began = time.monotonic()
     with anyio.move_on_after(0.3) as limit:
         await answer(rules, SPINS)
@@ -145,7 +146,7 @@ async def test_a_rule_with_no_end_stops_when_it_is_cancelled(rules: OpenRule) ->
     assert _evaluators() == 0
 
 
-async def test_a_cancel_while_a_rule_opens_leaves_nothing_behind(rules: OpenRule) -> None:
+async def test_a_cancel_while_a_rule_opens_leaves_nothing_behind(rules: RulePlugin) -> None:
     for step in range(20):
         with anyio.move_on_after(step / 1000):
             await answer(rules, "{ ... }: { }")
@@ -158,9 +159,9 @@ async def ask_once(ask: Ask) -> None:
     await ask(drv())
 
 
-async def test_rules_run_at_once(rules: OpenRule) -> None:
+async def test_rules_run_at_once(rules: RulePlugin) -> None:
     """Each has a thread of its own, so one with no end holds up no other."""
-    async with rules(SPINS) as spins, anyio.create_task_group() as tasks:
+    async with rules.open(SPINS) as spins, anyio.create_task_group() as tasks:
         tasks.start_soon(ask_once, spins)
         with anyio.fail_after(5):
             for _ in range(10):
@@ -168,7 +169,7 @@ async def test_rules_run_at_once(rules: OpenRule) -> None:
         tasks.cancel_scope.cancel()
 
 
-async def test_the_event_loop_goes_on_while_a_rule_works(rules: OpenRule) -> None:
+async def test_the_event_loop_goes_on_while_a_rule_works(rules: RulePlugin) -> None:
     """The collector stops every thread. 32 ms were measured with 1 GiB kept; the limit has room for a busy host."""
     longest = 0.0
 
@@ -186,8 +187,8 @@ async def test_the_event_loop_goes_on_while_a_rule_works(rules: OpenRule) -> Non
     assert longest < 1
 
 
-async def test_a_large_rule_gives_its_memory_back(rules: OpenRule) -> None:
-    async with rules(KEEPS_A_GIBIBYTE) as ask:
+async def test_a_large_rule_gives_its_memory_back(rules: RulePlugin) -> None:
+    async with rules.open(KEEPS_A_GIBIBYTE) as ask:
         await ask(drv())
         assert _mapped() > KEPT_HEAP
     assert _mapped() <= KEPT_HEAP
@@ -204,11 +205,17 @@ def _mapped() -> int:
     return held["heap_size"] - held["unmapped_bytes"]
 
 
+def settings(options: dict[str, object]) -> PynixdSettings:
+    return PynixdSettings.model_validate({"rules": {"plugin": {"factory": "pynixd_nel:Nel", "options": options}}})
+
+
 async def test_pynixd_asks_it_as_its_plugin() -> None:
     """The part of pynixd that opens, asks and closes, with the real plugin."""
+    chosen = rule_plugin(settings({}))
+    assert chosen is not None
     rule = RequestRule(
-        load_route_plugin(RoutePluginSpec(factory="pynixd_nel:open_rules")),
-        '{ drv, ... }: if drv.pname == "hello" then { } else { pool.nmae = "big"; }',
+        chosen.load(),
+        Rule("pynixd-rule", '{ drv, ... }: if drv.pname == "hello" then { } else { pool.nmae = "big"; }'),
     )
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(rule.run)
@@ -220,14 +227,17 @@ async def test_pynixd_asks_it_as_its_plugin() -> None:
 
 @pytest.mark.parametrize("options", [{"lib": "/nowhere"}, {"lib": 3}, {"libb": "/nix"}])
 def test_wrong_options_are_refused(options: dict[str, object]) -> None:
-    with pytest.raises(ValueError, match="lib"):
-        open_rules(options)
+    """Before pynixd runs for a wrong one, and at its start for a `lib` that is not there."""
+    with pytest.raises(ValueError, match="lib"):  # noqa: PT012 -- either call may refuse
+        chosen = rule_plugin(settings(options))
+        assert chosen is not None
+        chosen.load()
 
 
 def test_no_lib_at_all_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PYNIXD_NEL_LIB", raising=False)
     with pytest.raises(ValueError, match="lib"):
-        open_rules({})
+        Nel(Options())
 
 
 def test_the_import_changes_nothing_that_pynixd_relies_on() -> None:
@@ -244,7 +254,7 @@ def state():
     return mask, limits, signal.pthread_sigmask(signal.SIG_BLOCK, []), handlers, dict(os.environ), os.getcwd()
 before = state()
 import pynixd_nel
-pynixd_nel.open_rules({})
+pynixd_nel.Nel(pynixd_nel.Options())
 sys.exit(0 if state() == before else 1)
 """
     subprocess.run([sys.executable, "-c", script, *sys.path], check=True)

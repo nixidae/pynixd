@@ -129,6 +129,13 @@ remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When a client may send a rule
+
+From 29 December 2026, the plugin that reads a [rule](build-routes.md) has the setting `rules.plugin`, and its factory is a
+class: `rules.plugin.factory = "pynixd_nel:Nel"`. It was `provisioning.route_plugin`, with `pynixd_nel:open_rules`. Change
+the setting in the same update as the package: the check of the settings refuses the old one, and the running pynixd stays.
+Clients can go on with `--option pynixd-route`. Its new name is `pynixd-rule`.
+
 ## When a start checks fewer paths
 
 From 29 December 2026, pynixd remembers in the store database which paths are not on the disk yet. After a

@@ -18,9 +18,8 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
-from ..command_options import PynixdOption
 from ..machines import MachinesError
-from ..routes import RULE_LIMIT, RouteError
+from ..routes import RULE_LIMIT, RouteError, Rule, client_rule
 from ..serde import (
     LogNext,
     QueryMissingRequest,
@@ -147,12 +146,16 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         for text in walk.warnings if walk is not None else ():
             response.logs.add(LogNext(text=f"warning: {text}\n"))
         if walk is not None and self.client is not None:
-            rule = self.client.pynixd_options.get(PynixdOption.ROUTE)
-            if rule is not None and walk.builds:
-                response.logs.add(LogNext(text=f"{await self._what_the_rule_does(rule, walk.builds)}\n"))
+            try:
+                rule = client_rule(self.client.pynixd_options)
+            except RouteError as error:
+                response.logs.add(LogNext(text=f"warning: {error}\n"))
+            else:
+                if rule is not None and walk.builds:
+                    response.logs.add(LogNext(text=f"{await self._what_the_rule_does(rule, walk.builds)}\n"))
         return response
 
-    async def _what_the_rule_does(self, rule: str, builds: Mapping[StorePath, Derivation]) -> str:
+    async def _what_the_rule_does(self, rule: Rule, builds: Mapping[StorePath, Derivation]) -> str:
         """What the client's rule does with this plan. A client asks for one before it builds, and for a dry run: so a
         rule that names nothing, or fails, says so before a build runs in the wrong place."""
         sent: dict[str, list[str]] = {}
@@ -165,13 +168,13 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             try:
                 reach = await self.engine.planned_route(rule, drv_path, parsed)
             except (RouteError, MachinesError) as error:
-                return f"warning: '{PynixdOption.ROUTE}' fails for '{drv_path}': {error}"
+                return f"warning: '{rule.source}' fails for '{drv_path}': {error}"
             for pool in reach.pools if reach is not None else ():
                 sent.setdefault(pool, []).append(drv_path.base_name().removesuffix(".drv"))
         if not sent:
-            return f"'{PynixdOption.ROUTE}' sends none of {of} builds to a pool"
+            return f"'{rule.source}' sends none of {of} builds to a pool"
         return "\n".join(
-            f"'{PynixdOption.ROUTE}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
+            f"'{rule.source}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
             for pool, names in sorted(sent.items())
         )
 

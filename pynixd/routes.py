@@ -1,7 +1,7 @@
-"""A client's rule that sends single builds to a pool: docs/design/build-routes.md.
+"""A client's rule that sends single builds to a pool: docs/design/build-routes.md and docs/design/rules.md.
 
-Core knows no language. A plugin (``provisioning.route_plugin``) opens the text of a rule and gives back an :data:`Ask`,
-which answers the facts of one derivation with JSON data. Here is the rest: what the facts and the answer hold, how long
+Core knows no language. A plugin (:class:`RulePlugin`, ``rules.plugin``) opens the text of a rule and gives back an
+:data:`Ask`, which answers the facts of one derivation with JSON data. Here is the rest: what the facts and the answer hold, how long
 a rule may take, and one answer for each derivation of a request.
 """
 
@@ -13,7 +13,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import anyio
 import structlog
@@ -25,7 +25,7 @@ from .command_options import PynixdOption
 from .exceptions import error_text
 
 if TYPE_CHECKING:
-    from collections.abc import Set
+    from collections.abc import Mapping, Set
 
     from pynixd_store.store_path import StorePath
 
@@ -55,10 +55,46 @@ class DrvFacts:
     """From the builds before; ``None`` with no history."""
 
 
-type Ask = Callable[[DrvFacts], Awaitable[object]]
+@dataclass(frozen=True, slots=True)
+class Facts:
+    """The arguments that a rule can name, by their names. A plugin may add its own, such as NEL's ``lib``."""
+
+    drv: DrvFacts
+
+
+type Ask = Callable[[Facts], Awaitable[object]]
 """The answer to one derivation, as JSON data. Raises for a rule that fails; its text goes to the client."""
-type OpenRule = Callable[[str], AbstractAsyncContextManager[Ask]]
-"""Opens the text of a rule. It must end soon when it is cancelled. Leaving it closes the rule."""
+
+
+@runtime_checkable
+class RulePlugin(Protocol):
+    """A language of rules. ``rules.plugin.factory`` names the class."""
+
+    options_model: ClassVar[type[BaseModel]]
+    """The settings in ``rules.plugin.options``."""
+
+    def __init__(self, options: Any) -> None:  # Any: an instance of the plugin's own `options_model`
+        """Raises for options that it cannot use: pynixd does not start."""
+        ...
+
+    def open(self, text: str) -> AbstractAsyncContextManager[Ask]:
+        """Open the rule *text*. It must end soon when it is cancelled. Leaving it closes the rule."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    source: str
+    """Where it comes from, in the words of a message: the option's name."""
+    text: str
+
+
+def client_rule(options: Mapping[PynixdOption, str]) -> Rule | None:
+    """The rule among a session's *options*; raises :exc:`RouteError` when it is there under both names."""
+    given = [name for name in (PynixdOption.RULE, PynixdOption.ROUTE) if name in options]
+    if len(given) > 1:
+        raise RouteError(f"the session sends '{given[0]}' and '{given[1]}', two names of one option: send one")
+    return Rule(given[0], options[given[0]]) if given else None
 
 
 class PoolRoute(BaseModel):
@@ -145,9 +181,9 @@ class RequestRule:
     :meth:`run` owns the open rule, in a task of its own, since a rule must close in the task that opened it.
     """
 
-    def __init__(self, open_rule: OpenRule, text: str) -> None:
-        self._open_rule = open_rule
-        self._text = text
+    def __init__(self, plugin: RulePlugin, rule: Rule) -> None:
+        self._plugin = plugin
+        self._rule = rule
         self._ask: Ask | None = None
         self._settled = anyio.Event()
         """Set once the rule is open, or never will be."""
@@ -162,7 +198,7 @@ class RequestRule:
         opened = time.monotonic()
         with anyio.CancelScope(shield=True, deadline=anyio.current_time() + RULE_LIMIT) as scope:
             try:
-                async with self._open_rule(self._text) as ask:
+                async with self._plugin.open(self._rule.text) as ask:
                     scope.deadline = math.inf
                     log.info("route_rule_opened", seconds=round(time.monotonic() - opened, 3))
                     self._ask = ask
@@ -179,23 +215,23 @@ class RequestRule:
         if scope.cancelled_caught:
             if self._end.is_set():
                 log.warning("route_rule_stuck", limit=RULE_LIMIT)
-            self._broken = _too_long()
+            self._broken = self._too_long()
 
     def close(self) -> None:
         self._end.set()
 
-    async def route(self, facts: DrvFacts) -> Route:
+    async def route(self, facts: Facts) -> Route:
         """The rule's answer for one derivation, the same one for each output of it; raises :exc:`RouteError`."""
         await self._settled.wait()
         async with self._turn:
-            answer = self._answers.get(facts.path)
+            answer = self._answers.get(facts.drv.path)
             if answer is None:
-                answer = self._answers[facts.path] = await self._answer(facts)
+                answer = self._answers[facts.drv.path] = await self._answer(facts)
         if isinstance(answer, RouteError):
             raise answer
         return answer
 
-    async def _answer(self, facts: DrvFacts) -> Route | RouteError:
+    async def _answer(self, facts: Facts) -> Route | RouteError:
         if self._ask is None or self._broken is not None:
             return RouteError(self._broken or "the rule is closed")
         try:
@@ -203,13 +239,12 @@ class RequestRule:
                 return read_route(await self._ask(facts))
         except TimeoutError:
             # For the request, not for this derivation alone: a request of 1000 would wait 5 s for each.
-            self._broken = _too_long()
+            self._broken = self._too_long()
             return RouteError(self._broken)
         except RouteError as error:
             return error
         except Exception as error:
             return RouteError(error_text(error))
 
-
-def _too_long() -> str:
-    return f"the rule in {PynixdOption.ROUTE} took longer than {RULE_LIMIT:.0f} s"
+    def _too_long(self) -> str:
+        return f"the rule in {self._rule.source} took longer than {RULE_LIMIT:.0f} s"

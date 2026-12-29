@@ -34,8 +34,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import ModuleType
 
-    from .config import DerivationPluginSpec, RoutePluginSpec
-    from .routes import OpenRule
+    from .config import DerivationPluginSpec
 
 log = structlog.get_logger(__name__)
 
@@ -76,21 +75,12 @@ def find_callable(factory: str) -> Callable[..., Any]:  # Any: the caller checks
         raise PluginError(f"the plugin factory '{factory}' is not 'module:callable'")
     try:
         module = importlib.import_module(module_name)
-    except ImportError as e:
-        raise PluginError(f"cannot import the plugin module '{module_name}': {e}") from e
+    except Exception as e:
+        raise PluginError(f"cannot import the plugin module '{module_name}': {type(e).__name__}: {e}") from e
     make: Callable[..., Any] | None = getattr(module, attribute, None)
     if make is None or not callable(make):
         raise PluginError(f"the plugin module '{module_name}' has no callable '{attribute}'")
     return make
-
-
-def load_route_plugin(spec: RoutePluginSpec) -> OpenRule:
-    """What the factory of ``provisioning.route_plugin`` makes. Raises :exc:`PluginError`: pynixd does not start with a
-    broken one, as each build of a client that sends a rule would fail."""
-    opens: OpenRule = find_callable(spec.factory)(spec.options)
-    if not callable(opens):
-        raise PluginError(f"'{spec.factory}' made a {type(opens).__name__}, which opens no rule")
-    return opens
 
 
 def import_plugin(path: Path) -> ModuleType | None:

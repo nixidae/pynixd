@@ -84,8 +84,8 @@ vivariumLib.mkTest {
           # Launched builders carry a join token; no other builder exists here.
           authorized_builder_keys = null;
         };
+        rules.plugin.factory = "pynixd_nel:Nel";
         provisioning = {
-          route_plugin.factory = "pynixd_nel:open_rules";
           acceptor_host = "10.9.0.1";
           acceptor_port = acceptorPort;
           heartbeat = 5.0;

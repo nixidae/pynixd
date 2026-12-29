@@ -16,8 +16,12 @@ import shlex
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from .serde.auth import Role
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 PREFIX = "pynixd-"
 """huggorm's Nix sends an unregistered setting with this prefix in ``SetOptions`` (``nix-set-options-by-name.patch``)."""
@@ -34,14 +38,22 @@ class PynixdOption(StrEnum):
     POOL_ONLY = "pynixd-pool-only"
     """A Nix boolean: the session's builds run on the pools that the session names, and never here."""
 
+    RULE = "pynixd-rule"
+    """A rule that decides about single builds, in the language of ``rules.plugin`` (:mod:`pynixd.routes`)."""
     ROUTE = "pynixd-route"
-    """A rule that names the pool of single builds, in the language of ``provisioning.route_plugin``
-    (:mod:`pynixd.routes`)."""
+    """A second name of :attr:`RULE`. A session sends one of the two."""
 
 
 TRUSTED_ONLY: frozenset[PynixdOption] = frozenset(PynixdOption)
 """Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix, and a rule runs
 in pynixd's process."""
+
+
+def renewed(earlier: Mapping[PynixdOption, str], later: Mapping[PynixdOption, str]) -> dict[PynixdOption, str]:
+    """A session's options after it sent *later*: a rule under one name replaces an earlier one under the other."""
+    names = {PynixdOption.RULE, PynixdOption.ROUTE}
+    replaced = names if names & later.keys() else set()
+    return {**{name: value for name, value in earlier.items() if name not in replaced}, **later}
 
 
 _YES = frozenset({"true", "yes", "1"})

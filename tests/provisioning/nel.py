@@ -20,7 +20,7 @@ BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 
 async def build(vm: Machine, attr: str, rule: str | None, timeout: float) -> str:
-    option = "" if rule is None else f"--option pynixd-route {shlex.quote(rule)}"
+    option = "" if rule is None else f"--option pynixd-rule {shlex.quote(rule)}"
     built = await vm.succeed(
         f"pynix build --store daemon --file /root/nel.nix --attr {attr} {option} 2>/root/nel.err", timeout=timeout
     )
@@ -30,7 +30,7 @@ async def build(vm: Machine, attr: str, rule: str | None, timeout: float) -> str
 async def refused(vm: Machine, attr: str, rule: str) -> str:
     started = time.monotonic()
     _ = await vm.fail(
-        f"pynix build --store daemon --file /root/nel.nix --attr {attr} --option pynixd-route {shlex.quote(rule)}"
+        f"pynix build --store daemon --file /root/nel.nix --attr {attr} --option pynixd-rule {shlex.quote(rule)}"
         " 2>/root/nel.err",
         timeout=60,
     )
@@ -77,11 +77,11 @@ async def test(vms: Machines) -> None:
 
     await controller.succeed(
         "pynix build --dry-run --store daemon --file /root/nel.nix --attr heavy"
-        f" --option pynixd-route {shlex.quote(RULE)} 2>/root/nel.err",
+        f" --option pynixd-rule {shlex.quote(RULE)} 2>/root/nel.err",
         timeout=60,
     )
     said = await controller.files.read_text("/root/nel.err")
-    assert "'pynixd-route' sends 1 of 2 builds to pool 'big': nel-heavy" in said, said
+    assert "'pynixd-rule' sends 1 of 2 builds to pool 'big': nel-heavy" in said, said
     assert {one["id"] for one in await pool_instances(controller)} == before, "a dry run launched a machine"
 
     started = time.monotonic()

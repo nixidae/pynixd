@@ -146,11 +146,24 @@ def test_check_settings_answers_before_a_daemon_reads_the_file(
     assert "stores.local.managed is not set" in captured.err
 
     # The ordinary package has no NEL. The daemon would not start, and the machine would have no Nix daemon.
-    plugin = {"route_plugin": {"factory": "pynixd_nle:open_rules"}}
-    path.write_text(json.dumps({"stores": {"local": local}, "provisioning": plugin}))
+    path.write_text(json.dumps({"stores": {"local": local}, "rules": {"plugin": {"factory": "pynixd_nle:Nel"}}}))
     with pytest.raises(SystemExit):
         check()
-    assert "provisioning.route_plugin.factory: cannot import the plugin module" in capsys.readouterr().err
+    assert "rules.plugin.factory: cannot import the plugin module" in capsys.readouterr().err
+
+    # The daemon alone would find this one, at its start.
+    plugin = {"factory": "tests.unit.test_routes:Configured", "options": {"libb": "hunter2"}}
+    path.write_text(json.dumps({"stores": {"local": local}, "rules": {"plugin": plugin}}))
+    with pytest.raises(SystemExit):
+        check()
+    said = capsys.readouterr().err
+    assert "rules.plugin.options.libb: unknown setting 'libb'" in said
+    assert "hunter2" not in said
+    path.write_text(
+        json.dumps({"stores": {"local": local}, "rules": {"plugin": plugin}, "allow_unknown_settings": True})
+    )
+    check()
+    assert json.loads(capsys.readouterr().out)["unknown_settings"] == ["rules.plugin.options.libb"]
 
     path.write_text(json.dumps({"stores": {"b": {**_BUILDER, "nope": "hunter2"}}}))
     with pytest.raises(SystemExit) as ended:

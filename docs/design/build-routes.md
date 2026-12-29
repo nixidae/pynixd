@@ -91,7 +91,7 @@ rule of one line in either.
 ### What a user writes
 
 ```sh
-pynix build --file . --attr chromium --option pynixd-route '
+pynix build --file . --attr chromium --option pynixd-rule '
   { drv, lib }:
   let arch = { x86_64-linux = "x86"; aarch64-linux = "arm"; }.${drv.system} or null;
   in lib.optionalAttrs (drv.pname == "chromium-unwrapped" && arch != null) {
@@ -123,14 +123,17 @@ here for hours, and nobody hears of it. Price: each derivation is asked about tw
 
 ### The plugin
 
-`provisioning.route_plugin` has a `factory`, `module:callable`, and `options`, as `PythonPluginSpec` does for a store.
-The part of `load_derivation_plugin` that finds the callable becomes a function of its own, which both use. pynixd loads
-the plugin at its start, and does not start when that fails. Without a plugin, a session that sends `pynixd-route` gets an
+`rules.plugin` has a `factory`, `module:class`, and `options`, which the class describes with a model
+([](rules.md#the-plugin-and-its-settings)). pynixd loads
+the plugin at its start, and does not start when that fails. Without a plugin, a session that sends `pynixd-rule` gets an
 error for each build that it would have to do. The key is for this one plugin: when [](plugins.md) is built, it moves there.
 
 ```python
-type Ask = Callable[[DrvFacts], Awaitable[object]]  # JSON data; core turns it into a Route
-type OpenRule = Callable[[str], AbstractAsyncContextManager[Ask]]  # what the factory gives, from the options
+type Ask = Callable[[Facts], Awaitable[object]]  # JSON data; core turns it into a Route
+
+
+class RulePlugin(Protocol):
+    def open(self, text: str) -> AbstractAsyncContextManager[Ask]: ...
 ```
 
 - **Core opens a rule for a request** when the first derivation of that request must be built. A request that builds nothing
@@ -166,7 +169,7 @@ beside them. huggorm's generated half depends on anyio, and takes pynixd's fork 
 - **`packages.pynixd` does not change**: no huggorm, no larger closure.
 - **`packages.pynixd-nel` is a second pynixd**, with the plugin in its environment and the same wrapper (`PYNIXD_AGENTS`,
   `krunVariables`). A host takes it with `services.pynixd.package`, and sets
-  `provisioning.route_plugin.factory = "pynixd_nel:open_rules"`. With the ordinary package, that setting fails the build of
+  `rules.plugin.factory = "pynixd_nel:Nel"`. With the ordinary package, that setting fails the build of
   the host (`pynixd check-settings`), and not the start of pynixd.
 - **The machines of a pool keep the ordinary pynixd.** Only the controller asks rules.
 - `lib` is the `lib` of the nixpkgs that built the package (`PYNIXD_NEL_LIB`, which the wrapper sets). The option `lib` of the
@@ -276,7 +279,7 @@ that says to ask again.
 1. **Not here**, for a session: the option `pynixd-pool-only`, beside `pynixd-pool`. `not_here` in queue, placement, demand,
    state and hand-over, the wishes of each request, and the messages of a wait. It needs the repair of a machine that its build
    cannot use (nixidae/nixidae#2411) first. It has a use alone: today `--max-jobs 0` does this, and not over `ssh-ng://`.
-2. **Routes**: `pynixd-route`, `routes.py`, the wait of inputs, NEL, and the package `pynixd-nel`.
+2. **Routes**: `pynixd-rule`, `routes.py`, the wait of inputs, NEL, and the package `pynixd-nel`.
 3. **Share.** Before it, only builds with a route use the machine, and a rule that sets the key fails as for an unknown key.
 
 Each step is safe alone: without the options, nothing changes. Step 3 is the default for routes from its landing on.
@@ -339,10 +342,10 @@ A restart of pynixd ends the request, as today. The client asks again and sends 
 | Failure | Shown by |
 | --- | --- |
 | The rule fails, or gives a wrong answer | the build fails with the evaluator's words; log `route_failed` |
-| A rule takes too long | the build fails: `the rule in pynixd-route took longer than 5 s`; log `route_failed` |
+| A rule takes too long | the build fails: `the rule in pynixd-rule took longer than 5 s`; log `route_failed` |
 | A rule uses up the memory | pynixd dies, and systemd starts it again. The log line `route_rule_opened`, with the client, is the last one |
 | No machine comes | the client reads `waits for a machine of pool 'big': ...`, as today; `pynixd state` shows the pool, `not_here`, and how long each request still waits (`leaves_in_s`) |
-| A rule matches nothing | the client reads `'pynixd-route' sends none of 57 builds to a pool` before the build starts |
+| A rule matches nothing | the client reads `'pynixd-rule' sends none of 57 builds to a pool` before the build starts |
 | `pool.timeout` is over | the build fails with the last reason; log `route_timeout` |
 | A route rests, as another client wants the build | one line to the client; log `route_rests` |
 | A build ran here although a client had a route | the placement trace has the reason. Today the same trace says only that the local store won |
@@ -424,7 +427,7 @@ Left out on purpose, as only trusted clients send rules (the maintainer, 2026-12
 - **Rules for untrusted clients** need all three first.
 - **A machine before the inputs are there** (`pool.early`), and **a rule in the settings of a pool**.
 - **`--foption NAME FILE` in pynix**, which reads an option from a file, for rules that are long or used often. It gets an
-  issue when this is built. Until then: `--option pynixd-route "$(cat rule.nix)"`.
+  issue when this is built. Until then: `--option pynixd-rule "$(cat rule.nix)"`.
 - **`NIX_CONFIG` and `nix.conf`** change a rule: `#` ends the line, and blanks become one. Use `--option`.
 - **Builds inside a build** (recursive Nix) carry no client options, so no route.
 

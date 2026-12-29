@@ -48,7 +48,7 @@ from .constants import (
 from .experiments import Experiment
 from .nix_config import NixConfig
 from .store_mode import Storage
-from .unknown_settings import SettingsNotes, dotted, split_unknown
+from .unknown_settings import Location, SettingsNotes, dotted, split_unknown
 
 STABLE_CACHE = "https://cache.nixos.org"
 """The cache :attr:`gc_stable` holds stable by default: it removes nothing."""
@@ -952,15 +952,27 @@ class PythonPluginSpec(BaseModel):
     """Given to the factory as they are: each plugin owns their shape."""
 
 
-class RoutePluginSpec(BaseModel):
-    """The plugin that reads ``pynixd-route``, a trusted client's rule (:mod:`pynixd.routes`). It runs in pynixd's process."""
+class RulePluginSpec(BaseModel):
+    """The plugin that knows the language of the rules (:mod:`pynixd.routes`). It runs in pynixd's process."""
 
     model_config = ConfigDict(extra="forbid")
 
     factory: str
-    """``module:callable``. Called with :attr:`options`, it gives a :data:`pynixd.routes.OpenRule`."""
+    """``module:class``, a :class:`pynixd.routes.RulePlugin`. ``pynixd_nel:Nel`` is the one for Nix, in the package
+    ``pynixd-nel``."""
     options: dict[str, Any] = Field(default_factory=dict)
-    """Given to the factory as they are: each plugin owns their shape."""
+    """The plugin's own settings. Its class says which ones it has (``options_model``), and an unknown one is refused as
+    any unknown setting is."""
+
+
+class RulesSettings(BaseModel):
+    """Rules: functions that decide about single builds (``docs/guides/build-routes.md``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plugin: RulePluginSpec | None = None
+    """Lets a trusted client send a rule, with the option ``pynixd-rule``. ``None`` refuses each build of a session that
+    sends one."""
 
 
 class ContainerfilePluginSpec(BaseModel):
@@ -2368,10 +2380,11 @@ class KubernetesSettings(BaseModel):
     ``None`` reads no such label. docs/design/reserved-nodes.md."""
 
 
-class ProvisioningSettings(BaseModel):
+class ProvisioningSettings(SettingsNotes):
     """Builders started on demand, which register through the reverse acceptor. nixidae/nixidae#1198."""
 
     model_config = ConfigDict(extra="forbid")
+    removed_settings: ClassVar[frozenset[str]] = frozenset({"route_plugin"})
 
     provider: ProviderName = "vivarium"
     """The provider of each pool that names none."""
@@ -2402,14 +2415,21 @@ class ProvisioningSettings(BaseModel):
     """The machines to start, in order: a waiting build counts against the first pool that builds it."""
     heartbeat: float = Field(default=30.0, gt=0)
     """The longest the loop sleeps without a scheduling pass, a join or a leave to wake it."""
-    route_plugin: RoutePluginSpec | None = None
-    """Lets a trusted client send a rule that names the pool of single builds (``docs/guides/build-routes.md``). ``None``
-    refuses each build of a session that sends one."""
 
     @property
     def providers(self) -> frozenset[ProviderName]:
         """The providers the pools use."""
         return frozenset(pool.provider or self.provider for pool in self.pools)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_the_moved_plugin(cls, data: object) -> object:  # type: ignore[operator]  # zuban-bug: zuban calls the PydanticDescriptorProxy from @model_validator over @classmethod; pydantic documents this order, and mypy accepts it
+        if isinstance(data, dict) and "route_plugin" in data:
+            raise ValueError(
+                "route_plugin is gone: name the plugin in the setting rules.plugin. Its factory is a class,"
+                " 'pynixd_nel:Nel' for rules in Nix"
+            )
+        return data
 
     @model_validator(mode="after")
     def _provider_settings(self) -> ProvisioningSettings:
@@ -3205,6 +3225,8 @@ class PynixdSettings(BaseSettings):
     """
     provisioning: ProvisioningSettings = Field(default_factory=ProvisioningSettings)
     """Off while :attr:`pools` is empty. A pool needs the reverse acceptor and the store database."""
+    rules: RulesSettings = Field(default_factory=RulesSettings)
+    """Who may decide about single builds with a rule, and in which language."""
     pod_name: str | None = None
     """The pod pynixd runs in, from the downward API. With :attr:`pod_uid` and :attr:`pod_namespace`, each build pod
     names it as its owner, and the garbage collector deletes the build pods when that pod is gone."""
@@ -3432,6 +3454,29 @@ class PynixdSettings(BaseSettings):
     def unknown_settings(self) -> tuple[str, ...]:
         """The settings that :attr:`allow_unknown_settings` skipped, as ``stores.local.name``."""
         return self._unknown_settings
+
+    def read_part[M: BaseModel](self, data: object, model: type[M], at: Location) -> tuple[M, tuple[str, ...]]:
+        """*data*, which stands at *at* in these settings, as a *model* that they do not know, such as a plugin's.
+
+        Its faults are those of every other setting: an unknown key raises, or :attr:`allow_unknown_settings` skips it.
+        The second value names the skipped ones.
+        """
+        known, unknown = split_unknown(data, model, at)
+        if unknown and not self.allow_unknown_settings:
+            raise ValidationError.from_exception_data(type(self).__name__, [_unknown_setting(one) for one in unknown])
+        try:
+            return model.model_validate(known), tuple(map(dotted, unknown))
+        except ValidationError as error:
+            faults = [
+                InitErrorDetails(
+                    type=PydanticCustomError("plugin_option", "{said}", {"said": one["msg"]}),
+                    loc=(*at, *one["loc"]),
+                    # As in `_unknown_setting`: the value can be a secret.
+                    input=str(one["loc"][-1]) if one["loc"] else at[-1],
+                )
+                for one in error.errors(include_url=False, include_input=False)
+            ]
+            raise ValidationError.from_exception_data(type(self).__name__, faults) from None
 
     @model_validator(mode="wrap")
     @classmethod

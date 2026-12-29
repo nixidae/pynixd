@@ -28,9 +28,8 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..build_result import result_succeeded
-from ..command_options import PynixdOption
 from ..machines import MachinesError
-from ..routes import RouteError, RouteResult
+from ..routes import RouteError, RouteResult, Rule, client_rule
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -332,16 +331,18 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
         """Take where the client's rule sends this build; the failure of the build when the rule gives no answer."""
-        rules = (client.pynixd_options.get(PynixdOption.ROUTE) for client in self._watchers)
-        text = next((rule for rule in rules if rule is not None), None)
-        if text is None:
-            return None
+        rule: Rule | None = None
         try:
-            self._route = await self._timed("ask the rule", self.engine.route(text, drv_path, parsed))
+            rules = (client_rule(client.pynixd_options) for client in self._watchers)
+            rule = next((rule for rule in rules if rule is not None), None)
+            if rule is None:
+                return None
+            self._route = await self._timed("ask the rule", self.engine.route(rule, drv_path, parsed))
         except (RouteError, MachinesError) as error:
             log.warning("route_failed", drv_path=str(drv_path), error=str(error))
             metrics.ROUTES.labels(result=RouteResult.FAILED).inc()
-            return goal_failure(f"Cannot build '{_magenta(str(drv_path))}'.\nReason: '{PynixdOption.ROUTE}': {error}")
+            source = "" if rule is None else f"'{rule.source}': "
+            return goal_failure(f"Cannot build '{_magenta(str(drv_path))}'.\nReason: {source}{error}")
         return None
 
     def _release_ahead(self) -> None:

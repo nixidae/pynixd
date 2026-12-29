@@ -5,8 +5,12 @@ from __future__ import annotations
 import argparse
 
 import anyio
+from pydantic import ValidationError
+
+from pynixd_store.builder.plugin import PluginError
 
 from ..handover import Offer, hand_over, keeps_bucket, restart_instead
+from ..rule_plugin import rule_plugin
 from .base import load_settings, setup_logging
 
 
@@ -24,6 +28,14 @@ def handover_main(args: argparse.Namespace) -> None:
     """CLI entry point for ``pynixd handover``: the unit's ``ExecReload=``."""
     settings = load_settings()
     setup_logging(settings)
+    try:
+        # Before the running daemon hears of it: it can refuse the hand-over, and then the unit restarts with these.
+        if (chosen := rule_plugin(settings)) is not None:
+            chosen.load()
+    except (PluginError, ValidationError) as error:
+        raise SystemExit(
+            f"pynixd handover: the running daemon keeps serving, as the new settings are wrong: {error}"
+        ) from None
     if settings.handover_path is None:
         raise SystemExit(anyio.run(restart_instead, args.unit, "the new settings turn the hand-over off"))
     command = list(args.command)

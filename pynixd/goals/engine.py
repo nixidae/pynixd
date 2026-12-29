@@ -24,9 +24,8 @@ from pynixd_store.verify import RepairError
 
 from .. import metrics, session
 from ..build_result import result_succeeded
-from ..command_options import PynixdOption
 from ..exceptions import BackendError
-from ..routes import RequestRule, RouteError, RouteResult, facts_of
+from ..routes import Facts, RequestRule, RouteError, RouteResult, Rule, facts_of
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -263,9 +262,9 @@ class GoalEngine:
             return False
         return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route)
 
-    async def route(self, text: str, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+    async def route(self, rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
         """:meth:`planned_route` for a build that starts now, counted and logged."""
-        reach = await self.planned_route(text, drv_path, parsed)
+        reach = await self.planned_route(rule, drv_path, parsed)
         if reach is None:
             metrics.ROUTES.labels(result=RouteResult.NONE).inc()
         else:
@@ -273,8 +272,8 @@ class GoalEngine:
             metrics.ROUTES.labels(result=RouteResult.POOL).inc()
         return reach
 
-    async def planned_route(self, text: str, drv_path: StorePath, parsed: Derivation) -> Reach | None:
-        """Where the rule *text*, the client's ``pynixd-route``, sends the build of *parsed*, or ``None`` for no route.
+    async def planned_route(self, rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+        """Where the client's *rule* sends the build of *parsed*, or ``None`` for no route.
 
         Raises :exc:`RouteError` for a rule that fails or answers nonsense, and :exc:`MachinesError` for a pool that
         cannot take the build. A ``builtin`` derivation, such as a download, runs in the daemon that has it: no pool
@@ -283,7 +282,7 @@ class GoalEngine:
         scheduler = self.ctx.scheduler
         if scheduler is None or parsed.platform == BUILTIN_SYSTEM:
             return None
-        rule = self._open_rule(text)
+        opened = self._open_rule(rule)
         derivation = outline(parsed)
         features = effective_required_features(derivation)
         facts = facts_of(
@@ -293,23 +292,21 @@ class GoalEngine:
             fixed_output=parsed.is_fixed_output,
             expected_seconds=await scheduler.expected_seconds(derivation),
         )
-        pool = (await rule.route(facts)).pool
+        pool = (await opened.route(Facts(drv=facts))).pool
         return (
             None
             if pool is None
             else scheduler.routed(pool.name, parsed.platform, features, pool.timeout, share=pool.share)
         )
 
-    def _open_rule(self, text: str) -> RequestRule:
+    def _open_rule(self, rule: Rule) -> RequestRule:
         """The rule of this request, opened at the first call. :meth:`running` closes it."""
         if self._rule is None:
             if self._ended:
                 raise RouteError("the request has ended")
-            if self.ctx.open_rule is None:
-                raise RouteError(
-                    f"this pynixd reads no '{PynixdOption.ROUTE}': it has no plugin for it ('provisioning.route_plugin')"
-                )
-            self._rule = RequestRule(self.ctx.open_rule, text)
+            if self.ctx.rule_plugin is None:
+                raise RouteError("this pynixd reads no rules: it has no plugin for them ('rules.plugin')")
+            self._rule = RequestRule(self.ctx.rule_plugin, rule)
             self.goal_group.spawn(self._rule.run, session=session.NO_SESSION)
         return self._rule
 
