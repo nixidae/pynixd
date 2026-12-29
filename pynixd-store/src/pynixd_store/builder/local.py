@@ -89,7 +89,7 @@ from .outputs import (
     place_outputs,
     scratch_paths,
 )
-from .plugin import PluginBuild, SandboxShape
+from .plugin import PluginBuild, PluginError, SandboxShape
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
 from .settings import ENFORCED_RULE, ONLY_NO_CHROOT_RULE, SandboxPath, no_chroot_refusal
@@ -109,7 +109,7 @@ if TYPE_CHECKING:
     from .buildlog import Output
     from .darwin_vm import DarwinBuildVm
     from .outputs import Collected
-    from .plugin import DerivationPlugin
+    from .plugin import DerivationPlugin, SandboxAdditions
     from .restriction import ActionServer, RecursiveServer
     from .settings import BuildSettings, ExternalBuilder
     from .usage import BuildUsage, UsageSample
@@ -826,8 +826,8 @@ async def build(
     sample_seconds: float = 0,
     aws_credentials: Callable[[str | None], AwsCredentials | None] | None = None,
     helpers: Helpers | None = None,
-    plugin: DerivationPlugin | None = None,
-    plugin_by_rule: bool = False,
+    plugins: tuple[DerivationPlugin, ...] = (),
+    plugins_by_rule: tuple[str, ...] = (),
     most_memory: int | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
@@ -845,8 +845,8 @@ async def build(
     With *vm*, a sandboxed build for the store's own system runs in a microVM, and the helper inside it.
     *aws_credentials* resolves the credentials of an AWS profile for a ``builtin:fetchurl`` of ``s3://``; it may block.
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
-    *plugin* is the derivation plugin whose feature *drv* requires (``plugin.py``): it may refuse the build, relax
-    the sandbox, and add to it.
+    *plugins* are the derivation plugins of the build (``plugin.py``): each may refuse the build, relax the sandbox, and add
+    to it. *plugins_by_rule*: the features of those that *drv* does not require itself.
     *most_memory* is the most bytes that the build has together. Only a cgroup of this machine holds a build to it, so a
     build that runs elsewhere, or gets no cgroup, fails.
     """
@@ -1008,7 +1008,7 @@ async def build(
             return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
         fixed = any(o.kind is OutputKind.CA_FIXED for o in drv.outputs.values())
         sandboxed = not (fixed or impure)
-        shape = plugin.shape(drv) if plugin is not None else SandboxShape()
+        shape = SandboxShape.of(plugin.shape(drv) for plugin in plugins)
         # `sandboxed` stays the derivation type's (`isSandboxed`), which decides its environment; a plugin's network
         # changes what the sandbox gives, as a fixed-output build's does, and makes a failure transient.
         networked = not sandboxed or shape.network
@@ -1213,25 +1213,35 @@ async def build(
         )
         if elsewhere is not None:
             _log.debug("build_site_host", drv=str(drv_path), reason=elsewhere)
-        plugin_build = PluginBuild(drv_path, drv, user, on_host=chroot and isinstance(site, HostSite))
-        if plugin is not None:
-            refused = plugin.refusal(plugin_build)
-            if plugin_by_rule and (external is not None or not plugin_build.on_host):
-                refused = f"{NO_PLUGIN_FROM_A_RULE} '{plugin.feature}'"
-            if refused is not None:
-                # What a rule asks for is wrong on each machine: a `MiscFailure` would try the next one, and rent it.
-                status = BuildResultStatus.PERMANENT_FAILURE if plugin_by_rule else BuildResultStatus.MISC_FAILURE
-                return LocalBuildResult(status, show_error(refused))
+        plugin_build = PluginBuild(
+            drv_path,
+            drv,
+            user,
+            on_host=chroot and isinstance(site, HostSite),
+            env=dict(spec["env"]),
+            targets=[target for target, _, _ in spec["binds"]],
+        )
+        # What a rule asks for is wrong on each machine: a `MiscFailure` would try the next one, and rent it.
+        refused_status = BuildResultStatus.PERMANENT_FAILURE if plugins_by_rule else BuildResultStatus.MISC_FAILURE
+        if plugins_by_rule and (external is not None or not plugin_build.on_host):
+            names = " and ".join(f"'{feature}'" for feature in plugins_by_rule)
+            return LocalBuildResult(refused_status, show_error(f"{NO_PLUGIN_FROM_A_RULE} {names}"))
+        for plugin in plugins:
+            if (refused := plugin.refusal(plugin_build)) is not None:
+                return LocalBuildResult(refused_status, show_error(refused))
         async with contextlib.AsyncExitStack() as stack:
-            if plugin is not None:
+            added: list[SandboxAdditions] = []
+            for plugin in plugins:
                 try:
                     additions = await stack.enter_async_context(plugin.prepare(plugin_build))
+                    if both := next(filter(None, (additions.clash(other) for other in added)), None):
+                        raise PluginError(f"another plugin of this build adds {both} too")
                 except Exception as e:
                     # Deployment code that fails, as a failing hook program fails the build (`derivation-building-goal.cc:1105`).
                     _log.exception("build_plugin_failed", drv=str(drv_path), plugin=plugin.name)
-                    return LocalBuildResult(
-                        BuildResultStatus.MISC_FAILURE, show_error(f"the plugin {plugin.name} failed: {e}")
-                    )
+                    status = refused_status if isinstance(e, PluginError) else BuildResultStatus.MISC_FAILURE
+                    return LocalBuildResult(status, show_error(f"the plugin {plugin.name} failed: {e}"))
+                added.append(additions)
                 spec["binds"] = [*spec["binds"], *((b.target, str(b.source), False) for b in additions.binds)]
                 spec["env"].update(additions.env)
                 _log.info("build_plugin", drv=str(drv_path), plugin=plugin.name, network=shape.network)

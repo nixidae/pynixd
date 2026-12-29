@@ -321,7 +321,7 @@ class SandboxBuilder:
         none can be added."""
         added = terms_of(request).plugins
         try:
-            plugin = self.plugins.for_build(request.derivation, added)
+            plugins = self.plugins.for_build(request.derivation, added)
         except PluginError as e:
             return str(e)
         if added:
@@ -331,9 +331,8 @@ class SandboxBuilder:
                 return f"a rule gives the build {terms_of(request).words()}, and this store cannot do that"
             if any(output.kind in UNKNOWN_PATH_KINDS for output in request.derivation.outputs.values()):
                 return "a rule gives the build a plugin, and this needs outputs with paths known before the build"
-        if plugin is not None and plugin.feature not in self.plugin_features:
-            return f"the plugin {plugin.name} builds nothing in a pod's container"
-        return None
+        off = next((plugin for plugin in plugins if plugin.feature not in self.plugin_features), None)
+        return None if off is None else f"the plugin {off.name} builds nothing in a pod's container"
 
     async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
         """The systems the target's external builders take under the session's settings, the daemon's or pynixd's."""
@@ -525,8 +524,8 @@ class SandboxBuilder:
                     sample_seconds=self.usage_sample_seconds,
                     aws_credentials=_aws_credentials,
                     helpers=self.target.daemon_client.helpers,
-                    plugin=self.plugins.for_build(request.derivation, terms.plugins),
-                    plugin_by_rule=bool(terms.plugins),
+                    plugins=self.plugins.for_build(request.derivation, terms.plugins),
+                    plugins_by_rule=terms.plugins,
                     most_memory=most_memory,
                 )
                 own_limit = most_memory is not None and bool(used) and used[-1].own_limit_hits > 0

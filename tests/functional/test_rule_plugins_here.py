@@ -11,7 +11,7 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import PythonPluginSpec
+from pynixd.config import ExtraPluginSpec, PythonPluginSpec
 from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.reach import RouteSource
 from pynixd.routes import Rule
@@ -60,7 +60,12 @@ async def _pynixd(tmp_path: Path, rule: object, *, sandbox: str = "true", **plac
         store_path=tmp_path / "local",
         nix_config=config,
         managed=True,
-        derivation_plugins=[PythonPluginSpec(kind="python", factory="tests._conftest.derivation_plugin:make")],
+        derivation_plugins=[
+            PythonPluginSpec(kind="python", factory="tests._conftest.derivation_plugin:make"),
+            ExtraPluginSpec(kind="extra", name="flags", env={"FLAGS": "-O1"}),
+            ExtraPluginSpec(kind="extra", name="level", env={"LEVEL": "9"}),
+            ExtraPluginSpec(kind="extra", name="same", env={VARIABLE: "mine"}),
+        ],
         **places,
     )
     server = Server(
@@ -109,6 +114,24 @@ async def _state(server: Server, tmp_path: Path, path: str) -> tuple[str, bool, 
     gave = path in (await hooked.read_text()).split() if await hooked.exists() else False
     rows = await UnvouchedPaths(server.ctx.local_store).among([StorePath(path)])
     return text, bool(info.info.sigs), gave, bool(rows)
+
+
+async def test_several_extra_plugins_go_beside_another_one(tmp_path: Path) -> None:
+    says = {"args": ["-c", f"echo dev > $dev; echo ${VARIABLE}:$FLAGS:$LEVEL > $out"]}
+    rule = {"sandbox": {"plugins": ["marking", "extra-flags", "extra-level"]}}
+    both = {"sandbox": {"plugins": ["marking", "extra-same"]}}
+    async with _pynixd(tmp_path, {"all": rule, "taken": rule, "both": both}) as server:
+        code, path, err = await _build(tmp_path, "all", extra=says)
+        assert code == 0, err
+        assert await _state(server, tmp_path, path) == ("set:-O1:9", False, False, True)
+
+        code, _, err = await _build(tmp_path, "taken", extra=says | {"FLAGS": "-O3"})
+        assert code != 0
+        assert "the plugin extra-flags failed: it sets the variable 'FLAGS', and the build has it already" in err
+
+        code, _, err = await _build(tmp_path, "both")
+        assert code != 0
+        assert f"another plugin of this build adds the variable '{VARIABLE}' too" in err
 
 
 async def test_the_output_of_a_plugin_from_a_rule_stays_unsigned_until_a_plain_build(tmp_path: Path) -> None:

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.basic_derivation import bool_attr
 from nix_daemon_protocol.derivation_output import OutputKind
+from pynixd_store.builder.plugin import is_extra
 from pynixd_store.builder.settings import TransferSettings
 from pynixd_store.hintfmt import ANSI_NORMAL, ANSI_RED, magenta
 
@@ -256,7 +257,8 @@ def plugin_refusal(drv_path: str, required: Iterable[str], plugin_features: Abst
     """
     if role >= Role.ADMIN:
         return None
-    features = sorted(set(required) & plugin_features)
+    # A plugin of the kind `extra` can be on a builder or a pool alone, and its feature says what it is.
+    features = sorted(f for f in set(required) if f in plugin_features or is_extra(f))
     if not features:
         return None
     names = ", ".join(f"'{magenta(feature)}'" for feature in features)

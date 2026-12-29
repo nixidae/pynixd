@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from itertools import filterfalse
 from typing import TYPE_CHECKING, Final
 
 from pynixd_store.builder.impure_cache import KEY_ATTRIBUTE
-from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
+from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE, is_extra
 
 from .routes import RouteError
 from .system_features import SystemFeature
@@ -35,11 +36,17 @@ def added_plugins(
         )
     if not added:
         return ()
-    if len(both := sorted({*added, *_BUILT_IN.intersection(drv.features)})) > 1:
-        raise RouteError(f"a build has one plugin at most, and this one gets {' and '.join(map(repr, both))}")
+    if len(both := sorted({*filterfalse(is_extra, added), *_BUILT_IN.intersection(drv.features)})) > 1:
+        raise RouteError(
+            f"a build has one plugin at most beside those of the kind 'extra', and this one gets {' and '.join(map(repr, both))}"
+        )
     if signs_each_path:
         raise RouteError(
             "'sandbox.plugins' does not go with a store in a bucket: it signs each path, and pynixd does not answer for these"
+        )
+    if drv.builder.startswith("builtin:"):
+        raise RouteError(
+            f"'sandbox.plugins' needs a build that runs a program, and '{drv.builder}' is a part of pynixd"
         )
     if None in drv.outputs.values():
         raise RouteError("'sandbox.plugins' needs outputs with paths known before the build")

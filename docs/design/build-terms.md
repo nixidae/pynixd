@@ -1,6 +1,6 @@
 # The terms of a build
 
-Status (2026-12-29): reviewed twice, nixidae/nixidae#2410. Steps 1 to 3 are built: `limits.memory` and `sandbox.plugins` work. The kind `extra` is not built. This is step 6 of [what a rule decides](rules.md).
+Status (2026-12-29): reviewed twice, nixidae/nixidae#2410. All steps are built: `limits.memory`, `sandbox.plugins` and the kind `extra`. This is step 6 of [what a rule decides](rules.md).
 
 The *terms* of a build are what it must get from its builder and what its derivation does not say: a memory limit, or a plugin that adds a path or a
 variable. A rule sets them. A builder builds with the terms, or not at all.
@@ -22,7 +22,7 @@ must see a cache would build without it, for hours, and say so in one line.
 | Features: placement, a pool's prediction, `PoolProof`, builders that dial in, a successor | `effective_required_features`, `supports_derivation` | which builder can hold a term |
 | Plugins of a store, empty by default, sent to a pool's machines | `derivation_plugins`: settings, join ticket, installer | what the host allows |
 | What a plugin adds: paths and variables | `SandboxAdditions` | the same |
-| A mount that is a clone, with its own flags and owners | `impure_cache.mount_for` | paths of the host |
+| A mount that is a clone, with its own flags and owners | `clone_mount.mount_clone` | paths of the host |
 | Outputs for which pynixd does not answer | `vouched_for`, `unvouched`, a row in `PynixdHeldBy` | outputs of a build that a rule gave a plugin |
 | One cgroup for each build, ended as a whole when memory ends | `cgroup.build_cgroup`, `memory.oom.group` | `memory.max` goes here. Today only all builds together have a limit (`memory_floor.py`) |
 | The size of a build pod | `pod_size.py` | not in this step: a pod takes no terms |
@@ -57,7 +57,7 @@ derivation_plugins = [
 ];
 
 # a rule
-{ limits.memory = 16 * 1024 * 1024 * 1024; sandbox.plugins = [ "sccache" ]; }
+{ limits.memory = 16 * 1024 * 1024 * 1024; sandbox.plugins = [ "extra-sccache" ]; }
 ```
 
 ### Terms are features beside the derivation
@@ -105,17 +105,22 @@ A term needs features of the builder: `pynixd-memory-limit`, or the feature of t
 `sandbox.plugins` is a list of names. A name is the feature that the plugin serves: that is what each pynixd sees of the others. One that the derivation requires itself is left out.
 
 - **A plugin sees no difference.** `impure-cache` still reads its key from `impureCacheKey` in the derivation. So a recipe can name its cache, work without it, and get it by a rule on the machines that have one.
-- **`extra`** is a new built-in kind: `name`, `env`, `paths`. It adds and does nothing else, so a build can have several of them beside one other plugin. Two that give the same variable or path are an error in the settings.
+- **`extra`** is a built-in kind (`builder/extra.py`): `name`, `env`, `paths`. It adds and does nothing else, so a build can have several of them beside one other plugin. Two that give the same variable or path are an error in the settings.
+- **The feature of an `extra` is `extra-` and its name**, and a rule writes it so. The prefix keeps a plugin with the name `kvm` from granting that feature. And it tells each pynixd the kind from the feature alone, also
+  one that knows a plugin only from the features of a builder, and has to say before the inputs whether two plugins go together.
 - **What no builder can do fails before the inputs** (`rule_plugins.added_plugins`): a name that neither this host, nor a store, nor a pool has; two plugins; no `impureCacheKey` for `impure-cache`. While a builder of
   the settings has not said what it has, a name can be its plugin, and the build fails later, for lack of a store. The builder checks again.
 - **Only in pynixd's sandbox on the host.** A build without the sandbox (`__noChroot`, a fixed output with `sandbox = relaxed`), in a VM or by an external builder has no place to add a path. It fails for good, as nearly each such cause is in the derivation. A host with `sandbox = false` does not offer `pynixd-rule-plugins`.
 - **Only outputs whose path is known before the build.** Others fail, as for the feature `unsandboxed`: the row that keeps them unsigned is written before the build.
 
-**Variables.** A name that the build has already fails it: a name in its environment, an attribute, one in `passAsFile`, an output. A structured attribute counts too, as stdenv reads `.attrs.sh` over the environment. Values stay out of the log. They are no secret all the same: the settings are in the store, and the build can print them.
+**Variables.** A name that the build has already fails it: a name in its environment, an attribute, one in `passAsFile`, an output. The builder checks this, not the pynixd in front: only the builder has the settings of the plugin. A structured attribute counts too, as stdenv reads `.attrs.sh` over the environment. Values stay out of the log. They are no secret all the same: the settings are in the store, and the build can print them.
 
-**Paths.** The settings check each target: absolute, without `..`, strictly below the build directory or outside each path that the sandbox makes itself (the store, `/build`, `/proc`, `/sys`, `/dev`, `/etc`, `/bin`, `/tmp`).
-pynixd opens `source` with the walk of `trusted_file.py`, so nobody but root or pynixd's user can put another directory there. A source that is missing fails the build: on a rented machine, only `write` makes the directory, empty, as `impure-cache` does.
-The mount is a clone with `nosuid`, `nodev` and, without `write`, read-only for the whole tree. With `write`, it shows root's files as the build user's, as the tree of `impure-cache`. A build user is another one each time, and with `auto-allocate-uids` there is no group for all of them. Two builds can write there at the same time; a tree for one build at a time is `impure-cache`.
+**Paths.** The settings check each target: absolute, without `..`, one name below `/build`, or outside each path that the sandbox makes itself (the store, `/build`, `/proc`, `/sys`, `/dev`, `/etc`, `/bin`, `/tmp`).
+With another `sandbox-build-dir` in nix.conf a target below `/build` is outside the build directory, as the tree of `impure-cache` is.
+The builder checks it again against what this build has there: a store path, a `sandbox-paths` entry of nix.conf, a path of the other plugin.
+pynixd opens `source` with the walk of `trusted_file.py`, so nobody but root or pynixd's user can put another directory there. A source that is missing fails the build. Only `write` makes the directory, empty, as `impure-cache` does.
+Such a failure of a source is final for a build that got the plugin from a rule: each machine of a pool has the same settings, and a second one would cost money and fail too.
+The mount is a private clone with `nosuid`, `nodev` and, without `write`, read-only for the whole tree. The owners stay as they are then, so a file for root alone stays closed. With `write`, it shows root's files as the build user's, and those of no other user, also to a `uid-range` build. `nosuid` is on the clone alone, so nobody else may be able to open the directory itself: `write` needs mode 0700. A build user is another one each time, and with `auto-allocate-uids` there is no group for all of them. Two builds can write there at the same time; a tree for one build at a time is `impure-cache`.
 
 ### Outputs
 
@@ -152,7 +157,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 | --- | --- | --- | --- | --- | --- |
 | A build with terms, for a builder with the features | one has room | no builder and no pool has them: the build fails and names the term | tried on another one | `unreachable_wait`, `pool.timeout`; two machines without the feature | leaves the queue |
 | A build, for the lock of its cache key | the other build of the key ends | the lock is free when its holder's process ends | the same | the other build's `timeout`. Without one, no end, as today | the thread that waits stays, gets the lock later and frees it (step 1) |
-| The builder, for the mount of a path | the kernel | – | the build fails | a dead network mount: 10 s for the walk, then the build fails | the clone is taken away in a shielded end |
+| The builder, for the mount of a path | the kernel | – | the build fails | a dead network mount: 10 s for the walk and the mount, then the build fails. The thread stays, and takes its own clone away when it gets one. A stop of pynixd waits for that thread, until systemd kills it | the clone is taken away in a shielded end |
 
 ## Harm to others
 
@@ -197,7 +202,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 1. The lock of `impure-cache`, by itself. Built: a build that was cancelled while it waited kept the key for ever.
 2. The operation, the features, and `limits.memory`. Built.
 3. `sandbox.plugins` for the plugins of today, with the outputs. Built. The page on [trust](../trust.md) changed in the same commit.
-4. The kind `extra`.
+4. The kind `extra`. Built.
 
 ## Findings
 
@@ -244,6 +249,31 @@ A review of the code of step 3, on the same day:
 | A host with `sandbox = false` offers the plugins and then fails the build | accepted | it does not offer them |
 | An instance of step 2 in front of newer builders | documented | above |
 | A plain check of an output that a plugin changed signs the old one, and hands it to the hook and the caches | accepted | found by a planted fault that no test saw. A check asks the rows too |
+
+Building step 4, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| On the mount of `impure-cache`, a build with an ordinary build user can change files and make none | repaired | the mount mapped root's group to the number of the *user*, and the kernel makes a file only when the group of the process has a mapping. With `auto-allocate-uids` both numbers are equal, so Domicile's builds never met it |
+| Taking the clone away also unmounted what the host has below the source, for each program | repaired | a clone is a peer of its source, and `/` is shared under systemd. The clone is private now. `impure-cache` had it too, for a tree with a mount in it |
+| The names of structured attributes were not all looked at | repaired | the builder keeps only those that Nix knows. The check reads the text again |
+
+A review of the code of step 4, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| stdenv exports the names in the structured attribute `env` over the environment, and nobody looks at them | accepted | each of them counts |
+| The shared pool of threads can be full. A deadline then ends the wait for a place: a clone stays, or the lock of a cache | accepted | each such call has a place of its own, in `impure-cache` too |
+| An untrusted client can require an `extra` that only a builder or a pool has | accepted | the prefix says what it is, so the instance in front refuses it. For the other kinds see nixidae/nixidae#1953 |
+| A `uid-range` build with `write` gets the files of each user of the machine, and a build without the syscall filter can leave a setuid file of root | accepted | the mount maps root alone, and `write` needs a directory with mode 0700 |
+| A target with more than one name below `/build` leaves a directory of root above it | accepted | one name only |
+| A builtin such as `builtin:fetchurl` runs no program and gets no variable | accepted | it fails before the inputs |
+| No memory or no descriptor counts as final | accepted | only what the settings cause is final |
+| A pynixd that was killed leaves its clones | accepted | the name of a clone holds the number of its process, and the next clone takes those of dead ones away |
+| `PATH` and others in `env` fail each build | accepted | refused in the settings |
+| A source above pynixd's own state holds the clones of all builds | accepted | the start refuses it |
+| A target below another `sandbox-build-dir` than `/build` | documented | below |
+| A source that never answers holds its thread, also at a stop | documented | below |
 
 ## Open
 

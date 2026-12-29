@@ -244,6 +244,9 @@ class TestPluginRefusal:
 
     def test_a_trusted_client_builds(self) -> None:
         assert plugin_refusal(self.DRV, ["marking"], {"marking"}, Role.ADMIN) is None
+        # On a builder or a pool alone.
+        assert "extra-cache" in str(plugin_refusal(self.DRV, ["extra-cache"], set(), Role.USER))
+        assert plugin_refusal(self.DRV, ["extra-cache"], set(), Role.ADMIN) is None
 
     def test_a_feature_no_plugin_serves_is_nix_s_to_judge(self) -> None:
         assert plugin_refusal(self.DRV, ["kvm"], {"marking"}, Role.USER) is None

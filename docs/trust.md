@@ -41,6 +41,7 @@ them must belong to root, or to the user that pynixd runs as, and nobody else ma
 | a rule in `rules.files` | yes: does not start, and refuses a hand-over |
 | a path in the options of `rules.plugin`, such as `lib` | yes, the path itself. Not each file below a directory |
 | a Python file in `plugins` | yes: leaves it out and logs `plugin_refused` |
+| a directory in `paths` of an `extra` plugin, which a build gets in its sandbox | yes, the path itself: fails the build. Not what is in it |
 | the settings file, pynixd's own code, a plugin module on its Python path, and the programs that `nix.conf` names | no. The unit or `nix.conf` names them, and only root changes these |
 
 The check looks at each directory and each link on the way (`pynixd/trusted_file.py`; [the rules](design/rules.md#rules-of-the-host)). It protects against
@@ -82,8 +83,8 @@ Each of these is a decision with its reason. A report about one needs something 
 - *A rule changes the cores and the time limits of a build.* A trusted client can do that with Nix's own options, and on this machine an untrusted one too.
 - *The operation `BuildWithTerms` builds with terms that the derivation does not name* ([the terms of a build](design/build-terms.md)). pynixd names it to
   administrators only, and its handler closes the session of every other client before it reads the request.
-- *A rule gives a build a plugin that its derivation does not require* (`sandbox.plugins`), such as a directory that outlives the build. Rules count for trusted clients only, and such a
-  client can use each plugin of the store already, with a derivation that requires it. The settings say which plugins exist, also with `enforce_sandbox`. The path of the output does not name
+- *A rule gives a build a plugin that its derivation does not require* (`sandbox.plugins`), such as a directory that outlives the build, or a directory of the machine (the kind `extra`). Rules count for trusted clients only, and such a
+  client can use each plugin of the store already, with a derivation that requires it. An untrusted client can require no plugin of the store, and none of the kind `extra` anywhere. The settings say which plugins exist, also with `enforce_sandbox`. The path of the output does not name
   the plugin, so pynixd does not answer for it: no signature, no hook, and a row `unvouched` in the store database ([Outputs](design/build-terms.md#outputs)).
 - *An untrusted client can get such an output, when it wants the same path.* Every user of a store shares its paths, and each trusted client can put any content at any path. The missing
   signature stops it at the edge of the machine: another machine that asks for signatures does not take it.

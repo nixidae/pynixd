@@ -7,6 +7,7 @@ file, and the client's role is its check (:data:`pynixd.command_options.TRUSTED_
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import stat
@@ -84,7 +85,19 @@ def check_trusted(path: Path, owners: Owners) -> None:
     os.close(_open(path, owners)[0])
 
 
-def _open(path: Path, owners: Owners | None) -> tuple[int, Path]:
+def open_trusted_directory(path: Path, owners: Owners, *, make: bool = False) -> int:
+    """A descriptor of the directory *path*, checked as :func:`read_trusted` checks a file.
+
+    *make*: what is missing of the path is made. The directory itself gets mode 0700, and those above it 0755.
+    """
+    descriptor, here = _open(path, owners, make=make)
+    if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise UntrustedFileError(f"'{here}' is not a directory")
+    return descriptor
+
+
+def _open(path: Path, owners: Owners | None, *, make: bool = False) -> tuple[int, Path]:
     """A checked descriptor of *path*, and where it is with every link followed.
 
     One descriptor for each directory, and no link followed by the kernel: nobody can change a part of the path between
@@ -106,6 +119,10 @@ def _open(path: Path, owners: Owners | None) -> tuple[int, Path]:
                     os.close(held.pop())
                 continue
             here = Path("/", *names, name)
+            if make:
+                # Another build may make it at the same moment.
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, 0o755 if todo else 0o700, dir_fd=held[-1])
             found = os.stat(name, dir_fd=held[-1], follow_symlinks=False)
             if stat.S_ISLNK(found.st_mode):
                 _check(here, found, owners)

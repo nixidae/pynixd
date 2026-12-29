@@ -14,24 +14,26 @@ import importlib
 import importlib.abc
 import importlib.util
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
 from pynixd_store.builder import containerfile, impure_cache
 from pynixd_store.builder.containerfile import ContainerfilePlugin
+from pynixd_store.builder.extra import ExtraPath, ExtraPlugin
 from pynixd_store.builder.impure_cache import ImpureCachePlugin
 from pynixd_store.builder.plugin import DerivationPlugin, DerivationPlugins, PluginContext, PluginError
+from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
-from .config import ContainerfilePluginSpec, ImpureCachePluginSpec, PythonPluginSpec
-from .trusted_file import UntrustedFileError, read_trusted
+from .config import ContainerfilePluginSpec, ExtraPluginSpec, ImpureCachePluginSpec, PythonPluginSpec
+from .trusted_file import Owners, UntrustedFileError, open_trusted_directory, read_trusted
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from types import ModuleType
 
     from .config import DerivationPluginSpec
-    from .trusted_file import Owners
 
 log = structlog.get_logger(__name__)
 
@@ -51,8 +53,25 @@ def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> De
             )
         case ImpureCachePluginSpec():
             return ImpureCachePlugin(spec.cache_root or context.state_dir / "plugins" / impure_cache.FEATURE)
+        case ExtraPluginSpec():
+            paths = tuple(ExtraPath(path.source, path.target, path.write) for path in spec.paths)
+            return ExtraPlugin(
+                spec.name,
+                context.state_dir / "plugins" / "extra",
+                _open_source,
+                MappingProxyType(dict(spec.env)),
+                paths,
+            )
         case PythonPluginSpec():
             return load_derivation_plugin(spec.factory, spec.options, context)
+
+
+def _open_source(path: Path, make: bool) -> int:
+    """A directory of the host for a build. It runs in a worker thread."""
+    try:
+        return open_trusted_directory(path, Owners.of_this_process(DEFAULT_STORE_DIR), make=make)
+    except UntrustedFileError as e:
+        raise PluginError(str(e)) from e
 
 
 def load_derivation_plugin(factory: str, options: Mapping[str, Any], context: PluginContext) -> DerivationPlugin:

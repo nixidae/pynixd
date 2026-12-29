@@ -120,7 +120,7 @@ def _facts(env: dict[str, str] | None = None, *, path: str = "/nix/store/0-out")
     return facts_of(DRV, parsed, outline(parsed))
 
 
-ALL = {CACHE, "containerfile", "marking"}
+ALL = {CACHE, "containerfile", "marking", "extra-a", "extra-c"}
 
 
 @pytest.mark.parametrize(
@@ -128,6 +128,8 @@ ALL = {CACHE, "containerfile", "marking"}
     [
         ([], {}, ()),
         (["marking", "marking"], {}, ("marking",)),
+        (["marking", "extra-c", "extra-a"], {}, ("extra-a", "extra-c", "marking")),
+        (["extra-a"], KEY | {"requiredSystemFeatures": CACHE}, ("extra-a",)),
         ([CACHE], KEY, (CACHE,)),
         ([CACHE], {**KEY, "requiredSystemFeatures": CACHE}, ()),
         (["containerfile"], {"requiredSystemFeatures": "uid-range"}, ("containerfile",)),
@@ -143,10 +145,12 @@ def test_the_plugins_that_a_rule_adds(names: list[str], env: dict[str, str], add
         (
             ["sccache"],
             {},
-            "no builder and no pool has the plugin 'sccache'.* can name: containerfile, impure-cache, marking",
+            "no builder and no pool has the plugin 'sccache'.* can name: containerfile, extra-a, extra-c, impure-cache, marking",
         ),
         (["big-parallel"], {}, "has the plugin 'big-parallel'"),
-        ([CACHE, "marking"], KEY, "one plugin at most, and this one gets 'impure-cache' and 'marking'"),
+        ([CACHE, "marking"], KEY, "and this one gets 'impure-cache' and 'marking'"),
+        ([CACHE, "extra-a", "marking"], KEY, "and this one gets 'impure-cache' and 'marking'"),
+        (["extra-b"], {}, "has the plugin 'extra-b'"),
         (
             [CACHE],
             {**KEY, "requiredSystemFeatures": "containerfile uid-range"},
@@ -159,6 +163,14 @@ def test_the_plugins_that_a_rule_adds(names: list[str], env: dict[str, str], add
 def test_what_no_builder_can_do_fails_before_the_inputs(names: list[str], env: dict[str, str], says: str) -> None:
     with pytest.raises(RouteError, match=says):
         added_plugins(names, _facts(env), offered=ALL, signs_each_path=False)
+
+
+def test_a_builder_that_runs_no_program_takes_none() -> None:
+    """It would succeed, without the variable that the rule gives it."""
+    fetch = _facts().model_copy(update={"builder": "builtin:fetchurl"})
+    assert added_plugins([], fetch, offered=ALL, signs_each_path=False) == ()
+    with pytest.raises(RouteError, match="'builtin:fetchurl' is a part of pynixd"):
+        added_plugins(["extra-a"], fetch, offered=ALL, signs_each_path=False)
 
 
 def test_an_output_with_no_path_and_a_store_that_signs_each_path_take_none() -> None:

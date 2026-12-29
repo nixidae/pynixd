@@ -298,10 +298,44 @@ not set on a machine without a cache. [The cache of a build](../design/impure-ca
 - **A build that uses such an output is signed as always.**
 - **The build runs with the plugin, or fails.** The plugin needs pynixd's own sandbox on the host: not a Nix daemon, a build pod or a build VM. A
   build with `__noChroot` outside the sandbox gets none. Nor does one whose output path is not known before the build.
-- **One plugin for each build**, together with one that the derivation requires. One that it requires itself changes nothing, and its outputs are signed as before.
+- **One plugin for each build**, together with one that the derivation requires, and any number of the kind `extra` beside it (below). One that the derivation requires itself changes nothing, and its outputs are signed as before.
 - **Not with a store in a bucket** on this machine: it signs each path.
 - **When another client started the same build before**, without the rule, it goes on without the plugin, and you read a line about it. The other way round, the
   other client gets the output that the plugin may have changed.
+
+### Give a build a directory or a variable
+
+The kind `extra` puts directories of the machine, and variables, into the sandbox. The settings of the machine that builds say what there is, and a rule says which build gets it:
+
+```nix
+# the settings of this store, or of a pool
+derivation_plugins = [
+  {
+    kind = "extra";
+    name = "sccache";
+    env.SCCACHE_DIR = "/build/sccache";
+    paths = [ { source = "/var/cache/sccache"; target = "/build/sccache"; write = true; } ];
+  }
+];
+```
+
+```nix
+# the rule
+{ drv, ... }: if drv.pname == "my-app" then { sandbox.plugins = [ "extra-sccache" ]; } else { }
+```
+
+The rule writes `extra-` before the name. All that is above about plugins is true here too, so pynixd does not sign the outputs.
+
+- **Use a target directly in `/build`**, such as `/build/sccache`. The compiler wrappers of nixpkgs refuse a file outside it. A target that the sandbox makes itself, such as `/etc` or `/nix`, is an error in the settings.
+- **Without `write`** the directory is read-only, with all that is mounted below it, and each file keeps its owner. A file that only root can read stays closed to the build.
+- **With `write`** the build works with root's files as if they were its own. Nobody else may be able to open the directory: give it mode 0700. pynixd makes one that is missing. Two builds can write there at the same time, and one build can change what the next
+  one reads. pynixd deletes nothing there. For a tree that one build has for itself, use `impure-cache`.
+- **Only root, or the user that pynixd runs as, may be able to change the source and each directory above it.** A directory that a group can write is refused, and the build fails.
+- **The file system needs idmapped mounts for `write`**: ext4, xfs, btrfs and tmpfs have them, and NFS does not.
+- **A variable that the build has already fails it**, also an attribute of the derivation with this name. Rename one of the two.
+- **A builtin takes no plugin.** `builtin:fetchurl` and the others run no program, and a rule that gives them one fails the build. A rule for many builds can ask `lib.hasPrefix "builtin:" drv.builder`.
+- **A variable is no place for a secret.** The build can print it.
+- **A machine of a pool needs a new installer.** pynixd of before this kind does not start with it. The directory is on the rented machine, so it is empty there unless your template fills it.
 
 ### Refuse a build
 

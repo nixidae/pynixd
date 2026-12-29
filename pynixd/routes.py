@@ -265,10 +265,11 @@ class SandboxRoute(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     plugins: list[str] | None = None
-    """Derivation plugins for this build, by the feature that each one serves, such as ``impure-cache``. One that the derivation requires itself
-    changes nothing. A plugin can change the output, and the path of the output does not say so. So pynixd does not sign the outputs, and
+    """Derivation plugins for this build, by the feature that each one serves: ``impure-cache``, or ``extra-NAME`` for one of the
+    kind ``extra``. One that the derivation requires itself changes nothing. A plugin can change the output, and the path of the output does not say so. So pynixd does not sign the outputs, and
     gives them to no hook and no cache. The build runs on a builder that has the plugin in ``derivation_plugins``, in pynixd's own
-    sandbox on the host, or fails. It gets one plugin at most, together with that of its derivation, and the path of each output must be known before the build."""
+    sandbox on the host, or fails. It gets one plugin at most, together with that of its derivation, and any number of the kind ``extra``
+    beside it. The path of each output must be known before the build."""
 
 
 class Route(BaseModel):

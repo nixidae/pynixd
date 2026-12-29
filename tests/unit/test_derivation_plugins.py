@@ -31,9 +31,9 @@ def test_a_derivation_gets_the_plugin_of_the_feature_it_requires() -> None:
     plugins = DerivationPlugins.of([_plugin("a"), _plugin("b", "other")])
 
     assert plugins.features == {"a", "b"}
-    assert plugins.for_build(_drv("kvm b")) == _plugin("b", "other")
-    assert plugins.for_build(_drv("kvm")) is None
-    assert plugins.for_build(_drv("")) is None
+    assert plugins.for_build(_drv("kvm b")) == (_plugin("b", "other"),)
+    assert plugins.for_build(_drv("kvm")) == ()
+    assert plugins.for_build(_drv("")) == ()
 
 
 def test_two_plugins_for_one_feature_do_not_load() -> None:

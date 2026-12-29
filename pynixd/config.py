@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import re
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
@@ -32,7 +34,8 @@ from pydantic_settings import (
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE
-from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
+from pynixd_store.builder.extra import SET_BY_PYNIXD, target_refusal
+from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, EXTRA_PREFIX, IMPURE_CACHE_FEATURE, overlap
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
 from pynixd_store.developer import Subsystem
 from pynixd_store.s3_url import https_url
@@ -90,6 +93,8 @@ class NoLocalJobs(StrEnum):
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .store import (
         DaemonStore,
         ExternalUnixStore,
@@ -1026,13 +1031,101 @@ class ImpureCachePluginSpec(BaseModel):
     """Where the trees and their locks live. ``None``: ``plugins/impure-cache`` in the store's state directory."""
 
 
-BuiltinPluginSpec = Annotated[ContainerfilePluginSpec | ImpureCachePluginSpec, Field(discriminator="kind")]
-"""A plugin pynixd ships, whose feature its kind names: what a provisioning pool may give its builders."""
+class ExtraPathSpec(BaseModel):
+    """A directory of the host in the sandbox of a build."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Path
+    """The directory on the machine that builds. Only root, or the user that pynixd runs as, may be able to change it and each
+    directory above it: pynixd refuses another one, and the build fails."""
+    target: str
+    """Where the build finds it: ``/build/NAME``, or a path outside each directory that the sandbox makes itself. The compiler
+    wrappers of nixpkgs refuse a path outside ``/build``."""
+    write: bool = False
+    """The build can write there. The files of root show as the files of the build's user, and what a build writes belongs to root
+    on the machine. Nobody else may be able to open the directory (mode 0700), and pynixd makes one that is missing. Two builds can write at the same time, and what one leaves
+    the next one reads. ``False``: read-only, also what is mounted below it, with the owners as they are."""
+
+    @field_validator("source")
+    @classmethod
+    def _source_is_absolute(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            raise ValueError(f"'{value}' is not an absolute path")
+        return value
+
+    @field_validator("target")
+    @classmethod
+    def _target_is_free(cls, value: str) -> str:
+        if refusal := target_refusal(value):
+            raise ValueError(refusal)
+        return value
+
+
+class ExtraPluginSpec(BaseModel):
+    """An ``extra`` plugin: directories of the host, and variables, that a build gets in its sandbox.
+
+    A rule gives it to a build with ``sandbox.plugins = [ "extra-NAME" ]``, and a derivation can require the feature
+    ``extra-NAME``. A build can have several of them, together with one plugin of another kind. A variable that the build has
+    already fails it, and so does a path where the sandbox has something already. The values are no secret: a build can print them.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["extra"]
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    """The feature of the plugin is ``extra-`` and this name."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Variables of the builder's environment."""
+    paths: list[ExtraPathSpec] = Field(default_factory=list)
+    """Directories of the machine that builds."""
+
+    @property
+    def feature(self) -> str:
+        return EXTRA_PREFIX + self.name
+
+    @model_validator(mode="after")
+    def _adds_something_once(self) -> ExtraPluginSpec:
+        if not self.env and not self.paths:
+            raise ValueError(f"the plugin '{self.feature}' has no env and no paths, so it does nothing")
+        for name, value in self.env.items():
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None or "\0" in value:
+                raise ValueError(f"'{name}' is no name of a variable, or its value has a NUL")
+            if name in SET_BY_PYNIXD:
+                raise ValueError(f"pynixd sets the variable '{name}' itself")
+        for at, path in enumerate(self.paths):
+            if other := next((p.target for p in self.paths[:at] if overlap(p.target, path.target)), None):
+                raise ValueError(f"the paths '{other}' and '{path.target}' of '{self.feature}' overlap")
+        return self
+
+
+BuiltinPluginSpec = Annotated[
+    ContainerfilePluginSpec | ImpureCachePluginSpec | ExtraPluginSpec, Field(discriminator="kind")
+]
+"""A plugin pynixd ships, whose feature its settings alone tell: what a provisioning pool may give its builders."""
 
 DerivationPluginSpec = Annotated[
-    ContainerfilePluginSpec | ImpureCachePluginSpec | PythonPluginSpec, Field(discriminator="kind")
+    ContainerfilePluginSpec | ImpureCachePluginSpec | ExtraPluginSpec | PythonPluginSpec, Field(discriminator="kind")
 ]
 """One entry of :attr:`derivation_plugins`, by its :attr:`kind`."""
+
+
+def _plugins_error(specs: Iterable[DerivationPluginSpec]) -> str | None:
+    """Why the plugins of one machine do not go together, or ``None``. A build can have each two of the kind ``extra``."""
+    known = [spec for spec in specs if not isinstance(spec, PythonPluginSpec)]
+    features = [spec.feature for spec in known]
+    if twice := sorted({feature for feature in features if features.count(feature) > 1}):
+        return f"derivation_plugins names {twice} more than once"
+    extras = [spec for spec in known if isinstance(spec, ExtraPluginSpec)]
+    for one, other in itertools.combinations(extras, 2):
+        if names := sorted(one.env.keys() & other.env.keys()):
+            return f"the plugins '{one.feature}' and '{other.feature}' both set '{names[0]}'"
+        for path, another in itertools.product(one.paths, other.paths):
+            if overlap(path.target, another.target):
+                return (
+                    f"the paths '{path.target}' of '{one.feature}' and '{another.target}' of '{other.feature}' overlap"
+                )
+    return None
 
 
 class UndecidedStoreError(ValueError):
@@ -1435,6 +1528,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     @model_validator(mode="after")
     def _check_the_combinations(self) -> LocalSocketStoreSpec:
         read_only = self.storage.read_only
+        if error := _plugins_error(self.derivation_plugins):
+            raise ValueError(error)
         if self.gc_elsewhere and self.gc_allow_execute:
             raise ValueError("gc_elsewhere takes no gc_allow_execute: another process collects this store")
         if self.gc_elsewhere and self.bucket is not None:
@@ -2092,10 +2187,9 @@ class ProvisioningPoolSettings(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _one_plugin_per_feature(self) -> ProvisioningPoolSettings:
-        kinds = [spec.kind for spec in self.derivation_plugins]
-        if twice := sorted({kind for kind in kinds if kinds.count(kind) > 1}):
-            raise ValueError(f"pool {self.name}: derivation_plugins names {twice} more than once")
+    def _plugins_go_together(self) -> ProvisioningPoolSettings:
+        if error := _plugins_error(self.derivation_plugins):
+            raise ValueError(f"pool {self.name}: {error}")
         return self
 
     @property

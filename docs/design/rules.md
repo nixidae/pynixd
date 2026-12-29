@@ -176,7 +176,7 @@ a preference of the host's trusted clients. It is no guard.
 | | `builders = [ … ]` | these stores only; `local` is this host | built | yes |
 | limits | `limits.cores`, `timeout`, `maxSilent` | Nix's settings `cores`, `timeout` and `max-silent-time`, for this build. See [Limits](#limits) | built | yes |
 | | `limits.memory` | never more than the build gets without the key. See [the terms of a build](build-terms.md) | built | yes |
-| sandbox | `sandbox.plugins = [ … ]` | names of derivation plugins, for a derivation that does not require their feature. A plugin of the kind `extra` adds variables and paths of the builder's host: not built yet | built | only those that `derivation_plugins` of the builder names |
+| sandbox | `sandbox.plugins = [ … ]` | names of derivation plugins, for a derivation that does not require their feature. A plugin of the kind `extra` adds variables and paths of the builder's host | built | only those that `derivation_plugins` of the builder names |
 | | `prefer = { sg1 = 2.0; }` | factors for stores | studied | |
 
 A rule that refuses a build throws, as [today](../guides/build-routes.md#refuse-a-build).

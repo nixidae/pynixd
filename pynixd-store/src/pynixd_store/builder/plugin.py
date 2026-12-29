@@ -31,6 +31,14 @@ CONTAINERFILE_FEATURE: Final = "containerfile"
 """The feature of `containerfile.ContainerfilePlugin`."""
 IMPURE_CACHE_FEATURE: Final = "impure-cache"
 """The feature of `impure_cache.ImpureCachePlugin`."""
+EXTRA_PREFIX: Final = "extra-"
+"""What the feature of each `extra.ExtraPlugin` starts with, and of no other plugin."""
+
+
+def is_extra(feature: str) -> bool:
+    """The plugin of *feature* only adds paths and variables, so it goes together with others."""
+    return feature.startswith(EXTRA_PREFIX)
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -44,7 +52,7 @@ if TYPE_CHECKING:
 
 
 class PluginError(ValueError):
-    """The plugins configured for a store contradict each other."""
+    """The plugins configured for a store contradict each other, or what one of them needs is not there."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +63,21 @@ class SandboxShape:
     """The builder shares the host's network, as a fixed-output build does, with the same ``/etc`` files."""
     filter_syscalls: bool = True
     """``False`` drops Nix's seccomp filter, which refuses setuid and setgid files and extended attributes."""
+
+    @classmethod
+    def of(cls, shapes: Iterable[SandboxShape]) -> SandboxShape:
+        """What each of *shapes* relaxes, together."""
+        every = tuple(shapes)
+        return cls(any(shape.network for shape in every), all(shape.filter_syscalls for shape in every))
+
+
+def _covers(directory: str, path: str) -> bool:
+    return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def overlap(one: str, other: str) -> bool:
+    """One of the two paths is the other one, or is in it."""
+    return _covers(one, other) or _covers(other, one)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +96,12 @@ class SandboxAdditions:
     env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     """Variables of the builder's environment. Each wins over a variable of the derivation with the same name."""
 
+    def clash(self, other: SandboxAdditions) -> str | None:
+        """What this one and *other* both add, or ``None``."""
+        if names := sorted(self.env.keys() & other.env.keys()):
+            return f"the variable '{names[0]}'"
+        return next((f"'{a.target}'" for a in self.binds for b in other.binds if overlap(a.target, b.target)), None)
+
 
 @dataclass(frozen=True, slots=True)
 class PluginBuild:
@@ -84,6 +113,10 @@ class PluginBuild:
     """The build user, or ``None`` without build users. A ``uid-range`` build owns ``user.count`` ids from ``user.uid``."""
     on_host: bool
     """The build runs in pynixd's namespace sandbox on this host: not in a VM, a pod, or without the chroot."""
+    env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    """The builder's environment, without what the plugins add."""
+    targets: Collection[str] = ()
+    """The paths that the sandbox binds, without those of the plugins."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +150,12 @@ class DerivationPlugin(Protocol):
     def prepare(self, build: PluginBuild) -> AbstractAsyncContextManager[SandboxAdditions]:
         """Make what *build* needs. The context ends after the builder has exited."""
         ...
+
+
+class OnlyAdds:
+    """A plugin that adds paths and variables and does nothing else, so a build can have several of them."""
+
+    __slots__ = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +210,12 @@ class DerivationPlugins:
                     f"the plugins {other.name} and {plugin.name} both serve the feature '{plugin.feature}'"
                 )
             by_feature[plugin.feature] = plugin
+        if reserved := sorted(
+            f for f, plugin in by_feature.items() if is_extra(f) and not isinstance(plugin, OnlyAdds)
+        ):
+            raise PluginError(
+                f"the feature '{reserved[0]}' starts with '{EXTRA_PREFIX}', which is for the kind 'extra'"
+            )
         return cls(MappingProxyType(by_feature))
 
     @property
@@ -182,16 +227,16 @@ class DerivationPlugins:
         """The plugins whose state the collector reclaims."""
         return tuple(plugin for plugin in self.by_feature.values() if isinstance(plugin, ReclaimingPlugin))
 
-    def for_build(self, drv: BasicDerivation, added: Collection[str] = ()) -> DerivationPlugin | None:
-        """The plugin that builds *drv*: the one whose feature it requires, or that a rule *added*, or ``None``.
+    def for_build(self, drv: BasicDerivation, added: Collection[str] = ()) -> tuple[DerivationPlugin, ...]:
+        """The plugins that build *drv*: those whose feature it requires, or that a rule *added*. The ``extra`` ones last.
 
-        Raises :exc:`PluginError` for a build with the features of two plugins: neither knows what the
+        Raises :exc:`PluginError` for a build with the features of two plugins that are not ``extra``: neither knows what the
         other changes, so no order of the two is right.
         """
         wanted = {*drv.required_system_features, *added}
-        matched = [self.by_feature[f] for f in sorted(wanted) if f in self.by_feature]
-        if len(matched) > 1:
-            names = ", ".join(f"'{plugin.feature}'" for plugin in matched)
+        matched = [self.by_feature[f] for f in sorted(wanted, key=lambda f: (is_extra(f), f)) if f in self.by_feature]
+        if len(alone := [plugin for plugin in matched if not is_extra(plugin.feature)]) > 1:
+            names = ", ".join(f"'{plugin.feature}'" for plugin in alone)
             who = "the derivation requires" if not added else "the derivation and a rule ask for"
             raise PluginError(f"{who} the features {names}, of more than one plugin")
-        return matched[0] if matched else None
+        return tuple(matched)
