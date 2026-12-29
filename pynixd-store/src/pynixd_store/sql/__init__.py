@@ -16,6 +16,7 @@ from . import (
     bucket_nar,
     builder_platform,
     codec,
+    drv_hash,
     gc,
     held_by,
     links,
@@ -32,6 +33,7 @@ from .bucket_id import BucketIdSql as BucketIdSql
 from .bucket_nar import BucketNarSql as BucketNarSql
 from .builder_platform import BuilderPlatformSql as BuilderPlatformSql
 from .codec import Codec as Codec
+from .drv_hash import DrvHashSql as DrvHashSql
 from .gc import GcSql as GcSql
 from .held_by import HeldBySql as HeldBySql
 from .links import LinksSql as LinksSql
@@ -62,6 +64,7 @@ class Statements:
     links: LinksSql
     optimise_queue: OptimiseQueueSql
     unsynced: UnsyncedSql
+    drv_hash: DrvHashSql
     liveness: LivenessSql
     codec: Codec
 
@@ -80,6 +83,7 @@ SQLITE = Statements(
     links=links.SQLITE,
     optimise_queue=optimise_queue.SQLITE,
     unsynced=unsynced.SQLITE,
+    drv_hash=drv_hash.SQLITE,
     liveness=liveness.SQLITE,
     codec=codec.SQLITE,
 )
@@ -98,6 +102,7 @@ POSTGRES = Statements(
     links=links.POSTGRES,
     optimise_queue=optimise_queue.POSTGRES,
     unsynced=unsynced.POSTGRES,
+    drv_hash=drv_hash.POSTGRES,
     liveness=liveness.POSTGRES,
     codec=codec.POSTGRES,
 )

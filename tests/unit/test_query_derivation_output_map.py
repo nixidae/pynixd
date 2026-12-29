@@ -22,9 +22,8 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapRequest
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import StorePath
-from pynixd.store import local_store_for
+from pynixd.store import engine_store, local_store_for
 from pynixd.trust import TrustPolicy
-from pynixd_store import drv_hash
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
@@ -139,10 +138,10 @@ class TestWithCaDerivations:
         assert answer == {"out": REALISED, "doc": DOC, "dev": ""}
 
     async def test_realisations_by_hash(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def output_hashes(_parsed: Any, _read: Any) -> dict[str, str]:
+        async def output_hashes(_store: Any, _parsed: Any) -> dict[str, str]:
             return {"out": OUT_HASH, "doc": "cd" * 32, "dev": "ef" * 32}
 
-        monkeypatch.setattr(drv_hash, "output_hashes", output_hashes)
+        monkeypatch.setattr(engine_store.EngineStore, "output_hashes", output_hashes)
         _store_db(tmp_path)
         answer = await _ask(tmp_path, HELLO_DRV, "ca-derivations", parsed=_Derivation())
         assert answer == {"out": REALISED, "doc": DOC, "dev": ""}
@@ -150,10 +149,10 @@ class TestWithCaDerivations:
     async def test_no_hashes_goes_to_the_daemon(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A missing input derivation: Nix's `staticOutputHashes` throws, and the daemon says so."""
 
-        async def output_hashes(_parsed: Any, _read: Any) -> None:
+        async def output_hashes(_store: Any, _parsed: Any) -> None:
             return None
 
-        monkeypatch.setattr(drv_hash, "output_hashes", output_hashes)
+        monkeypatch.setattr(engine_store.EngineStore, "output_hashes", output_hashes)
         _store_db(tmp_path)
         assert await _ask(tmp_path, HELLO_DRV, "ca-derivations", parsed=_Derivation()) is None
 

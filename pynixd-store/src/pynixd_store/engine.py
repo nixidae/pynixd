@@ -29,6 +29,7 @@ from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
 from .database import DatabaseError
+from .drv_hash import Known
 from .errors import BucketObjectDamaged, BucketObjectGone, CollectedElsewhere, NoFiles
 from .framed_dump import add_framed_dump
 from .gc import sync_filesystem
@@ -705,7 +706,9 @@ class StoreEngine:
         features = (await self.settings()).experimental_features
         reader = read or register.on_disk(self.layout)
         store_dir = str(self.layout.store_dir)
-        registrations = [await register.prepare(info, store_dir, features, reader) for info in infos]
+        registrations = [
+            await register.prepare(info, store_dir, features, reader, Known(self.db.drv_hashes)) for info in infos
+        ]
         if report is not None:
             for registration in registrations:
                 for warning in registration.warnings:
@@ -749,7 +752,7 @@ class StoreEngine:
             # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
             await anyio.to_thread.run_sync(os.sync)
         await self.db.nix.register_valid_paths(registrations, optimise, unsynced)
-        register.remember_hashes(registrations)
+        self.db.drv_hashes.note(register.remember_hashes(registrations))
         for registration in registrations:
             self._on_change(StorePath(path=registration.path))
 

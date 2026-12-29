@@ -30,6 +30,7 @@ from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
+from pynixd_store.drv_hash import output_hashes
 from pynixd_store.store_path import StorePath
 
 from ..daemon_extensions.delta import DeltaCodec
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.background_sync import SyncState
     from pynixd_store.deferred_optimise import OptimiseProgress
+    from pynixd_store.drv_hash import OutputHashes
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
@@ -514,6 +516,10 @@ class Store(ABC):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """Fetch and parse a .drv file from this store."""
         ...
+
+    async def output_hashes(self, parsed: Derivation) -> OutputHashes | None:
+        """:func:`pynixd_store.drv_hash.output_hashes` of *parsed*, whose input derivations this store holds."""
+        return await output_hashes(parsed, self.read_derivation)
 
     async def retire_idle_connections(self) -> int:
         """Close each connection to this store that nobody uses now.

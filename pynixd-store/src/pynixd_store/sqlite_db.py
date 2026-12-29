@@ -419,7 +419,12 @@ class SqliteDatabase:
                 await conn.close()
 
     @contextmanager
-    def sync_session(self, *, write: bool = False) -> Iterator[SyncSession]:
+    def sync_session(
+        self,
+        *,
+        write: bool = False,
+        answers_within_s: float | None = None,  # noqa: ARG002 -- `_THREAD_BUSY_MS` is the limit of every one
+    ) -> Iterator[SyncSession]:
         with translated():
             conn = sqlite3.connect(
                 database_uri(self.db_path, read_only=not write, immutable=self.immutable),

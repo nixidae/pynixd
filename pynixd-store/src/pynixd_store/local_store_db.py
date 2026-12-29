@@ -42,6 +42,7 @@ from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState, apply_migrations
+from .drv_hash_table import CLOSING_S, DrvHashTable
 from .held_by_tables import HeldByTables
 from .links_tables import LinkTables
 from .nix_tables import NixTables
@@ -212,7 +213,7 @@ class LocalStoreDB:
         self._flush_ended: anyio.Event | None = None
         self._checkpoint_ended: anyio.Event | None = None
 
-        self.schema = SchemaState(version=0, usable=False, reason="the schema was never checked")
+        self.schema: SchemaState = SchemaState(version=0, usable=False, reason="the schema was never checked")
         """The state of the tables pynixd owns. :meth:`~LocalStoreDB.open` replaces it.
 
         It starts unusable, so a :class:`LocalStoreDB` built by hand answers no query
@@ -240,6 +241,9 @@ class LocalStoreDB:
 
         self.unsynced = UnsyncedTables(self)
         """The valid paths whose files may not be on the disk yet."""
+
+        self.drv_hashes: DrvHashTable = DrvHashTable(self)
+        """The proved hashes of the derivations, behind the memos of :mod:`drv_hash`."""
 
     async def __aenter__(self) -> Self:
         return self
@@ -338,9 +342,11 @@ class LocalStoreDB:
         """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""
         return self.backend.database().snapshot()
 
-    def sync_session(self, *, write: bool = False) -> AbstractContextManager[SyncSession]:
+    def sync_session(
+        self, *, write: bool = False, answers_within_s: float | None = None
+    ) -> AbstractContextManager[SyncSession]:
         """A worker thread's own connection (:meth:`Database.sync_session`)."""
-        return self.backend.database().sync_session(write=write)
+        return self.backend.database().sync_session(write=write, answers_within_s=answers_within_s)
 
     def confirm_writer(self) -> None:
         """:meth:`Database.confirm_writer`."""
@@ -656,26 +662,41 @@ class LocalStoreDB:
         In chunks: dynhetz had 2.2 million such rows, and one transaction over
         them would keep every other writer out for minutes.
         """
-        candidates, prune = self.sql.path_access.prune_candidates, self.sql.path_access.prune
+        sql = self.sql.path_access
+        return await self._prune(
+            "LocalStoreDB.prune_path_access", sql.prune_candidates, sql.prune, "", self.sql.codec.path_set
+        )
+
+    async def prune_drv_hashes(self) -> int:
+        """Drop the rows of :attr:`drv_hashes` for paths the store no longer holds. Returns the count."""
+        sql = self.sql.drv_hash
+        return await self._prune(
+            "LocalStoreDB.prune_drv_hashes", sql.prune_candidates, sql.prune, 0, self.sql.codec.integers
+        )
+
+    async def _prune[K](
+        self, name: str, candidates: str | None, prune: str | None, last: K, bind: Callable[[list[K]], object]
+    ) -> int:
+        """*candidates* gives the keys after *last*, in order, and *prune* deletes the ones that *bind* binds."""
         if candidates is None or prune is None or not self.active or self.read_only or not self.schema.usable:
             return 0
-        removed, last = 0, ""
+        removed = 0
         try:
             while True:
                 async with self.connection() as db:
                     rows = await db.fetchall(candidates, (last, _PRUNE_CHUNK))
-                gone = [str(row[0]) for row in rows]
+                gone: list[K] = [row[0] for row in rows]
                 if gone:
-                    async with self.transaction() as db:
-                        removed += max(await db.execute(prune, (self.sql.codec.path_set(gone),)), 0)
+                    async with self.transaction(name) as db:
+                        removed += max(await db.execute(prune, (bind(gone),)), 0)
                 if len(gone) < _PRUNE_CHUNK:
                     break
                 last = gone[-1]
                 await anyio.sleep(_PRUNE_PAUSE_S)
         except DatabaseError:
-            log.warning("prune_path_access_failed", removed=removed, exc_info=True)
+            log.warning("prune_failed", name=name, removed=removed, exc_info=True)
         if removed:
-            log.info("path_access_pruned", removed=removed)
+            log.info("rows_pruned", name=name, removed=removed)
         return removed
 
     # ── Last reference times ──────────────────────────────────────────
@@ -820,6 +841,7 @@ class LocalStoreDB:
                     await self.flush_references()
                 except DatabaseError:
                     log.exception("db_flush_loop_iteration_failed")
+                await self.drv_hashes.write()
         finally:
             ended.set()
 
@@ -838,6 +860,7 @@ class LocalStoreDB:
             await self._flush_ended.wait()
             self._flush_ended = None
         await self.flush_references()
+        await self.drv_hashes.write(CLOSING_S)
         # Two connections that close at the same moment each find the other one still open. Then neither is the last, and
         # the WAL stays (:data:`FORGET_INTERRUPT <pynixd_store.wal_checkpoint.FORGET_INTERRUPT>`).
         if self._checkpoint_ended is not None:

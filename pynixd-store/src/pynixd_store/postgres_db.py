@@ -212,10 +212,17 @@ class PostgresDatabase:
                 await conn.close()
 
     @contextmanager
-    def sync_session(self, *, write: bool = False) -> Iterator[SyncSession]:
+    def sync_session(self, *, write: bool = False, answers_within_s: float | None = None) -> Iterator[SyncSession]:
         options = "" if write else "-c default_transaction_read_only=on"
+        limits: dict[str, Any] = {}  # libpq's settings, each of its own type
+        if answers_within_s is not None:
+            options += f" -c statement_timeout={int(answers_within_s * 1000)}"
+            limits = {
+                "connect_timeout": max(2, int(answers_within_s)),
+                "tcp_user_timeout": int(answers_within_s * 1000),
+            }
         with translated():
-            conn = psycopg.connect(self.conninfo, autocommit=True, options=options)
+            conn = psycopg.connect(self.conninfo, autocommit=True, options=options, **limits)
         try:
             yield PostgresSyncSession(conn, self.sql, self._fence)
         finally:

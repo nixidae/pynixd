@@ -312,8 +312,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 - In a hand-over, both processes write the same database, each with its own queue. To each other they are "another process", which SQLite
   allows. The old one may drain for up to a day, but it holds the lock only for one write. When it is the one that others wait for, the error
   and the log name it by its pid, as any other process. Both may run a checkpoint loop: SQLite allows one checkpoint at a time, and the other tries again.
-- The table of `.drv` hashes (nixidae/nixidae#2371) lands before this. Its writes pass `transaction` with no connection held, so step 2
-  queues them with no change there.
+- The writes of the table of `.drv` hashes (nixidae/nixidae#2371) pass `transaction` with no connection held, as all others.
 
 ## Tests
 

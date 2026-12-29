@@ -1234,6 +1234,7 @@ class Server:
         while True:
             await anyio.sleep(_PATH_ACCESS_PRUNE_S)
             await db.prune_path_access()
+            await db.prune_drv_hashes()
 
     async def _gc_tick(self) -> None:
         """Watch the disk on a short cadence, collect on pressure or schedule.

@@ -34,6 +34,7 @@ from .db_migrations import (
     BUILD_OBSERVATION_TABLE,
     BUILDER_PLATFORM_TABLE,
     DERIVATION_SHAPE_TABLE,
+    DRV_HASH_TABLE,
     HELD_BY_TABLE,
     LINK_TABLE,
     LIVENESS_ROOT_TABLE,
@@ -331,6 +332,18 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     ),
     (22, (f"ALTER TABLE {BUILDER_PLATFORM_TABLE} ADD COLUMN IF NOT EXISTS node {_T}",)),
     (23, (f"CREATE TABLE IF NOT EXISTS {UNSYNCED_TABLE} (seq {_ID}, id BIGINT NOT NULL)",)),
+    (
+        24,
+        (
+            f"""CREATE TABLE IF NOT EXISTS {DRV_HASH_TABLE} (
+    drvId BIGINT PRIMARY KEY REFERENCES ValidPaths(id) ON DELETE CASCADE,
+    version BIGINT NOT NULL,
+    deferred BOOLEAN NOT NULL,
+    hash BYTEA NOT NULL CHECK (octet_length(hash) = 32),
+    outputs {_T} NOT NULL
+)""",
+        ),
+    ),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""
 

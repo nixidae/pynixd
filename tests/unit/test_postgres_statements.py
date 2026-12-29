@@ -22,6 +22,7 @@ from pynixd_store.sql import (
     bucket_id,
     bucket_nar,
     builder_platform,
+    drv_hash,
     gc,
     held_by,
     links,
@@ -56,6 +57,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "builder_platform": (builder_platform.POSTGRES, builder_platform.SQLITE),
     "optimise_queue": (optimise_queue.POSTGRES, optimise_queue.SQLITE),
     "unsynced": (unsynced.POSTGRES, unsynced.SQLITE),
+    "drv_hash": (drv_hash.POSTGRES, drv_hash.SQLITE),
 }
 """Each group's PostgreSQL twins and the SQLite statements they mirror."""
 

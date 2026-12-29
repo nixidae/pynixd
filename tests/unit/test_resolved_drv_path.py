@@ -35,6 +35,7 @@ import pytest
 from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest, QueryRealisationResponse
+from pynixd.store.base import Store as RealStore
 from pynixd_store.drv_parser import Derivation, drv_text, parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
@@ -120,6 +121,8 @@ class FakeLocalStore:
         self.layout = StoreLayout.chroot(None)
         self.takes_text = takes_text
         self.added: list[tuple[str, bytes, set[str]]] = []
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         if drv_path == BASE_DRV:

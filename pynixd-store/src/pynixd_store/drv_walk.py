@@ -12,6 +12,7 @@ out of the memos, with everything above it, and :mod:`drv_hash` reads it again a
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import TYPE_CHECKING, Final, NamedTuple
 from weakref import WeakValueDictionary
@@ -26,9 +27,10 @@ from .errors import PynixdError
 from .memo import Found
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
     from .drv_hash import KeptHashes, Known
+    from .drv_hash_table import DrvHashTable, Stored
     from .drv_parser import Derivation
     from .store_layout import StoreLayout
 
@@ -40,12 +42,15 @@ class _Answer(NamedTuple):
     hashes: KeptHashes
     deferred: bool
     proved: bool
+    stored: bool = False
+    """A row of the table answered, so no file was read."""
 
 
 class _Node(NamedTuple):
     path: str | None
     """``None`` for the derivation whose inputs are asked for."""
     drv: Derivation
+    inputs: list[str]
     unread: Iterator[str]
 
 
@@ -64,34 +69,48 @@ def _kept(path: str) -> _Answer | None:
 def _node(path: str | None, drv: Derivation) -> _Node:
     # `_kept_hashes` says why a fixed output's inputs stay unread.
     fixed = path is not None and drv.is_fixed_output
-    return _Node(path, drv, iter(() if fixed else [name for name, _ in drv_hash.wanted_inputs(drv)]))
+    inputs = [] if fixed else [name for name, _ in drv_hash.wanted_inputs(drv)]
+    return _Node(path, drv, inputs, iter(inputs))
+
+
+type _Ask = Callable[[Sequence[str]], dict[str, Stored]]
+
+
+def _nothing(_paths: Sequence[str]) -> dict[str, Stored]:
+    return {}
 
 
 class _Walk:
     """Depth first, so that a derivation is hashed after all its inputs and its text is dropped right then."""
 
-    def __init__(self, top: Derivation, layout: StoreLayout) -> None:
+    def __init__(self, top: Derivation, layout: StoreLayout, table: DrvHashTable | None) -> None:
         self._layout = layout
-        self._open = [_node(None, top)]
+        self._table = table
+        self._top = top
+        self._open: list[_Node] = []
         self._begun: set[str] = set()
         self._answers: dict[str, _Answer] = {}
 
-    @property
-    def ended(self) -> bool:
-        return not self._open
+        self.ended = False
 
     def advance(self, seconds: float) -> dict[str, _Answer]:
         """Walk for about *seconds*; the answers found. Runs on a worker thread, with :data:`_WALKING` held."""
-        until = time.monotonic() + seconds
-        turns = Turns()
         found: dict[str, _Answer] = {}
+        with contextlib.nullcontext(_nothing) if self._table is None else self._table.asking() as ask:
+            self._advance(time.monotonic() + seconds, found, ask)
+        return found
+
+    def _advance(self, until: float, found: dict[str, _Answer], ask: _Ask) -> None:
+        turns = Turns()
+        if not self._begun:
+            self._enter(None, self._top, found, ask)
         while self._open:
             node = self._open[-1]
             path = next((name for name in node.unread if name not in self._begun and self._answer(name) is None), None)
             if path is not None:
                 self._begun.add(path)
                 if (drv := self._load(path)) is not None:
-                    self._open.append(_node(path, drv))
+                    self._enter(path, drv, found, ask)
             else:
                 self._open.pop()
                 if node.path is not None and self._answer(node.path) is None:
@@ -101,7 +120,15 @@ class _Walk:
             if time.monotonic() >= until:
                 break
             turns.pause()
-        return found
+        self.ended = not self._open
+
+    def _enter(self, path: str | None, drv: Derivation, found: dict[str, _Answer], ask: _Ask) -> None:
+        """Go into *drv*. The table is asked for all its inputs at once, before the first of their files is read."""
+        node = _node(path, drv)
+        self._open.append(node)
+        unknown = [name for name in node.inputs if name not in self._begun and self._answer(name) is None]
+        for name, stored in ask(unknown).items():
+            self._answers[name] = found[name] = _Answer(stored.hashes, stored.deferred, proved=True, stored=True)
 
     def _answer(self, path: str) -> _Answer | None:
         return self._answers.get(path) or _kept(path)
@@ -145,11 +172,14 @@ async def fill(parsed: Derivation, layout: StoreLayout, known: Known) -> None:
     """Put what :mod:`drv_hash` will ask of the inputs of *parsed* in its memos and in *known*, from *layout*'s files."""
     if all(_kept(path) is not None for path, _names in drv_hash.wanted_inputs(parsed)):
         return
-    walk = _Walk(parsed, layout)
+    walk = _Walk(parsed, layout, known.table)
     while not walk.ended:
         async with _WALKING:
             found = await anyio.to_thread.run_sync(walk.advance, SLICE_SECONDS)
             for path, answer in found.items():
+                if answer.stored:
+                    known.keep(path, answer.hashes, deferred=answer.deferred)
+                    continue
                 known.hashes[path] = Found(answer.hashes, answer.proved)
                 known.deferred[path] = Found(answer.deferred, answer.proved)
                 if answer.proved:

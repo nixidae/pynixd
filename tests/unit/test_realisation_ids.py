@@ -47,6 +47,7 @@ from pynixd.serde import (
     TimeSpan,
     Verbosity,
 )
+from pynixd.store.base import Store as RealStore
 from pynixd_store.drv_hash import hashes_memo, output_hashes
 from pynixd_store.drv_parser import drv_text, parse_drv
 from pynixd_store.store_layout import StoreLayout
@@ -145,6 +146,8 @@ class FakeLocalStore:
         self.registered: list[Realisation] = []
         self.registered_under: list[str] = []
         self.added: list[tuple[str, bytes, set[str]]] = []
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         for name, text, _ in self.added:

@@ -36,6 +36,7 @@ from pynixd.serde import (
     QueryRealisationRequest,
     QueryRealisationResponse,
 )
+from pynixd.store.base import Store as RealStore
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
@@ -107,6 +108,8 @@ class FakeLocalStore:
         """Answer the path of the resolved derivation, as the daemon does."""
         del text, references, root
         return f"{RESOLVED_PREFIX}-{name}"
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         if str(drv_path) == TOP_DRV:

@@ -18,7 +18,6 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.store_dir import store_prefix
-from pynixd_store.drv_hash import output_hashes
 
 from .. import metrics, wire
 from ..config import PressureSettings
@@ -478,7 +477,7 @@ class ScheduledStore(Store):
         drv_path = str(keyed.drv_path)
         output_name = keyed.output_name
         parsed = await self.read_derivation(drv_path)
-        hashes = await output_hashes(parsed, self.read_derivation) if parsed is not None else None
+        hashes = await self.output_hashes(parsed) if parsed is not None else None
         digest = hashes.get(output_name) if hashes else None
         if digest is None:
             raise BackendError(

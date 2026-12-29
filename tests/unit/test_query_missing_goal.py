@@ -21,6 +21,7 @@ from pynixd.serde import (
     StorePath,
 )
 from pynixd.serde.auth import Role
+from pynixd.store.base import Store as RealStore
 from pynixd.substitution_queue import SubstitutionAvailability
 from pynixd_store.content_address import ContentAddress, Method
 from pynixd_store.drv_parser import ChildMapNode, Derivation
@@ -65,6 +66,8 @@ class FakeLocalStore:
                 realisations=[Realisation(id=SerdeDrvOutput(key), out_path=StorePath(path=path))],
             )
         return IsValidPathResponse(valid=str(request.path) in self.valid_paths)
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return self.derivations.get(str(drv_store_path))

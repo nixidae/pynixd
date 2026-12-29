@@ -14,6 +14,7 @@ digraph store_database {
     nar     [label = "BucketNar\nits object in a bucket", fillcolor = "#dcfce7"];
     queue   [label = "OptimiseQueue\nstill to link", fillcolor = "#dcfce7"];
     unsync  [label = "Unsynced\nmaybe not on the disk", fillcolor = "#dcfce7"];
+    drvhash [label = "DrvHash\nthe hashes of a .drv", fillcolor = "#dcfce7"];
     root    [label = "GCRoot\nwhat keeps it", fillcolor = "#dcfce7"];
     live    [label = "Live\n(not used)", fillcolor = "#e5e7eb"];
   }
@@ -32,6 +33,7 @@ digraph store_database {
   nar    -> valid [style = dashed, label = "path"];
   queue  -> valid [style = dashed, label = "path"];
   unsync -> valid [label = "id"];
+  drvhash -> valid [label = "id"];
   root   -> valid [style = dashed, label = "target"];
   live   -> valid [style = dashed, label = "path"];
   valid -> refs    [dir = back, label = "both ids"];

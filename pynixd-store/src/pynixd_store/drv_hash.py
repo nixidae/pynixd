@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
 
+    from .drv_hash_table import DrvHashTable
     from .drv_parser import Derivation
 
 log = structlog.get_logger(__name__)
@@ -90,6 +91,10 @@ def deferred_memo(max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEF
 # an entry can never go stale: a path that GC deleted and a client added again
 # holds the same text. A trusted client or a damaged disk can put another text
 # there, and :class:`Known` holds what follows from that (nixidae/nixidae#2371).
+VERSION: Final = 1
+"""Of this module's answers. A change of what it answers for any text needs a new number: the store database keeps them
+(:mod:`drv_hash_table`), and a row of another version does not count."""
+
 HASHES: Memo[KeptHashes] = hashes_memo()
 DEFERRED: Memo[bool] = deferred_memo()
 
@@ -102,8 +107,35 @@ class Known:
     closure above such an input reads the layers below once for each path down: 12 layers of two files, 8,190 reads.
     """
 
+    table: DrvHashTable | None = None
+    """Where the store keeps the answers of earlier processes."""
     hashes: dict[str, Found[KeptHashes]] = field(default_factory=dict)
     deferred: dict[str, Found[bool]] = field(default_factory=dict)
+    _asked: set[str] = field(default_factory=set)
+
+    async def ask(self, inputs: list[tuple[str, list[str]]]) -> None:
+        """Ask :attr:`table` in one question for what neither this request nor a memo knows of *inputs*."""
+        if self.table is None or not self.table.asks:
+            return
+        unknown = [path for path, _names in inputs if path not in self._asked and not self._knows(path)]
+        self._asked.update(unknown)
+        for path, stored in (await self.table.ask(unknown)).items():
+            self.keep(path, stored.hashes, deferred=stored.deferred)
+
+    def _knows(self, path: str) -> bool:
+        return (path in self.hashes or HASHES.peek(path) is not None) and (
+            path in self.deferred or DEFERRED.peek(path) is not None
+        )
+
+    def keep(self, path: str, hashes: KeptHashes, *, deferred: bool) -> None:
+        """A row of :attr:`table`: proved, so the memos keep it too."""
+        self.hashes[path], self.deferred[path] = Found(hashes, proved=True), Found(deferred, proved=True)
+        HASHES.put(path, hashes)
+        DEFERRED.put(path, deferred)
+
+    def paths(self) -> dict[str, None]:
+        """Each derivation with an answer here, once, in the order of the answers."""
+        return dict.fromkeys((*self.hashes, *self.deferred))
 
 
 async def _find[T](
@@ -143,7 +175,9 @@ async def has_deferred_input(
     memo = DEFERRED if cache is None else cache
     known = known or Known()
     proved = parsed.proved
-    for path, _names in wanted_inputs(parsed):
+    inputs = wanted_inputs(parsed)
+    await known.ask(inputs)
+    for path, _names in inputs:
         found = await _find(path, memo, known.deferred, lambda path=path: _is_deferred(path, read, memo, known))
         if found is None:
             proved = False  # what is missing now can come back deferred
@@ -320,6 +354,7 @@ async def input_hashes(
     """
     known = known or Known()
     wanted = wanted_inputs(parsed)
+    await known.ask(wanted)
     found: dict[str, KeptHashes] = {}
     proved = True
     for input_drv, _names in wanted:

@@ -78,13 +78,23 @@ class Registration:
     warnings: tuple[str, ...] = ()
     #: The hashes of a ``.drv`` as an input of others. :func:`remember_hashes` keeps them once the path is valid.
     hashes_as_input: KeptHashes | None = field(default=None, compare=False)
+    #: The derivations below a ``.drv`` that its checks know the hashes of, for :class:`drv_hash_table.DrvHashTable`.
+    known_inputs: Collection[str] = field(default=(), compare=False)
 
 
-def remember_hashes(registrations: Iterable[Registration]) -> None:
-    """Only after the commit: until then nothing says that the bytes checked are what the store holds at the path."""
+def remember_hashes(registrations: Iterable[Registration]) -> dict[str, None]:
+    """Only after the commit: until then nothing says that the bytes checked are what the store holds at the path.
+
+    The derivations whose hashes the memos can have now. They hold those that are proved.
+    """
+    known: dict[str, None] = {}
     for row in registrations:
         if row.path.endswith(_DRV_EXTENSION):
             remember(row.path, row.hashes_as_input)
+            known.update(dict.fromkeys(row.known_inputs))
+            if row.hashes_as_input is not None:
+                known[row.path] = None
+    return known
 
 
 def _signatures(sigs: Iterable[Signature]) -> tuple[str, ...]:
@@ -126,10 +136,12 @@ def with_added(added: Mapping[str, bytes], store_dir: str, read: DrvReader) -> D
     return read_added
 
 
-async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str], read: DrvReader) -> Registration:
+async def prepare(
+    info: ValidPathInfo, store_dir: str, features: Collection[str], read: DrvReader, known: Known | None = None
+) -> Registration:
     """What ``addValidPath`` would write for *info*, or :exc:`RegistrationError` where Nix refuses.
 
-    *read* gives a ``.drv`` path's derivation and those of its inputs.
+    *read* gives a ``.drv`` path's derivation and those of its inputs, and *known* the hashes that the store keeps of them.
     """
     path = str(info.path)
     unkeyed = info.info
@@ -154,8 +166,8 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
     outputs: dict[str, str] = {}
     warnings: list[str] = []
     as_input: KeptHashes | None = None
+    known = known or Known()
     if path.endswith(_DRV_EXTENSION):
-        known = Known()
         parsed, outputs, deferred = await _checked_derivation(path, store_dir, features, warnings, read, known)
         as_input = await hashes_as_input(parsed, read, deferred, known=known)
 
@@ -174,6 +186,7 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
         provenance=unkeyed.provenance or None,
         warnings=tuple(warnings),
         hashes_as_input=as_input,
+        known_inputs=known.paths(),
     )
 
 

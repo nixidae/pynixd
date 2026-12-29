@@ -33,6 +33,7 @@ from pynixd.deferred import DeferredPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.serde import BuildMode, DrvOutput as SerdeDrvOutput, IsValidPathResponse, Realisation
+from pynixd.store.base import Store as RealStore
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
@@ -100,6 +101,8 @@ class FakeLocalStore:
     def __init__(self, valid: frozenset[str] = frozenset()) -> None:
         self.layout = StoreLayout.chroot(None)
         self.valid = valid
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         return _derivation() if drv_path == _DRV else None

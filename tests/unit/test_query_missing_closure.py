@@ -24,6 +24,7 @@ from pynixd.serde import (
     SetOptionsRequest,
 )
 from pynixd.serde.auth import Role
+from pynixd.store.base import Store as RealStore
 from pynixd.substitution_queue import SubstitutionAvailability
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_path import DrvOutput
@@ -52,6 +53,8 @@ class Store:
 
     async def execute(self, _request: Any, **_kwargs: Any) -> Any:
         return IsValidPathResponse(valid=False)
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, path: StorePath | str) -> Derivation | None:
         return self.derivations.get(str(path))

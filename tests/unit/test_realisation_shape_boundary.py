@@ -59,14 +59,14 @@ def _store(monkeypatch: pytest.MonkeyPatch, features: set[str]) -> Any:
     async def _read_derivation(path: str) -> Any:
         return object()
 
-    async def _fake_hashes(parsed: Any, read: Any) -> dict[str, str]:
+    async def _fake_hashes(parsed: Any) -> dict[str, str]:
         return {"out": DIGEST}
 
-    monkeypatch.setattr("pynixd.store.scheduled.output_hashes", _fake_hashes)
     store = SimpleNamespace(
         store_id="local",
         features=features,
         read_derivation=_read_derivation,
+        output_hashes=_fake_hashes,
         call=_call,
         forwarded=forwarded,
     )
@@ -143,10 +143,10 @@ async def test_uncomputable_hash_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
     store = _store(monkeypatch, set())
     request = ndp.QueryRealisationRequest(drv_output=None, keyed_drv_output=_keyed())
 
-    async def _no_hashes(parsed: Any, read: Any) -> None:
+    async def _no_hashes(parsed: Any) -> None:
         return None
 
-    monkeypatch.setattr("pynixd.store.scheduled.output_hashes", _no_hashes)
+    store.output_hashes = _no_hashes
     with pytest.raises(BackendError, match="not computable"):
         await DaemonStore.op_query_realisation(store, request)
     assert store.forwarded == []

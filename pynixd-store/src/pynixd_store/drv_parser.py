@@ -42,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypedDict
 
 import anyio
+import structlog
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
 from nix_daemon_protocol.derivation_env import (
@@ -75,6 +76,8 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.aliases import OutputMap, StorePathSet
 
     from .store_layout import StoreLayout
+
+log = structlog.get_logger(__name__)
 
 BUILDER_RPC = "builder-rpc-v0"
 """``drvFeatureBuilderRpcV0``: the builder submits its outputs over its daemon (``derivations.hh:24``)."""
@@ -1309,7 +1312,14 @@ def _with_proof(drv: Derivation, name: str, digest: bytes, store_dir: str) -> De
         drv.proved = drv.path_of_text(digest, name.rpartition("/")[2][HASH_LEN + 1 :], store_dir) == name
     except ValueError:  # no path can have this name
         drv.proved = False
+    if not drv.proved and name not in _TOLD and len(_TOLD) < _MOST_TOLD:
+        _TOLD.add(name)
+        log.info("drv_not_its_path", drv_path=name, effect="each add above it reads it, and what is between, again")
     return drv
+
+
+_TOLD: Final[set[str]] = set()
+_MOST_TOLD: Final = 1_000
 
 
 def _parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:

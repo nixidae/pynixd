@@ -38,7 +38,7 @@ from prometheus_client import (
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, HistogramMetricFamily
 
 from nix_daemon_protocol.store_dir import real_store_dir
-from pynixd_store import drv_hash, drv_parser
+from pynixd_store import drv_hash, drv_hash_table, drv_parser
 from pynixd_store.liveness import TEMP_ROOTS_REAPED
 
 from .state_models import WaitReason
@@ -815,6 +815,16 @@ class DrvHashMemoCollector:
             for memo_name, memo in memos:
                 gauge.add_metric([memo_name], read(memo.stats))
             yield gauge
+
+        rows = CounterMetricFamily(
+            "pynixd_drv_hash_rows",
+            "Rows of the hashes of derivations in the store database: read, missing for a derivation that was asked for,"
+            " and written. failed counts the questions and rounds of writes that the database refused",
+            labels=["result"],
+        )
+        for result in ("read", "missing", "written", "failed"):
+            rows.add_metric([result], getattr(drv_hash_table.STATS, result))
+        yield rows
 
 
 type _MemoSeries = tuple[str, str, Callable[[MemoStats], int]]

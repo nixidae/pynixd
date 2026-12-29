@@ -107,8 +107,14 @@ class Database(Protocol):
         """
         ...
 
-    def sync_session(self, *, write: bool = False) -> AbstractContextManager[SyncSession]:
-        """A connection for a worker thread, closed when the block ends. A write needs *write*."""
+    def sync_session(
+        self, *, write: bool = False, answers_within_s: float | None = None
+    ) -> AbstractContextManager[SyncSession]:
+        """A connection for a worker thread, closed when the block ends. A write needs *write*.
+
+        With *answers_within_s*, PostgreSQL refuses a connection and a statement that take longer. A server process that is
+        stopped sends no refusal (nixidae/nixidae#2400). SQLite waits 5 s for a lock and has no limit for the disk.
+        """
         ...
 
     def confirm_writer(self) -> None:

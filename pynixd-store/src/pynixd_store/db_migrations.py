@@ -184,6 +184,9 @@ OPTIMISE_QUEUE_TABLE = f"{TABLE_PREFIX}OptimiseQueue"
 
 The build's registration writes the row in its own transaction, so a crash keeps it. The pass deletes it when the
 path is linked, or no longer valid. The files are on this machine, so the queue is this machine's."""
+DRV_HASH_TABLE = f"{TABLE_PREFIX}DrvHash"
+"""The proved hashes of each derivation, by its ``ValidPaths.id``: docs/design/derivation-hash-table.md. nixidae/nixidae#2371."""
+
 UNSYNCED_TABLE = f"{TABLE_PREFIX}Unsynced"
 """Each valid path whose files may not be on the disk yet: docs/design/unsynced-paths.md. nixidae/nixidae#2404.
 
@@ -209,12 +212,8 @@ LIVENESS_TABLE = f"{TABLE_PREFIX}Live"
 LIVENESS_STREAK_TABLE = f"{TABLE_PREFIX}LivenessStreak"
 """When each store path was last named over the daemon protocol.
 
-The key is the path text, and not the ``id`` of ``ValidPaths``. Nix gives a row
-of ``ValidPaths`` an ``INTEGER PRIMARY KEY``, so SQLite may hand the same number
-to a later path once the garbage collector deletes the first one. A reused
-id would move an access time from a path that is gone to a path that is new,
-and nothing would report it. The text of a store path names one thing for
-ever.
+The key is the path text. The ``id`` of ``ValidPaths`` would do too: it is ``AUTOINCREMENT``, so SQLite gives no
+number twice.
 
 A new column of pynixd follows the camelCase of the database it lives in.
 """
@@ -593,6 +592,21 @@ MIGRATIONS: tuple[Migration, ...] = (
             f"CREATE TABLE IF NOT EXISTS {UNSYNCED_TABLE} (seq INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER NOT NULL)",
         ),
         creates=(UNSYNCED_TABLE,),
+        additive=True,
+    ),
+    Migration(
+        version=24,
+        name="drv-hash",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {DRV_HASH_TABLE} ("
+            "drvId INTEGER PRIMARY KEY, "
+            "version INTEGER NOT NULL, "
+            "deferred INTEGER NOT NULL, "
+            "hash BLOB NOT NULL CHECK (length(hash) = 32), "
+            "outputs TEXT NOT NULL"
+            ")",
+        ),
+        creates=(DRV_HASH_TABLE,),
         additive=True,
     ),
 )

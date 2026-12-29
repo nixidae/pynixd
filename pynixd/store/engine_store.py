@@ -23,7 +23,7 @@ from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd_store import unclean
+from pynixd_store import drv_walk, unclean
 from pynixd_store.add import rooted_text
 from pynixd_store.background_sync import STEP_SECONDS, BackgroundSync, SyncState
 from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
@@ -31,6 +31,7 @@ from pynixd_store.collect import LinksCleanup, Spare
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
 from pynixd_store.deferred_optimise import DeferredOptimiser
+from pynixd_store.drv_hash import Known, output_hashes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
 from pynixd_store.gc import GarbagePlanner
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
     from pynixd_store.add import ImportSettings
     from pynixd_store.collect import OnDelete
     from pynixd_store.deferred_optimise import OptimiseProgress
+    from pynixd_store.drv_hash import OutputHashes
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.lease import Lease
     from pynixd_store.source import Source
@@ -362,6 +364,19 @@ class EngineStore(Store):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """The engine's parse of the file."""
         return await self.engine.read_derivation(str(drv_store_path))
+
+    async def output_hashes(self, parsed: Derivation) -> OutputHashes | None:
+        """With what the store database keeps of the inputs (:mod:`pynixd_store.drv_hash_table`).
+
+        A client that builds derivations which are valid already adds none, so this writes the missing rows too. The walk
+        has one worker thread. File by file, 159 goals right after a hand-over had 39 of the 40, with 1,525 calls waiting.
+        """
+        known = Known(self.engine.db.drv_hashes)
+        if self.engine.keeps_files:
+            await drv_walk.fill(parsed, self.engine.layout, known)
+        hashes = await output_hashes(parsed, self.read_derivation, known=known)
+        self.engine.db.drv_hashes.note(known.paths())
+        return hashes
 
     # ── Nix's store methods, over the engine ─────────────────────────
 
@@ -878,7 +893,6 @@ class EngineStore(Store):
         whose hashes the closure cannot give, goes to the daemon.
         """
         from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapResponse
-        from pynixd_store.drv_hash import output_hashes
 
         items = await self.engine.query_static_derivation_outputs(str(request.path))
         if items is None:
@@ -893,7 +907,7 @@ class EngineStore(Store):
         if by_path:
             keys = {output.output_name: request.path.name for output in parsed.outputs}
         else:
-            hashes = await output_hashes(parsed, self.read_derivation)
+            hashes = await self.output_hashes(parsed)
             if hashes is None:
                 return None
             keys = {name: f"sha256:{digest}" for name, digest in hashes.items()}

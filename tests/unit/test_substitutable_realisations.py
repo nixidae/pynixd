@@ -12,10 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-import pytest
-
 from pynixd.config import LocalBinaryCacheSpec
-from pynixd.goals import realisations
 from pynixd.goals.realisations import RealisationSearch, substitutable_realisations
 from pynixd_store.store_path import StorePath
 
@@ -31,13 +28,8 @@ FIRST = "00000000000000000000000000000001-first"
 SECOND = "00000000000000000000000000000002-second"
 
 
-async def _hashes(_parsed: Any, _read: Any) -> dict[str, str]:
+async def _hashes(_parsed: Any) -> dict[str, str]:
     return {"out": DIGEST}
-
-
-@pytest.fixture(autouse=True)
-def _fixed_hashes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(realisations, "output_hashes", _hashes)
 
 
 async def _cache(root: Path, priority: float, out_path: str | None, *, broken: bool = False) -> Store:
@@ -56,7 +48,7 @@ async def _search(stores: list[Store]) -> RealisationSearch:
         cast("Derivation", None),
         ["out"],
         [store.spec.to_substituter(store) for store in stores],
-        cast("Store", SimpleNamespace(read_derivation=None)),
+        cast("Store", SimpleNamespace(output_hashes=_hashes)),
         DRV,
         by_path=False,
     )

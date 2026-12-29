@@ -22,6 +22,7 @@ from pynixd.goals import ensure
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import goal_success
 from pynixd.serde import BuildMode, DrvOutput, IsValidPathResponse, Realisation, StorePath
+from pynixd.store.base import Store as RealStore
 from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ class Store:
 
     def __init__(self, *, valid: bool) -> None:
         self.valid = valid
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, _path: str) -> Any:
         return SimpleNamespace(is_impure=False, output_paths=lambda: {"out": StorePath("")})

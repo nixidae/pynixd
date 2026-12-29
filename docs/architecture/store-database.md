@@ -155,6 +155,21 @@ The paths whose files may not be on the disk yet.
 - **Pruned** after the sync of the file system each minute, and at a clean stop: at most 500 rows at a time.
 - **Size:** the new paths of one minute, a few bytes each.
 
+### `PynixdDrvHash`
+
+The hashes of each `.drv`, as the derivations that use it need them.
+
+- **Why:** to check the output paths of a new `.drv`, pynixd needs a hash of each `.drv` below it. pynixd keeps
+  them in memory, and a restart loses that. To read 38,000 files again took 35 seconds.
+- **Why this shape:** the key is the id in `ValidPaths`, which never names two paths. A row is true for ever: pynixd
+  writes one only when the text of the `.drv` is the one that its path stands for, and the same holds for all below it.
+  All outputs of a derivation have one hash. The version is that of pynixd's code for these hashes. A row of another version does not count.
+- **Written** some seconds after a client added the `.drv`, or another one above it. In transactions of 200 rows.
+- **Read** when the memory does not know an input of a new `.drv`.
+- **A lost row** costs the read of one file.
+- **Pruned** each hour, when the path is gone. On PostgreSQL the row goes with the path.
+- **Size:** one row per `.drv`, about 50 bytes.
+
 ### `PynixdLive`
 
 Nothing reads or writes it. The collector keeps the set of needed paths in memory. To write that set held the

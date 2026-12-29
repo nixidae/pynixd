@@ -31,6 +31,7 @@ from .db_migrations import (
     BUILD_OBSERVATION_TABLE,
     BUILDER_PLATFORM_TABLE,
     DERIVATION_SHAPE_TABLE,
+    DRV_HASH_TABLE,
     HELD_BY_TABLE,
     LINK_TABLE,
     LIVENESS_ROOT_TABLE,
@@ -144,11 +145,13 @@ TABLES: Final[tuple[Table, ...]] = (
     Table(BUCKET_ID_TABLE),
 )
 
-NOT_MOVED: Final = frozenset({SCHEMA_TABLE, LEASE_TABLE})
-"""Server tables the move does not fill: ``migrate`` writes the version, and a lease is for several instances."""
+NOT_MOVED: Final = frozenset({SCHEMA_TABLE, LEASE_TABLE, DRV_HASH_TABLE})
+"""Server tables the move does not fill: ``migrate`` writes the version, a lease is for several instances, and the hashes of
+derivations come again with the next adds."""
 
-SOURCE_IGNORED: Final = frozenset({SCHEMA_TABLE, "SchemaMigrations", "sqlite_sequence"})
-"""``db.sqlite`` tables with no fact the server needs: pynixd's version, Nix's migrations, SQLite's counters."""
+SOURCE_IGNORED: Final = frozenset({SCHEMA_TABLE, "SchemaMigrations", "sqlite_sequence", DRV_HASH_TABLE})
+"""``db.sqlite`` tables with no fact the server needs: pynixd's version, Nix's migrations, SQLite's counters, and the hashes
+of derivations, which a parse gives."""
 
 SOURCE_MUST_BE_EMPTY: Final = frozenset({"Realisations", "RealisationsRefs"})
 """Nix 2.34's content-addressed tables. The server keeps Nix 2.35's ``BuildTraceV3``, a different shape."""

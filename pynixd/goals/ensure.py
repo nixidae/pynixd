@@ -15,7 +15,7 @@ from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
-from pynixd_store.drv_hash import basic_output_hashes, output_hashes
+from pynixd_store.drv_hash import basic_output_hashes
 from pynixd_store.drv_parser import ChildMapNode, from_basic_derivation, keep_parsed, outline, to_basic_derivation
 from pynixd_store.hintfmt import (
     ANSI_NORMAL as _ANSI_NORMAL,
@@ -786,7 +786,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         early cut-off also goes through, key by the id and read :attr:`Realisation.id`.
 
         So this rebuilds the id from the derivation, which is the one thing
-        that holds the hash. :func:`output_hashes` is ``staticOutputHashes`` of Nix,
+        that holds the hash. :func:`~pynixd_store.drv_hash.output_hashes` is ``staticOutputHashes`` of Nix,
         and the key it makes is what ``DrvOutput::to_string`` writes.
 
         ``ca:build`` measured what the gap costs. ``testGC`` builds ``rootCA``
@@ -800,7 +800,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         realised = result.result.realised_outputs()
         if not realised or result.result.built_outputs:
             return result
-        hashes = await output_hashes(parsed, self.engine.ctx.local_store.read_derivation)
+        hashes = await self.engine.ctx.local_store.output_hashes(parsed)
         if hashes is None:
             return result
 
@@ -1202,7 +1202,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if not built:
             return result
 
-        hashes = await output_hashes(parsed, self.engine.ctx.local_store.read_derivation)
+        hashes = await self.engine.ctx.local_store.output_hashes(parsed)
         answer: dict[str, Realisation] = {}
         changed = False
         for key, realisation in built.items():
@@ -1867,7 +1867,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """
         if result.result.built_outputs:
             return result
-        hashes = await output_hashes(parsed, self.engine.ctx.local_store.read_derivation)
+        hashes = await self.engine.ctx.local_store.output_hashes(parsed)
         if hashes is None:
             return result
 

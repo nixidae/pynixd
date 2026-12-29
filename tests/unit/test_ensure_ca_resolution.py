@@ -37,6 +37,7 @@ from pynixd.goals.resolution import (
 )
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest, QueryRealisationResponse
+from pynixd.store.base import Store as RealStore
 from pynixd.trust import TrustPolicy
 from pynixd_store.drv_parser import ChildMapNode, Derivation
 from pynixd_store.store_layout import StoreLayout
@@ -123,6 +124,8 @@ class FakeLocalStore:
 
     def __init__(self) -> None:
         self.layout = StoreLayout.chroot(None)
+
+    output_hashes = RealStore.output_hashes
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         if drv_path == ROOT_DRV:

@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from nix_daemon_protocol.exceptions import DaemonProtocolError
-from pynixd_store.drv_hash import output_hashes
 
 from ..exceptions import BackendError, CacheFault
 from ..serde import DrvOutput, Realisation, StorePath
@@ -69,7 +68,7 @@ async def realisations_of(
     names = sorted(wanted)
     if not names:
         return None
-    hashes = await output_hashes(parsed, store.read_derivation)
+    hashes = await store.output_hashes(parsed)
     if hashes is None:
         return None
 
@@ -123,7 +122,7 @@ async def substitutable_realisations(
     names = sorted(wanted)
     if not names:
         return RealisationSearch(None)
-    hashes = await output_hashes(parsed, local.read_derivation)
+    hashes = await local.output_hashes(parsed)
     if hashes is None:
         return RealisationSearch(None)
     ordered = sorted(substituters, key=lambda store: store.priority)
