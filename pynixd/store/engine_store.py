@@ -32,6 +32,7 @@ from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
 from pynixd_store.deferred_optimise import DeferredOptimiser
 from pynixd_store.drv_hash import Known, output_hashes
+from pynixd_store.drv_parser import load_drv_files
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
 from pynixd_store.gc import GarbagePlanner
@@ -364,6 +365,18 @@ class EngineStore(Store):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """The engine's parse of the file."""
         return await self.engine.read_derivation(str(drv_store_path))
+
+    async def read_derivations(self, drv_store_paths: Iterable[str]) -> dict[str, Derivation | None]:
+        """On one worker thread: file by file, a request for 2,400 derivations filled the pool (nixidae/nixidae#2420)."""
+        if not self.engine.keeps_files or self.engine.lower is not None:
+            return await super().read_derivations(drv_store_paths)
+        found: dict[str, Derivation | None] = {}
+        unread = iter(list(drv_store_paths))
+        while some := await anyio.to_thread.run_sync(
+            load_drv_files, unread, self.engine.layout, drv_walk.SLICE_SECONDS
+        ):
+            found |= some
+        return found
 
     async def output_hashes(self, parsed: Derivation) -> OutputHashes | None:
         """With what the store database keeps of the inputs (:mod:`pynixd_store.drv_hash_table`).

@@ -38,6 +38,7 @@ _PATH = StorePath("/nix/store/11111111111111111111111111111111-known")
 class RecordingStore:
     """A store that answers `IsValidPath` and records every path it is asked."""
 
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
 
     def __init__(self) -> None:

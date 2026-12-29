@@ -34,6 +34,7 @@ OUT = "/nix/store/00000000000000000000000000000003-ca-top"
 
 
 class Store:
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
 
     def __init__(self, *, valid: bool) -> None:

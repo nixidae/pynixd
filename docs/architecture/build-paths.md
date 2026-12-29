@@ -101,6 +101,12 @@ Red is a failure; the other colours are as above.
    download it.
 2. **Is the output valid?** Then the goal is done. When the client wants more than
    one output, each one must be valid.
+
+   A *content-addressed* derivation (step 5) does not name its output path. The store
+   remembers the path for the derivation as it was built, with the real input paths
+   in it. So pynixd works those out first, down to the bottom. It only reads for this,
+   and starts no goal. [Its design](../design/answers-of-a-built-closure.md)
+   has the rules.
 3. **Does a cache have it?** Then pynixd downloads it, and never looks at the
    inputs. One known fault: a derivation can say that it must be built and not
    downloaded (`allowSubstitutes = false`). The plan that `nix` prints obeys that,

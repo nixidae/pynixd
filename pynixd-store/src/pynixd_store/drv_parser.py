@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypedDict
 
@@ -70,7 +71,7 @@ from .memo import Memo
 from .store_path import DrvOutput, StorePath
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import Awaitable, Callable, Collection, Iterator
     from pathlib import Path
 
     from nix_daemon_protocol.aliases import OutputMap, StorePathSet
@@ -1234,6 +1235,24 @@ def load_drv_file(name: str, layout: StoreLayout) -> Derivation | None:
     except FileNotFoundError:
         return None
     return _read_store_drv(name, raw, str(layout.store_dir))
+
+
+def load_drv_files(names: Iterator[str], layout: StoreLayout, seconds: float) -> dict[str, Derivation | None]:
+    """:func:`load_drv_file` of the next *names*, for about *seconds* on a worker thread; empty when none is left.
+
+    ``None`` for a file that is not there, and for one that cannot be read: :func:`read_drv_file` raises its fault.
+    """
+    until, turns = time.monotonic() + seconds, Turns()
+    found: dict[str, Derivation | None] = {}
+    for name in names:
+        try:
+            found[name] = load_drv_file(name, layout)
+        except (OSError, ValueError, PynixdError):
+            found[name] = None
+        if time.monotonic() >= until:
+            break
+        turns.pause()
+    return found
 
 
 def _file_of(name: str, layout: StoreLayout) -> Path:

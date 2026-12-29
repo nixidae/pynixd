@@ -79,6 +79,7 @@ async def _wanted_id() -> str:
 class FakeLocalStore:
     """A store that answers one realisation, and holds the path it names."""
 
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
     find_realisation = realisation_over_execute
 

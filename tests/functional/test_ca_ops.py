@@ -630,6 +630,32 @@ async def test_a_produced_drv_with_a_dynamic_input_after_its_delete(dyn_env: tup
     assert stdout.strip() == "hello", stdout
 
 
+@pytest.mark.ca_derivations
+@pytest.mark.parametrize("target", ["deferredWrapper", "caWrapperUser", "nestedCaUser"])
+async def test_a_built_closure_answers_with_no_goal_below_it(dyn_env: tuple[Server, str], target: str) -> None:
+    """A second request resolves nothing again, and gives the path that the client finds by itself.
+
+    The producer of `deferredWrapper` is content-addressed and has an input, so its realisation is under its resolved path
+    alone. pynixd looked under its own path, and resolved the whole closure for each request: 2,358 derivations and
+    25 s on dynhetz. nixidae/nixidae#2420.
+    """
+    _server, uri = dyn_env
+    store = ["--option", "builders", "", "--store", uri]
+    by_attr = ["--impure", "--file", str(TEST_NIX), f"dyn.{target}"]
+    build = [str(CLIENT_BIN), "build", *store, "--no-link", "--print-out-paths", *by_attr]
+    _, first, _, said = await run_subproc(build, nix_config=DYN_NIX_CONFIG, expected_retcode=0)
+    assert "resolved derivation: " in said, said
+
+    _, again, _, said = await run_subproc([*build, "--max-jobs", "0"], nix_config=DYN_NIX_CONFIG, expected_retcode=0)
+
+    assert again == first
+    assert "resolved derivation: " not in said, said
+    # The client resolves by itself here, after the daemon answered (`outputs-query.cc`).
+    read = [str(CLIENT_BIN), "eval", *store, *by_attr, "--apply", "drv: builtins.readFile drv", "--raw"]
+    _, content, _, _ = await run_subproc(read, nix_config=DYN_NIX_CONFIG, expected_retcode=0)
+    assert content.strip(), content
+
+
 DYN_NIX_CONFIG = for_dynamic_derivations(
     substituters=host_daemon_substituters(),
 )

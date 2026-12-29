@@ -151,6 +151,13 @@ def unparse_basic_derivation(drv: BasicDerivation) -> bytes:
     return from_basic_derivation(drv).unparse_bytes()
 
 
+def resolved_drv_path(resolved: BasicDerivation, original: StorePath) -> StorePath:
+    """Where the store keeps *resolved*, which :func:`resolve_derivation` made of *original*: ``computeStorePath``."""
+    drv = from_basic_derivation(resolved)
+    digest = hashlib.sha256(drv.unparse_bytes()).digest()
+    return StorePath(drv.path_of_text(digest, f"{_nix_drv_name(original)}.drv", current_store_dir()))
+
+
 def _is_deferred(output: DerivationOutput) -> bool:
     """True for ``DerivationOutput::Deferred``, which the ATerm writes as three empty strings."""
     return output.path == "" and output.method == "" and output.hash_digest == ""

@@ -79,6 +79,7 @@ design/kubernetes-ha-routing
 design/node-drain
 design/reserved-nodes
 design/small-builds-at-a-full-store
+design/answers-of-a-built-closure
 design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs

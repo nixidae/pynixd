@@ -121,6 +121,7 @@ def test_several_failures_read_as_nix_names_them() -> None:
 
 
 class InvalidStore:
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
 
     async def execute(self, _request: Any, **_kwargs: Any) -> Any:

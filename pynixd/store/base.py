@@ -31,6 +31,7 @@ from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
 from pynixd_store.drv_hash import output_hashes
+from pynixd_store.errors import PynixdError
 from pynixd_store.store_path import StorePath
 
 from ..daemon_extensions.delta import DeltaCodec
@@ -516,6 +517,16 @@ class Store(ABC):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """Fetch and parse a .drv file from this store."""
         ...
+
+    async def read_derivations(self, drv_store_paths: Iterable[str]) -> dict[str, Derivation | None]:
+        """:meth:`read_derivation` of each; ``None`` also for one that cannot be read, whose fault that method raises."""
+        found: dict[str, Derivation | None] = {}
+        for path in drv_store_paths:
+            try:
+                found[path] = await self.read_derivation(path)
+            except (OSError, ValueError, PynixdError):
+                found[path] = None
+        return found
 
     async def output_hashes(self, parsed: Derivation) -> OutputHashes | None:
         """:func:`pynixd_store.drv_hash.output_hashes` of *parsed*, whose input derivations this store holds."""

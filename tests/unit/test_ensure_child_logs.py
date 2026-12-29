@@ -98,6 +98,7 @@ class FakeClient:
 
 
 class FakeLocalStore:
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
     find_realisation = realisation_over_execute
 

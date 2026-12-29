@@ -7,8 +7,10 @@ writes outputs, a child goal that carries a result.
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from pynixd.goals.built import BuiltOutputs
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.goals.substitute import SubstituteAttempt
 
@@ -82,6 +84,12 @@ class FakeGoalEngine:
 
     hold: Any = None
     """No client session to root paths for."""
+
+    ctx: Any  # Any: each test's own context
+
+    @cached_property
+    def built(self) -> BuiltOutputs:
+        return BuiltOutputs(self.ctx.local_store)
 
     def __init__(self) -> None:
         self.build_goals: list[FakeBuildGoal] = []

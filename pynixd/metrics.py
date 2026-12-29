@@ -161,6 +161,13 @@ ROUTES = Counter(
     ["result"],
 )
 
+BUILT_OUTPUTS = Counter(
+    "pynixd_built_outputs_total",
+    "Derivations with no output path of their own, by where a request found that they are built: under the resolved"
+    " derivation, under the original one, or not (docs/design/answers-of-a-built-closure.md)",
+    ["result"],
+)
+
 OUTPUTS_DEFERRED = Counter(
     "pynixd_outputs_deferred_total",
     "Outputs of remote builds left on the builder because no goal needed them here (docs/design/deferred-outputs.md)",

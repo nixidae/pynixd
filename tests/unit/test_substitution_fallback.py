@@ -32,6 +32,7 @@ _PATH = StorePath("/nix/store/11111111111111111111111111111111-probe")
 
 
 class InvalidStore:
+    features: frozenset[str] = frozenset()
     is_valid_path = valid_path_over_execute
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:

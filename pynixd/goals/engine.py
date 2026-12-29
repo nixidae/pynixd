@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -41,6 +42,7 @@ from ..system_features import BUILTIN_SYSTEM, SystemFeature, effective_required_
 from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
+from .built import BuiltOutputs
 from .ensure import EnsureDerivedPathGoal
 from .keys import BuildDerivationKey, EnsureDerivedPathKey, ProbePathKey, SubstitutePathKey, keys_for
 from .query_missing import QueryMissingPlanGoal
@@ -142,6 +144,14 @@ class GoalEngine:
         if not isinstance(store, EngineStore):
             raise TypeError("a repair through the goals needs pynixd's own local store")
         return store
+
+    @cached_property
+    def built(self) -> BuiltOutputs:
+        return BuiltOutputs(self.ctx.local_store, self._root)
+
+    async def _root(self, paths: Collection[StorePath]) -> None:
+        if self.hold is not None:
+            await self.hold(paths)
 
     async def closure(self, paths: Iterable[str]) -> set[StorePath]:
         """``computeFSClosure`` of *paths* in the local store."""

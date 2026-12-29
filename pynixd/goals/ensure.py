@@ -44,6 +44,7 @@ from ..session import detached
 from ..staging import InputsUnavailable
 from ..store.base import unmarked
 from ..system_features import required_features, vouched_for
+from .built import Under
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import substitutes_allowed
@@ -315,6 +316,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # cannot come. Issue nixidae/nixidae#246.
         try:
             result = self._name_what_really_failed(await self._timed("the whole goal", self._produce()))
+            # The outputs of a nested path are of the derivation that a build made.
+            if not self.derived_path.is_opaque and not self.derived_path.is_nested:
+                self.engine.built.note(self.derived_path.base_store_path(), result.resolved_outputs)
             await self._timed("hold", self.engine.hold_what_it_made(result))
             return await self._tell_the_client_it_failed(result)
         finally:
@@ -540,6 +544,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             obtained = await self._try_substitute_path(drv_path)
             if obtained is not None and result_succeeded(obtained.result):
                 parsed = await self.engine.ctx.local_store.read_derivation(str(drv_path))
+                self.engine.built.a_drv_came()
         if parsed is None:
             return goal_failure(
                 f"failed to obtain derivation of '{drv_path}'",
@@ -619,13 +624,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # one), and a collection leaves its build-trace row, so the read fails with "does not exist". pynixd
         # deviates: when that resolution would meet a missing produced `.drv`, the goal realises the inputs,
         # which builds it again, then takes the resolved one's cut-off. Lillecarl/nix#422, nixidae/nixidae#1245.
-        realised = (
-            None
-            if checking
-            or repairing
-            or not await self._timed("check the resolution", self._resolution_finds_every_drv(parsed, set()))
-            else await self._timed("already realised", self._already_realised(parsed, selected_outputs))
-        )
+        realised = None if checking or repairing else await self._what_is_built(parsed, selected_outputs)
         if realised is not None:
             log.debug("ensure_derivation_already_realised", drv_path=str(drv_path), outputs=sorted(selected_outputs))
             self.outcome = Outcome.ALREADY_REALISED
@@ -875,8 +874,52 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return {}
         return {key.rsplit("!", 1)[1]: StorePath(str(realisation.out_path)) for key, realisation in built.items()}
 
+    async def _what_is_built(self, parsed: Derivation, wanted: set[str]) -> GoalResult | None:
+        """The answer for outputs that the derivation does not name and that are built; ``None``, and the inputs come next."""
+        if FEATURE_REALISATION_WITH_PATH in self.engine.ctx.local_store.features:
+            return await self._timed("find what is built", self._built_under_the_resolved_one(parsed, wanted))
+        if not await self._timed("check the resolution", self._resolution_finds_every_drv(parsed, set())):
+            return None
+        return await self._timed("already realised", self._already_realised(parsed, wanted))
+
+    async def _built_under_the_resolved_one(self, parsed: Derivation, wanted: set[str]) -> GoalResult | None:
+        """:meth:`_already_realised` for realisations keyed by path, which are under the resolved derivation.
+
+        NIX-DEVIATION (#27): Nix's daemon looks under the original derivation alone (``derivation-goal.cc:405``), so it
+        makes a goal for each input, down to the bottom, and prints ``resolved derivation: ...`` for each, before it finds
+        the output. pynixd looks where the client looks (``outputs-query.cc``), and says nothing of a derivation that is
+        built. A closure of 2,358 took 25 s, and takes about 1 s (nixidae/nixidae#2420). To reverse it, show an
+        answer here that the client then does not find, other than one from a row under the original path alone, which Nix's
+        daemon gives too.
+        """
+        if not self._names_no_path(parsed, wanted):
+            return None
+        answer = None
+        found = await self.engine.built.find(self.derived_path.base_store_path(), wanted, parsed)
+        hashes = None if found is None else await self.engine.ctx.local_store.output_hashes(parsed)
+        if found is not None and hashes is not None and wanted <= hashes.keys():
+            answer = await self._answer_with(
+                {
+                    key: Realisation(id=DrvOutput(key), out_path=output.path, signatures=list(output.signatures))
+                    for name, output in found.items()
+                    for key in [f"sha256:{hashes[name]}!{name}"]
+                }
+            )
+        original = found is not None and any(output.under is Under.ORIGINAL for output in found.values())
+        metrics.BUILT_OUTPUTS.labels(result="none" if answer is None else "original" if original else "resolved").inc()
+        return answer
+
+    @staticmethod
+    def _names_no_path(parsed: Derivation, wanted: set[str]) -> bool:
+        """Whether only a realisation can name each output of *wanted*, and one can."""
+        paths = parsed.output_paths()
+        return bool(wanted) and not parsed.is_impure and not any(str(paths.get(name, "")) for name in wanted)
+
     async def _resolution_finds_every_drv(self, parsed: Derivation, seen: set[str]) -> bool:
         """Whether a client that resolves *parsed* (``outputs-query.cc:90``) finds every ``.drv`` it reads.
+
+        For realisations keyed by the hash of the original derivation. :class:`~pynixd.goals.built.BuiltOutputs` answers
+        this for the ones keyed by path.
 
         The walk follows the client: each static input that resolves, and each dynamic input, whose produced
         ``.drv`` the producer's realisation names. A missing realisation answers false as well: the client
@@ -938,15 +981,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         the store holds no realisation for one of them. The caller then goes
         on to the inputs and the build. Issue nixidae/nixidae#224.
         """
-        paths_of_drv = parsed.output_paths()
-        if not wanted or any(str(paths_of_drv.get(name, "")) for name in wanted):
-            return None
-        if parsed.is_impure:
+        if not self._names_no_path(parsed, wanted):
             return None
         built = await realisations_of(parsed, wanted, self.engine.ctx.local_store, self.derived_path.base_store_path())
-        if built is None:
-            return None
+        return None if built is None else await self._answer_with(built)
 
+    async def _answer_with(self, built: dict[str, Realisation]) -> GoalResult | None:
+        """The answer that names the paths of *built*, each substituted when it is gone; ``None`` when one stays away."""
         resolved_outputs: dict[str, StorePath] = {}
         for key, realisation in built.items():
             path = StorePath(str(realisation.out_path))
