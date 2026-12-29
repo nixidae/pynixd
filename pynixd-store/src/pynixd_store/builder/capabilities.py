@@ -50,6 +50,10 @@ SWITCHES: Final[Mapping[str, str]] = MappingProxyType(
 MEMORY_LIMIT_FEATURE: Final = "pynixd-memory-limit"
 """What a sandbox offers that can hold one build to a number of bytes. pynixd's own name; a rule asks for it, and no derivation."""
 
+TERM_FEATURES: Final[frozenset[str]] = frozenset({MEMORY_LIMIT_FEATURE})
+"""The features that only a term of a build asks for (:mod:`pynixd.terms`). A store offers one only when it says so, and an error
+lists one only to who asked for it: in a derivation it means nothing."""
+
 RECURSIVE_FEATURES: Final[frozenset[str]] = frozenset({"recursive-nix", BUILDER_RPC})
 """The features whose builder talks to a store through a socket the sandbox serves."""
 

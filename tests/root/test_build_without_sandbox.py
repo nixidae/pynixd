@@ -118,7 +118,7 @@ async def test_an_unsandboxed_build_runs_as_the_build_user_and_leaves_nothing(
     if not cgroup:
 
         @contextlib.asynccontextmanager
-        async def no_cgroup() -> AsyncIterator[None]:
+        async def no_cgroup(_most_bytes: int | None = None) -> AsyncIterator[None]:
             yield None
 
         monkeypatch.setattr(build_cgroup, "build_cgroup", no_cgroup)
@@ -147,7 +147,7 @@ async def test_an_unsandboxed_build_user_build_writes_what_the_daemons_writes(tm
 
 
 @contextlib.asynccontextmanager
-async def _no_cgroup() -> AsyncIterator[None]:
+async def _no_cgroup(_most_bytes: int | None = None) -> AsyncIterator[None]:
     yield None
 
 

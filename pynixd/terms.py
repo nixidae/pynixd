@@ -7,7 +7,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE
+from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, TERM_FEATURES as TERM_FEATURES
 from pynixd_store.builder.cgroup import size_words
 
 LEAST_MEMORY: Final[int] = 64 * 2**20
@@ -42,9 +42,6 @@ class Terms(BaseModel):
 
 
 NO_TERMS: Final = Terms()
-
-TERM_FEATURES: Final = frozenset({MEMORY_LIMIT_FEATURE})
-"""The features that only a term asks for. A store offers one only when it says so."""
 
 
 @functools.lru_cache(maxsize=1024)

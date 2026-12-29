@@ -281,7 +281,7 @@ async def test_a_build_in_the_vm_reports_its_host_rusage_without_a_cgroup(
     """Without a delegated cgroup, the launcher's parent reaps the VMM and writes its rusage."""
 
     @contextlib.asynccontextmanager
-    async def no_cgroup() -> AsyncIterator[None]:
+    async def no_cgroup(_most_bytes: int | None = None) -> AsyncIterator[None]:
         yield None
 
     monkeypatch.setattr(build_cgroup, "build_cgroup", no_cgroup)

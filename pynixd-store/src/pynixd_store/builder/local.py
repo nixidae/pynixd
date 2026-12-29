@@ -56,6 +56,7 @@ from ..s3_url import S3URLError, parse as parse_s3_url
 from ..signing import fingerprint, read_secret_keys
 from . import buildenv, cgroup as build_cgroup, darwin, hooks, users as build_users
 from .buildlog import BuildLog
+from .capabilities import TERM_FEATURES
 from .env import (
     HOME_DIR,
     NETWORK_NSSWITCH,
@@ -355,7 +356,7 @@ def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings
         reasons += (
             f"\nReason: {ANSI_RED}missing system features{ANSI_NORMAL}"
             f"\nRequired features: {{{', '.join(sorted(required))}}}"
-            f"\nAvailable features: {{{', '.join(sorted(settings.system_features))}}}"
+            f"\nAvailable features: {{{', '.join(sorted(settings.system_features - (TERM_FEATURES - required)))}}}"
         )
     if not reasons:
         return None

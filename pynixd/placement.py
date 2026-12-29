@@ -62,6 +62,7 @@ from .small_lane import holds_the_lane, in_the_lane, is_small, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
 from .system_features import effective_required_features, terms_of
+from .terms import TERM_FEATURES
 
 if TYPE_CHECKING:
     import random
@@ -1785,7 +1786,7 @@ class Placer[S: PlacedStore]:
             reasons += (
                 f"\nReason: {ANSI_RED}missing system features{ANSI_NORMAL}"
                 f"\nRequired features: {{{', '.join(sorted(required))}}}"
-                f"\nAvailable features: {{{', '.join(sorted(available))}}}"
+                f"\nAvailable features: {{{', '.join(sorted(available - (TERM_FEATURES - required)))}}}"
             )
         if (terms := terms_of(build.request)).features - available:
             reasons += f"\nA rule gives the build {terms.words()}, and no such store can hold it to that"

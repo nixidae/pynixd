@@ -193,7 +193,7 @@ async def test_a_process_that_left_the_builders_group_does_not_hold_the_build(
     reaches, holds the terminal open. The build ends without it, and its log is whole.
     """
     # A build cgroup would end the process after the build.
-    monkeypatch.setattr(build_cgroup, "_make", lambda: None)
+    monkeypatch.setattr(build_cgroup, "_make", lambda _most_bytes: None)
     pid_file = tmp_path / "pid"
     leftover = (
         "import os, pathlib, time; os.setsid(); "
@@ -832,7 +832,7 @@ async def test_a_setgid_build_directory_parent_leaves_the_build_directory_plain(
 
 
 @contextlib.asynccontextmanager
-async def _no_cgroup() -> AsyncIterator[None]:
+async def _no_cgroup(_most_bytes: int | None = None) -> AsyncIterator[None]:
     yield None
 
 

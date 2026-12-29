@@ -33,14 +33,19 @@ def _store(name: str, feature_matrix: dict[str, set[str]]) -> FakeStore:
 
 
 async def _refusal(
-    platform: str, features: set[str], *, asked: frozenset[str] = frozenset(), terms: Terms = NO_TERMS
+    platform: str,
+    features: set[str],
+    *,
+    asked: frozenset[str] = frozenset(),
+    terms: Terms = NO_TERMS,
+    offers: set[str] | None = None,
 ) -> list[str]:
     queue = BuildQueue()
     plain = BuildDerivationRequest(
         drv_path=DRV, derivation=BasicDerivation(platform=platform, builder="/bin/sh"), build_mode=BuildMode.NORMAL
     )
     build_id, answer = await queue.enqueue(with_terms(plain, terms))
-    a = _store("a", {"x86_64-linux": {"kvm"}})
+    a = _store("a", {"x86_64-linux": offers or {"kvm"}})
     b = _store("b", {"aarch64-linux": {"big-parallel"}})
     b.asked_systems = asked
     # As the scheduler gives them: a store's builder answers for it.
@@ -170,3 +175,10 @@ async def test_a_memory_limit_that_no_store_can_hold_is_named_as_the_rules() -> 
     lines = await _refusal("x86_64-linux", {"pynixd-memory-limit"}, terms=Terms(memory=16 << 30))
 
     assert "A rule gives the build a memory limit of 16 GiB, and no such store can hold it to that" in lines
+
+
+@pytest.mark.anyio
+async def test_a_feature_that_no_derivation_can_ask_for_is_not_offered_in_the_error() -> None:
+    lines = await _refusal("x86_64-linux", {"missing"}, offers={"kvm", "pynixd-memory-limit"})
+
+    assert lines[-1] == "Available features: {kvm}"
