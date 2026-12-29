@@ -147,7 +147,7 @@ no client, asks none. Three kinds of builds never come to a rule, as today:
 - a check or a repair that the store does itself. A client's `--rebuild` or `--repair` asks the rules, which can refuse it. It always builds here, so a pool of the host's rule does not count;
 - `builtin:fetchurl` and its like.
 
-**One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool`, later `builders` and `here`), the
+**One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool` or `builders`), the
 **limits**, the **sandbox**. For each group, the last rule that gives any key of it decides the whole group. So a place never has halves of two rules. `null` is the same as no key.
 pynixd checks a pool after this: one that nobody gets does not fail a build. A rule that raises fails the build, wherever it stands in the order.
 
@@ -172,9 +172,9 @@ a preference of the host's trusted clients. It is no guard.
 | Group | Key | Meaning | Step | Allowed by default |
 | --- | --- | --- | --- | --- |
 | place | `pool.name`, `share`, `timeout` | [as today](build-routes.md) | built | yes |
-| | `pool.only = false` | a store here may take it too. The pool starts a machine only when all are busy | 4 | yes |
-| | `pool.names = [ … ]` | the next pool when the first has no machine | 4 | yes |
-| | `builders = [ … ]`, `here = true` | these stores only; this host only | 4 | yes |
+| | `pool.only = false` | each store that pynixd has anyway may take it too. The pool starts a machine only when all are busy. See [Places](#places) | 4 | yes |
+| | `pool.next = [ … ]` | the pools after `name`, for when it has no machine | 4 | yes |
+| | `builders = [ … ]` | these stores only; `local` is this host | 4 | yes |
 | limits | `limits.cores`, `timeout`, `maxSilent` | how much the build may take. `limits.timeout` is the build's; `pool.timeout` is the wait for a machine | 5 | yes |
 | | `limits.memory` | never more than the build gets without the key | 6 | yes |
 | sandbox | `sandbox.env` | variables of the builder | 6 | no: `rules.allow.env`, a list of names |
@@ -201,6 +201,75 @@ only one has the key:
 | `cores`, `memory` | the larger value. A client without the key asks for the default |
 | `timeout`, `maxSilent` | each client's own, as today: it leaves, and the build ends when nobody is left |
 | `env`, `hostPaths`, `plugins` | the same answer, or the second client gets an error that names the first build. Two results for one path must not be a matter of who came first |
+
+### Places
+
+Step 4. One answer has one place: a pool, or builders.
+
+```nix
+{ pool = { name = "a"; only = false; }; }     # a machine of pool a, or a store that pynixd has anyway
+{ pool = { name = "a"; next = [ "b" ]; }; }   # a machine of pool a, or one of b when a has no machine to give
+{ builders = [ "x" "y" ]; }                   # these builders only
+{ builders = [ "local" ]; }                   # this host only
+```
+
+| Answer | `Reach.builders` | `pools` | `not_here` |
+| --- | --- | --- | --- |
+| `pool.name = "a"` (built) | none | a | yes |
+| with `next = [ "b" ]` | none | a, b, in this order | yes |
+| with `only = false` | pynixd's own (`None`) | a, and those of `next` | no |
+| `builders = [ "x" ]` | x | none | yes |
+| `builders = [ "x" "local" ]` | x | none | no |
+| `builders = [ "local" ]` | none | none | no. This is Nix's `--builders ''` |
+
+Refused in the model: `pool` beside `builders`; an empty `builders`, as a filter that matches nothing must not mean "here"; `timeout` with `only = false`, as then the build does not wait for a machine alone.
+Unlike in Nix, `builders = [ "x" ]` leaves this host out. The reference says so.
+
+**`pool.only = false`.** The pool's `mandatory_features` are waived, as for each named pool. All stores that a build without a rule may use stay candidates. Everything that asks whose stores a build may use therefore reads
+`builders is None` alone, and no longer `pools` too: `outside_the_session` (which still keeps the builders of another client out), `builder_may_come`, and who may be a guest. A session never makes this pair: `Scheduler.reach` gives an empty set of builders with a pool.
+A machine starts as for any build that every store holds back: after the pool's `pressure_wait`. A pool with a `claim_weight` claims long builds, as it does without a rule.
+
+**`builders`.** The names in the setting `stores`, and `local`. The build fails at once, before its inputs, for another name and for a store with `no_schedule`; the message lists the names that count. It also fails at once when the only name is `local` and this host cannot build the derivation.
+A builder that dials in has no name here: most of them have a new one after each start, and a build that waits for one that left would fail. A store that is down is no error: the build waits for it up to its `unreachable_wait`, as today.
+
+**`not_here` without a pool is new.** Today it says "not on the local store" and "waits for a machine that a pool starts" at once. `QueuedBuild.only_rented`, which is `not_here` with a pool, is now the second one. It counts for the clock of `waited` and for the end of that wait,
+for the refusal of a hand-over, and in `_place` for a build that waits while pynixd is being replaced. Everything else asks about the local store and keeps `not_here`. A build with builders and no pool is no demand for a machine (`demand.reaching`), so no reader there changes.
+
+**A hand-over.** A place does not travel to the successor.
+
+- A build whose *rule* names builders stays with the old process, which still has its local store and its configured builders. A session's `--builders ''` travels today and loses its meaning there; that stays.
+- A build with `only = false` travels when the successor can build it. When only a new machine can, it fails at once with the words "ask for it again": the old process starts no machine, and the build would wait until the end of the drain (`drain_limit`, a day). A session's `pynixd-pool` has this fault today, and so has a build that names no pool. The repair covers all three.
+- A build that stays must not keep the builders that dial in from the successor. `_release_reverse_builders` asks for each builder whether a build that stays may use it, and no longer whether any build stays.
+
+**The inputs.** A goal defers its inputs when its build cannot run here (`_lets_inputs_wait`). With a route it reads `not_here` alone. `only = false` and `local` have to ask `can_build_here` too, as without a route: an aarch64 build on an x86 host never runs here, whatever the rule allows.
+
+**The next pool.** `Reach.pools`, `Want.pools` and `AheadKind.pools` become tuples. For a rule the order is `name`, then `next`. For a session that names several pools it stays the order of the settings, and it gets a second pool too: it named them all, and today it waits for the first one also when that has no capacity.
+Each named pool must be able to build the derivation by its settings, or the build fails at once.
+
+A machine that is up and has room takes the build, whichever of the pools it belongs to: placement ranks them all. The order decides *which pool starts a machine*, in this order of questions:
+
+1. the first pool with room in a machine that is up or boots. So a second pool does not join one that boots already: a boot takes longer than the back-off of a refused launch, 30 s;
+2. the first pool that may start a machine: it has room under `max_instances`, and is not in its back-off (`_cooldown`: no capacity, a failed launch, machines that ended early);
+3. the first pool. The build waits there, and the client reads why.
+
+One function in `decide.py` answers this for all waiting builds of a step, with the room that it gave away before. It counts as `decide` and `without_slot` do: only machines that last, not those that the build gave up on, all slots of one for `share = false`, and a guest's slot for a build
+that has waited less than `pressure_wait`. Builds with one pool go first, as they have no choice. All five places that say "the first pool that builds it" use it: `decide`, `_retire`, the lines for clients, `claiming_pool` and `backlogs`. Without `backlogs`, a pool with a `claim_weight` would start a machine for a build that waits for another pool's.
+Builds that are not in the queue yet count for their first pool. A build that names no pool keeps the first pool in the order of the settings.
+
+A failed launch puts the pool in its back-off and runs a pass (`_cool`), which wakes the provisioner. So the next pool is asked at once. The back-off starts when the launch *ended*. Today it starts with the step, so after a launch that ran into its time limit (30 or 60 s) it is over already.
+
+**Two clients.** `agreed` stays: a wish that lets the build run here counts before one that does not, and among equals the oldest. A rule whose place does not count says so to its client, also when the other one is a rule too.
+
+**What a client reads.** `Reach.words` says the place, in the line about a build, in the plan and in each error: `pool 'a', else pool 'b'`; `builder 'x' or this host`; `pool 'a' or any other builder`. A client's rule that names nothing "names no place for any of 57 builds".
+
+**Seen by the operator.** A build in `pynixd state` gets `builders`. `pynixd_routes_total` gets the result `builders`.
+
+Limits that stay:
+
+- Two clients with two rules, one for builders and one for a pool: when the older one's builders are gone, the build fails for both, though the pool could build it. The younger client asks again.
+- A build that gave up on two machines starts no third one, in whatever pool (`worth_a_launch`). So two bad machines of the first pool end it before the next one is asked. The limit is there because each machine costs money.
+- `next` with `only = false`: a pool with a shorter `pressure_wait` starts its machine first.
+- `--max-jobs 0` with `builders = [ "local" ]` fails, as in Nix.
 
 ### What a rule can read
 
@@ -252,7 +321,7 @@ recorded passes with the factor, to see which builds move.
 1. **The plugin's class and options, and the names.** Built. Closes the gap in `check-settings`. A host changes its settings once, here.
 2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
 3. **Facts and the reference.** Built. The history of all builds of a plan is read in one go: 0.11 ms for each build, for time and memory. One read for each build and question took 0.66 ms (1,000 builds, 115,000 rows, a busy host).
-4. **Places.** In `Reach`.
+4. **Places.** [Above](#places). In two parts, each with its tests: first `only` and `builders`, then `next`, which alone changes the provisioner.
 5. **Cores and times.**
 6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.
 7. **Weights**, if the case turns up.
@@ -275,6 +344,8 @@ A rule that sees the whole plan (`{ plan, lib }`) stays possible: it is another 
 | The start, `handover` and `check-settings`, for the files | each file is read, in a thread | nobody cancels it but the end of the program | the program fails; in a hand-over the old process goes on | a file on a dead network mount: 10 s for all files, then it fails. The thread is a daemon thread, so the program ends without it. A path in the plugin's options has no such limit | nothing is held |
 | The same three, for each rule to open once | the rule is open, and is closed again | as above | it fails with the words of the plugin | `RULE_LIMIT`, 5 s for each, then it fails | the rule closes |
 | A goal, for the answer of each rule, one after the other | the last rule answers | a rule runs in a task of the request, and ends with it | the build of this derivation fails | 5 s for each rule; then that rule fails the rest of the request, as today | it holds the turn of one rule (`RequestRule._turn`), and leaves it |
+| A build with `builders`, for a named store | the store has a free slot | the store is removed: no store is left, and the build fails | the build is tried on another named store, and fails after the last one | `unreachable_wait` of the store, 600 s; then the build fails | the build leaves the queue, unless another client wants it |
+| A build with `pool.next`, for a machine | a machine of any of the pools joins | the machine ends: the next step of the provisioner asks again | the pool goes to its back-off, and the next pool is asked in the next step | `launch_timeout` of the pool, then as before; `pool.timeout` ends the wait of the client in all | as above. A machine that boots ends when it was idle for its time |
 
 A request with N files waits N × 5 s at most, once. That is a cost of the host's own rules. The plan (`QueryMissing`) keeps its one limit of 5 s for all, and has 1 s when only the host has rules: each plan of a trusted client pays it (measured: about 1 s for 1000 builds).
 
@@ -282,7 +353,8 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 
 - **A host's rule that fails for each derivation** stops the builds of all trusted clients. Each rule is opened before it counts, so only a fault in an answer is left. Under Open.
 - **Memory**: 2.5 MiB for each file and each request that builds. Fifty requests with two files take 250 MiB.
-- **A client's rule** can do what it can do today.
+- **A client's rule** can do what it can do today. With `builders` it reaches the host's own builders only, which each trusted client reaches anyway.
+- **A list of pools** can start a machine in a second pool while the first one is full, so it can cost more. `max_instances` of each pool is the limit, as today.
 
 ## Seen from outside
 
@@ -301,6 +373,7 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 - The way back is the old generation, with the old key. No table changes.
 - `pynixd-route` works before and after. A hand-over back to an older pynixd drops the `pynixd-rule` of a session that is still open, and logs it: its next build runs without the rule.
 - A pool in a host's rule makes builds that wait for a machine more frequent. While one waits, an upgrade restarts pynixd, as today.
+- An older pynixd refuses a rule that uses the keys of step 4 (`builders`, `only`, `next`), with the name of the key. So the way back is with the old rule.
 - An old pynix sends no `pynixd-host-rules`. A new option to an old pynixd gets the warning of today for unknown `pynixd-` options.
 
 ## Tests
@@ -316,6 +389,17 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 | Who is asked for | an untrusted client, no client, `BuildDerivation`: no rule opens |
 | Limits | a rule that never opens and one that never answers, a client that leaves in each of both; the other rules still answer, and the next request works |
 | Both ways out | the option, and `PYNIXD_RULES` in the environment |
+| Each place | every contradiction of the model. Then `Placer` with stores that are free: a remote one that would win when the key is ignored, another client's builder, a machine of the pool and of another pool |
+| A name that is no builder | unknown, `no_schedule`, a pool's machine, a client's builder: each fails before the inputs, and so does `local` alone on a host that cannot build it |
+| `builders` and time | the store is down when the build comes, and comes back; stays down; is removed between the answer and the queue |
+| `builders` in a hand-over | the build runs on its builder, the hand-over is not refused, the successor does not get it, and an idle builder that dials in goes to the successor meanwhile |
+| `only = false` | all stores busy: no machine before `pressure_wait`, one after; a pool that cannot start one; `preferLocalBuild`; the inputs of an aarch64 build on x86; pynixd is being replaced and no store can build it |
+| The next pool | `decide`: the first pool full, in back-off, at its limit with a machine that boots, with one that the build gave up on, that goes away, or that has a guest; `share = false`; two builds for one slot and for one launch; a build with no choice beside one that has it |
+| The next pool, in the provisioner | the first provider has no capacity: the second pool starts one machine, and the first none when its back-off ends, also with a `claim_weight`. The launch fails after a minute: the same. Both refuse: both are asked again, and never without a pause |
+| Any order of events | a random walk over launches, failures, joins, ends and builds, with a seed. The oracle counts machines and slots and does not call the function under test: no machine beyond the free builds, and no build that waits while one of its pools could start one |
+| Two clients | the table of `test_pool_only.py`, with builders; the line of the one that rests; a `timeout` does not run while another rule's builders count |
+| A session with two pools | the order of the settings |
+| The guest `tests.provisioning` | a rule with two pools, where the first has no capacity |
 | The guest `tests.provisioning` | with a file in the settings and *no* option, one of two derivations goes to the machine, and the client reads which file sent it |
 
 `test_routes.py`, `nel.py` and `build-routes.md` change names. The guide gets the host's rule as its first way.
@@ -347,6 +431,22 @@ Two reviews on 2026-12-29, one for faults and one for a simpler design. Each fin
 | `removed_settings` alone gives no sentence | accepted | a validator |
 | Give the plugin a context, and use the key `plugins` now | refused | [](plugins.md) is not built, and `plugins` is the list of log filters today. The one plugin there is moves in one commit |
 | Do not rename at all | refused | the maintainer asked for it, and the next key has nothing to do with provisioning |
+
+Two reviews of [Places](#places) on 2026-12-29, one for faults and one for a simpler design:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| Combining a pool with builders needs a third meaning of `not_here`, and no case asks for it | accepted | one place for one answer |
+| `here` and `names` beside `builders` and `name` can contradict each other | accepted | `local` in `builders`, and `next` |
+| A builder that dials in is a poor name | accepted | names of the settings only |
+| While pynixd is being replaced, a build that only a new machine can take waits for up to a day | accepted | true for sessions today too |
+| The back-off of a slow failed launch is over when it is set | accepted | true: `now` is the start of the step |
+| `backlogs` starts a second machine | accepted | it uses the same function |
+| `share = false`, planned launches and machines that go away were not counted | accepted | listed |
+| One build that stays keeps each builder that dials in from the successor | accepted | asked for each builder |
+| A choice for each build alone is enough | refused | two builds would both count on one launch, and the second waits for a boot before it moves on |
+| Drop the line for a rule that another rule beats | refused | the client reads why its build is elsewhere; it is one condition |
+| A dead builder of one client fails the other's build; two bad machines end a build | stated | rare, and the second is there to limit the cost |
 
 ## Open
 
