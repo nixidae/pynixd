@@ -57,6 +57,7 @@ after it is the design of one part that is built, with the measurements behind i
 :maxdepth: 1
 :caption: Explanation
 
+trust
 architecture/index
 architecture
 design/store-architecture

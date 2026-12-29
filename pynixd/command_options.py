@@ -48,7 +48,7 @@ class PynixdOption(StrEnum):
 
 TRUSTED_ONLY: frozenset[PynixdOption] = frozenset(PynixdOption)
 """Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix, and a rule runs
-in pynixd's process."""
+in pynixd's process. This is the whole check of a client's rule: a trusted client can become root in Nix anyway (docs/trust.md)."""
 
 
 def renewed(earlier: Mapping[PynixdOption, str], later: Mapping[PynixdOption, str]) -> dict[PynixdOption, str]:

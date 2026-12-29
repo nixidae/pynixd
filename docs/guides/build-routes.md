@@ -63,7 +63,11 @@ What you say with a command goes before the files: first [a rule of your own](#a
 **To go on without them.** `--option pynixd-host-rules false` leaves the files out for one command. The client must send pynixd's
 options, as `pynix` does. For the whole host, start pynixd with `PYNIXD_RULES='{"files": []}'` in its environment.
 
-**Who may write them.** A rule runs in pynixd's process, as root. So pynixd refuses a file that somebody else than root, or the user
+**When one fails.** The command that builds prints Nix's message with the name of the file, and so does its dry run. The log of
+pynixd has the same text: `route_failed` for a build, `route_plan_failed` for a dry run, and `host_rules_refused` when pynixd does not
+start with a file.
+
+**Who may write them.** ([What pynixd trusts](../trust.md) has the reasons.) A rule runs in pynixd's process, as root. So pynixd refuses a file that somebody else than root, or the user
 that pynixd runs as, can change. The same is true for each directory and each link on the way to it. A file in the Nix store is
 always good. A file in your home directory is not, and neither is one in a
 ConfigMap or Secret that Kubernetes mounts as a directory, which is open to everybody: mount the single file (`subPath`). The error names the part that is open:
@@ -81,6 +85,9 @@ Send the rule with the option `pynixd-rule`. The host needs the plugin for it, a
 ```console
 $ pynix build --option pynixd-rule "$(cat chromium-pool.nix)" --file . --attr phone
 ```
+
+Only a [trusted client](../trust.md) can send one. Your shell reads the file and sends its text, so pynixd does not ask who
+can change that file.
 
 The client must send pynixd's options, as `pynix` does. A stock `nix` drops
 options that it does not know. It can send the rule over SSH, see [below](#from-a-stock-nix).

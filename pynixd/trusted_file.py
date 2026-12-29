@@ -1,6 +1,8 @@
 """Read a file that pynixd runs, only when nobody but its owners can change it: docs/design/rules.md, "The permission check".
 
 A rule runs in pynixd's process, as root. So whoever can write the file, or put another one in its place, is root.
+Whom pynixd trusts, and what is no finding: docs/trust.md. The text that a trusted client sends in ``pynixd-rule`` is no
+file, and the client's role is its check (:data:`pynixd.command_options.TRUSTED_ONLY`).
 """
 
 from __future__ import annotations
