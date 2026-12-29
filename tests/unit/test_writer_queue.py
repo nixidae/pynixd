@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
 import pynixd_store
 from pynixd_store import nix_tables, sqlite_db
@@ -30,6 +31,8 @@ from pynixd_store.sqlite_db import SqliteBackend, TimedConnection
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
+
+    from pynixd_store.database import Session, Write
 
 pytestmark = pytest.mark.anyio
 
@@ -54,6 +57,12 @@ class Store:
     async def add(self, x: int, until: float | None = None) -> None:
         async with self.db.transaction("add", until) as session:
             await session.execute("INSERT INTO t VALUES (?)", (x,))
+
+    async def add_whole(self, x: int, until: float | None = None) -> None:
+        async def write(session: Session) -> None:
+            await session.execute("INSERT INTO t VALUES (?)", (x,))
+
+        await self.db.run_write("add", write, until)
 
     async def is_unused(self) -> bool:
         """No slot is lost, and the next write passes."""
@@ -186,6 +195,21 @@ async def test_a_commit_that_a_reader_refuses_runs_again(tmp_path: Path, monkeyp
     store.other.close()
 
 
+async def _write(
+    store: Store,
+    write: Write[None],
+    until: float | None = None,
+    committed: Callable[[None], None] | None = None,
+    *,
+    whole: bool,
+) -> None:
+    if whole:
+        await store.db.run_write("write", write, until, committed)
+        return
+    async with store.db.transaction("write", until) as session:
+        await write(session)
+
+
 type Cancel = Literal["scope", "once", "twice"]
 
 
@@ -197,7 +221,12 @@ class Trial:
         self.x = x
         self.scope = anyio.CancelScope()
         self.end = "none"
+        self.whole = False
         self.seen = False
+        self.committed = 0
+        """How often the work that follows a commit ran."""
+        self.settled = 0
+        """The same at the moment the caller went on."""
         self.task: asyncio.Task[None] | None = None
 
     async def run(self, write: Callable[[], Any]) -> None:
@@ -212,6 +241,12 @@ class Trial:
                 raise
             finally:
                 self.seen = self.x in self.store.rows()
+                self.settled = self.committed
+
+    def on_commit(self, _answer: None) -> None:
+        # In the event loop, where the caches of a store live.
+        asyncio.get_running_loop()
+        self.committed += 1
 
     def start(self, write: Callable[[], Any]) -> asyncio.Task[None]:
         # Not in a task group: only `asyncio` calls `Task.cancel()`.
@@ -281,23 +316,23 @@ def gates(store: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[Gates]:
         gate.set()
 
 
+@pytest.mark.parametrize("whole", [False, True])
 @pytest.mark.parametrize("how", ["scope", "once", "twice"])
 @pytest.mark.parametrize("point", ["queue", "begin", "commit", "rollback", "close"])
 async def test_a_cancelled_writer_goes_on_when_its_write_is_over(
-    store: Store, gates: Gates, point: str, how: Cancel
+    store: Store, gates: Gates, point: str, how: Cancel, whole: bool
 ) -> None:
     """The caller asks then if the path is valid, and removes the files when it is not."""
     turn = await store.backend.writers.acquire() if point == "queue" else None
     gate = gates.closed[point] = threading.Event()
 
-    async def write() -> None:
-        async with store.db.transaction("write") as session:
-            await session.execute("INSERT INTO t VALUES (1)")
-            if point in ("rollback", "close"):
-                raise ArithmeticError
+    async def statements(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        if point in ("rollback", "close"):
+            raise ArithmeticError
 
     trial = Trial(store, 1)
-    task = trial.start(write)
+    task = trial.start(partial(_write, store, statements, committed=trial.on_commit, whole=whole))
     if turn is None:
         assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
         await trial.cancel(how)
@@ -316,20 +351,29 @@ async def test_a_cancelled_writer_goes_on_when_its_write_is_over(
 
     assert await store.is_unused()
     assert (1 in store.rows()) == trial.seen
-    assert trial.seen == (point == "commit")
+    # A whole write that asked for the lock runs to its end.
+    assert trial.seen == (point == "commit" or (whole and point == "begin"))
+    assert (trial.committed, trial.settled) == ((1, 1) if whole and trial.seen else (0, 0))
     if how != "scope":
         # `asyncio` cancels once: a caller that hears only of an error goes on working.
         assert trial.end == "cancelled"
 
 
+@pytest.mark.parametrize("whole", [False, True])
 @pytest.mark.parametrize("point", ["connect", "begin", "commit", "rollback", "close"])
-async def test_an_error_at_any_point_leaves_no_slot_taken(store: Store, gates: Gates, point: str) -> None:
+async def test_an_error_at_any_point_leaves_no_slot_taken(store: Store, gates: Gates, point: str, whole: bool) -> None:
+    ran: list[int] = []
+
+    async def statements(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        if point in ("rollback", "close"):
+            raise ArithmeticError
+
     gates.failing.add(point)
-    with pytest.raises((DatabaseError, ArithmeticError)):
-        async with store.db.transaction() as session:
-            await session.execute("INSERT INTO t VALUES (1)")
-            if point in ("rollback", "close"):
-                raise ArithmeticError
+    # A failed rollback or close does not replace the error of the write.
+    with pytest.raises(ArithmeticError if point in ("rollback", "close") else DatabaseError):
+        await _write(store, statements, committed=lambda _: ran.append(1), whole=whole)
+    assert ran == []
     gates.failing.clear()
     assert await store.is_unused()
     assert 1 not in store.rows()
@@ -355,15 +399,19 @@ async def test_writers_that_leave_at_any_moment(store: Store, seed: int) -> None
         trial = Trial(store, x)
         trials.append(trial)
         fails, wait, patience = rnd.random() < 0.2, rnd.uniform(0, 0.01), rnd.choice([0.05, 30, 30])
+        trial.whole = whole = rnd.random() < 0.5
 
-        async def write() -> None:
-            async with store.db.transaction("one", time.monotonic() + patience) as session:
-                await session.execute("INSERT INTO t VALUES (?)", (x,))
+        async def statements(session: Session) -> None:
+            await session.execute("INSERT INTO t VALUES (?)", (x,))
+            if whole:
+                time.sleep(wait)  # noqa: ASYNC251 -- in the thread of the connection
+            else:
                 await anyio.sleep(wait)
-                if fails:
-                    raise ArithmeticError
+            if fails:
+                raise ArithmeticError
 
-        task = trial.start(write)
+        until = time.monotonic() + patience
+        task = trial.start(partial(_write, store, statements, until, trial.on_commit, whole=whole))
         if rnd.random() < 0.6:
             # Short ones too: on a quiet machine each write is over in a few milliseconds.
             await anyio.sleep(rnd.uniform(0, rnd.choice([0.005, 0.4])))
@@ -399,7 +447,180 @@ async def test_writers_that_leave_at_any_moment(store: Store, seed: int) -> None
     assert all(trial.x in rows for trial in trials if trial.end == "returned")
     assert not any(trial.x in rows for trial in trials if trial.end == "error")
     assert {trial.end for trial in trials} >= {"returned", "error", "cancelled"}
+    assert [(trial.x, trial.committed, trial.settled) for trial in trials if trial.whole] == [
+        (trial.x, int(trial.x in rows), int(trial.x in rows)) for trial in trials if trial.whole
+    ]
     assert await store.is_unused()
+
+
+async def _uses_every_statement(session: Session) -> list[object]:
+    row_id = await session.insert("INSERT INTO t VALUES (?)", (7,))
+    await session.executemany("INSERT INTO t VALUES (?)", [(8,), (9,)])
+    return [
+        row_id,
+        await session.execute("UPDATE t SET x = x + 1 WHERE x > ?", (7,)),
+        await session.fetchone("SELECT x FROM t ORDER BY x DESC"),
+        await session.fetchone("SELECT x FROM t WHERE x = 0"),
+        await session.fetchall("SELECT x FROM t ORDER BY x"),
+        session.sql,
+    ]
+
+
+async def test_a_whole_write_has_the_answers_of_one_by_statements(store: Store) -> None:
+    async with store.db.transaction() as session:
+        expected = await _uses_every_statement(session)
+        await session.execute("DELETE FROM t")
+    assert expected[:-1] == [1, 2, (10,), None, [(7,), (9,), (10,)]]
+    assert await store.db.run_write("all", _uses_every_statement) == expected
+
+
+async def test_a_whole_write_waits_for_nothing_else(store: Store) -> None:
+    """The write lock would be held for as long as that takes, and nothing in the thread can end the wait."""
+
+    async def sleeps(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        await asyncio.sleep(0)  # noqa: TID251 -- `anyio` needs an event loop before it waits
+
+    async def begins(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        async with session.transaction():
+            pass
+
+    with pytest.raises(RuntimeError, match="sleeps waits for something other than its session"):
+        await store.db.run_write("sleeps", sleeps)
+    with pytest.raises(DatabaseError, match="inside a write"):
+        await store.db.run_write("begins", begins)
+    assert store.rows() == []
+    assert await store.is_unused()
+
+
+async def test_the_event_loop_does_not_keep_the_lock_of_a_whole_write(store: Store) -> None:
+    """Statement by statement, the lock waited for a turn of the event loop eight times in one registration."""
+    has_the_lock, loop_is_busy = threading.Event(), threading.Event()
+
+    async def write(session: Session) -> None:
+        has_the_lock.set()
+        loop_is_busy.wait(10)
+        for x in range(8):
+            await session.execute("INSERT INTO t VALUES (?)", (x,))
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(partial(store.db.run_write, "write", write))
+        assert await anyio.to_thread.run_sync(has_the_lock.wait, 10)
+        # No `await` from here on.
+        loop_is_busy.set()
+        deadline = time.monotonic() + 10
+        while len(store.rows()) < 8 and time.monotonic() < deadline:
+            time.sleep(0.01)  # noqa: ASYNC251 -- the subject
+        assert store.rows() == list(range(8))
+
+
+async def test_an_error_after_the_commit_leaves_the_write_a_success(store: Store) -> None:
+    async def write(session: Session) -> int:
+        await session.execute("INSERT INTO t VALUES (1)")
+        return 7
+
+    def breaks(answer: int) -> None:
+        raise ArithmeticError(answer)
+
+    with capture_logs() as logs:
+        assert await store.db.run_write("write", write, committed=breaks) == 7
+    assert [(line["event"], line["writer"]) for line in logs if line["log_level"] == "error"] == [
+        ("db_after_commit_failed", "write")
+    ]
+    assert store.rows() == [1]
+    assert await store.is_unused()
+
+
+async def test_a_whole_write_between_two_tries_ends_with_the_close(store: Store) -> None:
+    """The thread of its connection is gone by the next try, and would never answer."""
+    store.other.execute("BEGIN IMMEDIATE")
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+
+            async def write() -> None:
+                with pytest.raises(DatabaseError, match="losed"):
+                    await store.add_whole(1)
+
+            tg.start_soon(write)
+            while not store.backend.slots.in_use:
+                await anyio.sleep(0.01)
+            await anyio.sleep(0.1)
+            await store.backend.close()
+    store.other.execute("ROLLBACK")
+    assert store.rows() == []
+
+
+async def test_the_close_waits_for_a_whole_write_and_refuses_the_next(store: Store, gates: Gates) -> None:
+    gate = gates.closed["commit"] = threading.Event()
+    refused: list[int] = []
+
+    async def write(x: int) -> None:
+        try:
+            await store.add_whole(x)
+        except DatabaseError:
+            refused.append(x)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(write, 1)
+        assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+        tg.start_soon(write, 2)
+        while not store.backend.writers.waiting:
+            await anyio.sleep(0)
+        closed = anyio.Event()
+
+        async def close() -> None:
+            await store.backend.close()
+            closed.set()
+
+        tg.start_soon(close)
+        await anyio.sleep(0.05)
+        assert not closed.is_set()
+        gate.set()
+    assert (refused, store.rows()) == ([2], [1])
+
+
+async def test_the_patience_of_a_whole_write_covers_the_lock(store: Store) -> None:
+    store.other.execute("BEGIN IMMEDIATE")
+    began = time.monotonic()
+    with pytest.raises(DatabaseBusy, match=r"waited 0.* for the write lock"):
+        await store.add_whole(1, began + 0.6)
+    assert 0.5 <= time.monotonic() - began < 10
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(partial(store.add_whole, 2))
+        await anyio.sleep(0.6)
+        store.other.execute("ROLLBACK")
+    assert store.rows() == [2]
+    assert await store.is_unused()
+
+
+async def test_the_end_of_the_event_loop_waits_for_a_whole_write(tmp_path: Path) -> None:
+    """The end cancels every task that is left. The rows are there when the caller hears of it, and so is what follows."""
+    store = Store(tmp_path)
+    in_it = threading.Event()
+    heard: list[object] = []
+
+    async def write(session: Session) -> None:
+        in_it.set()
+        time.sleep(0.2)  # noqa: ASYNC251 -- in the thread of the connection
+        await session.execute("INSERT INTO t VALUES (1)")
+
+    async def caller() -> None:
+        try:
+            await store.db.run_write("write", write, committed=lambda _: heard.append("committed"))
+        except asyncio.CancelledError:  # noqa: TID251 -- `Task.cancel()` is the subject
+            heard.append(store.rows())
+            raise
+
+    async def main() -> None:
+        task = asyncio.create_task(caller())  # noqa: TID251 -- left behind on purpose
+        while not in_it.is_set():
+            await anyio.sleep(0.01)
+        assert not task.done()
+
+    await anyio.to_thread.run_sync(anyio.run, main)
+    assert heard == ["committed", [1]]
+    store.other.close()
 
 
 async def test_a_writer_in_the_queue_writes_nothing_after_the_close(store: Store) -> None:
@@ -492,6 +713,31 @@ async def test_a_closed_pool_leaves_no_thread(store: Store) -> None:
     await store.db.backend.close()
     assert not store.backend._all_conns
     assert all(conn._connection is None for conn in conns)
+
+
+def _writes_that_wait(tree: ast.AST) -> list[int]:
+    """The lines where a function that gets a session waits for anything but that session."""
+    lines: list[int] = []
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.AsyncFunctionDef) or "session" not in {arg.arg for arg in function.args.args}:
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.AsyncWith | ast.AsyncFor) or (
+                isinstance(node, ast.Await)
+                and not any(isinstance(part, ast.Name) and part.id == "session" for part in ast.walk(node.value))
+            ):
+                lines.append(node.lineno)
+    return lines
+
+
+async def test_the_statements_of_a_whole_write_wait_for_their_session_alone() -> None:
+    """At run time a wait for something else ends the write with an error. This finds it before."""
+    texts = {path.name: path.read_text() for path in Path(pynixd_store.__file__).parent.rglob("*.py")}
+    engines = {"database.py", "local_store_db.py", "sqlite_db.py", "postgres_db.py"}
+    writes = {name for name, text in texts.items() if "run_write(" in text} - engines | {"register.py"}
+    assert {name: found for name in writes if (found := _writes_that_wait(ast.parse(texts[name])))} == {}
+    planted = "async def f(session):\n  await session.execute(q)\n  await g(session)\n  await anyio.sleep(1)"
+    assert _writes_that_wait(ast.parse(planted)) == [4]
 
 
 # What a block may wait for while it has a connection: the session, or a function that gets the session.

@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
     from opentelemetry.sdk.trace import ReadableSpan
 
+    from pynixd_store.database import Session
+
 SLOW = 0.2
 """``tracing.slow_op_seconds`` here."""
 WHO = SessionIdentity(session="s", user="u", role="user", transport="unix", pid=None)
@@ -92,14 +94,21 @@ def _part(seconds: float, kind: Kind = Kind.SQLITE, name: str = "f") -> Part:
 # Each test plants one wait and looks for it in its own kind. The kinds of real work can take longer on a busy host.
 
 
+@pytest.mark.parametrize("whole", [False, True])
 async def test_the_turn_the_lock_and_the_connection_are_told_apart(
-    db: LocalStoreDB, db_file: Path, told: list[Part]
+    db: LocalStoreDB, db_file: Path, told: list[Part], whole: bool
 ) -> None:
     backend = sqlite_backend(db)
 
+    async def insert(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+
     async def write(name: str) -> None:
+        if whole:
+            await db.run_write(name, insert)
+            return
         async with db.transaction(name) as session:
-            await session.execute("INSERT INTO t VALUES (1)")
+            await insert(session)
 
     async with anyio.create_task_group() as tg, db.transaction("first"):
         tg.start_soon(write, "second")
@@ -137,6 +146,28 @@ async def test_the_turn_the_lock_and_the_connection_are_told_apart(
         await session.fetchall("SELECT x FROM t")
         await anyio.sleep(0.1)
     assert told[0].spent[Kind.CALLER] >= 0.05
+
+
+async def test_the_time_of_a_whole_write_is_sqlites(db: LocalStoreDB, db_file: Path, told: list[Part]) -> None:
+    """Also after a wait for the lock, and the parts add up to the whole."""
+
+    async def slow(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        time.sleep(0.2)  # noqa: ASYNC251 -- in the thread of the connection
+
+    async def run() -> None:
+        await db.run_write("slow", slow)
+
+    with closing(sqlite3.connect(db_file, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run)
+            await anyio.sleep(0.4)
+            other.execute("COMMIT")
+    (part,) = told
+    assert part.spent[Kind.WRITE_LOCK] >= 0.35
+    assert part.spent[Kind.SQLITE] >= 0.2
+    assert sum(part.spent.values()) == pytest.approx(part.seconds, abs=0.02)
 
 
 async def test_a_write_that_never_gets_the_lock_is_told(

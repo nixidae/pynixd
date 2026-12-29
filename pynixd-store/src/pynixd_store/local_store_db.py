@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.aliases import StorePathSet
 
     from .background import Background
-    from .database import SyncSession
+    from .database import SyncSession, Write
     from .db_slots import DatabaseSlots
     from .root_labels import LabeledRoot
     from .sql import Statements
@@ -337,6 +337,12 @@ class LocalStoreDB:
         connection: it would wait for itself.
         """
         return self.backend.transaction(name or caller(), until)
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T:
+        """:meth:`Backend.run_write`. The caller has no connection, as for :meth:`transaction`."""
+        return await self.backend.run_write(name, write, until, committed)
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:
         """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""

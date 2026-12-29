@@ -37,7 +37,8 @@ class Spent:
     to_thread_s: float = 0.0
     """From the call until the thread runs it."""
     sqlite_s: float = 0.0
-    """In the thread. Each wait for the interpreter lock is in here; the wait for the write lock is not."""
+    """In the thread. Each wait for the interpreter lock is in here, and the Python code of a whole write
+    (:meth:`Backend.run_write <pynixd_store.database.Backend.run_write>`); the wait for the write lock is not."""
     back_s: float = 0.0
     """From the end in the thread until the caller goes on."""
     lock_s: float = 0.0
@@ -45,6 +46,8 @@ class Spent:
     locked_s: float = 0.0
     """From the write lock until the end of COMMIT in the thread. A checkpoint in that COMMIT counts, though the lock is
     free by then."""
+    commit_s: float = 0.0
+    """COMMIT in the thread. *sqlite_s* and *locked_s* have it too."""
 
 
 class Use(NamedTuple):
@@ -61,13 +64,23 @@ class Use(NamedTuple):
     """The wait for the write lock."""
     locked: float
     """How long it held the write lock, the ways to and from the thread in that time included."""
+    commit: float
+    """How long COMMIT took, which *sqlite* and *locked* have too."""
     held: float
     """From the connection until it went back. What the parts before *locked* do not add up to is the caller's own work."""
 
     @classmethod
     def of(cls, spent: Spent, *, queue_s: float, slot_s: float, held_s: float) -> Use:
         return cls(
-            queue_s, slot_s, spent.to_thread_s, spent.sqlite_s, spent.back_s, spent.lock_s, spent.locked_s, held_s
+            queue=queue_s,
+            slot=slot_s,
+            to_thread=spent.to_thread_s,
+            sqlite=spent.sqlite_s,
+            back=spent.back_s,
+            lock=spent.lock_s,
+            locked=spent.locked_s,
+            commit=spent.commit_s,
+            held=held_s,
         )
 
 

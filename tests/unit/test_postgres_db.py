@@ -9,6 +9,7 @@ from __future__ import annotations
 import tempfile
 from typing import TYPE_CHECKING
 
+import anyio
 import psycopg
 import pytest
 
@@ -21,6 +22,8 @@ from pynixd_store.store_layout import StoreLayout
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from pynixd_store.database import Session
 
 HELLO = "/nix/store/00000000000000000000000000000000-hello"
 LIBC = "/nix/store/11111111111111111111111111111111-libc"
@@ -125,6 +128,78 @@ def test_a_thread_session_writes_only_when_asked(valid_paths: str) -> None:
         session.executemany(INSERT, [(HELLO, 1), (LIBC, 2)])
     with database.sync_session() as session:
         assert session.fetchall("SELECT path FROM ValidPaths ORDER BY path") == [(HELLO,), (LIBC,)]
+
+
+async def _held_up(conninfo: str) -> None:
+    """Until a statement of another connection waits for a lock."""
+    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+        with anyio.fail_after(30):
+            while (await (await conn.execute("SELECT 1 FROM pg_locks WHERE NOT granted")).fetchone()) is None:
+                await anyio.sleep(0.01)  # The server tells nobody.
+
+
+@pytest.mark.parametrize("point", ["statement", "commit"])
+async def test_a_whole_write_is_over_when_its_cancelled_caller_goes_on(
+    backend: PostgresBackend, valid_paths: str, point: str
+) -> None:
+    """A cancellation cuts a statement, and nothing is there. A COMMIT ends first: the caller would remove the files of its row."""
+    ran: list[int] = []
+    with psycopg.connect(valid_paths) as other:
+        if point == "statement":
+            other.execute("LOCK TABLE ValidPaths IN EXCLUSIVE MODE")
+        else:
+            other.execute(
+                "CREATE FUNCTION wait() RETURNS trigger LANGUAGE plpgsql AS"
+                " $$ BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END $$"
+            )
+            other.execute(
+                "CREATE CONSTRAINT TRIGGER waits AFTER INSERT ON ValidPaths DEFERRABLE INITIALLY DEFERRED"
+                " FOR EACH ROW EXECUTE FUNCTION wait()"
+            )
+            other.commit()
+            other.execute("SELECT pg_advisory_xact_lock(7)")
+        done = anyio.Event()
+
+        async def caller() -> None:
+            try:
+                await backend.run_write(
+                    "write", lambda session: session.insert(INSERT, (HELLO, 1)), committed=lambda _: ran.append(1)
+                )
+            finally:
+                done.set()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(caller)
+            await _held_up(valid_paths)
+            tg.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True), anyio.fail_after(30):
+                try:
+                    if point == "statement":
+                        await done.wait()
+                    else:
+                        await anyio.sleep(0.1)
+                        assert not done.is_set()
+                        assert ran == []
+                finally:
+                    other.rollback()
+    landed = point == "commit"
+    assert ran == [1] * landed
+    async with backend.connection() as session:
+        assert (await session.fetchone(IS_VALID, (HELLO,)) is not None) == landed
+
+
+async def test_a_whole_write_that_fails_leaves_nothing(backend: PostgresBackend) -> None:
+    ran: list[int] = []
+
+    async def write(session: Session) -> None:
+        await session.insert(INSERT, (HELLO, 1))
+        raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        await backend.run_write("write", write, committed=lambda _: ran.append(1))
+    assert ran == []
+    async with backend.connection() as session:
+        assert await session.fetchone(IS_VALID, (HELLO,)) is None
 
 
 async def test_a_closed_pool_is_a_database_error(backend: PostgresBackend) -> None:

@@ -59,7 +59,7 @@ def holding(db_path: Path, name: str) -> Iterator[_Hold]:
     finally:
         # The commit has freed the lock, so the next writer may have the slot already.
         if _HOLDS.get(db_path) is hold:
-            del _HOLDS[db_path]
+            _HOLDS.pop(db_path, None)
         ended = time.monotonic()
         if ended - hold.since >= LONG_HOLD_S:
             log.warning(

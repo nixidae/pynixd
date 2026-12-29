@@ -20,14 +20,14 @@ import structlog
 from psycopg_pool import AsyncConnectionPool
 
 from . import postgres_schema
-from .database import DatabaseError, LeaseLost, Params, Row
+from .database import DatabaseError, LeaseLost, Params, Row, run_committed
 from .postgres_errors import translated
 from .postgres_locks import PostgresSharedLocks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 
-    from .database import Session, SyncSession
+    from .database import Session, SyncSession, Write
     from .db_migrations import SchemaState
     from .sql import Statements
 
@@ -132,7 +132,9 @@ class PostgresSession:
                     self._fence.lost(f"another instance took the lease of epoch {epoch}")
                     raise LeaseLost(f"another instance took the lease of epoch {epoch}")
             yield
-            await self.execute("COMMIT")
+            # A COMMIT that is cut can still land, after its caller went on.
+            with anyio.CancelScope(shield=True):
+                await self.execute("COMMIT")
         except BaseException:
             # A failed rollback must not replace the error that caused it.
             with anyio.CancelScope(shield=True):
@@ -315,6 +317,17 @@ class PostgresBackend:
     async def transaction(self, name: str, until: float | None = None) -> AsyncIterator[Session]:  # noqa: ARG002  no queue
         async with self.connection() as session, session.transaction(name):
             yield session
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T:
+        del until  # No queue.
+        async with self.connection() as session:
+            async with session.transaction(name):
+                answer = await write(session)
+            # No `await` since the COMMIT: a cancellation would keep it from running.
+            run_committed(name, committed, answer)
+        return answer
 
     def database(self) -> PostgresDatabase:
         return PostgresDatabase(self.conninfo, self.sql, self.fence)

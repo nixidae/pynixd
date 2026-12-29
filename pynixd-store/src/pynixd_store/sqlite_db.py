@@ -13,7 +13,7 @@ import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -23,7 +23,7 @@ import anyio.to_thread
 import structlog
 
 from .crossings import Crossings, Spent, Use
-from .database import DatabaseBusy, DatabaseError, Params, Row
+from .database import DatabaseBusy, DatabaseError, Params, Row, run_committed
 from .db_migrations import SchemaState, apply_migrations
 from .db_slots import DatabaseSlots, running_query
 from .shared_locks import OFD_LOCKS, FileSharedLocks
@@ -33,10 +33,10 @@ from .wal_checkpoint import FALLBACK_PAGES, FORGET_INTERRUPT, NOOP_SINCE, WalChe
 from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
-    from .database import Session, SyncSession
+    from .database import Session, SyncSession, Write
     from .sql import NixSql
 
 log = structlog.get_logger(__name__)
@@ -103,7 +103,11 @@ class TimedConnection(aiosqlite.Connection):
         """Set by the thread when the connection is closed, once :meth:`end` asked for it."""
         self._ended = 0.0
         """When the thread ended the last call."""
+        self._took = 0.0
+        """How long the last call was in the thread."""
         self._locked_at = 0.0
+        self._wrote_s = 0.0
+        """How long the last :meth:`whole` had the write lock."""
 
     def begin(self) -> None:
         self.spent = Spent()
@@ -114,17 +118,20 @@ class TimedConnection(aiosqlite.Connection):
         """The calls of the block ask for the write lock: their time in SQLite, and between them, is the wait for it."""
         spent, asked = self.spent, time.perf_counter()
         sqlite_s, ways_s = spent.sqlite_s, spent.to_thread_s + spent.back_s
+        self._wrote_s = 0.0
         try:
             yield
             self._locked_at = self._ended
         finally:
-            # Between two tries nothing runs in SQLite, so the wait is what the ways leave of the whole time.
-            spent.sqlite_s = sqlite_s
-            spent.lock_s += time.perf_counter() - asked - (spent.to_thread_s + spent.back_s - ways_s)
+            # Between two tries nothing runs in SQLite, so the wait is what the ways, and a whole write, leave of the time.
+            spent.sqlite_s = sqlite_s + self._wrote_s
+            ways_s = spent.to_thread_s + spent.back_s - ways_s
+            spent.lock_s += time.perf_counter() - asked - ways_s - self._wrote_s
 
     def freed(self) -> None:
-        """The last call ended the transaction."""
+        """The last call was the COMMIT."""
         self.spent.locked_s += self._ended - self._locked_at
+        self.spent.commit_s += self._took
 
     async def _execute(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 -- as aiosqlite
         started = ended = 0.0
@@ -146,7 +153,7 @@ class TimedConnection(aiosqlite.Connection):
             now = time.perf_counter()
             spent.calls += 1
             if done:
-                self._ended = done
+                self._ended, self._took = done, done - began
                 spent.to_thread_s += began - asked
                 spent.sqlite_s += done - began
                 spent.back_s += now - done
@@ -160,6 +167,29 @@ class TimedConnection(aiosqlite.Connection):
     async def in_thread(self, call: Callable[[sqlite3.Connection], None]) -> None:
         """*call* on the thread of this connection, in one crossing."""
         await self._execute(call, self._conn)
+
+    async def whole[T](self, write: _WholeWrite[T], busy_ms: int) -> BaseException | None:
+        """*write* on the thread of this connection, in one crossing that no cancellation cuts short.
+
+        Answers the cancellation that came in the meantime, for the caller to raise. *write* has the rest.
+        """
+        if self._gone is not None or not self._running or self._connection is None:
+            # The thread may be past its last call, and would never answer.
+            raise DatabaseError("Connection closed")
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        asked = time.perf_counter()
+        self._tx.put_nowait((done, functools.partial(write.run, self._connection, busy_ms=busy_ms)))
+        cancelled = await until_done(done)
+        spent = self.spent
+        spent.calls += 1
+        spent.to_thread_s += write.began - asked
+        spent.back_s += time.perf_counter() - write.ended
+        self._ended = write.ended
+        if write.locked:
+            self._wrote_s = write.ended - write.locked
+            spent.locked_s += self._wrote_s
+            spent.commit_s += write.ended - (write.committing or write.ended)
+        return cancelled
 
     async def end(self, *, interrupt: bool) -> BaseException | None:
         """Close the connection, and then end its thread. The cancellation that came in the meantime, for the caller to raise.
@@ -301,14 +331,34 @@ class SqliteSession:
         enforces the foreign keys of ``Refs`` (``openDB``), and a pooled one does not by default: :obj:`invalidate_path`
         relies on their cascade.
         """
+        await self._with_lock(name, until, lambda ms: conn.in_thread(functools.partial(_begin_immediate, busy_ms=ms)))
+
+    async def whole[T](self, name: str, write: Write[T], until: float) -> tuple[_WholeWrite[T], BaseException | None]:
+        """:meth:`Backend.run_write` on this connection: the write that is over, and the cancellation that came meanwhile."""
+        conn = self._conn
+        if not isinstance(conn, TimedConnection):
+            raise TypeError("only a connection of the pool writes")
+        conn.kind = name
+
+        async def attempt(busy_ms: int) -> tuple[_WholeWrite[T], BaseException | None]:
+            whole = _WholeWrite(name, write, self.sql, self._db_path)
+            cancelled = await conn.whole(whole, busy_ms)
+            if cancelled is None and isinstance(whole.error, _LockRefused):
+                raise whole.error
+            return whole, cancelled
+
+        with conn.taking_lock():
+            return await self._with_lock(name, until, attempt)
+
+    async def _with_lock[T](self, name: str, until: float, attempt: Callable[[int], Awaitable[T]]) -> T:
+        """Call *attempt* with a busy timeout in milliseconds until it gets the write lock, or :exc:`DatabaseBusy` at *until*."""
         asked = reported = time.monotonic()
         while True:
             left = max(until - time.monotonic(), 0.0)
-            begin = functools.partial(_begin_immediate, busy_ms=int(min(left, _BEGIN_BUSY_S) * 1000))
             try:
                 with translated():
-                    await conn.in_thread(begin)
-            except DatabaseBusy as refused:
+                    return await attempt(int(min(left, _BEGIN_BUSY_S) * 1000))
+            except _LockRefused as refused:
                 now = time.monotonic()
                 over = now + _BEGIN_PAUSE_S >= until
                 if over or now - reported >= _POOL_BUSY_S:
@@ -319,19 +369,88 @@ class SqliteSession:
                             f"{name} waited {now - asked:.1f} s for the write lock of {self._db_path}: {holder} has it"
                         )
                         raise DatabaseBusy(text) from refused
-            else:
-                return
             await anyio.sleep(_BEGIN_PAUSE_S)
+
+
+class _LockRefused(DatabaseBusy):
+    """``BEGIN`` did not get the write lock, so nothing has run."""
 
 
 def _begin_immediate(conn: sqlite3.Connection, *, busy_ms: int) -> None:
     conn.execute("PRAGMA foreign_keys = 1")
     conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        with translated():
+            conn.execute("BEGIN IMMEDIATE")
+    except DatabaseBusy as busy:
+        raise _LockRefused(str(busy)) from busy
     finally:
         # COMMIT waits for readers when there is no WAL.
         conn.execute(f"PRAGMA busy_timeout = {int(_POOL_BUSY_S * 1000)}")
+
+
+@dataclass(slots=True)
+class _WholeWrite[T]:
+    """One write as one call to the thread of its connection. The times are of :func:`time.perf_counter`, or 0."""
+
+    name: str
+    write: Write[T]
+    sql: Statements
+    db_path: Path
+    began: float = 0.0
+    locked: float = 0.0
+    committing: float = 0.0
+    ended: float = 0.0
+    answer: list[T] = field(default_factory=list)
+    """What the write returned, once its rows are there."""
+    error: BaseException | None = None
+
+    def run(self, conn: sqlite3.Connection, *, busy_ms: int) -> None:
+        self.began = time.perf_counter()
+        try:
+            self._run(conn, busy_ms)
+        except BaseException as error:
+            # After the COMMIT the write is a success, whatever the report of it does.
+            if not self.answer:
+                self.error = error
+        finally:
+            self.ended = time.perf_counter()
+
+    def _run(self, conn: sqlite3.Connection, busy_ms: int) -> None:
+        with translated():
+            _begin_immediate(conn, busy_ms=busy_ms)
+        self.locked = time.perf_counter()
+        with holding(self.db_path, self.name) as hold:
+            try:
+                answer = _run_through(self.name, self.write(_ThreadSession(conn, self.sql, self.db_path)))
+                hold.committing, self.committing = time.monotonic(), time.perf_counter()
+                with translated():
+                    conn.commit()
+                self.answer.append(answer)
+            except BaseException:
+                # A failed rollback must not replace the error that caused it, and the connection closes after an error.
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    log.debug("db_rollback_failed", exc_info=True)
+                raise
+
+    def result(self) -> T:
+        if self.error is not None:
+            raise self.error
+        return self.answer[0]
+
+
+def _run_through[T](name: str, write: Coroutine[Any, Any, T]) -> T:
+    """Run *write* to its end without an event loop. It can, because :class:`_ThreadSession` answers at once."""
+    try:
+        write.send(None)
+    except StopIteration as ended:
+        answer: T = ended.value
+        return answer
+    finally:
+        write.close()
+    raise RuntimeError(f"{name} waits for something other than its session, with the write lock in hand")
 
 
 class SqliteSyncSession:
@@ -359,6 +478,13 @@ class SqliteSyncSession:
         with translated():
             self._conn.executemany(sql, rows)
 
+    def insert(self, sql: str, params: Params = ()) -> int:
+        with translated():
+            row_id = self._conn.execute(sql, params).lastrowid
+        if row_id is None:
+            raise DatabaseError(f"the statement added no row: {sql.strip()}")
+        return row_id
+
     def transaction(self, name: str | None = None) -> AbstractContextManager[None]:
         return self._transaction(name or caller())
 
@@ -381,6 +507,32 @@ class SqliteSyncSession:
                 except DatabaseError:
                     log.debug("db_rollback_failed", exc_info=True)
                 raise
+
+
+class _ThreadSession:
+    """A :class:`Session` for the thread of its connection: no statement of it suspends its caller."""
+
+    def __init__(self, conn: sqlite3.Connection, sql: Statements, db_path: Path) -> None:
+        self._session = SqliteSyncSession(conn, sql, db_path)
+        self.sql = sql
+
+    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
+        raise DatabaseError(f"{name or caller()} begins a transaction inside a write, which is one")
+
+    async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
+        return self._session.fetchone(sql, params)
+
+    async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
+        return self._session.fetchall(sql, params)
+
+    async def execute(self, sql: str, params: Params = ()) -> int:
+        return self._session.execute(sql, params)
+
+    async def executemany(self, sql: str, rows: Iterable[Params]) -> None:
+        self._session.executemany(sql, rows)
+
+    async def insert(self, sql: str, params: Params = ()) -> int:
+        return self._session.insert(sql, params)
 
 
 class SqliteDatabase:
@@ -730,8 +882,29 @@ class SqliteBackend:
 
     @asynccontextmanager
     async def transaction(self, name: str, until: float | None = None) -> AsyncIterator[Session]:
+        until = time.monotonic() + _POOL_BUSY_S if until is None else until
+        async with self._writer(name, until) as session, session.write(name, until):
+            yield session
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T:
+        until = time.monotonic() + _POOL_BUSY_S if until is None else until
+        async with self._writer(name, until) as session:
+            whole, cancelled = await session.whole(name, write, until)
+            # No `await` between the end of the write and this: a cancellation would keep it from running.
+            if whole.error is None:
+                run_committed(name, committed, whole.result())
+            if cancelled is not None:
+                if whole.error is not None:
+                    log.debug("db_write_failed_after_cancel", writer=name, exc_info=whole.error)
+                raise cancelled
+            return whole.result()
+
+    @asynccontextmanager
+    async def _writer(self, name: str, until: float) -> AsyncIterator[SqliteSession]:
+        """The turn of a writer, and a connection of the pool. The write lock is not taken yet."""
         asked = time.monotonic()
-        until = asked + _POOL_BUSY_S if until is None else until
         task = asyncio.current_task()
         if self.writers.holds(task) or self.slots.holds(task):
             raise DatabaseError(
@@ -751,9 +924,7 @@ class SqliteBackend:
         try:
             with translated():
                 async with self.acquire_conn(until, _Turn(name, time.monotonic() - asked, behind)) as conn:
-                    session = SqliteSession(conn, self.sql, self.db_path)
-                    async with session.write(name, until):
-                        yield session
+                    yield SqliteSession(conn, self.sql, self.db_path)
         finally:
             self.writers.release(place)
 

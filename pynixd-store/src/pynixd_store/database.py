@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
+import structlog
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .db_migrations import SchemaState
@@ -18,7 +20,20 @@ if TYPE_CHECKING:
     from .sql import Statements
     from .sqlite_db import SyncReader
 
-__all__ = ["Backend", "Database", "DatabaseBusy", "DatabaseError", "Params", "Row", "Session", "SyncSession"]
+log = structlog.get_logger(__name__)
+
+__all__ = [
+    "Backend",
+    "Database",
+    "DatabaseBusy",
+    "DatabaseError",
+    "Params",
+    "Row",
+    "Session",
+    "SyncSession",
+    "Write",
+    "run_committed",
+]
 
 
 class DatabaseError(Exception):
@@ -39,6 +54,19 @@ class SharedLockLost(DatabaseError):
 
 type Row = tuple[Any, ...]  # Any: a column's type is the schema's, and each caller unpacks its own statement.
 type Params = Sequence[object] | Mapping[str, object]
+
+type Write[T] = Callable[[Session], Coroutine[Any, Any, T]]  # Any: what a coroutine yields is the event loop's.
+"""The statements of one write, for :meth:`Backend.run_write`. It waits for its session and for nothing else."""
+
+
+def run_committed[T](name: str, committed: Callable[[T], None] | None, answer: T) -> None:
+    """Call *committed* with the *answer* of the write *name*, after its COMMIT. An error is logged: the rows are there."""
+    if committed is None:
+        return
+    try:
+        committed(answer)
+    except Exception:
+        log.exception("db_after_commit_failed", writer=name)
 
 
 class Session(Protocol):
@@ -141,6 +169,24 @@ class Backend(Protocol):
         SQLite admits one writer, so the writers of this process wait in one queue, with no connection in hand. The wait for
         the queue, a connection and the write lock ends at *until*, on the clock of :func:`time.monotonic`, in a
         :exc:`DatabaseBusy`; without it after the busy timeout. PostgreSQL queues its writers itself, and ignores *until*.
+        """
+        ...
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T:
+        """Run *write* in one transaction, and answer what it returns. *name* and *until* as in :meth:`transaction`.
+
+        When a cancelled caller goes on, the write is over: either all of it is there, or nothing. On SQLite the whole write
+        is one call to the connection's thread, and one that has the write lock runs to its end. So the lock waits for no
+        turn of the event loop, and a *write* that waits for anything but its session gets an error. PostgreSQL runs the
+        statements one by one. A cancellation cuts them, but not the COMMIT.
+
+        *committed* is what must follow the COMMIT, whatever happens to the caller. It gets what *write* returned, runs in
+        the event loop, once, and waits for nothing.
+
+        SQLite without a WAL can refuse the COMMIT for a reader, with a :exc:`DatabaseBusy`. Then nothing is written, and the
+        caller may run *write* again.
         """
         ...
 

@@ -19,6 +19,8 @@ from pynixd_store.local_store_db import LocalStoreDB
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pynixd_store.database import Session
+
 
 def _db(tmp_path: Path) -> LocalStoreDB:
     path = tmp_path / "db.sqlite"
@@ -50,8 +52,34 @@ async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pyte
     parts = sum(write[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
     assert write["held_ms"][2] - parts >= 29
     assert write["locked_ms"][2] >= 30
+    assert 0 < write["commit_ms"][2] <= write["sqlite_ms"][2]
     ((_, read),) = kinds.items()
     assert read["uses"] == 2
+
+
+async def test_a_whole_write_is_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _db(tmp_path)
+    # The connection is made here, with its pragmas.
+    await db.fetchall("SELECT x FROM t")
+
+    async def write(session: Session) -> None:
+        for _ in range(5):
+            await session.execute("INSERT INTO t VALUES (1)")
+        time.sleep(0.03)  # noqa: ASYNC251 -- in the thread of the connection
+
+    monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
+    with capture_logs() as logs:
+        await db.run_write("register_valid_paths", write)
+    await db.close_db_pool()
+
+    (line,) = logs
+    (kind,) = [kind for kind in line["kinds"] if kind["kind"] == "register_valid_paths"]
+    assert (kind["uses"], kind["calls"]) == (1, 1)
+    assert kind["locked_ms"][2] >= 30
+    assert kind["sqlite_ms"][2] >= 30
+    assert 0 < kind["commit_ms"][2] < kind["locked_ms"][2] - 29
+    parts = sum(kind[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
+    assert parts <= kind["held_ms"][2] + 0.1
 
 
 async def test_the_way_back_is_told_from_sqlite(tmp_path: Path) -> None:
