@@ -35,11 +35,20 @@ let
     doCheck = false;
   };
 
-  # A cancelled create_connection(sock=...) closed an fd twice (nixidae/nixidae#1858).
-  uvloopPatches = [ ./nix/uvloop-detach-on-cancel.patch ];
-  uvloop = pkgs.python3Packages.uvloop.overridePythonAttrs (old: {
-    patches = (old.patches or [ ]) ++ uvloopPatches;
-  });
+  # uvloop 0.23.0 has the change: a cancelled create_connection(sock=...) closed
+  # an fd twice (nixidae/nixidae#1858). NixOS 26.11 has 0.22.1.
+  uvloopFor =
+    python:
+    let
+      inherit (python.pkgs) uvloop;
+    in
+    if lib.versionAtLeast uvloop.version "0.23.0" then
+      uvloop
+    else
+      uvloop.overridePythonAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./nix/uvloop-detach-on-cancel.patch ];
+      });
+  uvloop = uvloopFor pkgs.python3;
 
   # aiohttp 3.14.5 has the change; the patch says what it does.
   aiohttpFor =
@@ -77,6 +86,10 @@ let
         doCheck = false;
       };
 
+  # nixpkgs names it `libseccomp`, its metadata says `seccomp`, and nixpkgs'
+  # metadata check refuses the difference.
+  seccompFor = python: python.pkgs.seccomp.overridePythonAttrs { pname = "seccomp"; };
+
   # A channel opened on a closing connection crashed, not raised ChannelOpenError (nixidae/nixidae#1901).
   asyncsshPatches = [ ./nix/asyncssh-channel-open-after-close.patch ];
 
@@ -95,6 +108,7 @@ let
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
     nix-daemon-protocol = daemon-protocol;
     pynixd-native = native;
+    seccomp = seccompFor pkgs.python3;
     inherit anyio;
   };
 
@@ -593,11 +607,8 @@ let
       overlay = pySelf: _pyPrev: {
         aiohttp = ps.liftNixpkgsPackage devPython (aiohttpFor devPython);
         botocore = ps.liftNixpkgsPackage devPython (botocoreFor devPython);
-        uvloop = ps.liftNixpkgsPackage devPython (
-          devPython.pkgs.uvloop.overridePythonAttrs (old: {
-            patches = (old.patches or [ ]) ++ uvloopPatches;
-          })
-        );
+        uvloop = ps.liftNixpkgsPackage devPython (uvloopFor devPython);
+        seccomp = ps.liftNixpkgsPackage devPython (seccompFor devPython);
         pyfuse3 = ps.liftNixpkgsPackage devPython (
           devPython.pkgs.pyfuse3.overridePythonAttrs (old: {
             patches = (old.patches or [ ]) ++ pyfuse3Patches;
@@ -950,7 +961,8 @@ let
     in
     lib.throwIf (unknown != [ ])
       "select names no job: ${lib.concatStringsSep ", " unknown}. Jobs: ${lib.concatStringsSep ", " jobs}."
-      { nix = [ defaultNixRelease.version ]; };
+      # Without the `+N` nixpkgs adds for its own patches: no release has it.
+      { nix = [ (lib.head (lib.splitString "+" defaultNixRelease.version)) ]; };
 
   # The workflows that run the tests. nixidae renders each one to
   # `.github/workflows/pynixd-<name>.yml`, with this directory as the working

@@ -4,8 +4,8 @@ fd, and the Python socket keeps the number. aiohttp leaves that socket to the
 garbage collector, and its finalizer closes whatever holds the number then.
 In pynixd's functional suite that was the collector's gc.lock (EBADF from
 flock) or another live S3 connection (a read timeout): nixidae/nixidae#1858.
-uvloop v0.23.0 holds this commit; nixpkgs has 0.22.1. Drop the patch when
-nixpkgs moves to 0.23.0.
+uvloop v0.23.0 holds this commit. Drop the patch when no supported nixpkgs
+has an older one: NixOS 26.11 has 0.22.1.
 
 From dc680eb20c526d8babacaf4751a12f51431ea246 Mon Sep 17 00:00:00 2001
 From: Junjie ZHANG <51326516+junjzhang@users.noreply.github.com>
