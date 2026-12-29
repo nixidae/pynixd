@@ -211,9 +211,15 @@ async def test_the_event_loop_goes_on_while_a_rule_works(rules: RulePlugin) -> N
 
 
 async def test_a_large_rule_gives_its_memory_back(rules: RulePlugin) -> None:
+    """At the latest when the next rules close. The collector takes any word on a stack for a pointer, so one that is left
+    there can keep a part of the heap: 620 MB, once in about 60 runs, on a busy machine."""
     async with rules.open(KEEPS_A_GIBIBYTE) as ask:
         await ask(drv())
         assert _mapped() > KEPT_HEAP
+    for _ in range(3):
+        if _mapped() <= KEPT_HEAP:
+            break
+        await answer(rules, "{ ... }: { }")
     assert _mapped() <= KEPT_HEAP
 
 
