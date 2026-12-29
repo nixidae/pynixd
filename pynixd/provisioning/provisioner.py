@@ -33,6 +33,7 @@ import hashlib
 import secrets
 import socket
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import anyio
@@ -93,6 +94,41 @@ SHUTDOWN_SECONDS = 30.0
 NOTICE_MARGIN = 10.0
 """Seconds before a notice ends that the drain stops waiting: the builds still running
 go back to the queue while the builder can still answer."""
+WAITS = "waits for a machine of pool "
+"""How each reason of this module starts, as a client reads it."""
+LATE_BOOTS = 1.5
+"""After how many expected boots a machine that has not joined is late. Of 112 machines that joined on dynhetz by
+2026-12-29, 53 took longer than the one before them in their pool, and 5 took 1.5 times as long."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Coming:
+    """A launched machine that has not joined."""
+
+    pool: str
+    launched_at: float
+    expected: float
+    """The boot expected at its launch, in seconds. It stays, so that a client reads one estimate and not each new one."""
+    timeout: float
+    """The pool's :attr:`~pynixd.provisioning.decide.Pool.launch_timeout`."""
+
+    @property
+    def late_at(self) -> float:
+        return self.launched_at + LATE_BOOTS * self.expected
+
+    def late(self, now: float) -> bool:
+        return now > self.late_at
+
+    def words(self, now: float) -> str:
+        """What a client reads. A client that joins the build later reads the same line again, so it names the time of
+        the launch and no time that is left."""
+        launched = datetime.fromtimestamp(self.launched_at, UTC).strftime("%H:%M:%S UTC")
+        if not self.late(now):
+            return f"one started at {launched}, and should take builds about {self.expected:.0f} seconds after that"
+        return (
+            f"the one that started at {launched} takes longer than the {self.expected:.0f} seconds expected, "
+            f"and pynixd ends it after {self.timeout:.0f}"
+        )
 
 
 def token_sha256(token: str) -> str:
@@ -169,10 +205,14 @@ class Provisioner:
         """Early ends by pool since its last machine ended idle (:data:`EARLY_END_WORDS`)."""
         self._early_end_reason: dict[str, EndReason] = {}
         """Why the last machine of a pool ended early; absent since a launch."""
+        self._refused: dict[str, str] = {}
+        """Why the last launch of a pool failed, as its clients read it; absent since a launch."""
         self._early_end_at: dict[str, float] = {}
         """When each pool's last early end was that lengthened its wait."""
         self._boots: dict[str, float] = {}
         """The boot of each pool's last machine to register: what :meth:`Scheduler.claim` prices."""
+        self._coming: dict[str, Coming] = {}
+        """By instance, the machines that boot. This process launched each one: :meth:`reconcile` ends the others."""
         self._paid_before: dict[str, int] = {}
         """What the last step's backlog paid for, by pool: a change is logged."""
         self._draining: set[str] = set()
@@ -294,8 +334,11 @@ class Provisioner:
         held = [self._held(row, now, machines.get(row.id)) for row in rows]
         self._seen = list(zip(rows, held, strict=True))
         for row, one in zip(rows, held, strict=True):
-            if one.notice is not None and one.state is InstanceState.RUNNING:
-                self._drain(row, one.notice)
+            if one.notice is not None:
+                # It goes before it takes a build; `decide` launches another.
+                self._coming.pop(row.id, None)
+                if one.state is InstanceState.RUNNING:
+                    self._drain(row, one.notice)
         queue = self._scheduler.queue
         no_candidate = self._scheduler.no_candidate
         busy = self._scheduler.held_by_pressure - no_candidate
@@ -317,13 +360,19 @@ class Provisioner:
                     await self._tell_waiting(
                         pool_name, f"the last one {EARLY_END_WORDS[ended]}, and the next one comes later"
                     )
+                elif (refused := self._refused.get(pool_name)) is not None:
+                    # A build that came since, or one that read of a machine which another build then took.
+                    await self._tell_waiting(pool_name, refused)
                 continue
             for _ in range(count):
                 self._early_end_reason.pop(pool_name, None)
+                self._refused.pop(pool_name, None)
                 if not await self._launch(pool_name, now):
                     self._cool(pool_name, now + self._settings.heartbeat)
                     break
-                await self._tell_waiting(pool_name, "one starts now")
+                await self._tell_coming(pool_name)
+        for pool in self.pools:
+            await self._tell_coming(pool.name)
         await self._tell_full(decision, waiting, held)
         until = self._until_next(held, now)
         return until if converging is None else min(until, converging)
@@ -515,6 +564,8 @@ class Provisioner:
                 deadlines.append(one.launched_at + pool.launch_timeout - now)
             elif one.idle_since is not None and not one.builds:
                 deadlines.append(one.idle_since + pool.idle_limit(one.boot_seconds) - now)
+        # One that is late already gives no deadline: a past one would end every wait at once.
+        deadlines.extend(one.late_at - now for one in self._coming.values() if one.late_at >= now)
         deadlines.extend(at - now for proof in self._proofs.values() if (at := proof.next_change(now)) is not None)
         return max(min(deadlines), 0.0) + 0.05
 
@@ -540,23 +591,31 @@ class Provisioner:
             only_no_chroot=pool_name in self._no_chroot,
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
+        # Before the call: a machine can join while the call, or the write after it, still runs.
+        self._coming[instance_id] = Coming(
+            pool_name, now, self._boots.get(pool_name, pool.boot_seconds), pool.launch_timeout
+        )
         again = f"; pynixd tries again every {self._settings.heartbeat:.0f} seconds"
         try:
             machine = await provider.launch(self._templates[pool_name], tags, ticket.model_dump_json())
         except NoCapacity as error:
+            self._coming.pop(instance_id, None)
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
-            await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())
             why = (
                 "the last one still holds its disk"
                 if isinstance(error, StillHeld)
                 else "its provider has none free now"
             )
-            await self._tell_waiting(pool_name, f"{why}{again}")
+            self._refused[pool_name] = f"{why}{again}"
+            await self._tell_waiting(pool_name, self._refused[pool_name])
+            await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())
             return False
         except ProviderError:
+            self._coming.pop(instance_id, None)
             log.warning("provisioning_launch_failed", pool=pool_name, exc_info=True)
+            self._refused[pool_name] = f"the launch failed, and pynixd's log has the error{again}"
+            await self._tell_waiting(pool_name, self._refused[pool_name])
             await self._tables.ended(instance_id, EndReason.LAUNCH_FAILED, at_ms=self._ms())
-            await self._tell_waiting(pool_name, f"the launch failed, and pynixd's log has the error{again}")
             return False
         await self._tables.set_provider_id(instance_id, machine.provider_id)
         log.info("provisioning_launched", pool=pool_name, instance=instance_id, provider_id=machine.provider_id)
@@ -583,11 +642,29 @@ class Provisioner:
                     pool.name, f"it may have {pool.max_instances} at once, and each one is at work"
                 )
 
+    async def _tell_coming(self, pool_name: str) -> None:
+        """Tell the builds that wait for *pool_name* when the first of its machines that boot should take builds. A late
+        one counts only when all are late. A build that read of one of them keeps it: a machine launched later can be
+        expected sooner, and the clients would read of one and the other in turn."""
+        now = self._clock()
+        coming = [one for one in self._coming.values() if one.pool == pool_name]
+        coming = [one for one in coming if not one.late(now)] or coming
+        if coming:
+            first = min(coming, key=lambda one: one.launched_at + one.expected)
+            await self._tell(pool_name, first.words(now), {one.words(now) for one in coming})
+
     async def _tell_waiting(self, pool_name: str, why: str) -> None:
-        """Tell the clients of each build that only *pool_name* can take why no machine comes. The provider's own words
-        stay in the log: they can name the account's subnets and limits, and a client need not be trusted."""
-        pool = next(pool for pool in self.pools if pool.name == pool_name)
-        subject = f"waits for a machine of pool '{pool_name}': "
+        """Tell the builds that wait for *pool_name* why no machine comes. While one boots, :meth:`_tell_coming` has the
+        word: two reasons in turn would print a line at each step."""
+        if not any(one.pool == pool_name for one in self._coming.values()):
+            await self._tell(pool_name, why)
+
+    async def _tell(self, pool_name: str, why: str, holds: Set[str] = frozenset()) -> None:
+        """Tell *why* to the clients of each build that is demand for *pool_name*, unless they read one of *holds* last.
+        One pool speaks to a build, the one that :func:`attribute` counts it for. The provider's own words stay in the log: they
+        can name the account's subnets and limits, and a client need not be trusted."""
+        subject = f"{WAITS}'{pool_name}': "
+        told = {f"{subject}{words}" for words in holds}
         for build in list(self._scheduler.queue.queue):
             # A build with a reason of its own keeps it: two reasons in turn would print a line at each pass.
             waits_for_it = build.build_id in self._scheduler.no_candidate or (
@@ -595,10 +672,11 @@ class Provisioner:
             )
             if (
                 waits_for_it
-                and (build.told_wait is None or build.told_wait.startswith(subject))
+                and (build.told_wait is None or build.told_wait.startswith(WAITS))
+                and build.told_wait not in told
                 and build.is_pending
                 and counts_without_store(build)
-                and pool.builds(want_of(build))
+                and next((one.name for one in self.pools if one.builds(want_of(build))), None) == pool_name
             ):
                 await build.tell_wait(f"{subject}{why}")
 
@@ -606,6 +684,7 @@ class Provisioner:
         if row.id in self._ending:
             return
         self._ending.add(row.id)
+        self._coming.pop(row.id, None)
         try:
             log.info("provisioning_ending", instance=row.id, pool=row.pool, reason=str(reason))
             if row.store_id is not None and reason is not EndReason.DISCONNECTED:
@@ -683,6 +762,7 @@ class Provisioner:
         at_ms = self._ms()
         if not await self._tables.registered(row.id, store_id, at_ms=at_ms):
             return None
+        self._coming.pop(row.id, None)
         boot = (at_ms - row.launched_at_ms) / 1000
         self._boots[row.pool] = boot
         self._launched_at[store_id] = row.launched_at_ms / 1000

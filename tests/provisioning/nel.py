@@ -96,7 +96,7 @@ async def test(vms: Machines) -> None:
     assert built_on == there, "the routed derivation did not run on the machine"
     assert (await controller.files.read_text(light)).strip() == here, "its dependency did not run on the controller"
     said = await controller.files.read_text("/root/nel.err")
-    assert "waits for a machine of pool 'big'" in said, said
+    assert "waits for a machine of pool 'big': one started at " in said, said
     print(f"[test] the rule launched {launched['id']} for one of two derivations, {took:.0f} s")
 
     # `max-jobs 0` keeps this build off the controller. It requires nothing, and the pool requires a feature.

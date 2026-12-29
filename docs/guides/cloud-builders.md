@@ -104,6 +104,18 @@ The state is `pending` until the machine joins, then `running`. Measured EC2 mac
 joined 21 to 34 seconds after the launch. The build then runs there, and its outputs
 come back.
 
+The build prints how long that should take:
+
+```text
+pynixd: waits for a machine of pool 'arm': one started at 14:31:20 UTC, and should take builds about 34 seconds after that
+```
+
+The 34 seconds are what the last machine of the pool took. For the first machine since
+pynixd started, they are the pool's `boot_seconds`, 60 by default. When the
+machine takes more than 1.5 times as long, another line says so, or names the next
+machine that is on its way. With many builds in the queue, the machine can take others first. The build then prints when
+the next one should come.
+
 ## Which builds get a machine
 
 A build starts a machine when no store can take it now. When a store can do it but
@@ -297,7 +309,8 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `lacking` | that machine ended, or the pool was full and the waiting build had failed on that machine too often | nothing for one machine: pynixd starts another. When it repeats, read why the build failed there |
 | `provisioning_pool_narrowed` | two machines in a row lacked it, and no running machine has it | correct the pool, or the machine image |
 
-A build that only this pool can take prints one line that says that it waits, and why.
+A build that only this pool can take prints a line that says that it waits, and why. It
+prints another one when the reason changes. While a machine starts, that is the reason.
 After a launch that failed, pynixd tries again in 30 seconds. After a machine that ended
 too early, it also waits 30 seconds, and that wait doubles each time, up to ten minutes.
 The build waits in the queue, and pynixd starts machines for as long as it waits. You

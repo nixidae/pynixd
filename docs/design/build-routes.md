@@ -31,7 +31,7 @@ Not known: how often a build that should have gone to a pool ran here. No record
 | `Placer.claim`, `claiming_pool` | keeps a long build off all stores outside a pool | gives up when the pool is full or cools down; `preferLocalBuild` puts the local store back |
 | `Scheduler.ahead` | counts a build whose inputs are not there yet, for a pool with `claim_weight` | reads the pools from `reach` |
 | `BuildDerivationGoal._wait_within_my_limits`, `BuildQueue.release_build` | let one client give up on a build that others still want | do not count the time in the queue |
-| `SessionBuilders.named_pools`, `QueuedBuild.tell_wait` | refuse an unknown pool; tell the client why a build waits | `tell_wait` is silent when a pool is full, or its machine does not join |
+| `SessionBuilders.named_pools`, `QueuedBuild.tell_wait` | refuse an unknown pool; tell the client why a build waits | says nothing of the place in the queue |
 | [Plugins](plugins.md) | is a proposal, `PlacementFilter` included | not decided, and this page does not wait for it |
 
 The provisioner is core code (`pynixd/provisioning/`), not a plugin. None found for a rule or match evaluator: cel, match,

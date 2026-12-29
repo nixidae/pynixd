@@ -950,7 +950,7 @@ async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World
     build = await world.want("1", seconds=1)
     said = b"waits for a machine of pool 'arm': "
     await world.provisioner.step()
-    assert build.log_bytes().count(said + b"one starts now") == 1
+    assert build.log_bytes().count(said + b"one started at ") == 1
 
     world.now += 121
     await world.provisioner.step()
@@ -960,9 +960,184 @@ async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World
 
     world.now += 31
     await world.provisioner.step()
-    assert build.log_bytes().count(said + b"one starts now") == 2
-    await world.provisioner.step()
+    assert build.log_bytes().count(said + b"one started at ") == 2
+    for _ in range(5):
+        world.now += 5
+        await world.provisioner.step()
     assert build.log_bytes().count(said) == 3, "a machine that boots is no news"
+
+
+async def test_a_client_reads_when_the_machine_should_take_builds(world: _World) -> None:
+    """At the launch, and once more when it takes much longer. nixidae/nixidae#2407."""
+    build = await world.want("1", seconds=1)
+    said = b"waits for a machine of pool 'arm': "
+    await world.provisioner.step()
+    first = said + b"one started at 00:16:40 UTC, and should take builds about 30 seconds after that\n"
+    assert build.log_bytes().count(first) == 1, build.log_bytes()
+
+    # It fits in no slot of the machine that boots, and the provider has no second one.
+    world.provider.capacity = 1
+    world.now += 20
+    other = await world.want("2", seconds=1)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    assert other.log_bytes().count(first) == 1, other.log_bytes()
+    assert other.log_bytes().count(said) == 1, "a refusal while a machine boots gives two reasons in turn"
+
+    wait = await world.provisioner.step()
+    assert 25 <= wait <= 25.1, "the step that finds the machine late comes when it is late"
+    world.now += wait
+    wait = await world.provisioner.step()
+    assert wait > 1, "a machine that is late already ends no wait"
+    late = (
+        said + b"the one that started at 00:16:40 UTC takes longer than the 30 seconds expected, "
+        b"and pynixd ends it after 120\n"
+    )
+    world.now += 31
+    await world.provisioner.step()
+    await world.provisioner.step()
+    for one in (build, other):
+        assert one.log_bytes().count(late) == 1, one.log_bytes()
+        assert one.log_bytes().count(said) == 2, one.log_bytes()
+
+
+async def test_a_client_reads_the_boot_that_was_measured(world: _World) -> None:
+    """The estimate is the last boot of the pool, and one that a client has read does not change."""
+    build = await world.want("1", seconds=1)
+    await world.want("2", seconds=1)
+    await world.provisioner.step()
+    first, _ = list(world.provider.machines_.values())
+    world.now += 12
+    assert await world.provisioner.join(world.ticket(first.provider_id).token) is not None
+    await world.provisioner.step()
+    assert build.log_bytes().count(b"waits for a machine") == 1, "a machine that joined changed the estimate of another"
+
+    await world.provider.terminate(first.provider_id)
+    await world.provisioner.step()
+    world.now += 200
+    await world.provisioner.step()
+    world.now += 600
+    await world.provisioner.step()
+    assert build.log_bytes().count(b"should take builds about 12 seconds after that\n") == 1, build.log_bytes()
+
+
+async def test_a_client_reads_that_the_launch_failed(world: _World) -> None:
+    world.provider.capacity = 0
+    world.provider.refusal = ProviderError("no subnet-1")
+    build = await world.want("1", seconds=1)
+    for _ in range(2):
+        await world.provisioner.step()
+        world.now += 50
+    assert build.log_bytes().count(b"pool 'arm': the launch failed, and pynixd's log has the error") == 1
+    assert build.log_bytes().count(b"waits for a machine") == 1, "a machine that never started is coming"
+    assert b"subnet" not in build.log_bytes(), "the provider's own words reached a client"
+
+
+async def test_a_client_reads_the_refusal_that_a_booting_machine_hid(world: _World) -> None:
+    """The pool rests after a refused launch, and the machine that it has goes to another build."""
+    world.provider.capacity = 1
+    build = await world.want("1", seconds=1)
+    await world.want("2", seconds=1)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    assert b"none free now" not in build.log_bytes()
+
+    [machine] = world.provider.machines_.values()
+    world.now += 10
+    joined = await world.provisioner.join(world.ticket(machine.provider_id).token)
+    assert joined is not None
+    third = await world.want("3", seconds=1)
+    for _ in range(2):
+        await world.provisioner.step()
+    for one in (build, third):
+        assert one.log_bytes().count(b"its provider has none free now") == 1, one.log_bytes()
+
+
+async def test_a_late_machine_hides_no_other_one(world: _World) -> None:
+    first = await world.want("1", seconds=1)
+    await world.provisioner.step()
+    world.now += 50
+    second = await world.want("2", seconds=1)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    for build in (first, second):
+        assert build.log_bytes().count(b"one started at 00:17:30 UTC") == 1, build.log_bytes()
+        assert b"takes longer" not in build.log_bytes(), build.log_bytes()
+
+
+async def test_a_client_reads_of_one_machine_while_it_boots(world: _World) -> None:
+    """The second machine is expected first, as the pool measured a boot between the launches."""
+    build = await world.want("1", seconds=1)
+    await world.provisioner.step()
+    world.provisioner._boots["arm"] = 5.0
+    world.now += 10
+    other = await world.want("2", seconds=1)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    await world.provisioner.step()
+    assert build.log_bytes().count(b"waits for a machine") == 1, build.log_bytes()
+    assert b"about 30 seconds" in build.log_bytes()
+    assert other.log_bytes().count(b"about 5 seconds") == 1, other.log_bytes()
+
+
+async def test_a_machine_that_joins_in_its_launch_is_not_coming(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    build = await world.want("1", seconds=1)
+    launch = world.provider.launch
+
+    async def joins_at_once(template: str, tags: Mapping[str, str], user_data: str) -> Machine:
+        machine = await launch(template, tags, user_data)
+        assert await world.provisioner.join(JoinTicket.model_validate_json(user_data).token) is not None
+        return machine
+
+    monkeypatch.setattr(world.provider, "launch", joins_at_once)
+    await world.provisioner.step()
+    world.now += 50
+    await world.provisioner.step()
+    assert b"waits for a machine" not in build.log_bytes(), build.log_bytes()
+
+
+async def test_a_machine_that_aws_takes_back_is_not_coming(world: _World) -> None:
+    build = await world.want("1", seconds=1)
+    await world.provisioner.step()
+    [first] = world.provider.machines_.values()
+    world.provider.machines_[first.provider_id] = dataclasses.replace(first, notice=world.now + 120)
+    world.now += 10
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+    assert build.log_bytes().count(b"waits for a machine") == 2
+    assert b"one started at 00:16:50 UTC" in build.log_bytes(), build.log_bytes()
+
+
+async def test_a_build_reads_of_the_pool_that_it_waits_for(world: _World) -> None:
+    """Two pools take the build, and the machine of the second boots for a build that only the second takes."""
+    [arm] = world.provisioner._settings.pools
+    settings = world.provisioner._settings.model_copy(
+        update={"pools": [arm, arm.model_copy(update={"name": "big", "template": "big", "features": ["huge"]})]}
+    )
+    provisioner = Provisioner(
+        settings,
+        [world.provider],
+        world.records.provisioned,
+        world.scheduler,
+        world._remove,
+        None,
+        clock=lambda: world.now,
+    )
+    world.scheduler.add_dynamic_feature("aarch64-linux", "huge")
+    huge = await world.want("1", seconds=1, env={"requiredSystemFeatures": "huge"})
+    await provisioner.step()
+    provisioner.launches_held = True
+    build = await world.want("2", seconds=1)
+    await provisioner.step()
+    assert build.log_bytes() == b"", "the machine that boots is not for this build"
+
+    provisioner.launches_held = False
+    world.provider.capacity = 1
+    await provisioner.step()
+    await provisioner.step()
+    assert b"pool 'big': one started at" in huge.log_bytes(), huge.log_bytes()
+    assert b"pool 'big'" not in build.log_bytes(), build.log_bytes()
+    assert build.log_bytes().count(b"pool 'arm': its provider has none free now") == 1, build.log_bytes()
 
 
 async def test_a_client_reads_that_the_pool_is_full(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
