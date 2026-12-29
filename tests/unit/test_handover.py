@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import resource
 import socket
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from pynixd.handover import (
     LOCATION_FIELDS,
     Answer,
     Command,
+    Drained,
     Inherited,
     ListenerName,
     Offer,
@@ -33,6 +35,7 @@ from pynixd.handover import (
 from pynixd.instance import Server
 from pynixd.tcp_listen import adopt_tcp, bind_tcp
 from pynixd_store.db_migrations import REQUIRED_VERSION
+from pynixd_store.limits import STACK_AT_START, set_soft_stack
 
 
 def _relay_server() -> Server:
@@ -338,6 +341,35 @@ def test_listener_names_are_the_wire_names() -> None:
     assert {name.value for name in ListenerName} == {"unix", "ssh", "reverse", "http", "https", "handover"}
 
 
+async def _hand_over_to(command: list[str], path: Path, *, shared_locks: bool = True) -> tuple[int, list[bool]]:
+    """The exit status past an old main that accepts the offer, and whether each command to it was to drain."""
+    commands: list[bool] = []
+    answered = anyio.Event()
+    listener = await anyio.create_unix_listener(path)
+
+    async def old_main(stream: SocketStream) -> None:
+        async with stream:
+            reader = BufferedByteReceiveStream(stream)
+            Offer.model_validate_json(await reader.receive_until(b"\n", 65536))
+            answer = Answer(pid=os.getpid(), shared_locks=shared_locks)
+            await stream.send(answer.model_dump_json().encode() + b"\n")
+            with contextlib.suppress(anyio.EndOfStream, anyio.IncompleteRead):
+                commands.append(Command.model_validate_json(await reader.receive_until(b"\n", 65536)).drain)
+                if commands[-1]:
+                    await stream.send(Drained(pid=os.getpid()).model_dump_json().encode() + b"\n")
+        answered.set()
+
+    async def serve() -> None:
+        await listener.serve(old_main)
+
+    async with anyio.create_task_group() as tg, listener:
+        tg.start_soon(serve)
+        status = await hand_over(path, command, Offer(schema_version=REQUIRED_VERSION), unit=None, bucket=True)
+        await answered.wait()
+        tg.cancel_scope.cancel()
+    return status, commands
+
+
 @pytest.mark.parametrize(
     ("shared_locks", "reason"),
     [(False, "locks bucket paths in its own process only"), (True, "the successor exited before it was ready")],
@@ -351,29 +383,26 @@ async def test_a_bucket_store_restarts_when_the_old_main_locks_in_its_process_on
     Control: past an old main that shares its locks the successor starts, and this one (``false``) exits. Either way
     the old main keeps serving.
     """
-    path = tmp_path / "handover.sock"
-    commands: list[bool] = []
-    answered = anyio.Event()
-    listener = await anyio.create_unix_listener(path)
-
-    async def old_main(stream: SocketStream) -> None:
-        async with stream:
-            reader = BufferedByteReceiveStream(stream)
-            Offer.model_validate_json(await reader.receive_until(b"\n", 65536))
-            answer = Answer(pid=os.getpid(), shared_locks=shared_locks)
-            await stream.send(answer.model_dump_json().encode() + b"\n")
-            with contextlib.suppress(anyio.EndOfStream, anyio.IncompleteRead):
-                commands.append(Command.model_validate_json(await reader.receive_until(b"\n", 65536)).drain)
-        answered.set()
-
-    async def serve() -> None:
-        await listener.serve(old_main)
-
-    async with anyio.create_task_group() as tg, listener:
-        tg.start_soon(serve)
-        status = await hand_over(path, ["false"], Offer(schema_version=REQUIRED_VERSION), unit=None, bucket=True)
-        await answered.wait()
-        tg.cancel_scope.cancel()
+    status, commands = await _hand_over_to(["false"], tmp_path / "handover.sock", shared_locks=shared_locks)
     assert status == 1
     assert commands == [False]
     assert reason in capsys.readouterr().err
+
+
+async def test_the_successor_does_not_get_the_stack_limit_of_an_evaluator(tmp_path: Path) -> None:
+    """``pynixd handover`` opens the rules of the host first, and an evaluator raises the limit (nixidae/nixidae#2423). Each
+    build then gets what the daemon started with."""
+    seen = tmp_path / "limit"
+    script = (
+        "import os, resource, sys; open(sys.argv[1], 'w').write(str(resource.getrlimit(resource.RLIMIT_STACK)[0]));"
+        " os.write(int(os.environ['PYNIXD_READY_FD']), b'ready\\n')"
+    )
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    assert soft == STACK_AT_START
+    set_soft_stack(soft // 2)
+    try:
+        status, commands = await _hand_over_to([sys.executable, "-c", script, str(seen)], tmp_path / "handover.sock")
+    finally:
+        resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
+    assert (status, commands) == (0, [True])
+    assert int(seen.read_text()) == STACK_AT_START

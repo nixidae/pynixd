@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd_store.db_migrations import REQUIRED_VERSION
+from pynixd_store.limits import STACK_AT_START, set_soft_stack
 
 from .config import LocalSocketStoreSpec
 
@@ -597,6 +598,8 @@ async def hand_over(
         env = dict(os.environ)
         env[LISTEN_FDS_ENV] = _inherited(answer, fds).model_dump_json()
         env[READY_FD_ENV] = str(theirs.fileno())
+        # The check of the rules in `cli/handover.py` ran an evaluator, which raised it.
+        set_soft_stack(STACK_AT_START)
         try:
             # Not `anyio.open_process`: asyncio's transport kills a child still running when its loop closes,
             # and the successor must outlive this process. Measured: SIGKILL as `handover` exited.
