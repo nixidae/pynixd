@@ -101,6 +101,10 @@ class ManagedDaemon:
             await socket_path.unlink()
 
         await socket_path.parent.mkdir(parents=True, exist_ok=True)
+        # NIX-DEFECT (#23): a Nix 2.36 worker chooses its store again, and `auto` with no state directory and a
+        # daemon's socket is that daemon (`store-registration.cc:61`). Each worker is then a client of the next one,
+        # without end: 166 workers ended a 3 GiB guest. The acceptor could give its worker the store it chose. Lillecarl/nix#456.
+        await anyio.Path(host.layout.state_dir).mkdir(parents=True, exist_ok=True)
 
         cmd = [host.nix_bin, "daemon", *host.config_arguments(), "--log-format", "internal-json"]
 
