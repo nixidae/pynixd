@@ -1,0 +1,352 @@
+# What a rule decides
+
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. Nothing on this page is built. What exists is one kind of answer: a
+client's rule [sends a build to a pool](build-routes.md).
+
+A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
+host can have rules of its own, in files. A rule stays a function from facts to data. pynixd's core carries the data out, and the settings of
+the host say which kinds of data it accepts. Decided by the maintainer: rules in the settings, settings for each plugin,
+and all groups of answers below. Steps 1 to 3 are built first. The scheduler's weights are studied here and not built.
+
+## Problem
+
+**A client must remember its rule.** On dynhetz, a host with a pool of large machines, one client named the whole pool with
+`--builders pynixd-pool://…` for small builds. Between 00:00 and 09:30 on 2026-12-29 the large machine started about 15
+times. None of these machines built Chromium, for which the pool exists (measured: `provisioning_launched` and `build_observed` in the
+journal). A rule for exactly this case existed for the last six of these hours. The client did not use it, out of habit.
+With a rule on the host, no client has to name a pool or send a rule. A client that still names the pool gets it: that habit has to end too.
+
+**A rule can do little.** It knows one place, a pool. It cannot say "rather there, but here is fine too", set a limit, or give
+a build a cache directory without a change to the derivation, which moves its output path.
+
+**The names are too narrow.** `provisioning.route_plugin` and `pynixd-route` speak of routes. A limit is no route, and
+has nothing to do with provisioning.
+
+**A plugin's options are not checked with the settings.** `route_plugin.options` is a free dictionary. `pynixd check-settings`
+does not look at it, so a spelling mistake fails the start of pynixd and not the build of the host (read in `cli/check_settings.py`).
+`allow_unknown_settings` does not reach it.
+
+## What exists
+
+| Part | Where | Why it is not enough |
+| --- | --- | --- |
+| One rule for each request, its limits, one answer for each derivation | `RequestRule`, `Route`, `DrvFacts`, `pynixd/routes.py` | text from a client only; one key |
+| Loading a plugin by `module:callable` | `plugins.find_callable`, `load_route_plugin` | the options have no model |
+| Unknown settings | `unknown_settings.split_unknown` | walks pydantic models, and `options` is a `dict` |
+| A class with typed options for each plugin | proposal, [](plugins.md) | not built. This page takes its form for the one plugin here, so that the two fit |
+| Where one request lets a build run | `Reach`, `agreed`, `pynixd/reach.py` | has builders, pools and `not_here`; no order of pools |
+| A factor and a penalty for each store | `Candidate.priority`, `score_penalty`, `system_score_penalty`, `allocator.score_store` | per store, not per build |
+| Cores and time limits of a client | `SetOptions`: `cores`, `timeout`, `max-silent-time` | for a whole session. They reach a builder already |
+| Environment and paths in the sandbox | nix.conf `impure-env` and `extra-sandbox-paths`; `SandboxAdditions` of a derivation plugin | for a whole host, or for a derivation that requires a feature |
+| A tree that outlives the build | the plugin [`impure-cache`](impure-cache.md) | the derivation must require the feature and name the key |
+| A check of who can write a file | `nar_cache.py` in `pynixd-fuse` (owner and mode of one directory), `runner_wait.py` (a regular file, no link) | neither looks at the directories above |
+
+## Options
+
+**Where a host's rule comes from**
+
+| Option | | Gain, cost, risk |
+| --- | --- | --- |
+| Files, named in the settings | chosen | reviewed and deployed as the rest of the host. Read once, at the start. A file that somebody else can write is refused |
+| Text in the settings | refused | no permission check needed, but Nix in JSON has no highlighting, no line numbers in errors, and no own file to test. A Nix user gets the same with `pkgs.writeText` |
+| A directory, read again on change | refused | a new rule without a reload. But a half-written file then rules builds, and each read needs the check again |
+| No rule on the host: pynix sends one from its own configuration | refused | simplest: no code in pynixd. Each client and each user has to have it, which is the fault above |
+
+**Who carries out an answer**
+
+| Option | | |
+| --- | --- | --- |
+| Core, from data | chosen | one place checks what is allowed, and a plugin for another language cannot go around it |
+| The plugin | refused | each plugin repeats the checks |
+
+**How a rule changes the scheduler**
+
+| Option | | |
+| --- | --- | --- |
+| The answer holds factors for stores, and the pass multiplies | recommended | asked once, before the build is queued. A pass stays without a wait |
+| The pass calls the rule for each pair of build and store | refused | 0.13 ms for each answer. 1,000 builds and 10 stores make 1.3 s in each pass, with an evaluator thread in a pass that may not wait |
+| The rule replaces the ranking | refused | memory, disk and health are core's: a rule that forgets one overfills a machine |
+
+## Design
+
+### Names
+
+- **The plugin stays `pynixd-nel`.** The name says what it is, Nix's language in pynixd, and nothing about routes. Each new hook point is one more
+  question to a rule, so the name `rules` holds for them too.
+- **The settings move to `rules`**, a top level key: `rules.plugin` (`factory`, `options`), `rules.files`, later `rules.allow`.
+- **The option is `pynixd-rule`.** `pynixd-route` stays as a second name, as clients use it. A session that sends both gets an error.
+- `provisioning.route_plugin` is refused with a sentence that names `rules.plugin`. This needs a validator before the model, as
+  `REMOVED_STORE_KEYS` has. One settings file cannot serve a pynixd before and after this change.
+- Metrics and log events keep their names. In the code, `Route` stays the word for the answer.
+
+```nix
+services.pynixd.settings.rules = {
+  plugin.factory = "pynixd_nel:Nel";
+  files = [ ./chromium-pool.nix ];
+};
+```
+
+### The plugin and its settings
+
+`factory` names a class. This is the form of [](plugins.md), without its hooks and tasks:
+
+```python
+class RulePlugin(Protocol):
+    options_model: ClassVar[type[BaseModel]]
+
+    def __init__(self, options: BaseModel) -> None: ...
+    def open(self, text: str) -> AbstractAsyncContextManager[Ask]: ...
+
+type Ask = Callable[[Facts], Awaitable[object]]  # Facts: `drv`, and later `client`
+```
+
+pynixd reads the settings in two stages. The first is the settings model, where `options` is JSON. The second imports the plugin and
+gives `options` to `split_unknown` with `options_model`, under the name `rules.plugin.options`. So an unknown option fails exactly as an
+unknown setting does, and `allow_unknown_settings` skips it with the same warning. The daemon, `pynixd handover` and
+`pynixd check-settings` do the second stage.
+
+**One open rule for each text.** A request opens each host's rule and the client's rule apart, each with its own evaluator and its own limits, as the client's rule
+has today. So a client's rule that hangs does not touch the answers of the host's rules. Measured on 2026-12-29, 16 cores: 100 open rules take 0.17 s to open and
+about 2.5 MiB each. The memory stays with the process for the next ones.
+
+### Rules of the host
+
+`rules.files` is a list. Each file holds one function, in the language of the plugin. pynixd reads each file once, at its start, and keeps the text.
+
+**A broken file has to show before it can stop the daemon.** The same function reads the files, checks them and opens each rule once, in three places:
+
+1. `pynixd check-settings`, in the build of the host. A Nix path in the settings is a store path in the closure of that build, so a syntax error fails
+   the build. A file that the build cannot see is skipped, with a line about it. Owners are not checked there: a sandbox shows other ones.
+2. `pynixd handover`, *before* it asks the old process for anything. The old process can refuse a hand-over, and then the unit restarts. After this check, a
+   restart does not meet a bad file. When the check fails, the reload fails and the old process goes on.
+3. The start. A file that changed since then stops the start, as a plugin that does not load does today.
+
+**The permission check.** A rule runs in pynixd's process, as root. So whoever can write the file, or put another one in its place, is root.
+pynixd accepts a file only when nobody but root, or the user that pynixd runs as, can do either:
+
+1. pynixd walks the path from `/` with a descriptor for each directory, and follows no link by itself: it reads the link and walks on from there, at most 40 times.
+2. Each directory belongs to one of the two users, and neither group nor others can write it. The one exception is the store directory (`/nix/store`): it has the sticky bit, and
+   only the daemon makes entries there. Another sticky directory, such as `/tmp`, is refused. A name that is missing there after a restart belongs to whoever makes it first.
+3. Each link and the file belong to one of the two users.
+4. The file is regular, group and others cannot write it, and it has 128 KiB at most. Linux has this limit for one argument, so for a client's rule. pynixd asks the open
+   descriptor and reads from the same one.
+
+A POSIX ACL that lets somebody write shows in the group bits. An ACL of macOS does not, so on macOS only a file in the store is accepted. In a user namespace that does not map root,
+root's files belong to `nobody`, and pynixd refuses them. The message says so. A process that opened the file for writing while it was still open to it can write
+until pynixd has read it: the check is no proof about the past.
+
+This is `StrictModes` of sshd, with links. The Python files of the setting `plugins` get the same check. The directory in the option `lib` gets it for itself, and not for each file in it.
+
+**Whose builds.** pynixd asks the host's rules when a trusted client waits for the build. An answer can spend money or open the sandbox. pynixd's own work, such as a goal with
+no client, asks none. Three kinds of builds never come to a rule, as today:
+
+- a build that another Nix sends to this host as its builder (`BuildDerivation`). That Nix has decided already;
+- a check or a repair that the store does itself;
+- `builtin:fetchurl` and its like.
+
+**One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool`, later `builders` and `here`), the
+**limits**, the **sandbox**. For each group, the last rule that gives any key of it decides the whole group. So a place never has halves of two rules. `null` is the same as no key.
+pynixd checks a pool after this: one that nobody gets does not fail a build. A rule that raises fails the build, wherever it stands in the order.
+
+**Who wins about the place**: the client's rule, then the client's session (`builders`, `pynixd-pool`, `pynixd-pool-only`), then the host's rules, then pynixd. The nearer
+one to the build wins.
+
+**When the host's rule is broken.** An error in its answer fails the build that it is about, and a rule that is too slow fails the rest of the request: both as for a client's rule. The other
+way, to go on without the rule, builds Chromium in the wrong place and says it in one line that nobody reads. The message names the file and both ways out:
+
+- `--option pynixd-host-rules false`, for one command. Only a client that sends pynixd's options has it, such as pynix; a stock `nix` does not send it;
+- for all: `PYNIXD_RULES` in the unit's environment replaces the settings' value, and a restart. The step that builds this tries it.
+
+**Another client can still move the build.** When a client that no rule was asked for wants the same build, such as an untrusted one, the [route rests](build-routes.md#two-clients-want-the-same-build), and the build may run here. So a host's rule is
+a preference of the host's trusted clients. It is no guard.
+
+### What a rule can answer
+
+| Group | Key | Meaning | Step | Allowed by default |
+| --- | --- | --- | --- | --- |
+| place | `pool.name`, `share`, `timeout` | [as today](build-routes.md) | built | yes |
+| | `pool.only = false` | a store here may take it too. The pool starts a machine only when all are busy | 4 | yes |
+| | `pool.names = [ … ]` | the next pool when the first has no machine | 4 | yes |
+| | `builders = [ … ]`, `here = true` | these stores only; this host only | 4 | yes |
+| limits | `limits.cores`, `timeout`, `maxSilent` | how much the build may take. `limits.timeout` is the build's; `pool.timeout` is the wait for a machine | 5 | yes |
+| | `limits.memory` | never more than the build gets without the key | 6 | yes |
+| sandbox | `sandbox.env` | variables of the builder | 6 | no: `rules.allow.env`, a list of names |
+| | `sandbox.hostPaths` | paths of the builder's host, read-only unless the entry says `write` | 6 | no: `rules.allow.hostPaths`, a list of directories |
+| | `sandbox.plugins` | a derivation plugin for a derivation that does not require its feature, with its options, such as `impure-cache.key = "domicile"` | 6 | no: `rules.allow.plugins`, a list of names |
+| | `prefer = { sg1 = 2.0; }` | factors for stores | studied | |
+
+A rule that refuses a build throws, as [today](../guides/build-routes.md#refuse-a-build).
+
+An unknown key fails the build. So does a key that the host does not allow, with the name of the setting. The check is in core, after the plugin has answered.
+
+**Keys that change what the builder sees.** The group `sandbox` can change an output and do not change its path. Nix has two settings
+of this kind, `impure-env` and `extra-sandbox-paths`, for a whole host and for trusted users. The risk is the same: the output can go to a cache, and
+other machines take it as the plain build. So they are off by default, pynixd logs them for each build, and the design of step 6 has to say
+whether such an output may be signed and pushed.
+
+**A limit is part of a request, and a build is shared.** For each key this page says what holds when two clients want one build and
+only one has the key:
+
+| Key | Two clients |
+| --- | --- |
+| a place | the wish that waits for nothing wins, as today |
+| `throw` | only the client whose rule throws fails; the build goes on for the other |
+| `cores`, `memory` | the larger value. A client without the key asks for the default |
+| `timeout`, `maxSilent` | each client's own, as today: it leaves, and the build ends when nobody is left |
+| `env`, `hostPaths`, `plugins` | the same answer, or the second client gets an error that names the first build. Two results for one path must not be a matter of who came first |
+
+### What a rule can read
+
+`drv` gets as much as pynixd knows before the inputs are built. New facts, with where they come from:
+
+| Fact | From | Step |
+| --- | --- | --- |
+| `outputs`, `builder` | the derivation | 3 |
+| `inputs`: `name` and `path` of each direct input derivation | the parsed `.drv`, which has no `pname` of an input. A true one needs a read of each input's file | 3 |
+| `expectedMemory`: `base` and `perCore`, in bytes | the memory history, a line over the cores. The cores are chosen later | 3 |
+| `mode`: `build`, `check`, `repair`; `null` in a dry run, which cannot know it | the goal. The answers are then kept by path *and* mode: one request can check a derivation and build it for another | 3 |
+| `client`: how it is connected, and the fingerprint of its SSH key | the session. The user name over SSH is what the client says, so it is no fact | 3 |
+| values of attributes, and not only names | needs a parse of `__json` that pynixd avoids today; its cost is not measured | later |
+
+A rule gets no live state, such as free slots: the answer is kept for the request, and the build can start hours later.
+
+`{ drv, lib, client }` are the arguments. A rule names the ones that it wants, as today, so a new argument breaks no rule.
+
+### The reference
+
+`docs/rules.md`, under Reference, comes from the code, as the settings do (`docs/settings_reference.py`): each fact and each key, with its type, its default and the string
+after the field. `DrvFacts` becomes a pydantic model for it. A field without a string fails the build of the docs. So the text that an agent reads beside the field *is* the
+reference, and cannot fall behind. The page adds one example for each group by hand. The guide keeps the tasks and links there.
+
+### How memory and the sandbox reach a builder
+
+`SetOptions` carries cores and times to each builder. It has no place for memory, paths or plugins. [](plugins.md) wants the same thing under another name:
+*a grant sent with each build*. It is to be designed there, once, with these points:
+
+- a builder that does not know a grant refuses the build, and never builds without it;
+- only a pynixd builder takes one. A build with a grant has no other candidates;
+- a builder has an allow-list too: the controller's is no proof for it.
+
+### The scheduler's weights: what the study found
+
+- The final score of a store is `prefer(load + cost, priority)`. `priority` is a factor above or below 1 that works on either side of zero.
+  A rule's factor can multiply it. This is one argument more for `score_store`, and no new kind of term.
+- The threshold `min_schedule_score` reads the load alone, before the factor. So a factor orders stores and never opens a full one.
+- Three choices do not go through the score, and a factor would not touch them: `preferLocalBuild` (`pick_store`), a pool with
+  `claim_weight` (`Placer.claim`), and the draw of `explore_store`. For exploration this is a fault: a store with the factor 0 must not be drawn.
+- A pass prices builds in groups (nixidae/nixidae#2337). The factor belongs after the price, so the groups stay as they are.
+- A factor for a machine that does not exist yet has no meaning. "Rather a pool" is `pool.only = false`, not a weight.
+
+Not known: whether anybody needs more than `builders` and `pool.only`. Before code: one real case where these two do not do it, and a replay of
+recorded passes with the factor, to see which builds move.
+
+### Steps
+
+1. **The plugin's class and options, and the names.** Closes the gap in `check-settings`. A host changes its settings once, here.
+2. **`rules.files`**, with the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
+3. **Facts and the reference.**
+4. **Places.** In `Reach`.
+5. **Cores and times.**
+6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.
+7. **Weights**, if the case turns up.
+
+A rule that sees the whole plan (`{ plan, lib }`) stays possible: it is another kind of file, and no key above stands in its way.
+
+## Owners
+
+| Thing | Made by | Changed by | Ended by |
+| --- | --- | --- | --- |
+| The texts of `rules.files` | the start of pynixd, before the lease | nobody | the end of the process |
+| The plugin object | the start of pynixd | nobody | the end of the process |
+| An open rule: one for each file and one for the client's text, for each request | the first goal of the request that must build | the first limit that passes marks it as ended | the request, after it released its builds, as today |
+| The merged answer for a derivation | the first goal that asks | nobody | the request |
+
+## Waits
+
+| Who waits, for what | What ends it | The other side is cancelled | It raises or dies | It never answers | The one who waits is cancelled |
+| --- | --- | --- | --- | --- | --- |
+| The start, `handover` and `check-settings`, for the files | each file is read, in a thread | nobody cancels it but the end of the program | the program fails; in a hand-over the old process goes on | a file on a dead network mount: 10 s for all files, then it fails. The thread stays until the program ends | nothing is held |
+| The same three, for each rule to open once | the rule is open, and is closed again | as above | it fails with the words of the plugin | `RULE_LIMIT`, 5 s for each, then it fails | the rule closes |
+| A goal, for the answer of each rule, one after the other | the last rule answers | a rule runs in a task of the request, and ends with it | the build of this derivation fails | 5 s for each rule; then that rule fails the rest of the request, as today | it holds the turn of one rule (`RequestRule._turn`), and leaves it |
+
+A request with N files waits N × 5 s at most, once. That is a cost of the host's own rules. The plan (`QueryMissing`) keeps its one limit of 5 s for all.
+
+## Harm to others
+
+- **A host's rule that fails for each derivation** stops the builds of all trusted clients. Each rule is opened before it counts, so only a fault in an answer is left. Under Open.
+- **Memory**: 2.5 MiB for each file and each request that builds. Fifty requests with two files take 250 MiB.
+- **A client's rule** can do what it can do today.
+
+## Seen from outside
+
+| Failure | Seen |
+| --- | --- |
+| A file that others can write | the start fails, with the path, the directory or link that is open, its owner and its mode. In a hand-over: the reload fails, and the old process goes on |
+| An unknown option of the plugin | `pynixd check-settings` fails, so the host's build does |
+| A rule raises | the client reads the file, the derivation and Nix's message; `route_failed`; `pynixd_routes_total{result="failed"}` |
+| A build goes somewhere by a host's rule | the client reads which file sent it. `pynixd state` shows the source beside the pool. Without this, a user does not know why a machine starts |
+| A dry run, and the plan before each build | says what a host's rule sends or why it fails, and nothing when it sends nothing: else each command prints a line for each file. A client's rule still says "none" |
+| A host's rule never matches | the counter `pynixd_routes_total` has the label `source`, `host` or `client` |
+
+## Upgrade
+
+- A settings file with `provisioning.route_plugin` is refused, by `check-settings` when the host is built. The package and the settings change in one commit of the host.
+- The way back is the old generation, with the old key. No table changes.
+- `pynixd-route` works before and after.
+- A pool in a host's rule makes builds that wait for a machine more frequent. While one waits, an upgrade restarts pynixd, as today.
+- An old pynix sends no `pynixd-host-rules`. A new option to an old pynixd gets the warning of today for unknown `pynixd-` options.
+
+## Tests
+
+| What | Test, and how it fails without the change |
+| --- | --- |
+| Each point of the permission check | a tree under `tmp_path` with one fault each: a file or directory that the group can write, a sticky directory, a foreign owner, a safe link in an open directory, a loop of links, a FIFO, a file that is too large; and the store directory, accepted. The users and the store directory are arguments, so no test needs root |
+| A file that another one replaces after the walk | the text is the one of the checked descriptor |
+| Unknown and wrong options | `check-settings` with the real plugin, also with `allow_unknown_settings` |
+| A rule with a syntax error | `check-settings` fails, and so does `handover`, with the old process at work, also when that process would refuse the hand-over |
+| The order of the rules | host and client: absent, `null`, a value; two files; a rule that raises first, in the middle and last; a pool that does not exist in a group that loses |
+| A session with `builders` or a pool | the host's `pool` does not count, a `throw` does |
+| Who is asked for | an untrusted client, no client, `BuildDerivation`: no rule opens |
+| Limits | a rule that never opens and one that never answers, a client that leaves in each of both; the other rules still answer, and the next request works |
+| Both ways out | the option, and `PYNIXD_RULES` in the environment |
+| The guest `tests.provisioning` | with a file in the settings and *no* option, one of two derivations goes to the machine, and the client reads which file sent it |
+
+`test_routes.py`, `nel.py` and `build-routes.md` change names. The guide gets the host's rule as its first way.
+
+## Findings
+
+Two reviews on 2026-12-29, one for faults and one for a simpler design. Each finding was compared with the code.
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| "The old process stays at work" is false when it refuses the hand-over: the unit restarts and meets the bad file | accepted | true (`hand_over`, `restart_instead`). The check runs before the offer now, and in the host's build |
+| `pynixd-host-rules` does not reach pynixd from a stock `nix` | accepted | true. A second way out, for the host |
+| One evaluator for all rules contradicts the interface, and one bad text stops all | accepted | one evaluator for each text; the measured cost is small |
+| "That rule answers nothing more" does not say fail or skip | accepted | it fails the rest of the request |
+| `BuildDerivation`, checks by the store and `builtin` never come to a rule | accepted | true. They are listed, not changed |
+| Another client can bring the build here | accepted | true and wanted for clients. The page says that a rule is no guard |
+| A host's rule does not stop a client that names the pool | accepted | true. The page claimed more |
+| Let the host's rule win over the session | refused | then no command can choose its place, also not for a test or a repair |
+| Merge key by key leaves a pool and builders side by side | accepted | groups |
+| `null` that takes a key back changes a rule of today | accepted | `null` is no key |
+| Leave out `refuse` | accepted | `throw` does it |
+| Step 1 is five changes | accepted | three steps |
+| `inputs.pname`, one number for the memory, `rebuild` in a plan and an SSH user name cannot be had | accepted | true (`input_drvs`, `memory_model`, `QueryMissingRequest`, `login_of`) |
+| The answers are kept by path alone | accepted | path and mode, with the fact `mode` |
+| Sticky directories, macOS ACLs, `O_NOFOLLOW` for the last part only, user namespaces | accepted | the walk with descriptors, and the store as the one exception |
+| "A change between check and read has no effect" | accepted | too strong. One descriptor, one check |
+| Generate the reference | accepted | better than a test that compares |
+| A plan prints a line for each host's rule | accepted | silent when nothing is sent |
+| `removed_settings` alone gives no sentence | accepted | a validator |
+| Give the plugin a context, and use the key `plugins` now | refused | [](plugins.md) is not built, and `plugins` is the list of log filters today. The one plugin there is moves in one commit |
+| Do not rename at all | refused | the maintainer asked for it, and the next key has nothing to do with provisioning |
+
+## Open
+
+For the maintainer:
+
+1. **A broken rule of the host stops builds**, until it is repaired or a client sends the option. Recommended: accept. The other way builds without the
+   rule and says so in one line.
+2. **Outputs that saw an extra path or variable** (step 6): signed and pushed to caches or not. Recommended: not. To be decided with that step.
+
+Left out on purpose: rules for untrusted clients; a check of each file below `lib`; a reload without a hand-over; live state as a fact.

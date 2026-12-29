@@ -6,6 +6,8 @@ sends a small program with its request, pynixd asks it about each derivation tha
 runs on that pool only. pynixd's core knows routes and no language. The language is a **plugin** in pynixd's process, and only
 trusted clients may send a rule. The first language is Nix.
 
+[What a rule decides](rules.md) is the proposal for more than pools, and for rules of the host.
+
 ## Problem
 
 Some builds need a big rented machine, and most do not. The person who builds knows which, and it changes from one day
