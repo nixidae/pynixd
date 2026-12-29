@@ -863,6 +863,7 @@ class Scheduler:
                 return
             # A build serves every client that joins it and outlives the one that asked, so it runs under no client's session.
             with scope, detached():
+                await build.tell_placed(store.store_id, store.pool)
                 await self.executor.run(build, store)
         except Exception as e:
             # Failed, not left pending: the loop would retry a deterministic

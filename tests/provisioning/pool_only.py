@@ -60,6 +60,9 @@ async def test(vms: Machines) -> None:
     await builder.succeed(f"nix-store --check-validity {path}")
     said = await controller.files.read_text("/root/only.err")
     assert len(EXPECTED.findall(said)) == 1, said
+    steps = ("pynixd asks for one now", "one started at ", "a machine of pool 'big' takes the build now")
+    assert [said.count(step) for step in steps] == [1, 1, 1], said
+    assert sorted(steps, key=said.index) == list(steps), said
     print(f"[test] a build for the pool only launched {launched['id']} in {time.monotonic() - started:.0f} s")
 
     await cloud.wait_ended(launched["id"], timeout=180)

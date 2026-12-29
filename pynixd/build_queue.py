@@ -241,6 +241,8 @@ class QueuedBuild:
         """How deep in recursive Nix: 0 for a client's build, one more than the deepest build it is nested in."""
         self.told_wait: str | None = None
         """What the clients last read of why this build waits; :meth:`tell_wait` repeats nothing."""
+        self.told_machine: tuple[str, str] | None = None
+        """The pool, and what of its machines, when :attr:`told_wait` is about a machine that a pool starts."""
         self.last_traced: tuple[tuple[object, ...], float] | None = None
         """The key of the last decision traced for this build, and when."""
         self.last_output_at: float | None = None
@@ -673,11 +675,22 @@ class QueuedBuild:
         for text in notices:
             await self.post_log_and_fanout(LogNext(text=f"pynixd: {text}\n"))
 
-    async def tell_wait(self, reason: str) -> None:
-        """Tell the clients why the build waits, once for each reason; a pass runs every few seconds."""
+    async def tell_wait(self, reason: str, machine: tuple[str, str] | None = None) -> None:
+        """Tell the clients why the build waits, once for each reason; a pass runs every few seconds. *machine* is
+        :attr:`told_machine`."""
         if reason != self.told_wait:
             self.told_wait = reason
+            self.told_machine = machine
             await self.post_log_and_fanout(LogNext(text=f"pynixd: {reason}\n"))
+
+    async def tell_placed(self, store_id: StoreId, pool: str | None) -> None:
+        """Tell the clients that read of a machine what takes the build now: a machine of *pool*, or another store. A
+        build that comes back to the queue reads each reason again."""
+        if self.told_machine is None:
+            return
+        self.told_wait = self.told_machine = None
+        taker = f"store '{store_id}'" if pool is None else f"a machine of pool '{pool}'"
+        await self.post_log_and_fanout(LogNext(text=f"pynixd: {taker} takes the build now\n"))
 
     async def add_subscriber(self, client: ClientConn) -> None:
         """Register a client to receive this build's logs.

@@ -76,16 +76,20 @@ def want_of(build: QueuedBuild, held_for: float | None = None, waited: float | N
 
 
 def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: float = 0.0) -> list[Want]:
-    """Each build as demand. One in *held* waits for a busy store; *now* is :func:`time.monotonic`."""
-    return [
-        want_of(
-            build,
-            held_for=now - build.enqueued_at if build.build_id in held and not build.not_here else None,
-            waited=now - build.enqueued_at if build.not_here else None,
-        )
-        for build in builds
-        if build.is_pending and (counts(build) if build.build_id in held else counts_without_store(build))
-    ]
+    """Each build as demand (:func:`demand_of`); a build that is none is left out."""
+    return [want for build in builds if (want := demand_of(build, build.build_id in held, now)) is not None]
+
+
+def demand_of(build: QueuedBuild, held: bool, now: float) -> Want | None:
+    """*build* as demand, or None. One that is *held* waits for a busy store; *now* is :func:`time.monotonic`."""
+    if not build.is_pending or not (counts(build) if held else counts_without_store(build)):
+        return None
+    waited = now - build.enqueued_at
+    return want_of(
+        build,
+        held_for=waited if held and not build.not_here else None,
+        waited=waited if build.not_here else None,
+    )
 
 
 def backlogs(

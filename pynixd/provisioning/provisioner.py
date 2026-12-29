@@ -60,7 +60,7 @@ from .decide import (
     free_slots,
     pool_of,
 )
-from .demand import backlogs, counts, counts_without_store, launchable, reaches_pools, want_of, wants
+from .demand import backlogs, counts, demand_of, launchable, reaches_pools, want_of, wants
 from .proof import PoolProof
 from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError, StillHeld
 from .ticket import JoinTicket, Lease
@@ -96,6 +96,8 @@ NOTICE_MARGIN = 10.0
 go back to the queue while the builder can still answer."""
 WAITS = "waits for a machine of pool "
 """How each reason of this module starts, as a client reads it."""
+WAITS_FOR_ANY = "waits for a free builder, or for a machine of pool "
+"""The same for a build that another store takes too, when all of them are busy."""
 LATE_BOOTS = 1.5
 """After how many expected boots a machine that has not joined is late. Of 112 machines that joined on dynhetz by
 2026-12-29, 53 took longer than the one before them in their pool, and 5 took 1.5 times as long."""
@@ -570,6 +572,9 @@ class Provisioner:
         return max(min(deadlines), 0.0) + 0.05
 
     async def _launch(self, pool_name: str, now: float) -> bool:
+        if not any(one.pool == pool_name for one in self._coming.values()):
+            # Only a build that read nothing of a machine: at a pool with none free, each try would print this again.
+            await self._tell(pool_name, "pynixd asks for one now", only_first=True)
         instance_id = f"{pool_name}-{secrets.token_hex(4)}"
         token = secrets.token_urlsafe(32)
         provider = self._providers[self._pool_providers[pool_name]]
@@ -639,7 +644,7 @@ class Provisioner:
             full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) >= least for one in lasting)
             if demand[pool.name] and full and pool.name not in decision.launch:
                 await self._tell_waiting(
-                    pool.name, f"it may have {pool.max_instances} at once, and each one is at work"
+                    pool.name, f"it may have {pool.max_instances} at once, and each one is at work", pressed=False
                 )
 
     async def _tell_coming(self, pool_name: str) -> None:
@@ -653,32 +658,42 @@ class Provisioner:
             first = min(coming, key=lambda one: one.launched_at + one.expected)
             await self._tell(pool_name, first.words(now), {one.words(now) for one in coming})
 
-    async def _tell_waiting(self, pool_name: str, why: str) -> None:
+    async def _tell_waiting(self, pool_name: str, why: str, *, pressed: bool = True) -> None:
         """Tell the builds that wait for *pool_name* why no machine comes. While one boots, :meth:`_tell_coming` has the
         word: two reasons in turn would print a line at each step."""
         if not any(one.pool == pool_name for one in self._coming.values()):
-            await self._tell(pool_name, why)
+            await self._tell(pool_name, why, pressed=pressed)
 
-    async def _tell(self, pool_name: str, why: str, holds: Set[str] = frozenset()) -> None:
+    async def _tell(
+        self,
+        pool_name: str,
+        why: str,
+        holds: Set[str] = frozenset(),
+        *,
+        only_first: bool = False,
+        pressed: bool = True,
+    ) -> None:
         """Tell *why* to the clients of each build that is demand for *pool_name*, unless they read one of *holds* last.
-        One pool speaks to a build, the one that :func:`attribute` counts it for. The provider's own words stay in the log: they
+        *only_first*: only when they read nothing of a machine yet. *pressed*: also when another store takes the build
+        too, and all of them are busy. One pool speaks to a build, the one that :func:`attribute` counts it for. The provider's own words stay in the log: they
         can name the account's subnets and limits, and a client need not be trusted."""
-        subject = f"{WAITS}'{pool_name}': "
-        told = {f"{subject}{words}" for words in holds}
+        told = {(pool_name, words) for words in holds | {why}}
         for build in list(self._scheduler.queue.queue):
+            free = build.build_id in self._scheduler.no_candidate
+            if not free and build.build_id not in self._scheduler.held_by_pressure:
+                continue
+            others = not free and not build.not_here
             # A build with a reason of its own keeps it: two reasons in turn would print a line at each pass.
-            waits_for_it = build.build_id in self._scheduler.no_candidate or (
-                build.not_here and build.build_id in self._scheduler.held_by_pressure
-            )
             if (
-                waits_for_it
-                and (build.told_wait is None or build.told_wait.startswith(WAITS))
-                and build.told_wait not in told
-                and build.is_pending
-                and counts_without_store(build)
-                and next((one.name for one in self.pools if one.builds(want_of(build))), None) == pool_name
+                (others and not pressed)
+                or (build.told_wait is not None and (only_first or build.told_machine is None))
+                or build.told_machine in told
             ):
-                await build.tell_wait(f"{subject}{why}")
+                continue
+            want = demand_of(build, not free, time.monotonic())
+            if want is not None and next((one.name for one in self.pools if one.builds(want)), None) == pool_name:
+                subject = WAITS_FOR_ANY if others else WAITS
+                await build.tell_wait(f"{subject}'{pool_name}': {why}", (pool_name, why))
 
     async def _end(self, row: InstanceRow, reason: EndReason) -> None:
         if row.id in self._ending:

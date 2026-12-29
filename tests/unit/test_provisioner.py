@@ -204,6 +204,12 @@ class _World:
         return JoinTicket.model_validate_json(self.provider.user_data[provider_id])
 
 
+def _reasons(build: QueuedBuild) -> bytes:
+    """What the clients of *build* read, without the line that comes before the first launch
+    (:func:`test_a_client_reads_that_pynixd_asks_for_a_machine`)."""
+    return build.log_bytes().replace(b"pynixd: waits for a machine of pool 'arm': pynixd asks for one now\n", b"")
+
+
 @pytest.fixture
 async def world(tmp_path: Path) -> AsyncIterator[_World]:
     layout = StoreLayout.chroot(tmp_path)
@@ -935,14 +941,14 @@ async def test_a_client_reads_once_that_the_pool_has_no_machine(world: _World, e
     build = await world.want("1", seconds=1, env=env)
 
     await world.provisioner.step()
-    told = build.log_bytes().count(b"waits for a machine of pool 'arm': its provider has none free now")
-    assert told == 1, build.log_bytes()
-    assert b"full" not in build.log_bytes(), "the provider's own words reached a client"
+    told = _reasons(build).count(b"waits for a machine of pool 'arm': its provider has none free now")
+    assert told == 1, _reasons(build)
+    assert b"full" not in _reasons(build), "the provider's own words reached a client"
 
     world.now += 31
     await world.provisioner.step()
     assert world.provider.launches == 2, "the pool is asked again after a heartbeat"
-    assert build.log_bytes().count(b"waits for a machine") == 1
+    assert _reasons(build).count(b"waits for a machine") == 1
 
 
 async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World) -> None:
@@ -950,21 +956,21 @@ async def test_a_client_reads_each_new_reason_why_no_machine_comes(world: _World
     build = await world.want("1", seconds=1)
     said = b"waits for a machine of pool 'arm': "
     await world.provisioner.step()
-    assert build.log_bytes().count(said + b"one started at ") == 1
+    assert _reasons(build).count(said + b"one started at ") == 1
 
     world.now += 121
     await world.provisioner.step()
     await world.provisioner.step()
     late = said + b"the last one did not join in time, and the next one comes later"
-    assert build.log_bytes().count(late) == 1, build.log_bytes()
+    assert _reasons(build).count(late) == 1, _reasons(build)
 
     world.now += 31
     await world.provisioner.step()
-    assert build.log_bytes().count(said + b"one started at ") == 2
+    assert _reasons(build).count(said + b"one started at ") == 2
     for _ in range(5):
         world.now += 5
         await world.provisioner.step()
-    assert build.log_bytes().count(said) == 3, "a machine that boots is no news"
+    assert _reasons(build).count(said) == 3, "a machine that boots is no news"
 
 
 async def test_a_client_reads_when_the_machine_should_take_builds(world: _World) -> None:
@@ -973,7 +979,7 @@ async def test_a_client_reads_when_the_machine_should_take_builds(world: _World)
     said = b"waits for a machine of pool 'arm': "
     await world.provisioner.step()
     first = said + b"one started at 00:16:40 UTC, and should take builds about 30 seconds after that\n"
-    assert build.log_bytes().count(first) == 1, build.log_bytes()
+    assert _reasons(build).count(first) == 1, _reasons(build)
 
     # It fits in no slot of the machine that boots, and the provider has no second one.
     world.provider.capacity = 1
@@ -981,8 +987,8 @@ async def test_a_client_reads_when_the_machine_should_take_builds(world: _World)
     other = await world.want("2", seconds=1)
     await world.provisioner.step()
     assert world.provider.launches == 2
-    assert other.log_bytes().count(first) == 1, other.log_bytes()
-    assert other.log_bytes().count(said) == 1, "a refusal while a machine boots gives two reasons in turn"
+    assert _reasons(other).count(first) == 1, _reasons(other)
+    assert _reasons(other).count(said) == 1, "a refusal while a machine boots gives two reasons in turn"
 
     wait = await world.provisioner.step()
     assert 25 <= wait <= 25.1, "the step that finds the machine late comes when it is late"
@@ -997,8 +1003,8 @@ async def test_a_client_reads_when_the_machine_should_take_builds(world: _World)
     await world.provisioner.step()
     await world.provisioner.step()
     for one in (build, other):
-        assert one.log_bytes().count(late) == 1, one.log_bytes()
-        assert one.log_bytes().count(said) == 2, one.log_bytes()
+        assert _reasons(one).count(late) == 1, _reasons(one)
+        assert _reasons(one).count(said) == 2, _reasons(one)
 
 
 async def test_a_client_reads_the_boot_that_was_measured(world: _World) -> None:
@@ -1010,7 +1016,7 @@ async def test_a_client_reads_the_boot_that_was_measured(world: _World) -> None:
     world.now += 12
     assert await world.provisioner.join(world.ticket(first.provider_id).token) is not None
     await world.provisioner.step()
-    assert build.log_bytes().count(b"waits for a machine") == 1, "a machine that joined changed the estimate of another"
+    assert _reasons(build).count(b"waits for a machine") == 1, "a machine that joined changed the estimate of another"
 
     await world.provider.terminate(first.provider_id)
     await world.provisioner.step()
@@ -1018,7 +1024,94 @@ async def test_a_client_reads_the_boot_that_was_measured(world: _World) -> None:
     await world.provisioner.step()
     world.now += 600
     await world.provisioner.step()
-    assert build.log_bytes().count(b"should take builds about 12 seconds after that\n") == 1, build.log_bytes()
+    assert _reasons(build).count(b"should take builds about 12 seconds after that\n") == 1, _reasons(build)
+
+
+async def test_a_client_reads_that_pynixd_asks_for_a_machine(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider's answer can take seconds, and each try after a refusal is no news."""
+    asks = b"waits for a machine of pool 'arm': pynixd asks for one now\n"
+    build = await world.want("1", seconds=1)
+    launch = world.provider.launch
+    read_at_the_call: list[bytes] = []
+
+    async def launches(template: str, tags: Mapping[str, str], user_data: str) -> Machine:
+        read_at_the_call.append(build.log_bytes())
+        return await launch(template, tags, user_data)
+
+    monkeypatch.setattr(world.provider, "launch", launches)
+    world.provider.capacity = 0
+    await world.provisioner.step()
+    assert read_at_the_call[0].count(asks) == 1, read_at_the_call
+    for _ in range(3):
+        world.now += 31
+        await world.provisioner.step()
+    assert len(read_at_the_call) == 4
+    assert build.log_bytes().count(asks) == 1, build.log_bytes()
+    assert build.log_bytes().count(b"waits for a machine") == 2, build.log_bytes()
+
+
+async def test_a_client_reads_of_the_machine_that_busy_builders_cause(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another store takes the build, and is full: the pool starts a machine after ``pressure_wait``."""
+    store = MockStore("nas", feature_matrix={"aarch64-linux": set()})
+    world.scheduler.ctx.stores[store.store_id] = store  # type: ignore[index]  # an ordinary builder, by hand
+    world.scheduler.on_store_added(store)
+    store.build_limit.limit = 0
+    build = await world.want("1", seconds=1)
+    local = await world.want("2", seconds=1, env={"preferLocalBuild": "1"})
+    assert {build.build_id, local.build_id} <= world.scheduler.held_by_pressure
+    await world.provisioner.step()
+    assert world.provider.launches == 0
+    assert build.log_bytes() == b""
+
+    build.enqueued_at -= 61
+    local.enqueued_at -= 61
+    await world.provisioner.step()
+    assert world.provider.launches == 1
+    said = b"waits for a free builder, or for a machine of pool 'arm': "
+    assert build.log_bytes().count(said + b"pynixd asks for one now\n") == 1, build.log_bytes()
+    assert build.log_bytes().count(said + b"one started at 00:16:40 UTC") == 1, build.log_bytes()
+    assert local.log_bytes() == b"", "no machine starts for this one"
+
+    # The build finds no store for one pass, then a busy one again.
+    monkeypatch.setattr(world.scheduler.placer, "no_candidate", {build.build_id})
+    await world.provisioner.step()
+    monkeypatch.setattr(world.scheduler.placer, "no_candidate", set())
+    await world.provisioner.step()
+    assert build.log_bytes().count(b"one started at") == 1, build.log_bytes()
+
+
+@pytest.mark.parametrize(
+    ("pool", "line"),
+    [
+        ("arm", b"pynixd: a machine of pool 'arm' takes the build now\n"),
+        (None, b"pynixd: store 'nas' takes the build now\n"),
+    ],
+)
+async def test_a_client_reads_what_takes_the_build_that_waited(
+    world: _World, monkeypatch: pytest.MonkeyPatch, pool: str | None, line: bytes
+) -> None:
+    ran: list[tuple[BuildId, bytes]] = []
+
+    async def run(build: QueuedBuild, _store: object) -> None:
+        ran.append((build.build_id, build.log_bytes()))
+
+    build = await world.want("1", seconds=1)
+    await world.provisioner.step()
+    monkeypatch.setattr(world.scheduler.executor, "run", run)
+    store = MockStore("nas", feature_matrix={"aarch64-linux": set()})
+    store.pool = pool
+    at_once = await world.want("2", seconds=1)
+    for one in (build, at_once):
+        await world.scheduler._run_worker(one, store, anyio.CancelScope())  # type: ignore[arg-type]  # `run` above reads no store
+    assert [build_id for build_id, _ in ran] == [build.build_id, at_once.build_id]
+    assert ran[0][1].count(line) == 1, "the client reads it before the build starts"
+    assert b"takes the build" not in at_once.log_bytes(), "it never waited for a machine"
+
+    # It lost that store, and waits again.
+    await world.provisioner.step()
+    assert build.log_bytes().count(b"one started at") == 2, build.log_bytes()
 
 
 async def test_a_client_reads_that_the_launch_failed(world: _World) -> None:
@@ -1028,9 +1121,9 @@ async def test_a_client_reads_that_the_launch_failed(world: _World) -> None:
     for _ in range(2):
         await world.provisioner.step()
         world.now += 50
-    assert build.log_bytes().count(b"pool 'arm': the launch failed, and pynixd's log has the error") == 1
-    assert build.log_bytes().count(b"waits for a machine") == 1, "a machine that never started is coming"
-    assert b"subnet" not in build.log_bytes(), "the provider's own words reached a client"
+    assert _reasons(build).count(b"pool 'arm': the launch failed, and pynixd's log has the error") == 1
+    assert _reasons(build).count(b"waits for a machine") == 1, "a machine that never started is coming"
+    assert b"subnet" not in _reasons(build), "the provider's own words reached a client"
 
 
 async def test_a_client_reads_the_refusal_that_a_booting_machine_hid(world: _World) -> None:
@@ -1075,9 +1168,9 @@ async def test_a_client_reads_of_one_machine_while_it_boots(world: _World) -> No
     await world.provisioner.step()
     assert world.provider.launches == 2
     await world.provisioner.step()
-    assert build.log_bytes().count(b"waits for a machine") == 1, build.log_bytes()
-    assert b"about 30 seconds" in build.log_bytes()
-    assert other.log_bytes().count(b"about 5 seconds") == 1, other.log_bytes()
+    assert _reasons(build).count(b"waits for a machine") == 1, _reasons(build)
+    assert b"about 30 seconds" in _reasons(build)
+    assert _reasons(other).count(b"about 5 seconds") == 1, _reasons(other)
 
 
 async def test_a_machine_that_joins_in_its_launch_is_not_coming(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1093,7 +1186,7 @@ async def test_a_machine_that_joins_in_its_launch_is_not_coming(world: _World, m
     await world.provisioner.step()
     world.now += 50
     await world.provisioner.step()
-    assert b"waits for a machine" not in build.log_bytes(), build.log_bytes()
+    assert b"waits for a machine" not in _reasons(build), _reasons(build)
 
 
 async def test_a_machine_that_aws_takes_back_is_not_coming(world: _World) -> None:
@@ -1104,8 +1197,8 @@ async def test_a_machine_that_aws_takes_back_is_not_coming(world: _World) -> Non
     world.now += 10
     await world.provisioner.step()
     assert world.provider.launches == 2
-    assert build.log_bytes().count(b"waits for a machine") == 2
-    assert b"one started at 00:16:50 UTC" in build.log_bytes(), build.log_bytes()
+    assert _reasons(build).count(b"waits for a machine") == 2
+    assert b"one started at 00:16:50 UTC" in _reasons(build), _reasons(build)
 
 
 async def test_a_build_reads_of_the_pool_that_it_waits_for(world: _World) -> None:

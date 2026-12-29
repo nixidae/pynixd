@@ -104,10 +104,12 @@ The state is `pending` until the machine joins, then `running`. Measured EC2 mac
 joined 21 to 34 seconds after the launch. The build then runs there, and its outputs
 come back.
 
-The build prints how long that should take:
+The build prints each step:
 
 ```text
+pynixd: waits for a machine of pool 'arm': pynixd asks for one now
 pynixd: waits for a machine of pool 'arm': one started at 14:31:20 UTC, and should take builds about 34 seconds after that
+pynixd: a machine of pool 'arm' takes the build now
 ```
 
 The 34 seconds are what the last machine of the pool took. For the first machine since
@@ -115,6 +117,10 @@ pynixd started, they are the pool's `boot_seconds`, 60 by default. When the
 machine takes more than 1.5 times as long, another line says so, or names the next
 machine that is on its way. With many builds in the queue, the machine can take others first. The build then prints when
 the next one should come.
+
+When other builders can take the build too, but all of them are busy, the lines start with `waits for a free builder,
+or for a machine of pool 'arm'`. They come when the build has waited `pressure_wait`, because pynixd starts no machine
+for it before that. When a builder gets free first, the last line names it: `store 'local' takes the build now`.
 
 ## Which builds get a machine
 
