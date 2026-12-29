@@ -1,0 +1,209 @@
+# The terms of a build
+
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. No code yet. This is step 6 of [what a rule decides](rules.md).
+
+The *terms* of a build are what it must get from its builder and what its derivation does not say: a memory limit, or a plugin that adds a path or a
+variable. A rule sets them. A builder builds with the terms, or not at all.
+
+## Problem
+
+A rule can choose a place and Nix's three limits. It cannot limit the memory of a build. And a cache directory needs a derivation that requires the
+feature `impure-cache`, which moves its output path.
+
+`SetOptions`, which carries the three limits to a builder, does not fit. pynixd and Nix ignore a setting that they do not know, with a warning. A build that
+must see a cache would build without it, for hours, and say so in one line.
+
+## What exists
+
+| Part | Where | Use here |
+| --- | --- | --- |
+| `BuildGrant`: which paths the SSH key of a build pod may add | `build_grant.py` | another thing with a similar name. So this page says *terms*, and [](plugins.md) means the same by "a grant sent with each build" |
+| pynixd's own operations | `daemon_extensions/`, `WireRequest.is_extension` | the carrier |
+| Features: placement, a pool's prediction, `PoolProof`, builders that dial in, a successor | `effective_required_features`, `supports_derivation` | which builder can hold a term |
+| Plugins of a store, empty by default, sent to a pool's machines | `derivation_plugins`: settings, join ticket, installer | what the host allows |
+| What a plugin adds: paths and variables | `SandboxAdditions` | the same |
+| A mount that is a clone, with its own flags and owners | `impure_cache.mount_for` | paths of the host |
+| Outputs for which pynixd does not answer | `vouched_for`, `unvouched`, a row in `PynixdHeldBy` | outputs of a build that a rule gave a plugin |
+| One cgroup for each build, ended as a whole when memory ends | `cgroup.build_cgroup`, `memory.oom.group` | `memory.max` goes here. Today only all builds together have a limit (`memory_floor.py`) |
+| The size of a build pod | `pod_size.py` | not in this step: a pod takes no terms |
+| An allow-list of host paths that a derivation asks for | `allowed-impure-host-deps`, `__impureHostDeps` | the derivation has to ask, and it has no read-only mode |
+
+## Options
+
+**What carries the terms.** The question is what happens when a sender forgets a check, or a builder is old.
+
+| Option | | An old pynixd or a Nix daemon | A sender that forgets |
+| --- | --- | --- | --- |
+| An operation of its own, `BuildWithTerms`: a `BuildDerivation` with one more field | chosen | does not know the operation: an error, no build | cannot forget. The queue holds the request with its terms, and the request knows its own operation |
+| A `pynixd-` override in `SetOptions`, and a name in the handshake | refused | a warning, and it builds without the terms | builds without the terms |
+| A required feature added to the derivation on the wire | refused | refuses, as a missing feature | builds without the terms. And the builder has to take it out again byte for byte, also from `__json`, or the build sees it |
+| Nix's own `extra-sandbox-paths` and `impure-env` | refused | builds with the paths; `impure-env` reaches fixed-output builds only | no list of what is allowed, no read-only, signed outputs, nothing for memory |
+
+**Who writes a path or a variable**
+
+| Option | | |
+| --- | --- | --- |
+| The settings define it as a plugin with a name, and a rule gives the name | chosen | reviewed with the host. One list says what exists *and* what is allowed. A machine without it lacks a feature, so placement knows |
+| The rule writes it, and `rules.allow` has lists of names and directories | refused | the first draft. It needs a second list for each machine, a field in the ticket that stops each older installer, a check of each path at each build, and a second kind of capability in 20 places. It gains a path or a value that a rule computes, and nobody has a case for that |
+
+## Design
+
+```nix
+# the settings of a machine that builds, or of a pool
+derivation_plugins = [
+  { kind = "impure-cache"; }
+  { kind = "extra"; name = "sccache"; env.SCCACHE_DIR = "/build/sccache";
+    paths = [ { source = "/var/cache/sccache"; target = "/build/sccache"; write = true; } ]; }
+];
+
+# a rule
+{ limits.memory = 16 * 1024 * 1024 * 1024; sandbox.plugins = [ "sccache" ]; }
+```
+
+### Terms are features beside the derivation
+
+Each term needs one feature of the builder: `pynixd-memory-limit`, or the feature of the plugin (`impure-cache`, `extra-sccache`). The features of a build are those that its derivation requires and those of its terms.
+`effective_required_features` takes the request in place of the derivation, so all that ask it get both. The derivation itself does not change, and the build does not see them.
+
+- A pool predicts the features of its plugins as today, and `pynixd-memory-limit` for Linux machines that build in the sandbox. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
+  A template can pin an old installer, so this is no rare case.
+- A store with no feature matrix takes any feature today, except `kvm` and `apple-virt`. The features of terms join these two.
+- Two readers run before there is a request: `Scheduler.expect`, and the goal that defers its inputs. Both get the terms of the ruling.
+
+### The operation
+
+`BuildWithTermsRequest` is a `BuildDerivationRequest` with the field `terms`: JSON text, read by a strict model. An unknown key fails the build, and the error has the message of the model without the input.
+
+- `EnsureDerivedPathGoal` makes it once. Queue, placement, execution and wire handle one object.
+- **Administrators only.** The handler refuses each other client before it does anything, as the delta operations do. A name that is missing in a handshake stops nobody. The operation is named to administrators only.
+- pynixd names it when it, one of its stores or one of its pools can hold a term. So an instance that builds nothing itself passes terms on. The sender looks for the name too, as an older instance in front repeats the features of its builders.
+- The terms are part of the key of a build goal. Two derivations of one request can resolve to the same build, and today the limits of the last one win there. With the key, both reach the queue, and it decides.
+- A hand-over: a successor without the operation is no candidate, and the build stays with the old process.
+
+### Memory
+
+`limits.memory` is a whole number of bytes, from 64 MiB. The builder writes it to `memory.max` of the build's cgroup, and 0 to `memory.swap.max`: with swap, a build at its limit gets slow and does not end.
+
+- **Never more than without the key.** The floor of the machine and the limit of all builds stay above it.
+- **Cores.** `choose_cores` gets the smaller of the room and the limit, and reserves the smaller of the expected peak and the limit.
+- **At its own limit** the kernel ends the whole build. pynixd builds again here with half of the cores, down to one, and then the build fails for good. No other machine and no wait for more room helps, as the limit is the same there.
+  Today each OOM kill counts as a shortage of the machine (`out_of_room`, `killed_for_memory`), and one that is not halved here goes to another store. So the build needs to know *whose* limit it met: `memory.events.local` of its cgroup says it.
+- **A kill by the machine's floor** stays what it is today, and its error does not name the rule.
+- **The history** keeps the kill: the build needs more than this at these cores, also without the rule.
+- **No cgroup**: the machine lacks the feature. When the cgroup of one build cannot be made, or its limit not written, this build fails.
+- **Two clients**: the first one's limit counts, as with `cores`.
+
+### Plugins from a rule
+
+`sandbox.plugins` is a list of names. pynixd adds the feature of each to the build.
+
+- **A plugin sees no difference.** `impure-cache` still reads its key from `impureCacheKey` in the derivation. So a recipe can name its cache, work without it, and get it by a rule on the machines that have one.
+- **`extra`** is a new built-in kind: `name`, `env`, `paths`. It adds and does nothing else, so a build can have several of them beside one other plugin. Two that give the same variable or path are an error in the settings.
+- **An unknown name** fails the build before its inputs: neither this host, nor a store, nor a pool has it.
+- **Only in pynixd's sandbox on the host.** A build without the sandbox (`__noChroot`, a fixed output with `sandbox = relaxed`), in a VM or by an external builder has no place to add a path. It fails, as `impure-cache` does today.
+- **Only outputs whose path is known before the build.** Others fail, as for the feature `unsandboxed`: the row that keeps them unsigned is written before the build.
+
+**Variables.** A name that the build has already fails it: a name in its environment, an attribute, one in `passAsFile`, an output. A structured attribute counts too, as stdenv reads `.attrs.sh` over the environment. Values stay out of the log. They are no secret all the same: the settings are in the store, and the build can print them.
+
+**Paths.** The settings check each target: absolute, without `..`, strictly below the build directory or outside each path that the sandbox makes itself (the store, `/build`, `/proc`, `/sys`, `/dev`, `/etc`, `/bin`, `/tmp`).
+pynixd opens `source` with the walk of `trusted_file.py`, so nobody but root or pynixd's user can put another directory there. A source that is missing fails the build: on a rented machine, only `write` makes the directory, empty, as `impure-cache` does.
+The mount is a clone with `nosuid`, `nodev` and, without `write`, read-only for the whole tree. With `write`, it shows root's files as the build user's, as the tree of `impure-cache`. A build user is another one each time, and with `auto-allocate-uids` there is no group for all of them. Two builds can write there at the same time; a tree for one build at a time is `impure-cache`.
+
+### Outputs
+
+A plugin from a rule can change an output, and not its path. pynixd does not answer for such an output. When the *derivation* requires the plugin, its path names the plugin, and all stays as today: pynixd signs it.
+
+| Reader | With a plugin from a rule |
+| --- | --- |
+| the signature on a pulled output and on a realisation, the post-build hook, deferred outputs | as for `unsandboxed`, by the same test |
+| the signature and the hook of a build on this host and on the builder | none. New: the settings of this build have no `secret_key_files` and no `post_build_hook` |
+| the stores that take each built output (`_hand_on_built_outputs`, the cache of GitHub Actions) | nothing. New |
+| the row `unvouched` | written before the build, also here. A build for which pynixd answers takes the row away: without that, a path stays unsigned after the rule is gone |
+| a store in a bucket, which signs each path | not together with such a plugin: `sandbox.plugins` fails there, as `allow_no_chroot` does in the settings |
+
+An output is valid on this host, as each built path is. A build that uses it is signed.
+
+### Two clients
+
+The first request runs, and the others join, as for a place. A client whose own terms do not count reads a line that says so.
+
+[](rules.md) wanted an error for a client that asks for other terms. But the error depends on who came first. A moment later this client would take the same output from the store, with no error at all.
+
+## Waits
+
+| Who waits, for what | What ends it | The other side is cancelled | It raises or dies | It never answers | The one who waits is cancelled |
+| --- | --- | --- | --- | --- | --- |
+| A build with terms, for a builder with the features | one has room | no builder and no pool has them: the build fails and names the term | tried on another one | `unreachable_wait`, `pool.timeout`; two machines without the feature | leaves the queue |
+| A build, for the lock of its cache key | the other build of the key ends | the lock is free when its holder's process ends | the same | the other build's `timeout`. Without one, no end, as today | **a fault of today**: the thread that waits gets the lock later and never frees it, so each later build of the key hangs. Repaired first, by itself |
+| The builder, for the mount of a path | the kernel | – | the build fails | a dead network mount: 10 s for the walk, then the build fails | the clone is taken away in a shielded end |
+
+## Harm to others
+
+- **A small memory limit** costs up to log₂(cores) more builds before it fails.
+- **A path with `write`** lets one build change what the next one reads. The settings say so.
+- **Trust.** A trusted client can use each plugin of a store today, by a derivation that requires it. So a rule opens nothing new, also with `enforce_sandbox`, where the settings decide which plugins exist.
+
+## Seen from outside
+
+| | |
+| --- | --- |
+| A build with terms | the plan, `route_taken`, `pynixd state` and the builder's log (`build_terms`) name them: `memory = 16 GiB, plugin sccache` |
+| Nobody can hold a term | the build fails and names the term, and for a plugin the setting `derivation_plugins` |
+| A build that ends at its limit | `ended by the memory limit of 16 GiB, set by 'FILE'` |
+
+## Upgrade
+
+- No table and no ticket field changes. An older installer does not know the kind `extra`: its pynixd does not start with it, so a pool that gets the first `extra` needs a new installer. The guide says so.
+- An older builder names neither the feature nor the operation, and gets no such build.
+- The way back: an older pynixd refuses the kind `extra`, `limits.memory` and `sandbox`, each by name. The old generation has none of them.
+
+## Tests
+
+| What | How it fails without the change |
+| --- | --- |
+| The carrier | a peer with an older handshake and a Nix daemon: the build does not run there. The operation is read on the wire. An untrusted client that sends it raw: refused |
+| A pool whose machines lack the feature | two machines, then the build fails; no third launch, and no machine stays |
+| The features | every caller of `effective_required_features`, by its type; a store with no matrix; `expect`; deferred inputs |
+| Memory, on a real cgroup | 200 MiB with a limit of 100: two halvings from four cores, then the end with its words, with and without a memory floor and another build, and no other store is asked. The same build without the limit passes |
+| No cgroup, or `memory.max` cannot be written | the build fails |
+| Paths, on real mounts (suite `root`) | read-only also for a mount below; `nosuid`; two build users one after the other; a missing source; each refused target; the clone is gone after a build that passes, fails and is cancelled |
+| No sandbox | `__noChroot`, a fixed output under `relaxed`, a VM: each fails |
+| Variables | each way to have the name already, with and without structured attributes |
+| Outputs | each row of the table, here and on a builder; the row goes away after a plain build; a floating output |
+| Two clients, and two derivations of one client that resolve to one | who runs, and who reads the line |
+| A hand-over | a successor with and without the operation |
+
+## Steps
+
+1. The lock of `impure-cache`, by itself.
+2. The operation, the features, and `limits.memory`.
+3. `sandbox.plugins` for the plugins of today, with the outputs. The page on [trust](../trust.md) changes in the same commit.
+4. The kind `extra`.
+
+## Findings
+
+Two reviews on 2026-12-29, one for faults and one for a simpler design. Each was compared with the code.
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A machine without a named capability is no candidate and never ends; the build waits for ever, or machines start without end | accepted | true: `worth_a_launch` counts failures only. Features have `PoolProof` |
+| Use features in place of a second kind of name | accepted | 20 places ask for features already |
+| Use `derivation_plugins` in place of `rules.allow` | accepted | one list for each machine, which travels already |
+| `rules.allow` in the ticket stops each older installer, also for builds with no terms | accepted | true. The field is gone |
+| A refusal by the builder counts as the machine's fault and rents a second one | accepted | what the machine lacks is a feature now; what the rule does wrong fails before the inputs |
+| A path that others can write fails pynixd's own check, and no group fits `auto-allocate-uids` | accepted | true. The mount maps the owner |
+| The lock of a cache key is lost when the one who waits is cancelled | accepted | true today. Repaired first |
+| A build without the sandbox loses the paths and says nothing | accepted | it fails |
+| A kill at the build's own limit is taken for a shortage of the machine | accepted | `memory.events.local` |
+| Two derivations of one request that resolve to one build: one loses its terms | accepted | the terms are in the key |
+| Floating outputs, a bucket store, and a row that never goes away | accepted | each has its row above |
+| Names in structured attributes; targets such as `/build` | accepted | listed |
+| The operation must refuse untrusted clients itself; an instance that builds nothing has to name it | accepted | true |
+| Options for a plugin from a rule, such as the key of a cache | dropped | the one real key is a hash of the sources and the tools. A rule cannot compute it, and a constant key gives a wrong cache |
+| An error for a second client with other terms | dropped | it depends on who came first |
+| Do the plugins before the memory | refused | Domicile keeps its cached build a derivation of its own on purpose, so the plugins have no user today either. The memory limit is smaller and proves the operation |
+| Drop variables | refused | the maintainer asked for them. They are part of `extra` |
+
+## Open
+
+For the maintainer: **may pynixd sign and push an output of a build that a rule gave a plugin?** This page says no. One condition decides it.

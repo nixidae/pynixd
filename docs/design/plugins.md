@@ -102,7 +102,7 @@ What more than one plugin or cloud needs:
   or the provisioner launches a machine that only waits.
 - **Locations**: opaque strings, most specific first (`store:<id>`, `ec2:eu-north-1a`), in ranking, `Want` and
   `Provider.launch`. Neither `Want` nor `Machine` has one today.
-- **A grant sent with each build and a report sent back with its result**, so a controller half can pass its
+- **A grant sent with each build and a report sent back with its result** (the first half: [the terms of a build](build-terms.md)), so a controller half can pass its
   builder half what to mount, and learn how full it is. `PluginBuild` today carries the derivation, the build user
   and `on_host` only.
 - Plugin state with compare-and-set in the store database, the task runner, an idle guard, deferred optimise, and

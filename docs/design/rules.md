@@ -72,7 +72,7 @@ does not look at it, so a spelling mistake fails the start of pynixd and not the
 
 - **The plugin stays `pynixd-nel`.** The name says what it is, Nix's language in pynixd, and nothing about routes. Each new hook point is one more
   question to a rule, so the name `rules` holds for them too.
-- **The settings move to `rules`**, a top level key: `rules.plugin` (`factory`, `options`), `rules.files`, later `rules.allow`.
+- **The settings move to `rules`**, a top level key: `rules.plugin` (`factory`, `options`), `rules.files`.
 - **The option is `pynixd-rule`.** `pynixd-route` stays as a second name, as clients use it. A request with both gets an error.
   What a session sends later replaces what it sent before, under either name.
 - `provisioning.route_plugin` is refused with a sentence that names `rules.plugin`. This needs a validator before the model, as
@@ -175,10 +175,8 @@ a preference of the host's trusted clients. It is no guard.
 | | `pool.next = [ … ]` | the pools after `name`, for when it has no machine | built | yes |
 | | `builders = [ … ]` | these stores only; `local` is this host | built | yes |
 | limits | `limits.cores`, `timeout`, `maxSilent` | Nix's settings `cores`, `timeout` and `max-silent-time`, for this build. See [Limits](#limits) | built | yes |
-| | `limits.memory` | never more than the build gets without the key | 6 | yes |
-| sandbox | `sandbox.env` | variables of the builder | 6 | no: `rules.allow.env`, a list of names |
-| | `sandbox.hostPaths` | paths of the builder's host, read-only unless the entry says `write` | 6 | no: `rules.allow.hostPaths`, a list of directories |
-| | `sandbox.plugins` | a derivation plugin for a derivation that does not require its feature, with its options, such as `impure-cache.key = "domicile"` | 6 | no: `rules.allow.plugins`, a list of names |
+| | `limits.memory` | never more than the build gets without the key. See [the terms of a build](build-terms.md) | 6 | yes |
+| sandbox | `sandbox.plugins = [ … ]` | names of derivation plugins, for a derivation that does not require their feature. A plugin of the kind `extra` adds variables and paths of the builder's host | 6 | only those that `derivation_plugins` of the builder names |
 | | `prefer = { sg1 = 2.0; }` | factors for stores | studied | |
 
 A rule that refuses a build throws, as [today](../guides/build-routes.md#refuse-a-build).
@@ -187,8 +185,8 @@ An unknown key fails the build. So does a key that the host does not allow, with
 
 **Keys that change what the builder sees.** The group `sandbox` can change an output and do not change its path. Nix has two settings
 of this kind, `impure-env` and `extra-sandbox-paths`, for a whole host and for trusted users. The risk is the same: the output can go to a cache, and
-other machines take it as the plain build. So they are off by default, pynixd logs them for each build, and the design of step 6 has to say
-whether such an output may be signed and pushed.
+other machines take it as the plain build. So a host has none by default, pynixd logs them for each build, and [the design of step 6](build-terms.md#outputs) keeps
+such an output unsigned.
 
 **A limit is part of a request, and a build is shared.** For each key this page says what holds when two clients want one build and
 only one has the key:
@@ -199,8 +197,8 @@ only one has the key:
 | `throw` | only the client whose rule throws fails; the build goes on for the other |
 | `cores` | the first client's, as with its option `cores` today |
 | `timeout`, `maxSilent` | the first client's end the build, for all. A later client with a shorter one leaves alone. Both as with the options today |
-| `memory` | open, step 6 |
-| `env`, `hostPaths`, `plugins` | the same answer, or the second client gets an error that names the first build. Two results for one path must not be a matter of who came first |
+| `memory` | the first client's, as `cores` |
+| `sandbox.plugins` | the first client's. The other one reads that its own do not count. [Why no error](build-terms.md#two-clients) |
 
 ### Places
 
@@ -355,12 +353,7 @@ reference, and cannot fall behind. The page adds one example for each group by h
 
 ### How memory and the sandbox reach a builder
 
-`SetOptions` carries cores and times to each builder. It has no place for memory, paths or plugins. [](plugins.md) wants the same thing under another name:
-*a grant sent with each build*. It is to be designed there, once, with these points:
-
-- a builder that does not know a grant refuses the build, and never builds without it;
-- only a pynixd builder takes one. A build with a grant has no other candidates;
-- a builder has an allow-list too: the controller's is no proof for it.
+`SetOptions` carries cores and times to each builder. It has no place for memory or plugins. They travel as [the terms of a build](build-terms.md), in an operation of their own: a builder that does not know it builds nothing.
 
 ### The scheduler's weights: what the study found
 
@@ -382,7 +375,7 @@ recorded passes with the factor, to see which builds move.
 3. **Facts and the reference.** Built. The history of all builds of a plan is read in one go: 0.11 ms for each build, for time and memory. One read for each build and question took 0.66 ms (1,000 builds, 115,000 rows, a busy host).
 4. **Places.** Built. [Above](#places). In two parts, each with its tests: first `only` and `builders`, then `next`, which alone changes the provisioner.
 5. **Cores and times.** Built. [Above](#limits).
-6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.
+6. **Memory and the sandbox.** [A design of its own](build-terms.md), with its own steps. There is no `rules.allow`: `derivation_plugins` says what a host has.
 7. **Weights**, if the case turns up.
 
 A rule that sees the whole plan (`{ plan, lib }`) stays possible: it is another kind of file, and no key above stands in its way.
@@ -539,6 +532,6 @@ For the maintainer:
 
 1. **A broken rule of the host stops builds**, until it is repaired or a client sends the option. Recommended: accept. The other way builds without the
    rule and says so in one line.
-2. **Outputs that saw an extra path or variable** (step 6): signed and pushed to caches or not. Recommended: not. To be decided with that step.
+2. **Outputs of a build that a rule gave a plugin** (step 6): signed and pushed to caches or not. Recommended: not.
 
 Left out on purpose: rules for untrusted clients; a check of each file below `lib`; a reload without a hand-over; live state as a fact.

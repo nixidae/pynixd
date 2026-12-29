@@ -105,6 +105,7 @@ design/derivation-hash-table
 design/liveness
 design/plugins
 design/rules
+design/build-terms
 design/slow-operations
 design/unsynced-paths
 design/waits
