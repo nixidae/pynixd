@@ -243,16 +243,31 @@ let
     inherit
       lib
       anyio
-      huggorm
       library
       ;
+    huggorm = nelHuggorm;
     python = pkgs.python3;
     nixpkgsLib = builtins.path {
       path = pkgs.path + "/lib";
       name = "nixpkgs-lib";
     };
   };
-  nelPackage = wrapped {
+  # For the system of `pkgs`, which a consumer passes with no `system`.
+  nelHuggorm = import sources.huggorm {
+    inherit sources;
+    inherit (pkgs.stdenv.hostPlatform) system;
+  };
+  # huggorm links the interpreter and the Nix of this repository's pins. For another nixpkgs, Nix itself would compile
+  # again, in a combination that no test covers. So a consumer with its own `pkgs` gets the package of the pins.
+  nelPackage =
+    if pkgs.python3.outPath == nelHuggorm.lanes.${nelHuggorm.lib.defaultLane}.python3.outPath then
+      nelOfThesePkgs
+    else
+      (import ./. {
+        inherit sources;
+        inherit (pkgs.stdenv.hostPlatform) system;
+      }).packages.pynixd-nel;
+  nelOfThesePkgs = wrapped {
     name = "pynixd-nel";
     venv = nixvenv {
       python = pkgs.python3;
@@ -1272,7 +1287,16 @@ let
     # The Containerfile builder's unit tests run in its build.
     containerfile = containerfileBuilder;
     # NEL's tests run in its build, with the real evaluator. A gate of its own, as it needs huggorm's C++ closure.
-    nel = nelPackage;
+    nel =
+      let
+        elsewhere = import ./. {
+          inherit sources;
+          pkgs = pkgs.extend (_: prev: { python3 = prev.python313; });
+        };
+      in
+      lib.throwIf (elsewhere.packages.pynixd-nel.drvPath != nelPackage.drvPath)
+        "checks.nel: a consumer with its own nixpkgs gets another pynixd-nel than the one tested here"
+        nelPackage;
     # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
     # pynixd-fuse's tests that need no /dev/fuse; the mount tests skip here. The
     # environment is editable from /build/src, where the build copies the tree.

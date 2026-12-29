@@ -10,7 +10,8 @@ function is not part of any derivation.
 
 - **A pool that works.** [Start builders in a cloud](cloud-builders.md) makes one.
 - **The package `pynixd-nel`.** It is pynixd with Nix's evaluator in it. Only the pynixd
-  that you send builds to needs it; the rented machines do not.
+  that you send builds to needs it; the rented machines do not. It is always built with
+  nixidae's own nixpkgs, also when you pass yours: the evaluator is tested with that one.
 
   ```{literalinclude} build-routes.nix
   :language: nix
