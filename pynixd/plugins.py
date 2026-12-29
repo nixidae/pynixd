@@ -1,12 +1,7 @@
 """Pluggable Python module loading for pynixd.
 
-Imports Python modules from arbitrary filesystem paths without
-writing .pyc files (sets ``sys.dont_write_bytecode`` during import).
-Used by configuration-driven features such as log filtering and
-future custom ranking or dynamic feature providers.
-
-Consumers call ``import_plugin(path)`` and inspect the returned
-module for the callables or attributes they need.
+``import_plugin`` imports a Python file that the settings name, such as a log
+filter. The caller looks in the module for what it needs.
 
 A derivation plugin (``pynixd_store.builder.plugin``) is a module on pynixd's
 own path instead, named ``module:callable`` in the store's configuration:
@@ -16,9 +11,10 @@ own path instead, named ``module:callable`` in the store's configuration:
 from __future__ import annotations
 
 import importlib
+import importlib.abc
 import importlib.util
-import sys
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
@@ -28,15 +24,18 @@ from pynixd_store.builder.impure_cache import ImpureCachePlugin
 from pynixd_store.builder.plugin import DerivationPlugin, DerivationPlugins, PluginContext, PluginError
 
 from .config import ContainerfilePluginSpec, ImpureCachePluginSpec, PythonPluginSpec
+from .trusted_file import UntrustedFileError, read_trusted
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
-    from pathlib import Path
     from types import ModuleType
 
     from .config import DerivationPluginSpec
+    from .trusted_file import Owners
 
 log = structlog.get_logger(__name__)
+
+MAX_PLUGIN_BYTES: Final = 1 << 20
 
 
 def derivation_plugins(specs: Iterable[DerivationPluginSpec], context: PluginContext) -> DerivationPlugins:
@@ -83,35 +82,34 @@ def find_callable(factory: str) -> Callable[..., Any]:  # Any: the caller checks
     return make
 
 
-def import_plugin(path: Path) -> ModuleType | None:
-    """Import a Python module from an arbitrary filesystem path.
+class _Checked(importlib.abc.InspectLoader):
+    """Runs the text that was checked, and not what the file holds later. It reads and writes no ``.pyc`` file."""
 
-    Returns the imported module or ``None`` on failure.
-    Uses ``spec_from_file_location`` so the module is not tied to
-    ``sys.path``.  ``sys.dont_write_bytecode`` is set to ``True``
-    during import to avoid leaving ``.pyc`` files.
+    def __init__(self, text: bytes) -> None:
+        self._text = text
 
-    The module is registered under a fixed name (``pynixd_plugin``)
-    so repeated calls replace the previous plugin.
+    def get_source(self, fullname: str) -> str:
+        del fullname
+        return importlib.util.decode_source(self._text)
+
+
+def import_plugin(path: Path, owners: Owners) -> ModuleType | None:
+    """The Python file *path* as a module, or ``None`` when it fails or when somebody else than *owners* can change it.
+
+    It runs in this process, so the check is the one of a rule (:mod:`~pynixd.trusted_file`). The module has a fixed
+    name, ``pynixd_plugin``.
     """
-    spec = importlib.util.spec_from_file_location("pynixd_plugin", str(path))
-    if spec is None or spec.loader is None:
-        log.warning(
-            "plugin_import_failed",
-            path=str(path),
-            reason="spec_from_file_location failed",
-        )
-        return None
-
-    module = importlib.util.module_from_spec(spec)
-
-    sys.dont_write_bytecode = True
     try:
+        text = read_trusted(Path.cwd() / path, owners, max_bytes=MAX_PLUGIN_BYTES)
+        spec = importlib.util.spec_from_loader("pynixd_plugin", _Checked(text), origin=str(path))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"no loader for '{path}'")
+        module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+    except UntrustedFileError as error:
+        log.warning("plugin_refused", path=str(path), reason=str(error))
+        return None
     except Exception:
         log.warning("plugin_import_failed", path=str(path), exc_info=True)
         return None
-    finally:
-        sys.dont_write_bytecode = False
-
     return module

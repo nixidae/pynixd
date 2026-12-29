@@ -13,11 +13,13 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.logs import LogNext
+from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from ..config import PynixdSettings
 from ..connection import Connection
 from ..exceptions import PynixdError
 from ..plugins import import_plugin
+from ..trusted_file import Owners
 from ..unix_socket import open_unix_connection
 from ..wire import UnixNixReader, UnixNixWriter
 
@@ -136,7 +138,7 @@ def _load_filter_from_plugins(plugins: list[Any]) -> Callable[..., Any] | None:
     """Import each plugin path and return the first callable named ``filter``."""
     log = structlog.get_logger(__name__)
     for path in plugins:
-        module = import_plugin(path)
+        module = import_plugin(path, Owners.of_this_process(DEFAULT_STORE_DIR))
         if module is None:
             continue
         if hasattr(module, "filter") and callable(module.filter):

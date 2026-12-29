@@ -45,6 +45,7 @@ SHARED = {
     "pynixd.state_models",
     "pynixd.store_mode",
     "pynixd.tracing",
+    "pynixd.trusted_file",
     "pynixd.unix_socket",
     "pynixd.unknown_settings",
     "pynixd.wire",
