@@ -33,6 +33,7 @@ from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path, restore_path
 from pynixd_store.register import RegistrationError
+from tests._conftest.config import NIX_FLOOR_BIN
 from tests.conftest import NIX_BIN, make_test_spec
 
 if TYPE_CHECKING:
@@ -66,8 +67,8 @@ _OUTPUTS = (
 )
 
 
-async def _nix(*args: str) -> str:
-    result = await anyio.run_process([str(NIX_BIN), *args], check=True)
+async def _nix(*args: str, nix_bin: Path = NIX_BIN) -> str:
+    result = await anyio.run_process([str(nix_bin), *args], check=True)
     return result.stdout.decode().strip()
 
 
@@ -281,9 +282,11 @@ derivation {
 
 
 async def test_an_input_addressed_builder_rpc_derivation_is_refused(tmp_path: Path) -> None:
-    """`checkInvariants` of Nix master (`derivations.cc:397`). Nix 2.35 knows no builder-rpc-v0 and writes it."""
+    """`checkInvariants` (`derivations.cc:397`). Nix before 2.36 knows no builder-rpc-v0 and writes it."""
+    if NIX_FLOOR_BIN is None:
+        pytest.skip("NIX_FLOOR_BIN names no Nix 2.34")
     nix_a, nix_b = tmp_path / "a", tmp_path / "b"
-    await _nix("eval", "--store", str(nix_a), "--raw", "--expr", f"({_RPC_EXPR}).drvPath")
+    await _nix("eval", "--store", str(nix_a), "--raw", "--expr", f"({_RPC_EXPR}).drvPath", nix_bin=NIX_FLOOR_BIN)
     await _nix("store", "info", "--store", str(nix_b))
     infos = _infos(nix_a)
     _copy_files(nix_a, nix_b, infos)

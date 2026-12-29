@@ -745,19 +745,14 @@ class PostBuildHook:
         out_paths: Iterable[StorePath],
         on_log: Callable[[LogMessage], Awaitable[None]],
     ) -> str | None:
-        """``runPostBuildHook`` (``derivation-building-goal.cc:1105``) after a build or a check (``:1066``): its failure.
+        """``runPostBuildHook`` (``derivation-building-goal.cc:148``) after a build or a check (``:1145``): its failure.
 
         The hook gets the daemon's environment, and ``NIX_CONFIG`` holds every setting as the session set them.
         """
         nix_bin, extra_env = self._nix_command
         env = nix_environment(self.target.engine.layout, extra_env)
-        # An inherited `NIX_CONFIG` wins (`hooks.post_build_hook`), so the dump would go unused.
-        config = (
-            env["NIX_CONFIG"]
-            if "NIX_CONFIG" in env
-            else await read_nix_config_text(
-                nix_bin, env, self.target.daemon_client.config_arguments(), settings.session
-            )
+        config = await read_nix_config_text(
+            nix_bin, env, self.target.daemon_client.config_arguments(), settings.session
         )
         activity = PostBuildHookActivity(settings.post_build_hook, str(drv_path), on_log)
         await activity.start()

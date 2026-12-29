@@ -45,7 +45,7 @@ when the probe built it, so the client reads ``missing system features`` instead
 SWITCHES: Final[Mapping[str, str]] = MappingProxyType(
     {"ca-derivations": "ca-derivations", "recursive-nix": "recursive-nix", BUILDER_RPC: "dynamic-derivations"}
 )
-"""Each software feature, by the experimental feature that grants it (``getDefaultSystemFeatures``, ``store-api.cc:392``)."""
+"""Each software feature, by the experimental feature that grants it (``getDefaultSystemFeatures``, ``store-api.cc:397``)."""
 
 MEMORY_LIMIT_FEATURE: Final = "pynixd-memory-limit"
 """What a sandbox offers that can hold one build to a number of bytes. pynixd's own name; a rule asks for it, and no derivation."""
@@ -77,8 +77,7 @@ def granted(declared: Iterable[str], experimental: Iterable[str]) -> frozenset[s
     off, and then fails each such build in ``startDaemon``. pynixd does not offer it.
     """
     on = frozenset(experimental)
-    # Nix 2.35, which the parity tests run, adds no `builder-rpc-v0`; only Nix master's `store-api.cc:392` does.
-    switched = {feature for feature, switch in SWITCHES.items() if switch in on and feature != BUILDER_RPC}
+    switched = {feature for feature, switch in SWITCHES.items() if switch in on}
     kept = {feature for feature in declared if feature not in SWITCHES or SWITCHES[feature] in on}
     return frozenset(kept | switched)
 

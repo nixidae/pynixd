@@ -1,10 +1,9 @@
-"""The programs a build runs outside its sandbox: ``diff-hook`` (``unix/build/derivation-builder.cc:121``) and
-``post-build-hook`` (``build/derivation-building-goal.cc:1105``)."""
+"""The programs a build runs outside its sandbox: ``diff-hook`` (``build/derivation-builder-impl.cc:34``) and
+``post-build-hook`` (``build/derivation-building-goal.cc:148``)."""
 
 from __future__ import annotations
 
 import functools
-import os
 import signal
 import subprocess
 from typing import TYPE_CHECKING
@@ -42,20 +41,18 @@ async def diff_hook(
     """``handleDiffHook``: run *hook* on a check's two outputs, and answer the lines it logs.
 
     *valid* is the registered output's logical path and *rebuilt* the real path of ``<path>.check``.
-    NIX-DEFECT (#23): ``derivation-builder.cc:1564`` passes ``finalDestPath``, the logical path, so in a relocated
+    NIX-DEFECT (#23): ``derivation-builder-impl.cc:600`` passes ``finalDestPath``, the logical path, so in a relocated
     store the hook's first argument names nothing, or the system store's copy. ``store.toRealPath`` would name
     the output. pynixd passes the same; Lillecarl/nix#396.
 
-    NIX-DEFECT (#23): ``derivation-builder.cc:1567`` passes the build directory ``tmpDir``, under a top directory
+    NIX-DEFECT (#23): ``derivation-builder-impl.cc:603`` passes the build directory ``tmpDir``, under a top directory
     that is root's at 0700, to a hook that runs as the build user, which cannot enter it. Measured: ``test -d``
     fails in the hook on both routes. Running the hook before the directory closes, or opening it to the build
     user, would let it read the build. pynixd passes the same; Lillecarl/nix#398.
     """
-    uid, gid = (os.getuid(), os.getgid()) if user is None else (user.uid, user.gid)
     try:
-        # NIX-DEFECT (#23): `runProgram2` (`unix/processes.cc:344`) drops the supplementary groups whenever it sets
-        # a gid, and `handleDiffHook` always sets one, so a daemon that is not root fails with EPERM and never runs
-        # the hook. Dropping groups only for a build user would run it. pynixd fails the same; Lillecarl/nix#397.
+        # Without a build user the hook keeps the daemon's ids and groups: only root may drop groups. Nix before 2.36
+        # drops them always, so its daemon that is not root never runs the hook (Lillecarl/nix#397).
         # A thread, because uvloop's subprocess refuses `user`, `group` and `extra_groups`.
         done = await anyio.to_thread.run_sync(
             functools.partial(
@@ -67,9 +64,9 @@ async def diff_hook(
                 errors="replace",
                 check=False,
                 cwd="/",
-                user=uid,
-                group=gid,
-                extra_groups=[],
+                user=None if user is None else user.uid,
+                group=None if user is None else user.gid,
+                extra_groups=None if user is None else [],
             )
         )
         returncode, out = done.returncode, done.stdout
@@ -98,13 +95,13 @@ async def post_build_hook(
     *on_line* gets each line, as ``LogSink`` cuts them (``derivation-building-goal.cc:80``): a last line with no
     line feed ends in one.
     """
-    env = dict(env)
-    # NIX-DEFECT (#23): `derivation-building-goal.cc:1123` adds the three with `emplace`, which keeps a value the
-    # daemon's own environment holds, so a daemon started with `OUT_PATHS` set hands every hook those paths.
-    # Assigning them would always be right. pynixd keeps the inherited value too; Lillecarl/nix#399.
-    env.setdefault("DRV_PATH", str(drv_path))
-    env.setdefault("OUT_PATHS", " ".join(sorted(map(str, out_paths))).rstrip(" \n\r\t"))
-    env.setdefault("NIX_CONFIG", config)
+    # Assigned, over a value that pynixd's own environment holds. Nix before 2.36 keeps that value (Lillecarl/nix#399).
+    env = {
+        **env,
+        "DRV_PATH": str(drv_path),
+        "OUT_PATHS": " ".join(sorted(map(str, out_paths))).rstrip(" \n\r\t"),
+        "NIX_CONFIG": config,
+    }
     line = b""
     try:
         async with await anyio.open_process(

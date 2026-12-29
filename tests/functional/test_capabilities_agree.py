@@ -4,8 +4,6 @@ The advertisement is what the store's probe proved (`SandboxBuilder.probe`). The
 refusal is the build path itself (`own_build_derivation`). Both read one
 function, so the two cannot disagree: a store advertised `recursive-nix` while
 its sandbox had no server for the builder, and failed each such build.
-
-No case advertises `builder-rpc-v0`: Nix 2.35 grants it to no store, and none here declares it.
 """
 
 from __future__ import annotations
@@ -58,8 +56,14 @@ def _floating(request: BuildDerivationRequest) -> BuildDerivationRequest:
 
 
 def _took(response: BuildDerivationResponse | None) -> bool:
-    """Whether the sandbox built it, and did not refuse it."""
-    return response is not None and response.result.status in ACCEPTED
+    """Whether the sandbox built it, and did not refuse it.
+
+    The builder here has no `nix` to submit an output with, so a `builder-rpc-v0` build that ran ends with that.
+    """
+    if response is None:
+        return False
+    result = response.result
+    return result.status in ACCEPTED or "failed to submit output path" in result.error_msg
 
 
 @pytest.mark.parametrize("switches", SWITCHES, ids=lambda s: "+".join(s) or "none")

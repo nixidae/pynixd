@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests._conftest.config import NIX_FLOOR_BIN
 from tests._conftest.invariants import REFUSED_UPLOAD
 from tests._conftest.sides import Side
 from tests.conftest import NIX_BIN, run_subproc
@@ -152,10 +153,14 @@ async def _refused(tmp_path: Path, route: Side, case: str) -> tuple[int, list[st
     spec_args: dict[str, Any] = {"managed": True} if route is Side.pynixd else {}
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
+    # Nix 2.36 reads `exportReferencesGraph` while it evaluates, so only an older client asks a store for such a build.
+    client = NIX_FLOOR_BIN if case in RAW_DAEMON else NIX_BIN
+    if client is None:
+        pytest.skip("NIX_FLOOR_BIN names no Nix 2.34")
     # `NIX_CONFIG` holds `extra-experimental-features`; only a file can take a feature of the guest's away.
     async with _serve(serve, route, settings=settings, config_file=True, **spec_args) as (url, _root):
         rc, _out, err, _both = await run_subproc(
-            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", *flags, "--expr", expr],
+            [client, "build", "--store", url, "--impure", "--no-link", *flags, "--expr", expr],
             expected_retcode=None,
         )
     return rc, _errors(err) if "error:" in err else [err]

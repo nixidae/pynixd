@@ -1,4 +1,4 @@
-"""A builder's `@nix` lines, as `handleJSONLogMessage` reads them with `trusted = false` (`logging.cc:437`).
+"""A builder's `@nix` lines, as `handleJSONLogMessage` reads them with `trusted = false` (`logging.cc:450`).
 
 nixpkgs' stdenv writes a `setPhase` line for each phase to `$NIX_LOG_FD`, so
 every stdenv build makes them.
@@ -44,7 +44,7 @@ def test_bad_json_is_a_line_after_an_error() -> None:
     [error, plain] = outputs
     assert isinstance(error, jsonlog.Message)
     assert error.level == Verbosity.ERROR
-    assert error.text.startswith("bad JSON log message from the derivation builder: ")
+    assert error.text.startswith("bad JSON log message from \x1b[0mthe derivation builder: ")
     assert (plain, tail) == (line, [line])
 
 
@@ -55,18 +55,19 @@ def test_a_wrong_shape_is_a_line_after_a_warning() -> None:
     assert isinstance(warning, jsonlog.Message)
     assert warning.level == Verbosity.WARN
     assert warning.text == (
-        "\x1b[35;1mwarning:\x1b[0m Unable to handle a JSON message from the derivation builder: "
-        "[json.exception.type_error.302] type must be number, but is string"
+        "\x1b[35;1mwarning:\x1b[0m unable to handle a JSON message from \x1b[0mthe derivation builder: "
+        "Expected JSON value to be an unsigned integral number but it is of type '\x1b[35;1mstring\x1b[0m': "
+        '\x1b[35;1m"loud"\x1b[0m'
     )
     assert (plain, tail) == (line, [line])
 
 
 def test_a_field_getfields_refuses_is_a_line_not_a_failed_build() -> None:
-    """NIX-DEVIATION (#27) in `jsonlog._fields`."""
+    """`getFields` (`logging.cc:417`)."""
     line = '@nix {"action": "start", "id": 1, "type": 101, "level": 3, "text": "x", "fields": [-1]}'
     outputs, tail = _outputs(line.encode() + b"\n")
     assert outputs[-1] == line
-    assert "unsupported JSON type 5" in outputs[0].text
+    assert outputs[0].text.endswith("unsupported JSON type \x1b[35;1m5\x1b[0m")
     assert tail == [line]
 
 

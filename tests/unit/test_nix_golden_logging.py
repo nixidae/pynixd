@@ -1,18 +1,17 @@
 """Builder log lines against `src/libutil-tests/logging.cc` (nixidae/nixidae#1693).
 
-`handleJSONLogMessage` is `jsonlog.handle`. The golden `.log` files are the output of the pinned master's handler
-with `trusted = true`. pynixd handles a builder's lines, which Nix reads with `trusted = false`, and it follows the
-handler of the guest's Nix (`nixVersions.latest`, 2.35): master checks the type of each field and words its
-warnings anew. So the port checks only what both handlers agree on: which lines a handler consumes, and which it
-refuses. `test_build_json_log.py` holds the 2.35 messages.
+`handleJSONLogMessage` is `jsonlog.handle`. The golden `.log` files are the output of Nix's handler with
+`trusted = true`. pynixd handles a builder's lines, which Nix reads with `trusted = false`: it starts file transfers
+alone. So the port compares the messages, and not the activities.
 """
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from nix_daemon_protocol.protocol import Verbosity
-from pynixd_store.builder.jsonlog import Message, handle
+from pynixd_store.builder.jsonlog import SOURCE as BUILDER, Message, handle
 from tests._conftest.nix_golden import unaccounted, unit_test_data
 
 SOURCE = "libutil-tests/logging.cc"
@@ -56,13 +55,13 @@ NOT_PORTED: dict[str, str] = {
     "HintFmt.hintFmtArgument": FORMAT,
 }
 
-MASTER_OUTPUT = "the output of the pinned master's handler with `trusted = true`; see the module docstring"
+TRUSTED = "the activities of a trusted source, which pynixd's handler does not start; see the module docstring"
 
 DATA: dict[str, str | None] = {
     "logging/handle-json-message/legitimate": None,
     "logging/handle-json-message/garbage-in": None,
-    "logging/handle-json-message/legitimate.log": MASTER_OUTPUT,
-    "logging/handle-json-message/garbage-in.log": MASTER_OUTPUT,
+    "logging/handle-json-message/legitimate.log": TRUSTED,
+    "logging/handle-json-message/garbage-in.log": None,
 }
 
 
@@ -95,16 +94,25 @@ def test_a_legitimate_line_is_consumed(line: str) -> None:
     assert not [e for e in events if isinstance(e, Message)]
 
 
-def refused_by_both() -> list[str]:
-    """`Obvious garbage first` and `Not a string action`: 2.35 and master refuse each line."""
-    found = sections("garbage-in")
-    return [*found["Obvious garbage first"], *found["Not a string action"]]
+def golden_messages() -> list[tuple[int, str]]:
+    """The level and text of each message that Nix's handler logs for `garbage-in`."""
+    log = (unit_test_data(SOURCE) / "logging" / "handle-json-message" / "garbage-in.log").read_text()
+    events = [json.loads(line.removeprefix("@nix ")) for line in log.splitlines()]
+    return [(e["level"], e["msg"]) for e in events if e["action"] == "msg"]
 
 
-@pytest.mark.parametrize("line", refused_by_both(), ids=lambda _: "line")
-def test_a_garbage_line_is_refused(line: str) -> None:
-    events, consumed = handle(line)
-    assert not consumed
-    [event] = events
-    assert isinstance(event, Message)
-    assert event.level in (Verbosity.ERROR, Verbosity.WARN)
+def test_a_garbage_line_gets_the_message_of_nix() -> None:
+    """Nix's test names the line itself as the source of the message; pynixd's source is the builder."""
+    found = []
+    for lines in sections("garbage-in").values():
+        for line in lines:
+            events, consumed = handle(line)
+            messages = [e for e in events if isinstance(e, Message)]
+            assert consumed or messages, line
+            found += [(m.level, m.text.replace(BUILDER, line)) for m in messages]
+
+    def without_the_parse_error(messages: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        # The NIX-DEVIATION in `jsonlog.handle`: Python words a JSON syntax error in another way.
+        return [(level, text.split("@nix ][: ")[0]) for level, text in messages]
+
+    assert without_the_parse_error(found) == without_the_parse_error(golden_messages())

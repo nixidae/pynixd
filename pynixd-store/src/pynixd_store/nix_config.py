@@ -51,10 +51,12 @@ async def read_nix_config_text(
     """``GlobalConfig::toKeyValue`` (``config-global.cc:46``): ``nix config show`` prints the same lines.
 
     *arguments* are the daemon's own command line, and *session* the client's settings, which apply after them.
+    ``nix`` turns ``pure-eval`` on before it reads its command line (``main.cc:429``), and ``nix-daemon`` does not.
     """
     options = [arg for name, value in session for arg in ("--option", name, value)]
+    daemon = ("--extra-experimental-features", "nix-command", "--option", "pure-eval", "false")
     result = await anyio.run_process(
-        [nix_bin, "--extra-experimental-features", "nix-command", *arguments, *options, "config", "show"],
+        [nix_bin, *daemon, *arguments, *options, "config", "show"],
         stdin=subprocess.DEVNULL,
         env=dict(env),
         check=False,

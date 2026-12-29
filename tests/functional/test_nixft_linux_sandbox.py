@@ -282,7 +282,7 @@ SOURCES = ("cert", "symlinkcert", "symlinkDir", "TEST_ROOT")
 
 @pytest.mark.parametrize("arm", list(Arm))
 async def test_a_sandbox_path_that_leaves_the_chroot_is_refused(tmp_path: Path, arm: Arm) -> None:
-    """`linux-sandbox.sh:95` to `:142`: an invalid or escaping sandbox path fails the build with Nix's message."""
+    """`linux-sandbox.sh:95` to `:143`: an invalid or escaping sandbox path fails the build with Nix's message."""
     src = _sources(tmp_path)
     files = _files(src)
     cases: list[tuple[int, str, int, str]] = [
@@ -290,12 +290,12 @@ async def test_a_sandbox_path_that_leaves_the_chroot_is_refused(tmp_path: Path, 
     ]
     cases += [(125, f"{bad}={files[s]}", 1, "escapes the chroot") for bad in ESCAPES for s in SOURCES]
     cases += [
-        (131, f"/a/={files['cert']}", 1, r"error: creating regular file.*: No such file or directory"),
-        (132, f"/a/={files['symlinkcert']}", 1, r"error: creating symlink.*: No such file or directory"),
-        (135, f"/foo/../={files['cert']}", 1, r"error: creating regular file.*: No such file or directory"),
-        (138, f"/foo/../={src}", 1, r"error: .*escapes the chroot"),
-        (141, f"/a/={src}", _rc(arm, 100), ""),
-        (142, f"/a/={src}/", _rc(arm, 100), ""),
+        (131, f"/a/={files['cert']}", 1, r"error: .*trailing slash.*is not a directory"),
+        (132, f"/a/={files['symlinkcert']}", 1, r"error: .*trailing slash.*is not a directory"),
+        (136, f"/foo/../={files['cert']}", 1, r"error: .*trailing slash.*is not a directory"),
+        (139, f"/foo/../={src}", 1, r"error: .*escapes the chroot"),
+        (142, f"/a/={src}", _rc(arm, 100), ""),
+        (143, f"/a/={src}/", _rc(arm, 100), ""),
     ]
     wrong = []
     async with arm_store(tmp_path, arm, _config(), server_lines=NO_CA) as store:

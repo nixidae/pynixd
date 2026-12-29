@@ -1450,7 +1450,9 @@ async def test_a_check_or_repair_of_an_impure_derivation_builds_it_again(tmp_pat
     assert theirs.pop("stderr")[-1] == "error: some outputs are unexpectedly invalid", there["checked"]
     assert mine == theirs
     assert there["repaired"]["rc"] == 1
-    assert any("cannot rename: Not a directory" in line for line in there["repaired"]["stderr"]), there["repaired"]
+    assert any(
+        line.startswith("error: renaming ") and line.endswith("Not a directory") for line in there["repaired"]["stderr"]
+    ), there["repaired"]
     assert here["repaired"]["rc"] == 0, here["repaired"]
     assert (here["repaired"]["store"], here["repaired"]["rows"]) == (there["built"]["store"], there["built"]["rows"])
 
@@ -2209,16 +2211,16 @@ async def _diff_hooked(tmp_path: Path, route: Side) -> dict[str, Any]:
     }
 
 
-async def test_a_diff_hook_fails_as_the_daemon_fails_it_when_not_root(tmp_path: Path) -> None:
-    """`handleDiffHook` (`derivation-builder.cc:121`) drops the groups of a daemon that is not root, which fails."""
+async def test_a_diff_hook_runs_as_the_daemon_runs_it_when_not_root(tmp_path: Path) -> None:
+    """`handleDiffHook` (`derivation-builder-impl.cc:34`) without a build user keeps the daemon's ids and groups."""
     before = fallthroughs("BuildDerivation")
     here = await _diff_hooked(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "the daemon checked the pynixd route's build"
     there = await _diff_hooked(tmp_path, Side.daemon)
 
     assert here == there
-    assert (here["rc"], here["checks"], here["ran"]) == (1, ["parity-keep-differs.check"], False), here
-    assert any("diff hook execution failed" in line for line in here["lines"]), here
+    assert (here["rc"], here["checks"], here["ran"]) == (1, ["parity-keep-differs.check"], True), here
+    assert "hook says hi" in here["lines"], here
 
 
 HOOKED = (
@@ -2285,10 +2287,10 @@ async def _post_build_hooked(tmp_path: Path, route: Side, *, inherited: bool) ->
 
 @pytest.mark.parametrize("inherited", [False, True], ids=["dumped", "inherited"])
 async def test_a_post_build_hook_runs_as_the_daemon_runs_it(tmp_path: Path, inherited: bool) -> None:
-    """`runPostBuildHook` (`derivation-building-goal.cc:1105`) after a build and after a check (`:1066`).
+    """`runPostBuildHook` (`derivation-building-goal.cc:148`) after a build and after a check (`:1145`).
 
     The hook gets the derivation, its outputs and the settings in its environment, and each line it writes is
-    a result of its own activity. A `NIX_CONFIG` in the daemon's environment replaces the settings (`:1125`).
+    a result of its own activity. The settings replace a `NIX_CONFIG` in the daemon's environment (`:165`).
     """
     before = fallthroughs("BuildDerivation")
     here = await _post_build_hooked(tmp_path, Side.pynixd, inherited=inherited)
@@ -2302,16 +2304,15 @@ async def test_a_post_build_hook_runs_as_the_daemon_runs_it(tmp_path: Path, inhe
         mine, theirs = ([line for line in dump[name][3] if not line.startswith("store = ")] for dump in (here, there))
         assert (sorted(set(mine) - set(theirs)), sorted(set(theirs) - set(mine))) == ([], []), name
         assert mine == theirs, name
-        if not inherited:
-            assert "store = local://<here>/store" in here[name][3], here[name][3]
+        assert "store = local://<here>/store" in here[name][3], here[name][3]
     assert (here["record"], here["valid"]) == (there["record"], there["valid"])
     assert [here[name][0] for name in POST_BUILD_CASES] == [0, 0, 1], here
     assert len(here["record"]) == 3, here["record"]
     results = [e["fields"] for e in here["builds"][1] if e["action"] == "result"]
     assert results == [["one"], ["two"], ["tail\n"]], here["builds"][1]
     assert "post-build-hook = <hook>" in here["builds"][3], here["builds"][3]
-    # The session sets `keep-going`, and only the dump shows it.
-    assert ("keep-going = false" in here["builds"][3]) is not inherited, here["builds"][3]
+    # The session sets `keep-going`, so this is the dump and no inherited `NIX_CONFIG`.
+    assert "keep-going = false" in here["builds"][3], here["builds"][3]
 
 
 def _chain(tag: str) -> tuple[str, str]:

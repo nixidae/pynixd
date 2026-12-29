@@ -290,6 +290,13 @@ def _split(target: str) -> tuple[str, str]:
     return parent.rstrip("/"), name
 
 
+def _require_name(name: str, source: str, shown: str) -> None:
+    """``requireFilename`` (``linux-derivation-builder.cc:271``), after the walk of the parents: a path that leaves
+    the root is refused as such."""
+    if not name:
+        raise SetupError(f'sandbox path "{shown}" has a trailing slash, but its source "{source}" is not a directory')
+
+
 def _bind(source: str, root: Path, target: str, optional: bool) -> None:
     """``doBind`` (``linux-derivation-builder.cc:246``): bind *source* at *target*, a path relative to *root*.
 
@@ -323,6 +330,7 @@ def _bind(source: str, root: Path, target: str, optional: bool) -> None:
         parent_fd, _at_root = _open_dirs(root_fd, parent)
         if parent_fd is not None:
             opened.append(parent_fd)
+        _require_name(name, source, shown)
         in_dir = root_fd if parent_fd is None else parent_fd
         if stat.S_ISLNK(st.st_mode):
             try:

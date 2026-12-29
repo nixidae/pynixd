@@ -62,6 +62,7 @@ class ActivityType(IntEnum):
     POST_BUILD_HOOK = 110
     BUILD_WAITING = 111
     FETCH_TREE = 112
+    FETCH_TO_STORE = 113
     STRINGLY = 10113
     """A named activity told to a peer that reads no name.
 
@@ -81,6 +82,7 @@ class ResultType(IntEnum):
     SET_EXPECTED = 106
     POST_BUILD_LOG_LINE = 107
     FETCH_STATUS = 108
+    FETCH_TO_STORE = 109
 
 
 class FieldType(IntEnum):
