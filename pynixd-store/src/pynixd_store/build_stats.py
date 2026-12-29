@@ -234,6 +234,14 @@ class StoreEstimate:
     def build_seconds(self) -> float | None:
         return self.build_ms / 1000 if self.build_ms is not None else None
 
+    @property
+    def least_seconds(self) -> float:
+        """What the store costs when the build itself takes no time; an unknown part counts as nothing.
+
+        Not the dispatch: its median comes from a few answers, and one that waited minutes stays in it for hours.
+        """
+        return self.setup_seconds + (self.ship_seconds or 0.0) + (self.pull_seconds or 0.0)
+
     def total_seconds(self, wait_seconds: float | None = None) -> float | None:
         """The known phases summed, a slot wait included: when the outputs are expected local."""
         parts = [

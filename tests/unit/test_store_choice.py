@@ -872,6 +872,7 @@ async def _explore(
     ranking: FixedRanking | None = None,
     rng: random.Random | None = None,
     share: float = 1.0,
+    estimator: NoEstimates | None = None,
 ) -> list[StoreId]:
     """Where *builds* of one shape go in one pass, each drawn for exploration."""
     queue = BuildQueue()
@@ -882,7 +883,7 @@ async def _explore(
         ranking or _two_remotes(),
         spawned,
         settings=StoreRankingSettings(explore_share=share),
-        estimator=Measured(ages),
+        estimator=estimator or Measured(ages),
         rng=rng or FixedRng(0.0),
     )
     await placer.assign([queue.by_id[build_id] for build_id in ids], {})
@@ -904,6 +905,60 @@ async def test_exploration_goes_only_where_the_estimate_is_old(
 ) -> None:
     """Half of dynhetz's explored builds went where the shape was built under 6 minutes before. nixidae/nixidae#2337."""
     assert await _explore(ages) == [expected]
+
+
+class Priced(NoEstimates):
+    """Each store has the estimate given for it."""
+
+    def __init__(self, estimates: Mapping[StoreId, StoreEstimate]) -> None:
+        self.estimates = estimates
+
+    async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
+        build.estimates.update(self.estimates)
+        return {}
+
+
+LINK = StoreLink(send_bytes_per_s=1_000_000, receive_bytes_per_s=1_000_000)
+A_SECOND = StoreEstimate(inputs_bytes=0, pull_bytes=0, build_ms=1000)
+AN_HOUR_MS = 3_600_000
+
+
+@pytest.mark.parametrize(
+    ("chosen", "other", "expected"),
+    [
+        pytest.param(A_SECOND, StoreEstimate(setup_seconds=1.0), REMOTE, id="as-long"),
+        pytest.param(A_SECOND, StoreEstimate(setup_seconds=0.9), OTHER, id="just-below"),
+        pytest.param(A_SECOND, StoreEstimate(setup_seconds=0.9, build_ms=AN_HOUR_MS), OTHER, id="slow-build"),
+        pytest.param(A_SECOND, StoreEstimate(inputs_bytes=2_000_000, link=LINK), REMOTE, id="inputs"),
+        pytest.param(A_SECOND, StoreEstimate(pull_bytes=2_000_000, link=LINK), REMOTE, id="outputs"),
+        pytest.param(A_SECOND, StoreEstimate(inputs_bytes=2_000_000), OTHER, id="unknown-speed"),
+        pytest.param(A_SECOND, StoreEstimate(link=StoreLink(dispatch_ms=AN_HOUR_MS)), OTHER, id="dispatch"),
+        pytest.param(
+            StoreEstimate(inputs_bytes=0, pull_bytes=0),
+            StoreEstimate(setup_seconds=1.0),
+            OTHER,
+            id="chosen-never-built",
+        ),
+        pytest.param(
+            StoreEstimate(pull_bytes=0, build_ms=1000),
+            StoreEstimate(setup_seconds=60),
+            OTHER,
+            id="chosen-inputs-unknown",
+        ),
+        pytest.param(
+            StoreEstimate(inputs_bytes=0, build_ms=1000),
+            StoreEstimate(setup_seconds=60),
+            OTHER,
+            id="chosen-pull-unknown",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_store_that_loses_with_no_build_time_is_not_explored(
+    chosen: StoreEstimate, other: StoreEstimate, expected: StoreId
+) -> None:
+    """Inputs of 169 s went to a store to measure a build of 1.3 s. nixidae/nixidae#2433."""
+    assert await _explore({}, estimator=Priced({REMOTE: chosen, OTHER: other})) == [expected]
 
 
 @pytest.mark.anyio

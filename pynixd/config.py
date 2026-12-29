@@ -206,9 +206,11 @@ class StoreRankingSettings(BaseModel):
     same.
 
     Only a store whose estimate is over 24 hours old, or absent, is a
-    candidate, and never a machine of a pool (nixidae/nixidae#2337). The
+    candidate, and never a machine of a pool (nixidae/nixidae#2337). A store
+    whose setup time and transfers alone take as long as the whole
+    build on the best store is none either (nixidae/nixidae#2433). The
     age is read with the estimates of :attr:`time_penalty_per_second`: when
-    nothing reads those, every store counts as old."""
+    nothing reads those, every store counts as old, and none as too slow."""
 
     prefer_local_weight: float = 10.0
     """A ``preferLocalBuild`` derivation waits for a local slot until the wait

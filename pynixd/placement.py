@@ -1244,7 +1244,7 @@ class Placer[S: PlacedStore]:
             share = self.settings.explore_share
             explored = (
                 explore_store(
-                    self._to_measure(build, roomy),
+                    self._to_measure(build, roomy, rs),
                     rs,
                     self.local_id,
                     local_slot_full=notes.local_slot_full,
@@ -1395,8 +1395,10 @@ class Placer[S: PlacedStore]:
                 self.held_by_pressure.discard(build.build_id)
                 self.wants_lane.pop(build.build_id, None)
 
-    def _to_measure(self, build: QueuedBuild, roomy: Iterable[RankedStore[S]]) -> Iterator[RankedStore[S]]:
-        """The stores where one more build of this shape refreshes an old estimate."""
+    def _to_measure(
+        self, build: QueuedBuild, roomy: Iterable[RankedStore[S]], chosen: RankedStore[S]
+    ) -> Iterator[RankedStore[S]]:
+        """The stores where one more build of this shape refreshes an old estimate that can change the choice."""
         identity = identity_of(build.request.derivation)
         # One at a time: every build of a burst reads the same old estimate.
         measuring = {
@@ -1405,6 +1407,10 @@ class Placer[S: PlacedStore]:
             if identity_of(other.request.derivation) == identity
         }
         now = time.time()
+        best = build.estimates.get(chosen.store_id)
+        # With a part unknown the total is too low: a local store with no history would be 0 s.
+        complete = best is not None and None not in (best.build_seconds, best.ship_seconds, best.pull_seconds)
+        to_beat = best.total_seconds() if best is not None and complete else None
         for candidate in roomy:
             # A pool's machine has a new id each time: it always looks unmeasured, and its rows end with it.
             if (
@@ -1415,6 +1421,9 @@ class Placer[S: PlacedStore]:
             ):
                 continue
             estimate = build.estimates.get(candidate.store_id)
+            # Exploration is for the build time. 169 s of inputs lose to 1.3 s whatever it finds: nixidae/nixidae#2433.
+            if to_beat is not None and estimate is not None and estimate.least_seconds >= to_beat:
+                continue
             measured_at = None if estimate is None else estimate.measured_at
             # A time in the future is a clock that was wrong, so it counts as old.
             if measured_at is None or not 0 <= now - measured_at < EXPLORE_AFTER_SECONDS:
