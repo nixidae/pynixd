@@ -2,8 +2,8 @@
 
 pynixd normally picks the machine for a build. With a **rule**, you decide for single builds. A rule
 is a small function in Nix. The host has it in a file, for every command, or you send it with one command. pynixd asks it
-about each derivation that it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, or
-[refuse it](#refuse-a-build). Every other build goes where it always goes.
+about each derivation that it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, keep it
+on [certain builders](#choose-the-place), or [refuse it](#refuse-a-build). Every other build goes where it always goes.
 
 No output path changes, because the rule is not part of any derivation. The feature is called NEL, for
 Nix Expression Language.
@@ -56,7 +56,7 @@ change to the phone rented the large machine, for builds of a few seconds.
 the next reload of pynixd, which a NixOS switch does by itself. A rule with a syntax error fails the build of the
 system, and the running pynixd stays.
 
-**Who decides.** pynixd asks each file, in the order of the list. The last rule that names a pool decides where the build runs.
+**Who decides.** pynixd asks each file, in the order of the list. The last rule that names a place, a pool or builders, decides where the build runs.
 What you say with a command goes before the files: first [a rule of your own](#a-rule-for-one-command), then `--builders`,
 `pynixd-pool` and `pynixd-pool-only`.
 
@@ -107,11 +107,15 @@ It answers with an attribute set:
 | --- | --- |
 | `{ }` | pynixd places the build as usual |
 | `pool.name` | the build runs on a machine of this pool and nowhere else |
+| `pool.next` | more pools, for when that one has no machine to give |
+| `pool.only` | `false` lets each other builder take the build too |
+| `builders` | the build runs on these builders and nowhere else. `local` is this host |
 | `pool.share` | `false` gives the build a machine with nothing else on it. Without it, [others may use the machine](#who-else-uses-the-machine) |
 | `pool.timeout` | the seconds to wait for a machine; then the build fails. Without it, the build waits until you stop it |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
-place. These are all the answers today, with [`throw`](#refuse-a-build). nixidae/nixidae#2410 collects ideas for more.
+place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
+nixidae/nixidae#2410 collects ideas for more.
 
 It decides from facts about the derivation (`drv`) and about who waits for it (`client`): the name, the system, the inputs, the time
 and memory of the builds before, and more. [What a rule gets and answers](../rules.md) lists them all.
@@ -133,7 +137,7 @@ $ pynix build --dry-run --file . --attr chromium --option pynixd-rule "$(cat chr
 'pynixd-rule' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
-A real build prints the same line before it starts. `sends none of 57 builds to a pool`
+A real build prints the same line before it starts. `names no place for any of 57 builds`
 means that the rule matches nothing. A rule of the host prints its line only when it sends something.
 
 Then leave out `--dry-run`. The client reads why the build waits, and
@@ -181,6 +185,39 @@ again once. A name costs nothing:
 { drv, lib }: lib.optionalAttrs (lib.elem "iAmBig" drv.attrs) { pool.name = "big"; }
 ```
 
+### Choose the place
+
+**A second pool.** Spot machines are not always there. Name the pools in the order in which pynixd tries them:
+
+```nix
+{ drv, lib }:
+lib.optionalAttrs (drv.pname == "llvm") { pool = { name = "spot-large"; next = [ "spot-medium" "on-demand" ]; }; }
+```
+
+pynixd goes to the next pool when the provider has no machine, when a launch fails, or when all `max_instances` of the pool are at
+work. So this list can cost more than its first pool: it does not wait until a busy machine is free. A machine of any of
+the pools that is up already takes the build at once.
+
+**A pool, or any other builder.** The build goes to whichever is free. When all are busy for the pool's `pressure_wait`
+(60 seconds), pynixd rents:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (drv.expectedSeconds != null && drv.expectedSeconds > 600) { pool = { name = "big"; only = false; }; }
+```
+
+**Certain builders.** Take the names from the setting `stores`. This host counts only when you name it, as `local`:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.elem "benchmark" drv.features) { builders = [ "quiet-box" ]; }
+```
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.hasPrefix "nixos-system-" drv.name) { builders = [ "local" ]; }
+```
+
+A builder that is down is waited for, for its `unreachable_wait` (10 minutes); then the build fails. A
+[reverse builder](reverse-builder.md) has no name for a rule.
+
 ### Refuse a build
 
 A rule that throws stops the build of that derivation, before its dependencies are built. Use it when a
@@ -221,7 +258,8 @@ them (`shares`).
 - **The output is there already**, or a cache has it. pynixd asks no rule and rents no machine.
 - **Another client wants the same build without a rule.** It runs once for both, and the client
   without a rule must not wait for a machine. So the build may run anywhere, and the client with the
-  rule reads a line about it.
+  rule reads a line about it. Of two rules that name different places, one that lets the build run on this host goes first,
+  and else the one of the older request.
 - **It is a check**, `--rebuild`. A check runs where the output is.
 - **It is a download of Nix's own** (`builtin:fetchurl`). pynixd runs it itself, and asks no rule.
 

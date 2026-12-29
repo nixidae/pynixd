@@ -141,7 +141,8 @@ it. A check with `--rebuild` starts none.
   $ nix build --builders pynixd-pool://arm --file . my-package
   ```
 
-  The build then runs on that pool or in the local store. An unknown name fails the
+  The build then runs on that pool or in the local store. Of several pools, the first one in
+  the settings starts a machine, or the next one when that has none to give. An unknown name fails the
   build. Over `ssh-ng://`, the pool goes in the address; the
   [glossary](../glossary.md) has the form.
 - The local store takes such a build when it is free. To use the pool *only*, a trusted

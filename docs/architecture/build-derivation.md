@@ -129,7 +129,7 @@ because only this store has the outputs to compare with. A trusted client can al
 keep its builds off pynixd's machine and on a [cloud
 pool](../guides/cloud-builders.md#which-builds-get-a-machine) (`pynixd-pool-only`), as long as no other client wants the
 same build. Or it sends [a rule](../guides/build-routes.md), and pynixd asks the rule about each derivation
-that it must build, before it builds the inputs.
+that it must build, before it builds the inputs. The rule can name pools or builders.
 [Send builds to other machines](../guides/remote-builders.md) has the settings.
 
 ## The kinds of machine

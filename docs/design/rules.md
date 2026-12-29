@@ -1,7 +1,6 @@
 # What a rule decides
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 to 3](#steps) are built: the settings, the option, the plugin's class, the rules of the host, the facts and their [reference](../rules.md). What exists is one kind of answer: a
-rule [sends a build to a pool](build-routes.md).
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 to 4](#steps) are built: the settings, the option, the plugin's class, the rules of the host, the facts and their [reference](../rules.md), and the [places](#places).
 
 A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
 host can have rules of its own, in files. A rule stays a function from facts to data. pynixd's core carries the data out, and the settings of
@@ -172,9 +171,9 @@ a preference of the host's trusted clients. It is no guard.
 | Group | Key | Meaning | Step | Allowed by default |
 | --- | --- | --- | --- | --- |
 | place | `pool.name`, `share`, `timeout` | [as today](build-routes.md) | built | yes |
-| | `pool.only = false` | each store that pynixd has anyway may take it too. The pool starts a machine only when all are busy. See [Places](#places) | 4 | yes |
-| | `pool.next = [ … ]` | the pools after `name`, for when it has no machine | 4 | yes |
-| | `builders = [ … ]` | these stores only; `local` is this host | 4 | yes |
+| | `pool.only = false` | each store that pynixd has anyway may take it too. The pool starts a machine only when all are busy. See [Places](#places) | built | yes |
+| | `pool.next = [ … ]` | the pools after `name`, for when it has no machine | built | yes |
+| | `builders = [ … ]` | these stores only; `local` is this host | built | yes |
 | limits | `limits.cores`, `timeout`, `maxSilent` | how much the build may take. `limits.timeout` is the build's; `pool.timeout` is the wait for a machine | 5 | yes |
 | | `limits.memory` | never more than the build gets without the key | 6 | yes |
 | sandbox | `sandbox.env` | variables of the builder | 6 | no: `rules.allow.env`, a list of names |
@@ -204,7 +203,7 @@ only one has the key:
 
 ### Places
 
-Step 4. One answer has one place: a pool, or builders.
+Step 4, built. One answer has one place: a pool, or builders.
 
 ```nix
 { pool = { name = "a"; only = false; }; }     # a machine of pool a, or a store that pynixd has anyway
@@ -319,9 +318,9 @@ recorded passes with the factor, to see which builds move.
 ### Steps
 
 1. **The plugin's class and options, and the names.** Built. Closes the gap in `check-settings`. A host changes its settings once, here.
-2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
+2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer was `pool` only. This is what a host waits for.
 3. **Facts and the reference.** Built. The history of all builds of a plan is read in one go: 0.11 ms for each build, for time and memory. One read for each build and question took 0.66 ms (1,000 builds, 115,000 rows, a busy host).
-4. **Places.** [Above](#places). In two parts, each with its tests: first `only` and `builders`, then `next`, which alone changes the provisioner.
+4. **Places.** Built. [Above](#places). In two parts, each with its tests: first `only` and `builders`, then `next`, which alone changes the provisioner.
 5. **Cores and times.**
 6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.
 7. **Weights**, if the case turns up.

@@ -31,7 +31,9 @@ key.
 
 To stop the build, call `throw`: the client reads the text.
 
-When several rules answer, [the last one that names a pool decides](guides/build-routes.md#the-rules-of-the-host).
+When several rules answer, [the last one that names a place decides](guides/build-routes.md#the-rules-of-the-host).
+
+The [guide](guides/build-routes.md#choose-the-place) explains the places with examples.
 
 ## Examples
 
@@ -62,6 +64,19 @@ For one user of this machine:
 
 ```nix
 { client, lib }: lib.optionalAttrs (client.user == "ci") { pool.name = "ci"; }
+```
+
+On this host, as the result is large and nobody else needs it:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.hasPrefix "nixos-disk-image" drv.name) { builders = [ "local" ]; }
+```
+
+On spot machines, or on a pool that always has one:
+
+```nix
+{ drv, lib }:
+lib.optionalAttrs (lib.elem "big-parallel" drv.features) { pool = { name = "spot"; next = [ "on-demand" ]; }; }
 ```
 
 No check on this machine, as a check cannot run on a pool:

@@ -58,6 +58,10 @@ A [rule](guides/build-routes.md) is Nix code that pynixd evaluates in its own pr
 **The text of a client gets no check of a file**, because there is no file: the client reads its own file and sends the text. The command
 `--option pynixd-rule "$(cat rule.nix)"` works with any file that the user can read, and that is right.
 
+**A rule names builders of the settings only.** It cannot send a build to a machine that another client brought with `--builders`, nor
+to a machine of a pool by its own name. This is no wall against a trusted client, who can name any machine with `--builders`. It
+keeps one client's build off another one's machine by mistake.
+
 The evaluation is pure and restricted: no file but nixpkgs' `lib`, no environment, no network and no build. This prevents mistakes. It is not a wall:
 the evaluator is C++ in pynixd's process, and a rule can use up the memory and so end pynixd. The maintainer accepted this for
 trusted clients on 2026-12-28, since they can do more than that already. With `enforce_sandbox` they cannot. So when you use that setting against your
