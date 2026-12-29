@@ -146,7 +146,7 @@ class TimedConnection(aiosqlite.Connection):
 
         spent, asked = self.spent, time.perf_counter()
         try:
-            return await super()._execute(timed)
+            return await super()._execute(timed)  # type: ignore[no-untyped-call]  # aiosqlite gives it no types
         finally:
             # The thread of a cancelled call can write both at any time: the clock is read after them.
             done, began = ended, started

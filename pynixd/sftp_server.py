@@ -27,9 +27,10 @@ from asyncssh.constants import (
 from nix_daemon_protocol.store_dir import store_dir
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+    from collections.abc import AsyncGenerator, AsyncIterator
 
 _StatResult = os.stat_result | asyncssh.SFTPAttrs
+_VfsResult = os.statvfs_result | asyncssh.SFTPVFSAttrs
 
 _ALLOWED_PATHS: frozenset[str] = frozenset(
     {
@@ -58,10 +59,6 @@ _ALLOWED_DIRS: frozenset[str] = frozenset(
         "/proc",
     }
 )
-
-
-async def _awaited[T](result: T | Awaitable[T]) -> T:
-    return await result if inspect.isawaitable(result) else result
 
 
 class PSIMonitorSFTPServer(asyncssh.SFTPServer):
@@ -101,12 +98,14 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
     async def stat(self, path: bytes) -> _StatResult:  # type: ignore[override]  # asyncssh awaits it
         """Stat a file, restricted to allowed paths."""
         allowed = await self._allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().stat, allowed))
+        found = await anyio.to_thread.run_sync(super().stat, allowed)
+        return await found if inspect.isawaitable(found) else found
 
     async def lstat(self, path: bytes) -> _StatResult:  # type: ignore[override]  # asyncssh awaits it
         """Lstat a file, restricted to allowed paths; a link outside them answers for what it names."""
         allowed = await self._allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().lstat, allowed))
+        found = await anyio.to_thread.run_sync(super().lstat, allowed)
+        return await found if inspect.isawaitable(found) else found
 
     async def scandir(self, path: bytes) -> AsyncIterator[asyncssh.SFTPName]:
         """List directory entries, filtering out disallowed paths."""
@@ -185,21 +184,24 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
     async def readlink(self, path: bytes) -> bytes:  # type: ignore[override]  # asyncssh awaits it
         """Read a link, restricted to allowed paths."""
         allowed = await self._allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().readlink, allowed))
+        found = await anyio.to_thread.run_sync(super().readlink, allowed)
+        return await found if inspect.isawaitable(found) else found
 
     async def realpath(self, path: bytes) -> bytes:  # type: ignore[override]  # asyncssh awaits it
         """Resolve a path, restricted to allowed paths: a resolution names what a link points at."""
         allowed = await self._allowed(path)
-        return await _awaited(await anyio.to_thread.run_sync(super().realpath, allowed))
+        found = await anyio.to_thread.run_sync(super().realpath, allowed)
+        return await found if inspect.isawaitable(found) else found
 
     async def exists(self, path: bytes) -> bool:
         """Whether an allowed path exists; nothing is said of any other."""
         resolved = await self._resolve(path)
         return self._is_allowed_path(resolved) and await AsyncPath(resolved).exists()
 
-    async def statvfs(self, path: bytes) -> os.statvfs_result | asyncssh.SFTPVFSAttrs:  # type: ignore[override]  # asyncssh awaits it
+    async def statvfs(self, path: bytes) -> _VfsResult:  # type: ignore[override]  # asyncssh awaits it
         """The file system of an allowed path or of the store, which :meth:`SSHStore._sftp_disk` asks about."""
         resolved = await self._resolve(path)
         if not self._is_allowed_path(resolved) and resolved != str(await AsyncPath(store_dir()).resolve()):
             raise asyncssh.SFTPError(FX_NO_SUCH_FILE, "Access denied")
-        return await _awaited(await anyio.to_thread.run_sync(super().statvfs, resolved.encode()))
+        found = await anyio.to_thread.run_sync(super().statvfs, resolved.encode())
+        return await found if inspect.isawaitable(found) else found
