@@ -197,7 +197,12 @@ class StoreRankingSettings(BaseModel):
     the best-ranked one. A store's estimate for a derivation shape changes
     only when the store builds that shape, so with none an estimate that went
     stale stays stale (nixidae/nixidae#1125). Buildbarn and icecream do the
-    same."""
+    same.
+
+    Only a store whose estimate is over 24 hours old, or absent, is a
+    candidate, and never a machine of a pool (nixidae/nixidae#2337). The
+    age is read with the estimates of :attr:`time_penalty_per_second`: when
+    nothing reads those, every store counts as old."""
 
     prefer_local_weight: float = 10.0
     """A ``preferLocalBuild`` derivation waits for a local slot until the wait

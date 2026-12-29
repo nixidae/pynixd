@@ -19,6 +19,7 @@ class ObservationSql:
     estimate reads only those, so a run of failures must not take the last one."""
     build_ms_of_shape: str
     build_ms_of_shape_on_store: str
+    """Also when each build ended: the age of the store's own estimate."""
     build_ms_of_name: str
     memory_points_of_shape: str
     """The cores, peak, OOM kills and measuring source of the identity's ``BUILT`` attempts and its killed ones,
@@ -76,7 +77,7 @@ WHERE name = ? AND system = ? AND shape = ? AND status = 0 AND buildMs IS NOT NU
 ORDER BY id DESC LIMIT ?
 """,
     build_ms_of_shape_on_store=f"""
-SELECT buildMs FROM {BUILD_OBSERVATION_TABLE}
+SELECT buildMs, finishedAt FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = ? AND system = ? AND shape = ? AND storeId = ? AND status = 0 AND buildMs IS NOT NULL
 ORDER BY +id DESC LIMIT ?
 """,
@@ -169,7 +170,7 @@ WHERE name = %s AND system = %s AND shape = %s AND status = 0 AND buildMs IS NOT
 ORDER BY id DESC LIMIT %s
 """,
     build_ms_of_shape_on_store=f"""
-SELECT buildMs FROM {BUILD_OBSERVATION_TABLE}
+SELECT buildMs, finishedAt FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = %s AND system = %s AND shape = %s AND storeId = %s AND status = 0 AND buildMs IS NOT NULL
 ORDER BY id DESC LIMIT %s
 """,

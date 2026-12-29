@@ -66,8 +66,8 @@ not built, for these reasons:
 
 It is worth another look when these counts grow for builds over 5 s.
 
-Also left on the issue: a pass prices each new build in turn, one silent store costs 5 s for each build, and
-exploration has no bound on a bad estimate.
+Also left on the issue: a pass prices each new build in turn, and one silent store costs 5 s for each build.
+Exploration has no bound on the cost of one build, only on how often it runs: `exploration-by-age.md`.
 
 ## Tests
 

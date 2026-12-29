@@ -17,6 +17,7 @@ import structlog
 
 from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
 from pynixd_store.build_stats import (
+    BuildEstimate,
     ExpectedBytes,
     StoreEstimate,
     StoreLink,
@@ -62,11 +63,10 @@ from .system_features import effective_required_features
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
-    from pynixd_store.build_stats import BuildEstimateSource
     from pynixd_store.instance_state import InstanceState
 
     from .allocator import Monitor, Monitored
@@ -82,6 +82,9 @@ _LINK_REREAD_SECONDS = 60.0
 """How long a store's measured link stands before the next read."""
 _MISSING_BYTES_TIMEOUT = 5.0
 """Seconds a store has to say which inputs it holds, before its cost counts as unknown."""
+EXPLORE_AFTER_SECONDS = 24 * 3600
+"""An estimate younger than this needs no exploration. With no limit, half of dynhetz's explored builds went to a
+store that had built the same shape less than 6 minutes before. nixidae/nixidae#2337."""
 REACH_RECHECK_SECONDS = 5.0
 """Seconds after a build's wait for an unhealthy store ends until the next pass looks for the reconnect it asked
 for. A reconnect that succeeds runs a pass by itself."""
@@ -301,11 +304,11 @@ class TransferEstimator:
             return self._known_transfer_seconds(build)
         sizes = await self._input_closure(build, self.local_store) if todo else {}
 
-        async def build_ms(store_id: StoreId) -> tuple[int | None, BuildEstimateSource | None]:
+        async def build_estimate(store_id: StoreId) -> BuildEstimate:
             # Only the trace and a time-aware ranking read a build estimate per
             # store; a pass pays no query for it otherwise.
             if not self._wants_estimates:
-                return None, None
+                return BuildEstimate()
             return await db.expected_build_ms_on(identity, str(store_id))
 
         async def measure(store: Builder) -> None:
@@ -324,19 +327,26 @@ class TransferEstimator:
             )
             if missing is not None and (missing == 0 or link.send_seconds(missing) is not None):
                 build.inputs_measured.add(store.store_id)
-            ms, source = await build_ms(store.store_id)
+            measured = await build_estimate(store.store_id)
             build.estimates[store.store_id] = StoreEstimate(
                 inputs_bytes=missing,
                 pull_bytes=expected.pull,
                 link=link,
-                build_ms=ms,
-                build_source=source,
+                build_ms=measured.build_ms,
+                build_source=measured.source,
+                measured_at=measured.measured_at,
                 setup_seconds=setup,
             )
 
         async def measure_local() -> None:
-            ms, source = await build_ms(local_id)
-            build.estimates[local_id] = StoreEstimate(inputs_bytes=0, pull_bytes=0, build_ms=ms, build_source=source)
+            measured = await build_estimate(local_id)
+            build.estimates[local_id] = StoreEstimate(
+                inputs_bytes=0,
+                pull_bytes=0,
+                build_ms=measured.build_ms,
+                build_source=measured.source,
+                measured_at=measured.measured_at,
+            )
 
         async with anyio.create_task_group() as tg:
             for store in todo:
@@ -1047,7 +1057,7 @@ class Placer[S: PlacedStore]:
             share = self.settings.explore_share
             explored = (
                 explore_store(
-                    [c for c in roomy if c.store_id not in build.store_failures],
+                    self._to_measure(build, roomy),
                     rs,
                     self.local_id,
                     local_slot_full=notes.local_slot_full,
@@ -1196,6 +1206,30 @@ class Placer[S: PlacedStore]:
             if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
                 self.held_by_pressure.discard(build.build_id)
                 self.wants_lane.pop(build.build_id, None)
+
+    def _to_measure(self, build: QueuedBuild, roomy: Iterable[RankedStore[S]]) -> Iterator[RankedStore[S]]:
+        """The stores where one more build of this shape refreshes an old estimate."""
+        identity = identity_of(build.request.derivation)
+        # One at a time: every build of a burst reads the same old estimate.
+        measuring = {
+            other.assigned_store_id
+            for other in self.queue.building
+            if identity_of(other.request.derivation) == identity
+        }
+        now = time.time()
+        for candidate in roomy:
+            # A pool's machine has a new id each time: it always looks unmeasured, and its rows end with it.
+            if (
+                candidate.store_id in build.store_failures
+                or candidate.store.pool is not None
+                or candidate.store_id in measuring
+            ):
+                continue
+            estimate = build.estimates.get(candidate.store_id)
+            measured_at = None if estimate is None else estimate.measured_at
+            # A time in the future is a clock that was wrong, so it counts as old.
+            if measured_at is None or not 0 <= now - measured_at < EXPLORE_AFTER_SECONDS:
+                yield candidate
 
     def _better_lane(
         self,

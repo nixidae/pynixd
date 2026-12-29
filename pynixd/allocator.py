@@ -353,7 +353,7 @@ def pick_store[S: Candidate](
 
 
 def explore_store[S: Candidate](
-    ranked: list[RankedStore[S]],
+    ranked: Iterable[RankedStore[S]],
     chosen: RankedStore[S],
     local_id: StoreId,
     *,
@@ -362,7 +362,10 @@ def explore_store[S: Candidate](
     draw: float,
     pick: float,
 ) -> RankedStore[S] | None:
-    """A candidate other than *chosen* when *draw* falls under *share*; *pick* in [0, 1) selects which."""
+    """A candidate other than *chosen* when *draw* falls under *share*; *pick* in [0, 1) selects which.
+
+    *ranked* is read only after the draw.
+    """
     if draw >= share:
         return None
     others = [

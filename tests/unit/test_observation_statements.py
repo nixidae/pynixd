@@ -9,6 +9,7 @@ import pytest
 
 from nix_daemon_protocol.build_resources import ResourceSample
 from pynixd_store.build_stats import (
+    BuildEstimate,
     BuildEstimateSource,
     BuildObservation,
     DerivationIdentity,
@@ -77,12 +78,50 @@ async def test_the_estimates_read_the_newest_built_rows(store_db: LocalStoreDB) 
     unseen = DerivationIdentity(name="hello", system="x86_64-linux", shape="s3", keys=(), features=())
     assert await InstanceState(store_db).expected_build_ms(unseen) == 250
     assert await _peak(store_db, RESHAPED) == 1 << 34
-    assert await InstanceState(store_db).expected_build_ms_on(HELLO, "remote") == (
-        200,
-        BuildEstimateSource.SHAPE_ON_STORE,
+    own = await InstanceState(store_db).expected_build_ms_on(HELLO, "remote")
+    assert (own.build_ms, own.source) == (200, BuildEstimateSource.SHAPE_ON_STORE)
+    assert own.measured_at is not None
+    assert await InstanceState(store_db).expected_build_ms_on(HELLO, "local") == BuildEstimate(
+        200, BuildEstimateSource.SHAPE
     )
-    assert await InstanceState(store_db).expected_build_ms_on(HELLO, "local") == (200, BuildEstimateSource.SHAPE)
-    assert await InstanceState(store_db).expected_build_ms_on(unseen, "local") == (250, BuildEstimateSource.NAME)
+    assert await InstanceState(store_db).expected_build_ms_on(unseen, "local") == BuildEstimate(
+        250, BuildEstimateSource.NAME
+    )
+
+
+async def _end_all_at(db: LocalStoreDB, seconds: int) -> None:
+    async with db.transaction() as session:
+        await session.execute(f"UPDATE {BUILD_OBSERVATION_TABLE} SET finishedAt = {seconds}", ())
+
+
+async def test_an_estimate_is_new_only_when_its_median_is(store_db: LocalStoreDB) -> None:
+    """A store that became faster: 20 old rows at 1.1 s, then builds at 0.45 s. nixidae/nixidae#2337.
+
+    With the age of the newest row, the first new build made the estimate look new, and it stayed 1.1 s.
+    """
+    records = InstanceState(store_db)
+    for _ in range(OBSERVATIONS_KEPT):
+        await records.record_build_observation(HELLO, _built("remote", 1100))
+    await _end_all_at(store_db, 1000)
+
+    fresh = 0
+    while (estimate := await records.expected_build_ms_on(HELLO, "remote")).measured_at == 1000:
+        assert estimate.build_ms is not None
+        assert estimate.build_ms > 450
+        await records.record_build_observation(HELLO, _built("remote", 450))
+        fresh += 1
+
+    assert fresh == OBSERVATIONS_KEPT // 2 + 1
+    assert estimate.build_ms == 450
+
+
+async def test_a_failed_build_does_not_make_an_estimate_new(store_db: LocalStoreDB) -> None:
+    records = InstanceState(store_db)
+    await records.record_build_observation(HELLO, _built("remote", 10))
+    await _end_all_at(store_db, 1000)
+    await records.record_build_observation(HELLO, BuildObservation(store_id="remote", status=FAILED, build_ms=9))
+
+    assert (await records.expected_build_ms_on(HELLO, "remote")).measured_at == 1000
 
 
 async def test_an_observation_keeps_its_cores(store_db: LocalStoreDB) -> None:
@@ -212,6 +251,6 @@ async def test_records_over_a_database_that_is_not_open_answer_nothing(tmp_path:
     assert not records.writable
     assert await records.record_build_observation(HELLO, _built("local", 10)) is None
     assert await records.expected_build_ms(HELLO) is None
-    assert await records.expected_build_ms_on(HELLO, "local") == (None, None)
+    assert await records.expected_build_ms_on(HELLO, "local") == BuildEstimate()
     assert await records.store_link("local") == StoreLink()
     assert await records.expected_bytes(HELLO, "local", local_id="local") == ExpectedBytes()

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink, measured_speed
+from .build_stats import BuildEstimate, BuildEstimateSource, ExpectedBytes, StoreLink, measured_speed
 from .builder.usage import UsageSource
 from .builder_platform_tables import BuilderPlatformTables
 from .database import DatabaseError
@@ -202,15 +202,13 @@ class InstanceState:
             log.debug("cores_used_failed", name=identity.name, exc_info=True)
         return None
 
-    async def expected_build_ms_on(
-        self, identity: DerivationIdentity, store_id: str
-    ) -> tuple[int | None, BuildEstimateSource | None]:
+    async def expected_build_ms_on(self, identity: DerivationIdentity, store_id: str) -> BuildEstimate:
         """The median time of the identity's recent ``BUILT`` builds on *store_id*, and which history answered.
 
         Falls back to the shape on any store, then to the name and system.
         """
         if not self.usable:
-            return None, None
+            return BuildEstimate()
         shape = (identity.name, identity.system, identity.shape)
         try:
             for source, query, params in (
@@ -228,10 +226,15 @@ class InstanceState:
             ):
                 rows = await self._db.fetchall(query, (*params, OBSERVATIONS_KEPT))
                 if rows:
-                    return int(statistics.median(int(row[0]) for row in rows)), source
+                    own = source is BuildEstimateSource.SHAPE_ON_STORE
+                    return BuildEstimate(
+                        build_ms=int(statistics.median(int(row[0]) for row in rows)),
+                        source=source,
+                        measured_at=int(rows[len(rows) // 2][1]) if own else None,
+                    )
         except DatabaseError:
             log.debug("expected_build_ms_on_failed", name=identity.name, exc_info=True)
-        return None, None
+        return BuildEstimate()
 
     async def store_link(self, store_id: str) -> StoreLink:
         """The store's transfer speed each way and its dispatch round trip, from its newest rows.

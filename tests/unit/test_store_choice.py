@@ -5,6 +5,7 @@ nixidae/nixidae#1001, and `preferLocalBuild` from nixidae/nixidae#947.
 
 from __future__ import annotations
 
+import random
 import time
 from typing import TYPE_CHECKING, Any, cast, overload
 
@@ -33,15 +34,18 @@ from pynixd.allocator import (
     score_store,
 )
 from pynixd.build_queue import BuildQueue
-from pynixd.config import StoreRankingSettings
+from pynixd.config import PlacementTraceSettings, StoreRankingSettings
 from pynixd.connection import ClientConn
-from pynixd.placement import MissingInputs, Placer, missing_input_bytes
+from pynixd.placement import MissingInputs, Placer, TransferEstimator, missing_input_bytes
+from pynixd.placement_trace import PlacementTrace
 from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd.substitutes import Substitutes
 from pynixd_store.build_stats import (
     SPEED_TRANSFERS,
+    BuildEstimate,
+    BuildEstimateSource,
     ExpectedBytes,
     StoreEstimate,
     StoreLink,
@@ -63,10 +67,11 @@ from tests._conftest.placement import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from pynixd.build_queue import QueuedBuild
     from pynixd.wire import NixWriter
+    from pynixd_store.build_stats import DerivationIdentity
 
 REMOTE = StoreId("sg1-n1")
 OTHER = StoreId("sg1-n2")
@@ -818,6 +823,151 @@ async def test_an_exploration_draw_sends_the_build_past_the_best(draw: float, ex
     await placer.assign([queue.by_id[build_id]], {})
 
     assert spawned.stores == [expected]
+
+
+HOUR = 3600
+
+
+class Measured:
+    """The local store's rows end at *ages* before now, in seconds; a store with none was never measured."""
+
+    def __init__(self, ages: Mapping[StoreId, float]) -> None:
+        self.ages = ages
+
+    async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
+        now = time.time()
+        for store_id, age in self.ages.items():
+            build.estimates[store_id] = StoreEstimate(build_ms=1000, measured_at=int(now - age))
+        return {}
+
+
+async def _explore(
+    ages: Mapping[StoreId, float],
+    *,
+    builds: int = 1,
+    env: Mapping[int, dict[str, str]] | None = None,
+    ranking: FixedRanking | None = None,
+    rng: random.Random | None = None,
+    share: float = 1.0,
+) -> list[StoreId]:
+    """Where *builds* of one shape go in one pass, each drawn for exploration."""
+    queue = BuildQueue()
+    ids = [(await queue.enqueue(_request(n, (env or {}).get(n))))[0] for n in range(1, builds + 1)]
+    spawned = Spawned()
+    placer = fake_placer(
+        queue,
+        ranking or _two_remotes(),
+        spawned,
+        settings=StoreRankingSettings(explore_share=share),
+        estimator=Measured(ages),
+        rng=rng or FixedRng(0.0),
+    )
+    await placer.assign([queue.by_id[build_id] for build_id in ids], {})
+    return spawned.stores
+
+
+@pytest.mark.parametrize(
+    ("ages", "expected"),
+    [
+        pytest.param({OTHER: 23 * HOUR}, REMOTE, id="new"),
+        pytest.param({OTHER: 25 * HOUR}, OTHER, id="old"),
+        pytest.param({REMOTE: HOUR}, OTHER, id="never-measured"),
+        pytest.param({OTHER: -30 * 24 * HOUR}, OTHER, id="in-the-future"),
+    ],
+)
+@pytest.mark.anyio
+async def test_exploration_goes_only_where_the_estimate_is_old(
+    ages: Mapping[StoreId, float], expected: StoreId
+) -> None:
+    """Half of dynhetz's explored builds went where the shape was built under 6 minutes before. nixidae/nixidae#2337."""
+    assert await _explore(ages) == [expected]
+
+
+@pytest.mark.anyio
+async def test_exploration_keeps_its_share_when_one_store_is_old() -> None:
+    third = StoreId("third")
+    ranking = FixedRanking.of(FakeStore(REMOTE), FakeStore(OTHER), FakeStore(third))
+    rng = random.Random(1)  # noqa: S311 -- a fixed sequence, no secret
+
+    placed = [
+        (await _explore({OTHER: HOUR, third: 25 * HOUR}, ranking=ranking, rng=rng, share=0.1))[0] for _ in range(1000)
+    ]
+
+    assert OTHER not in placed
+    assert 70 <= placed.count(third) <= 130
+
+
+@pytest.mark.anyio
+async def test_a_burst_of_one_shape_explores_once_at_a_time() -> None:
+    assert await _explore({}, builds=3) == [OTHER, REMOTE, REMOTE]
+
+
+@pytest.mark.anyio
+async def test_another_shape_explores_beside_it() -> None:
+    assert await _explore({}, builds=2, env={2: {"pname": "another"}}) == [OTHER, OTHER]
+
+
+@pytest.mark.anyio
+async def test_a_machine_of_a_pool_is_not_explored() -> None:
+    """Its id is new each time, so it always looks unmeasured, and what the build teaches ends with it."""
+    ranking = FixedRanking.of(FakeStore(REMOTE), FakeStore(OTHER, pool="big"))
+
+    assert await _explore({}, ranking=ranking) == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_store_that_failed_the_build_is_not_explored() -> None:
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(_request(1))
+    queue.by_id[build_id].reset_for_retry(OTHER, "getting status of ...: No such file or directory")
+    spawned = Spawned()
+    placer = fake_placer(
+        queue, _two_remotes(), spawned, settings=StoreRankingSettings(explore_share=1.0), rng=FixedRng(0.0)
+    )
+
+    await placer.assign([queue.by_id[build_id]], {})
+
+    assert spawned.stores == [REMOTE]
+
+
+class Records:
+    """A history where each store's own estimate has the age that *measured_at* names."""
+
+    def __init__(self, measured_at: Mapping[str, int]) -> None:
+        self.measured_at = measured_at
+
+    async def expected_build_ms_on(self, identity: DerivationIdentity, store_id: str) -> BuildEstimate:
+        del identity
+        return BuildEstimate(1000, BuildEstimateSource.SHAPE_ON_STORE, self.measured_at[store_id])
+
+    async def expected_bytes(self, identity: DerivationIdentity, store_id: str, *, local_id: str) -> ExpectedBytes:
+        del identity, store_id, local_id
+        return ExpectedBytes()
+
+    async def store_link(self, store_id: str) -> StoreLink:
+        del store_id
+        return StoreLink()
+
+
+@pytest.mark.anyio
+async def test_each_store_s_estimate_carries_its_age() -> None:
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(_request(1))
+    build = queue.by_id[build_id]
+    remote = cast("Any", FakeStore(REMOTE))
+    remote.store = remote.builds_into = remote
+    remote.setup_seconds = None
+    estimator = TransferEstimator(
+        cast("Any", FakeStore(LOCAL_STORE_ID)),
+        lambda: cast("Any", Records({LOCAL_STORE_ID: 5, REMOTE: 7})),
+        lambda: {REMOTE: remote},
+        StoreRankingSettings(time_penalty_per_second=1.0),
+        PlacementTrace(None, PlacementTraceSettings()),
+    )
+
+    await estimator.transfer_seconds(build)
+
+    assert {store_id: e.measured_at for store_id, e in build.estimates.items()} == {LOCAL_STORE_ID: 5, REMOTE: 7}
 
 
 @pytest.mark.anyio

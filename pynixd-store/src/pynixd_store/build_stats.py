@@ -183,6 +183,18 @@ class BuildEstimateSource(StrEnum):
 
 
 @dataclass(frozen=True)
+class BuildEstimate:
+    """The median build time from one history, and how old that history is."""
+
+    build_ms: int | None = None
+    source: BuildEstimateSource | None = None
+    measured_at: int | None = None
+    """When the middle one of the store's own rows ended, in seconds since the epoch; ``None`` for another
+    history. Not the newest row: one new row of 20 does not move the median, so the estimate is still old.
+    nixidae/nixidae#2337."""
+
+
+@dataclass(frozen=True)
 class StoreEstimate:
     """What one build is expected to cost on one store, by phase.
 
@@ -197,6 +209,8 @@ class StoreEstimate:
     link: StoreLink = StoreLink()
     build_ms: int | None = None
     build_source: BuildEstimateSource | None = None
+    measured_at: int | None = None
+    """:attr:`BuildEstimate.measured_at`."""
     setup_seconds: float = 0.0
     """:attr:`remote_setup_seconds` for a remote store, 0 for the local store."""
 
