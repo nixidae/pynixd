@@ -6,16 +6,17 @@ passes a real queue and no fake. :class:`TransferEstimator` measures the cost.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import math
 import time
 from dataclasses import dataclass, field
-from itertools import takewhile
+from itertools import batched, takewhile
 from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
 import structlog
 
-from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
 from pynixd_store.build_stats import (
     BuildEstimate,
     ExpectedBytes,
@@ -52,7 +53,7 @@ from .allocator import (
 )
 from .coming_builders import matrix_supports
 from .config import NoLocalJobs
-from .exceptions import BackendError, InfrastructureError, error_text
+from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
 from .sharing import Sharing
@@ -63,10 +64,9 @@ from .system_features import effective_required_features
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
-    from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
     from pynixd_store.instance_state import InstanceState
 
     from .allocator import Monitor, Monitored
@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from .config import StoreRankingSettings
     from .placement_trace import PlacementTrace
     from .store.base import Store
+    from .substitutes import AnswersSubstitutes
 
 log = structlog.get_logger(__name__)
 
@@ -82,6 +83,17 @@ _LINK_REREAD_SECONDS = 60.0
 """How long a store's measured link stands before the next read."""
 _MISSING_BYTES_TIMEOUT = 5.0
 """Seconds a store has to say which inputs it holds, before its cost counts as unknown."""
+_SILENT_SECONDS = 30.0
+"""How long a store that did not say so in time is not asked. Asked for each build, a silent sg1 held a pass for 5 s a
+build: 79 s for 22 builds. nixidae/nixidae#2337."""
+_MOST_SILENT_SECONDS = 120.0
+"""That time doubles with each further silence, up to this."""
+_PRICED_TOGETHER = 64
+"""The builds a pass prices together before it places them."""
+_READS_AT_ONCE = 6
+"""The reads of prices at once: the database has 8 connections (``max_conns``), and others read too."""
+_PATHS_A_QUESTION = 4000
+"""The most paths in one question to a store about more than one build."""
 EXPLORE_AFTER_SECONDS = 24 * 3600
 """An estimate younger than this needs no exploration. With no limit, half of dynhetz's explored builds went to a
 store that had built the same shape less than 6 minutes before. nixidae/nixidae#2337."""
@@ -197,13 +209,19 @@ def store_setup_seconds(store: SetsUp, settings: StoreRankingSettings) -> float:
     return settings.remote_setup_seconds if store.setup_seconds is None else store.setup_seconds
 
 
-class AnswersValidity(Protocol):
-    """A store that says which of some paths it holds, and which its substituters hold."""
-
-    @property
-    def store_id(self) -> StoreId: ...
-    async def execute(self, request: QuerySubstitutablePathsRequest, /) -> QuerySubstitutablePathsResponse: ...
-    async def query_valid_paths(self, paths: Iterable[StorePath], /) -> set[StorePath]: ...
+def in_questions[T](items: Iterable[T], paths_of: Callable[[T], Collection[StorePath]], most: int) -> Iterator[list[T]]:
+    """*items* in groups whose paths together are at most *most*; one item with more is a group of its own."""
+    group: list[T] = []
+    paths: set[StorePath] = set()
+    for item in items:
+        its = paths_of(item)
+        if group and len(paths) + sum(path not in paths for path in its) > most:
+            yield group
+            group, paths = [], set()
+        group.append(item)
+        paths.update(its)
+    if group:
+        yield group
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,39 +234,54 @@ class MissingInputs:
     """Whether the store answered for every lacking path; else :class:`Substitutes` asks, and a later pass prices again."""
 
 
-async def missing_input_bytes(
-    store: AnswersValidity,
-    answering: AnswersValidity,
+def missing_inputs(
+    store_id: StoreId,
+    answering: AnswersSubstitutes,
     sizes: Mapping[StorePath, int],
-    substitutes: Substitutes | None = None,
-) -> MissingInputs | None:
-    """The NAR bytes of the input closure that delegating to *store* sends.
+    valid: Set[StorePath],
+    substitutes: Substitutes,
+) -> MissingInputs:
+    """The NAR bytes of the input closure that delegating to a store that holds *valid* sends.
 
-    The same ``QueryValidPaths`` the transfer itself asks
+    *valid* is the answer to the same ``QueryValidPaths`` the transfer itself asks
     (:func:`stream_paths_store_to_store`). History was a guess: home-manager's
     ``man-paths`` had never run on sg1-n3, a round trip alone priced it
     under a second, and it sent 9.3 GB in 648 s for a 0.3 s build.
     The transfer asks the store to substitute first, so a path its
     substituters hold is not sent (:class:`Substitutes`).
-    ``None`` when the store does not answer in time; the cost is then unknown.
-    *answering* answers for *store*: the store a builder builds into (:attr:`Builder.builds_into`), not its daemon
-    client, which has no answer of its own when no daemon runs.
     """
-    if not sizes:
-        return MissingInputs(0, settled=True)
-    try:
-        with anyio.fail_after(_MISSING_BYTES_TIMEOUT):
-            valid = await answering.query_valid_paths(sizes)
-    except (TimeoutError, BackendError, InfrastructureError, OSError, EOFError, *ssh_errors()):
-        log.debug("missing_input_bytes_unknown", store_id=store.store_id, exc_info=True)
-        return None
     lacking = sizes.keys() - valid
-    if substitutes is None or not lacking:
-        return MissingInputs(sum(sizes[path] for path in lacking), settled=True)
-    held, unknown = substitutes.split(store.store_id, lacking, time.monotonic())
+    held, unknown = substitutes.split(store_id, lacking, time.monotonic())
     if unknown:
-        substitutes.want(store.store_id, answering, unknown)
+        substitutes.want(store_id, answering, unknown)
     return MissingInputs(sum(sizes[path] for path in lacking - held), settled=not unknown)
+
+
+@dataclass(slots=True, eq=False)
+class _Unpriced:
+    """A build that lacks a price, and what was read for it so far."""
+
+    build: QueuedBuild
+    stores: list[Builder]
+    """The remote stores to price it on."""
+    local: bool
+    """Whether its estimate on the local store is missing."""
+    sizes: dict[StorePath, int] = field(default_factory=dict)
+    history: dict[StoreId, tuple[ExpectedBytes, StoreLink, BuildEstimate]] = field(default_factory=dict)
+
+
+class _NoAnswer(Exception):  # noqa: N818 -- no error: the pass goes on without the price
+    """A store did not say what it holds."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Silence:
+    """A store that did not answer in time."""
+
+    store: Builder
+    """The store itself: one that joins again under its id is not silent."""
+    until: float
+    seconds: float
 
 
 class TransferEstimator:
@@ -271,6 +304,8 @@ class TransferEstimator:
         self.trace = trace
         self._links: dict[StoreId, tuple[float, StoreLink]] = {}
         """Each store's measured link, and when it was read."""
+        self._silent: dict[StoreId, _Silence] = {}
+        """The stores whose last question got no answer in time, and until when nothing asks them for a price."""
         self.needs_build_estimates = False
         """Set by a provisioner whose pool claims long builds (:meth:`Provisioner.claim`): the claim reads the estimate."""
         self.substitutes = Substitutes()
@@ -281,28 +316,94 @@ class TransferEstimator:
 
         Read once per build and store, and kept on the build: a pass ranks
         every pending build again. The input bytes are what the store lacks
-        now (:func:`missing_input_bytes`); the pull bytes are the identity's
+        now (:func:`missing_inputs`); the pull bytes are the identity's
         history, since no output exists before the build.
         """
+        for error in (await self._price([build])).values():
+            raise error
+        return {store_id: seconds for store_id, seconds in build.transfer_seconds.items() if seconds is not None}
+
+    async def price(self, builds: Iterable[QueuedBuild]) -> None:
+        """Price together the *builds* that lack a price, so that :meth:`transfer_seconds` of each reads memory alone.
+
+        A build whose reads raise stays without a price: its own :meth:`transfer_seconds` meets the error again.
+        ``docs/design/prices-in-groups.md``.
+        """
+        for build, error in (await self._price(builds)).items():
+            log.warning("build_not_priced", build_id=build.build_id, error=error_text(error))
+
+    async def _price(self, builds: Iterable[QueuedBuild]) -> dict[QueuedBuild, Exception]:
+        """Price *builds*; answer the error of each one that has no price for it."""
         db = self.records()
         if db is None:
             return {}
-        identity = identity_of(build.request.derivation)
+        errors: dict[QueuedBuild, Exception] = {}
+
+        @contextlib.contextmanager
+        def failing(*builds: QueuedBuild) -> Iterator[None]:
+            try:
+                yield
+            except Exception as error:  # noqa: BLE001 -- the caller logs or raises it
+                errors.update(dict.fromkeys(builds, error))
+
+        work: list[_Unpriced] = []
+        for build in builds:
+            with failing(build):
+                if (one := self._unpriced(build)) is not None:
+                    work.append(one)
+        if not work:
+            return errors
+        limit = anyio.CapacityLimiter(_READS_AT_ONCE)
+
+        async def read(one: _Unpriced, step: Callable[[], Awaitable[None]]) -> None:
+            async with limit:
+                with failing(one.build):
+                    await step()
+
+        async def ask(store: Builder, asked: list[_Unpriced]) -> None:
+            with failing(*(one.build for one in asked)):
+                await self._price_on(store, asked)
+
+        async with anyio.create_task_group() as tg:
+            for one in work:
+                for step in self._reads(db, one):
+                    tg.start_soon(read, one, step)
+        by_store: dict[StoreId, tuple[Builder, list[_Unpriced]]] = {}
+        for one in work:
+            if one.build not in errors:
+                for store in one.stores:
+                    by_store.setdefault(store.store_id, (store, []))[1].append(one)
+        async with anyio.create_task_group() as tg:
+            for store, asked in by_store.values():
+                tg.start_soon(ask, store, asked)
+        return errors
+
+    def _unpriced(self, build: QueuedBuild) -> _Unpriced | None:
+        """What *build* lacks a price for, or ``None``."""
         platform = build.request.derivation.platform
         features = effective_required_features(build.request.derivation)
         local_id = self.local_store.store_id
-        todo = [
+        stores = [
             store
             for store_id, store in self.stores().items()
             if store_id != local_id
-            and (store_id not in build.transfer_seconds or self._substitutes_learned(build, store_id))
+            and (
+                store_id not in build.transfer_seconds
+                or (
+                    (store_id in build.unanswered or self._substitutes_learned(build, store_id))
+                    and not self._is_silent(store)
+                )
+            )
             and store.is_healthy
             and store.supports_derivation(platform, steered_features(store, build, features))
         ]
-        estimate_local = self._wants_estimates and local_id not in build.estimates
-        if not todo and not estimate_local:
-            return self._known_transfer_seconds(build)
-        sizes = await self._input_closure(build, self.local_store) if todo else {}
+        local = self._wants_estimates and local_id not in build.estimates
+        return _Unpriced(build, stores, local) if stores or local else None
+
+    def _reads(self, db: InstanceState, one: _Unpriced) -> Iterator[Callable[[], Awaitable[None]]]:
+        """The reads that price *one*: its input closure, and its history on each store. None waits for another."""
+        identity = identity_of(one.build.request.derivation)
+        local_id = self.local_store.store_id
 
         async def build_estimate(store_id: StoreId) -> BuildEstimate:
             # Only the trace and a time-aware ranking read a build estimate per
@@ -311,36 +412,19 @@ class TransferEstimator:
                 return BuildEstimate()
             return await db.expected_build_ms_on(identity, str(store_id))
 
-        async def measure(store: Builder) -> None:
-            expected = await db.expected_bytes(identity, str(store.store_id), local_id=str(local_id))
-            link = await self._link(store.store_id)
-            generation = self.substitutes.generation(store.store_id)
-            inputs = await missing_input_bytes(store.store, store.builds_into, sizes, self.substitutes)
-            if inputs is None or inputs.settled:
-                build.substitutes_pending.pop(store.store_id, None)
-            else:
-                build.substitutes_pending[store.store_id] = generation
-            missing = None if inputs is None else inputs.sent_bytes
-            setup = store_setup_seconds(store, self.settings)
-            build.transfer_seconds[store.store_id] = transfer_seconds(
-                ExpectedBytes(inputs=missing, pull=expected.pull), link, setup
-            )
-            if missing is not None and (missing == 0 or link.send_seconds(missing) is not None):
-                build.inputs_measured.add(store.store_id)
-            measured = await build_estimate(store.store_id)
-            build.estimates[store.store_id] = StoreEstimate(
-                inputs_bytes=missing,
-                pull_bytes=expected.pull,
-                link=link,
-                build_ms=measured.build_ms,
-                build_source=measured.source,
-                measured_at=measured.measured_at,
-                setup_seconds=setup,
+        async def closure() -> None:
+            one.sizes = await self._input_closure(one.build, self.local_store)
+
+        async def history(store_id: StoreId) -> None:
+            one.history[store_id] = (
+                await db.expected_bytes(identity, str(store_id), local_id=str(local_id)),
+                await self._link(store_id),
+                await build_estimate(store_id),
             )
 
-        async def measure_local() -> None:
+        async def local() -> None:
             measured = await build_estimate(local_id)
-            build.estimates[local_id] = StoreEstimate(
+            one.build.estimates[local_id] = StoreEstimate(
                 inputs_bytes=0,
                 pull_bytes=0,
                 build_ms=measured.build_ms,
@@ -348,12 +432,98 @@ class TransferEstimator:
                 measured_at=measured.measured_at,
             )
 
-        async with anyio.create_task_group() as tg:
-            for store in todo:
-                tg.start_soon(measure, store)
-            if estimate_local:
-                tg.start_soon(measure_local)
-        return self._known_transfer_seconds(build)
+        if one.stores:
+            yield closure
+        for store in one.stores:
+            yield functools.partial(history, store.store_id)
+        if one.local:
+            yield local
+
+    async def _price_on(self, store: Builder, asked: Sequence[_Unpriced]) -> None:
+        """Ask *store* what it holds of the inputs of the *asked* builds, and price each of them on it."""
+        for group in in_questions(asked, lambda one: one.sizes.keys(), _PATHS_A_QUESTION):
+            generation = self.substitutes.generation(store.store_id)
+            paths = set[StorePath]().union(*(one.sizes for one in group))
+            answered = True
+            try:
+                valid = await self._held_by(store, paths) if paths else set[StorePath]()
+            except _NoAnswer:
+                valid, answered = None, False
+            for one in group:
+                if answered:
+                    one.build.unanswered.discard(store.store_id)
+                else:
+                    one.build.unanswered.add(store.store_id)
+                self._write_price(store, one, valid, generation)
+
+    async def _held_by(self, store: Builder, paths: Set[StorePath]) -> set[StorePath] | None:
+        """Which of *paths* the store holds; ``None`` when it says that it cannot tell, as a farm pod's store does.
+
+        Raises :exc:`_NoAnswer` for a store that is silent, or whose link broke.
+        """
+        if self._is_silent(store):
+            raise _NoAnswer
+        try:
+            with anyio.fail_after(_MISSING_BYTES_TIMEOUT):
+                # The store a builder builds into answers, not its daemon client, which has no answer of its own when
+                # no daemon runs.
+                valid = await store.builds_into.query_valid_paths(paths)
+        except TimeoutError as error:
+            self._silence(store)
+            raise _NoAnswer from error
+        except (OSError, EOFError, BuilderGone, *ssh_errors()) as error:
+            log.debug("missing_input_bytes_unknown", store_id=store.store_id, exc_info=True)
+            # No silence: the circuit breaker of the store counts it.
+            self._silent.pop(store.store_id, None)
+            raise _NoAnswer from error
+        except (BackendError, InfrastructureError):
+            log.debug("missing_input_bytes_unknown", store_id=store.store_id, exc_info=True)
+            self._silent.pop(store.store_id, None)
+            return None
+        self._silent.pop(store.store_id, None)
+        return valid
+
+    def _write_price(self, store: Builder, one: _Unpriced, valid: set[StorePath] | None, generation: int) -> None:
+        build, store_id = one.build, store.store_id
+        inputs = (
+            None if valid is None else missing_inputs(store_id, store.builds_into, one.sizes, valid, self.substitutes)
+        )
+        if inputs is None or inputs.settled:
+            build.substitutes_pending.pop(store_id, None)
+        else:
+            build.substitutes_pending[store_id] = generation
+        expected, link, measured = one.history[store_id]
+        missing = None if inputs is None else inputs.sent_bytes
+        setup = store_setup_seconds(store, self.settings)
+        build.transfer_seconds[store_id] = transfer_seconds(
+            ExpectedBytes(inputs=missing, pull=expected.pull), link, setup
+        )
+        if missing is not None and (missing == 0 or link.send_seconds(missing) is not None):
+            build.inputs_measured.add(store_id)
+        else:
+            build.inputs_measured.discard(store_id)
+        build.estimates[store_id] = StoreEstimate(
+            inputs_bytes=missing,
+            pull_bytes=expected.pull,
+            link=link,
+            build_ms=measured.build_ms,
+            build_source=measured.source,
+            measured_at=measured.measured_at,
+            setup_seconds=setup,
+        )
+
+    def _is_silent(self, store: Builder) -> bool:
+        silence = self._silent.get(store.store_id)
+        return silence is not None and silence.store is store and time.monotonic() < silence.until
+
+    def _silence(self, store: Builder) -> None:
+        """Ask *store* nothing for a while: longer each time it stays silent."""
+        last = self._silent.get(store.store_id)
+        seconds = min(last.seconds * 2, _MOST_SILENT_SECONDS) if last and last.store is store else _SILENT_SECONDS
+        stores = self.stores()
+        self._silent = {known: one for known, one in self._silent.items() if stores.get(known) is one.store}
+        self._silent[store.store_id] = _Silence(store, time.monotonic() + seconds, seconds)
+        log.warning("store_silent_for_prices", store_id=store.store_id, seconds=seconds)
 
     @property
     def _wants_estimates(self) -> bool:
@@ -369,10 +539,6 @@ class TransferEstimator:
         """Whether answers arrived since *build* was priced on *store_id* with unknown paths."""
         priced_at = build.substitutes_pending.get(store_id)
         return priced_at is not None and self.substitutes.generation(store_id) > priced_at
-
-    @staticmethod
-    def _known_transfer_seconds(build: QueuedBuild) -> dict[StoreId, float]:
-        return {store_id: seconds for store_id, seconds in build.transfer_seconds.items() if seconds is not None}
 
     @staticmethod
     async def _input_closure(build: QueuedBuild, local: Store) -> dict[StorePath, int]:
@@ -459,6 +625,7 @@ class Ranks[S: Candidate](Protocol):
 
 
 class Estimates(Protocol):
+    async def price(self, builds: Iterable[QueuedBuild], /) -> None: ...
     async def transfer_seconds(self, build: QueuedBuild, /) -> dict[StoreId, float]: ...
 
 
@@ -729,11 +896,26 @@ class Placer[S: PlacedStore]:
         self.sharing.begin_pass(self.stores().keys())
         # Builds with a rule first: the others take what those leave of a machine. Of these, first the ones that want a
         # machine alone: behind the others, they never find an empty one.
-        for build in sorted(schedulable, key=lambda build: (build.share is None, build.share is not False)):
-            if await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved):
-                waiting_slot.append(build)
+        ordered = sorted(schedulable, key=lambda build: (build.share is None, build.share is not False))
+        for group in batched(ordered, _PRICED_TOGETHER, strict=False):
+            await self.estimator.price([build for build in group if self._needs_price(build)])
+            for build in group:
+                if await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved):
+                    waiting_slot.append(build)
         await self._fill_the_lanes(waiting_slot, running_builds, assigned_this_pass, reserved)
         return [build for build in waiting_slot if build.is_pending]
+
+    def _needs_price(self, build: QueuedBuild) -> bool:
+        """Whether :meth:`_place` ranks *build*: it ends or hands off the others before that."""
+        if build.is_building or self.queue.nobody_wants(build):
+            return False
+        target = self.handoff()
+        if target is None:
+            return True
+        try:
+            return not hands_off(target, build, effective_required_features(build.request.derivation))
+        except Exception:  # noqa: BLE001 -- `_place` asks the same, and fails this build alone
+            return False
 
     async def _assign_or_fail(
         self,
@@ -918,10 +1100,11 @@ class Placer[S: PlacedStore]:
         # A store this build failed on goes after every store it has not
         # tried, so a retry does not land on the same broken machine.
         # nixidae/nixidae#1015.
-        if build.store_failures:
+        # Before those goes a store that did not say what the build costs there: unknown counts as free.
+        if build.store_failures or build.unanswered:
             ranked = RankedStores(
-                [c for c in ranked if c.store_id not in build.store_failures]
-                + [c for c in ranked if c.store_id in build.store_failures]
+                sorted(ranked, key=lambda c: (c.store_id in build.store_failures, c.store_id in build.unanswered)),
+                ranked.excluded,
             )
         if lane:
             ranked = RankedStores(
@@ -1012,7 +1195,7 @@ class Placer[S: PlacedStore]:
                 prefer_local=PreferLocal(
                     wait_seconds=slot_wait(self.queue, self.local_id),
                     # Only a store whose input cost is known: a round trip
-                    # alone is no price for a delegation (`missing_input_bytes`).
+                    # alone is no price for a delegation (`missing_inputs`).
                     transfer_seconds={
                         store_id: seconds for store_id, seconds in transfer.items() if store_id in build.inputs_measured
                     },
@@ -1221,6 +1404,7 @@ class Placer[S: PlacedStore]:
             # A pool's machine has a new id each time: it always looks unmeasured, and its rows end with it.
             if (
                 candidate.store_id in build.store_failures
+                or candidate.store_id in build.unanswered
                 or candidate.store.pool is not None
                 or candidate.store_id in measuring
             ):

@@ -40,7 +40,7 @@ from pynixd.serde import (
 from pynixd.small_lane import in_the_lane
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.memory_model import MemoryModel
-from tests._conftest.placement import FakeMonitor, FakeStore, Spawned, fake_placer, options
+from tests._conftest.placement import FakeMonitor, FakeStore, NoEstimates, Spawned, fake_placer, options
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -143,7 +143,7 @@ class _Recorder(PlacementTrace):
         self.decisions.append(decision)
 
 
-class _Expected:
+class _Expected(NoEstimates):
     """Each store's estimate of each build, from its history."""
 
     def __init__(self, other_seconds: float | None) -> None:

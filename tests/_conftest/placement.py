@@ -278,6 +278,9 @@ class FixedRanking:
 class NoEstimates:
     """No store has a measured cost."""
 
+    async def price(self, builds: Iterable[QueuedBuild]) -> None:
+        del builds
+
     async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
         del build
         return {}

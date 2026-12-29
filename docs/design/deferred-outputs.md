@@ -89,7 +89,7 @@ roots and the answer.
 The parent carries `HeldBy` paths in `QueuedBuild.absent_inputs`, as
 substituter paths today.
 
-- **Placement**: no change. `missing_input_bytes` asks each store which input
+- **Placement**: no change. `TransferEstimator` asks each store which input
   paths it holds. S holds the held paths, so they cost nothing there; any
   other store pays their NAR size. The ranking rule is unchanged; the price
   makes S win.

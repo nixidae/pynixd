@@ -36,7 +36,7 @@ from pynixd.allocator import (
 from pynixd.build_queue import BuildQueue
 from pynixd.config import PlacementTraceSettings, StoreRankingSettings
 from pynixd.connection import ClientConn
-from pynixd.placement import MissingInputs, Placer, TransferEstimator, missing_input_bytes
+from pynixd.placement import MissingInputs, Placer, TransferEstimator, missing_inputs
 from pynixd.placement_trace import PlacementTrace
 from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
@@ -60,6 +60,7 @@ from tests._conftest.placement import (
     FakeStore,
     FixedRanking,
     FixedRng,
+    NoEstimates,
     Spawned,
     cpu,
     fake_placer,
@@ -539,7 +540,7 @@ class TestALocalStoreUnderPressure:
         assert spawned.stores == [REMOTE]
 
 
-class BrokenEstimate:
+class BrokenEstimate(NoEstimates):
     """The estimate raises for one build, as a database or a bad derivation can."""
 
     def __init__(self, broken: BuildId) -> None:
@@ -828,7 +829,7 @@ async def test_an_exploration_draw_sends_the_build_past_the_best(draw: float, ex
 HOUR = 3600
 
 
-class Measured:
+class Measured(NoEstimates):
     """The local store's rows end at *ages* before now, in seconds; a store with none was never measured."""
 
     def __init__(self, ages: Mapping[StoreId, float]) -> None:
@@ -984,7 +985,7 @@ async def test_a_prefer_local_build_is_never_explored() -> None:
     assert spawned.stores == [LOCAL_STORE_ID]
 
 
-class RoundTripOnly:
+class RoundTripOnly(NoEstimates):
     """A delegation's round trip is 0.3 s; the inputs' cost is measured when *measured*."""
 
     def __init__(self, *, measured: bool) -> None:
@@ -1196,6 +1197,13 @@ SIZES = {StorePath("/nix/store/00000000000000000000000000000001-a"): 10 * MB}
 SIZES[StorePath("/nix/store/00000000000000000000000000000002-b")] = 30 * MB
 
 
+async def _missing(
+    store: ValidityStore, sizes: dict[StorePath, int], substitutes: Substitutes | None = None
+) -> MissingInputs:
+    valid = await store.query_valid_paths(sizes)
+    return missing_inputs(REMOTE, store, sizes, valid, substitutes or Substitutes())
+
+
 class TestTheMissingInputBytes:
     """The bytes a delegation sends are the input closure the remote lacks,
     as `QueryValidPaths` answers it."""
@@ -1204,39 +1212,21 @@ class TestTheMissingInputBytes:
     async def test_are_what_the_store_lacks(self) -> None:
         store = ValidityStore({"/nix/store/00000000000000000000000000000001-a"})
 
-        missing = await missing_input_bytes(store, store, SIZES)
-
-        assert missing == MissingInputs(30 * MB, settled=True)
-
-    @pytest.mark.anyio
-    async def test_are_unknown_when_the_store_does_not_answer(self) -> None:
-        store = ValidityStore(set(), broken=True)
-
-        assert await missing_input_bytes(store, store, SIZES) is None
-
-    @pytest.mark.anyio
-    async def test_are_what_the_store_answers_and_not_its_daemon_client(self) -> None:
-        """A store with no daemon: its client refuses, and its own database answers."""
-        client = ValidityStore(set(), broken=True)
-        store = ValidityStore({"/nix/store/00000000000000000000000000000002-b"})
-
-        missing = await missing_input_bytes(client, store, SIZES)
-
-        assert missing == MissingInputs(10 * MB, settled=True)
+        assert (await _missing(store, SIZES)).sent_bytes == 30 * MB
 
 
 A_PATH = "/nix/store/00000000000000000000000000000001-a"
 
 
-async def _learn(substitutes: Substitutes, store: ValidityStore, sizes: dict[StorePath, int]) -> MissingInputs | None:
+async def _learn(substitutes: Substitutes, store: ValidityStore, sizes: dict[StorePath, int]) -> MissingInputs:
     """Price once, let the background ask finish, and price again."""
     learned = anyio.Event()
     substitutes.on_learned = learned.set
-    first = await missing_input_bytes(store, store, sizes, substitutes)
+    first = await _missing(store, sizes, substitutes)
     assert first == MissingInputs(40 * MB, settled=False), "a path not yet asked about counts as sent"
     with anyio.fail_after(5):
         await learned.wait()
-    return await missing_input_bytes(store, store, sizes, substitutes)
+    return await _missing(store, sizes, substitutes)
 
 
 class TestAPathTheBuilderSubstitutes:
@@ -1262,7 +1252,7 @@ class TestAPathTheBuilderSubstitutes:
         async with anyio.create_task_group() as tg:
             substitutes.task_group = tg
             await _learn(substitutes, store, SIZES)
-            other_build = await missing_input_bytes(store, store, SIZES, substitutes)
+            other_build = await _missing(store, SIZES, substitutes)
 
         assert other_build == MissingInputs(30 * MB, settled=True)
         assert len(store.substitute_asks) == 1
@@ -1273,8 +1263,8 @@ class TestAPathTheBuilderSubstitutes:
         substitutes = Substitutes()
         async with anyio.create_task_group() as tg:
             substitutes.task_group = tg
-            first = await missing_input_bytes(store, store, SIZES, substitutes)
-        again = await missing_input_bytes(store, store, SIZES, substitutes)
+            first = await _missing(store, SIZES, substitutes)
+        again = await _missing(store, SIZES, substitutes)
 
         assert (first, again) == (MissingInputs(40 * MB, settled=False), MissingInputs(40 * MB, settled=False))
         assert len(store.substitute_asks) == 1, "a store that failed an ask is not asked again at once"
@@ -1283,7 +1273,7 @@ class TestAPathTheBuilderSubstitutes:
     async def test_is_not_asked_about_outside_the_scheduler(self) -> None:
         store = ValidityStore(set(), substitutable={A_PATH})
 
-        missing = await missing_input_bytes(store, store, SIZES, Substitutes())
+        missing = await _missing(store, SIZES)
 
         assert missing == MissingInputs(40 * MB, settled=False)
         assert store.substitute_asks == []

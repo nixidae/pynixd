@@ -70,7 +70,7 @@ Open points:
 
 ## Remote: where the tree lives when builders are ephemeral
 
-The scheduler already prefers stores that hold the inputs (`placement.py`, `missing_input_bytes`). An impure
+The scheduler already prefers stores that hold the inputs (`placement.py`, `missing_inputs`). An impure
 cache is one more input that is large, mutable, and exclusive.
 
 AWS findings (prices pulled 2026-12-20, eu-north-1 unless noted; sources in the session report):

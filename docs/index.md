@@ -80,6 +80,7 @@ design/node-drain
 design/reserved-nodes
 design/small-builds-at-a-full-store
 design/exploration-by-age
+design/prices-in-groups
 design/answers-of-a-built-closure
 design/builder-platforms
 design/deferred-inputs

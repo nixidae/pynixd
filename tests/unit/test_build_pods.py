@@ -31,7 +31,7 @@ from pynixd.config import (
     StoreSpec,
 )
 from pynixd.exceptions import InfrastructureError
-from pynixd.placement import MissingInputs, missing_input_bytes, store_setup_seconds
+from pynixd.placement import store_setup_seconds
 from pynixd.pod_build import _own_home
 from pynixd.pod_size import size_pod
 from pynixd.provisioning.kubernetes import (
@@ -640,14 +640,16 @@ async def test_the_spec_makes_a_store_that_holds_nothing() -> None:
 
 
 @pytest.mark.anyio
-async def test_the_placement_prices_a_copy_in_pod_at_its_whole_input_closure() -> None:
-    sizes = {StorePath(INPUT): 1000, StorePath(RUNS): 24}
+async def test_a_copy_in_pod_holds_no_input_and_a_farm_pod_does_not_say() -> None:
+    """The placement prices the first at its whole input closure, and the price of the second is unknown."""
+    inputs = {StorePath(INPUT), StorePath(RUNS)}
     copy_in = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1", systems={"x86_64-linux"})
     farm = copy_in.model_copy(update={"farm": BuildPodFarmSpec(volume="nix")})
 
-    assert await missing_input_bytes(pods := copy_in.to_store("pods"), pods, sizes) == MissingInputs(1024, settled=True)
+    assert await copy_in.to_store("pods").query_valid_paths(inputs) == set()
     # Central cannot see what a farm pod's node holds.
-    assert await missing_input_bytes(farm_store := farm.to_store("farm"), farm_store, sizes) is None
+    with pytest.raises(InfrastructureError):
+        await farm.to_store("farm").query_valid_paths(inputs)
 
 
 GPU_TAINT: Final = {"key": "sg1.ch.se.eu.org/gpu", "effect": "NoSchedule"}

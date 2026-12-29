@@ -201,6 +201,8 @@ class QueuedBuild:
         with the builder's info: :attr:`DeferredPath.held_by` names it."""
         self.substitutes_pending: dict[StoreId, int] = {}
         """The stores whose price counted inputs of unknown substitutability as sent, with :meth:`Substitutes.generation` then."""
+        self.unanswered: set[StoreId] = set()
+        """The stores that did not say in time which inputs they hold: their price leaves the inputs out."""
         self.inputs_measured: set[StoreId] = set()
         """The remote stores this build's identity has sent inputs to before."""
         self.estimates: dict[StoreId, StoreEstimate] = {}
