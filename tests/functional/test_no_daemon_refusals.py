@@ -71,7 +71,7 @@ CASES: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
         {"experimental_features": ["nix-command"]},
         ("--extra-experimental-features", "ca-derivations"),
     ),
-    # `derivationOptionsFromStructuredAttrs` (`derivation-options.cc:334`, `:339`) and `parseSingleDerivedPath`.
+    # `derivationOptionsFromStructuredAttrs` (`derivation-options.cc:312`, `:317`) and `parseSingleDerivedPath`.
     "export-odd": (_drv("refused-export-odd", 'exportReferencesGraph = "a";'), {}, ()),
     "export-name": (_drv("refused-export-name", 'exportReferencesGraph = [ "1bad" "/nix/store/x" ];'), {}, ()),
     "export-path": (_drv("refused-export-path", 'exportReferencesGraph = [ "a" "/tmp" ];'), {}, ()),
@@ -154,7 +154,7 @@ async def _refused(tmp_path: Path, route: Side, case: str) -> tuple[int, list[st
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     # Nix 2.36 reads `exportReferencesGraph` while it evaluates, so only an older client asks a store for such a build.
-    client = NIX_FLOOR_BIN if case in RAW_DAEMON else NIX_BIN
+    client = NIX_FLOOR_BIN if case in MALFORMED else NIX_BIN
     if client is None:
         pytest.skip("NIX_FLOOR_BIN names no Nix 2.34")
     # `NIX_CONFIG` holds `extra-experimental-features`; only a file can take a feature of the guest's away.
@@ -181,14 +181,11 @@ async def test_a_build_nix_refuses_fails_in_nix_words_with_no_daemon(tmp_path: P
         assert "uid-range" not in here[1][3], here
         return
     assert here == there
-    if case in RAW_DAEMON:
-        # Both arms ask pynixd's QueryMissing, so the reference is what a raw nix-daemon 2.35.3 printed.
+    if case in MALFORMED:
+        # The store refuses the write (`checkInvariants`, `derivations.cc:534`), so nothing is left to build.
         lines = here[1]
-        assert (lines[0], lines[1].split("'")[0], lines[-1]) == (
-            "error:",
-            "       … while parsing derivation ",
-            f"       error: {RAW_DAEMON[case]}",
-        ), lines
+        assert any("… while checking derivation " in line for line in lines), lines
+        assert lines[-1] == f"       error: {MALFORMED[case]}", lines
 
 
 @pytest.mark.parametrize("case", sorted(BUILDS))
@@ -207,7 +204,7 @@ UNPROVEN = {
 }
 """What Nix's builder says of a feature pynixd's probe did not prove: pynixd refuses at placement."""
 
-RAW_DAEMON = {
+MALFORMED = {
     "export-odd": "odd number of tokens in 'exportReferencesGraph': 'a'",
     "export-name": "invalid file name '1bad' in 'exportReferencesGraph'",
     "export-path": "path '/tmp' is not in the Nix store",

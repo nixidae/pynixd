@@ -19,6 +19,7 @@ from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.signature import Signature
 
 from . import drv_walk
+from .builder.env import export_graph_error
 from .content_address import (
     ContentAddress,
     content_addressed_path,
@@ -238,8 +239,11 @@ async def _check_invariants(
 
     With what it learned of the inputs: whether one is deferred, ``None`` when no output asks.
     """
+    # Nix parses the options first (`derivations.cc:382`), so a malformed one is refused when it is written.
+    if (malformed := export_graph_error(parsed.env, store_dir)) is not None:
+        raise RegistrationError(malformed)
     _check_output_types(parsed)
-    # `checkInvariants` of Nix master (`derivations.cc:381`, `:397`): a builder-rpc-v0 builder sees no output path,
+    # `checkInvariants` (`derivations.cc:373`, `:397`): a builder-rpc-v0 builder sees no output path,
     # so no variable names one, and only a content-addressed derivation may use it.
     rpc_outputs = BUILDER_RPC in parsed.required_system_features
     kinds = [DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value).kind for o in parsed.outputs]
