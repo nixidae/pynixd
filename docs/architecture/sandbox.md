@@ -71,7 +71,8 @@ is a failure. A dashed arrow is data that moves. The later steps can fail too.
 ### While it runs
 
 6. **The build program runs**, with the environment that the derivation gives and
-   nothing from your shell. What it prints goes to the clients that wait and to the
+   nothing from your shell. Its stack has the size that is normal on the machine,
+   also when pynixd itself uses a larger one. What it prints goes to the clients that wait and to the
    build log. pynixd stops it when it passes one of Nix's limits: `timeout`,
    `max-silent-time` or `max-build-log-size`. It also stops it when no client waits
    any more.

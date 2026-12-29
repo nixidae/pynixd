@@ -66,6 +66,7 @@ def _spec(tmp_path: Path, script: str, *, sandbox: bool = True, **over: object) 
         "sandbox_gid": 100,
         "build_user": None,
         "build_groups": [],
+        "stack_limit": 8 << 20,
         "build_ids": 1,
         "system": "aarch64-darwin",
         "id_range": False,

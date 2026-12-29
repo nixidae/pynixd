@@ -46,7 +46,7 @@ from anyio.abc import SocketStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 
 from ..hintfmt import magenta, show_error
-from ..limits import bump_file_limit
+from ..limits import bump_file_limit, set_soft_stack
 from . import buildenv, cgroup as build_cgroup, darwin, fetchurl, unpack_channel
 from .kill_user import KillError, kill_user
 from .spec import REAPI_PORT, ChildSpec, DarwinSpec, runs_32bit
@@ -567,6 +567,7 @@ def _run_child(spec: ChildSpec, status_fd: int) -> None:
     os.chdir(spec["work_dir"])
     _close_extra_fds(status_fd)
     resource.setrlimit(resource.RLIMIT_CORE, (0, resource.RLIM_INFINITY))
+    set_soft_stack(spec["stack_limit"])
     os.umask(0o022)
     if (darwin_spec := spec["darwin"]) is not None:
         # `runChild` (`derivation-builder.cc:987`): darwin's `setUser` is the user, then the profile.

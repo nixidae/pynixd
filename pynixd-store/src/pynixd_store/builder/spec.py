@@ -177,6 +177,8 @@ class ChildSpec(TypedDict):
     """The build user's host uid and gid, as root; ``None`` maps the helper's own ids."""
     build_groups: list[int]
     """Without *chroot*, the build user's supplementary groups, which the builder keeps."""
+    stack_limit: int
+    """The builder's soft stack limit in bytes, or ``RLIM_INFINITY`` (:data:`limits.STACK_AT_START`)."""
     build_ids: int
     """With *build_user*: how many ids from its uid and gid on the build owns (``getUIDCount``)."""
     external: list[str] | None

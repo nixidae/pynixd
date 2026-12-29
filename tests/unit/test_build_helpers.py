@@ -198,6 +198,19 @@ async def test_a_builder_may_open_as_many_files_as_the_hard_limit_allows(tmp_pat
     assert now == most
 
 
+async def test_a_builder_has_the_stack_limit_that_pynixd_started_with(tmp_path: Path) -> None:
+    """An evaluator in pynixd raises the limit before the zygote starts, as `ensureStackSizeAtLeast` does."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    resource.setrlimit(resource.RLIMIT_STACK, (60 << 20, hard))
+    try:
+        async with Helpers() as helpers, _started(helpers, tmp_path, "ulimit -Ss; ulimit -Hs") as helper:
+            now, most = (await helper.log()).split()
+    finally:
+        resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
+    assert now == "8192"
+    assert most == ("unlimited" if hard == resource.RLIM_INFINITY else str(hard >> 10))
+
+
 @pytest.mark.parametrize(
     ("system", "personality"),
     [("x86_64-linux", "00040000"), ("i686-linux", "00040008"), ("armv7l-linux", "00040008")],

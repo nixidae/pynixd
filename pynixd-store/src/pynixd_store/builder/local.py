@@ -50,6 +50,7 @@ from ..add import (
 from ..content_address import Method, fixed_output_address, output_method
 from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
+from ..limits import STACK_AT_START
 from ..live_log import LiveLog
 from ..s3_url import S3URLError, parse as parse_s3_url
 from ..signing import fingerprint, read_secret_keys
@@ -1123,6 +1124,7 @@ async def build(
             "sample_seconds": 0,
             "build_user": None if user is None else (user.uid, user.gid),
             "build_groups": [] if user is None else list(user.groups),
+            "stack_limit": STACK_AT_START,
             "build_ids": 1 if user is None else user.count,
             "external": None,
             "system": drv.platform,
