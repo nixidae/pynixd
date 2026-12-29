@@ -29,7 +29,6 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..build_result import result_succeeded
-from ..limits import terms_from
 from ..reach import RouteSource
 from ..routes import RouteError, RouteResult, RuleFailure
 from ..serde import (
@@ -45,6 +44,7 @@ from ..session import detached
 from ..staging import InputsUnavailable
 from ..store.base import unmarked
 from ..system_features import required_features, vouched_for, with_terms
+from ..terms import NO_TERMS, Terms
 from .built import Under
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
@@ -178,6 +178,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     _ahead: str | None = None
     _route: Reach | None = None
     _limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
+    _terms: Terms = NO_TERMS
     """The derivation this goal holds in :attr:`Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
 
     outcome: Outcome | None = None
@@ -336,7 +337,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             self.build_mode,
             list(self._watchers),
             self._route,
-            terms_from(self._limits),
+            self._terms,
         ):
             self._ahead = str(drv_path)
 
@@ -350,7 +351,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 # It builds here whatever a rule says (`Scheduler.build_derivation`), so the client reads of no pool.
                 rules = dataclasses.replace(rules, host_places=False)
             ruling = await self._timed("ask the rules", self.engine.route(rules, drv_path, parsed, self.build_mode))
-            self._route, self._limits = ruling.place, ruling.limits
+            self._route, self._limits, self._terms = ruling.place, ruling.limits, ruling.terms
         except RouteError as error:
             rule = error.rule if isinstance(error, RuleFailure) else None
             log.warning(
@@ -751,7 +752,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
         request = with_terms(
             BuildDerivationRequest(drv_path=build_drv_path, derivation=basic, build_mode=self.build_mode),
-            terms_from(self._limits),
+            self._terms,
         )
         build_goal = await self.engine.get_build_derivation_goal(request)
         if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
@@ -1321,7 +1322,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             and FEATURE_REALISATION_WITH_PATH not in local.features
         ):
             # As the outputs, which carry no signature of pynixd's either (`Executor.keep_outputs`).
-            signer = self.engine.ctx.signer if vouched_for(parsed.required_system_features) else None
+            signer = self.engine.ctx.signer if vouched_for(parsed.required_system_features, self._terms) else None
             client = next((c for c in self._watchers if c.options is not None), None)
             named = (
                 None if client is None or client.options is None else client.options.overrides.get("secret-key-files")
@@ -1789,7 +1790,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return False
         known_paths = all(path and path.base() for path in parsed.output_paths().values())
         features = required_features(parsed.required_system_features, known_paths=known_paths)
-        features |= terms_from(self._limits).features
+        features |= self._terms.features
         return await self.engine.builds_elsewhere(
             parsed.platform, features, options, list(self._watchers), route=self._route
         )

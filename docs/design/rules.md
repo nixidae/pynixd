@@ -176,7 +176,7 @@ a preference of the host's trusted clients. It is no guard.
 | | `builders = [ … ]` | these stores only; `local` is this host | built | yes |
 | limits | `limits.cores`, `timeout`, `maxSilent` | Nix's settings `cores`, `timeout` and `max-silent-time`, for this build. See [Limits](#limits) | built | yes |
 | | `limits.memory` | never more than the build gets without the key. See [the terms of a build](build-terms.md) | built | yes |
-| sandbox | `sandbox.plugins = [ … ]` | names of derivation plugins, for a derivation that does not require their feature. A plugin of the kind `extra` adds variables and paths of the builder's host | 6 | only those that `derivation_plugins` of the builder names |
+| sandbox | `sandbox.plugins = [ … ]` | names of derivation plugins, for a derivation that does not require their feature. A plugin of the kind `extra` adds variables and paths of the builder's host: not built yet | built | only those that `derivation_plugins` of the builder names |
 | | `prefer = { sg1 = 2.0; }` | factors for stores | studied | |
 
 A rule that refuses a build throws, as [today](../guides/build-routes.md#refuse-a-build).
@@ -185,8 +185,7 @@ An unknown key fails the build. So does a key that the host does not allow, with
 
 **Keys that change what the builder sees.** The group `sandbox` can change an output and do not change its path. Nix has two settings
 of this kind, `impure-env` and `extra-sandbox-paths`, for a whole host and for trusted users. The risk is the same: the output can go to a cache, and
-other machines take it as the plain build. So a host has none by default, pynixd logs them for each build, and [the design of step 6](build-terms.md#outputs) keeps
-such an output unsigned.
+other machines take it as the plain build. So a host has none by default, pynixd logs them for each build, and [keeps such an output unsigned](build-terms.md#outputs).
 
 **A limit is part of a request, and a build is shared.** For each key this page says what holds when two clients want one build and
 only one has the key:

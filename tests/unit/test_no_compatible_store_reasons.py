@@ -174,7 +174,16 @@ async def test_a_memory_limit_that_no_store_can_hold_is_named_as_the_rules() -> 
     """The feature is pynixd's own name: nobody finds it in the derivation."""
     lines = await _refusal("x86_64-linux", {"pynixd-memory-limit"}, terms=Terms(memory=16 << 30))
 
-    assert "A rule gives the build a memory limit of 16 GiB, and no such store can hold it to that" in lines
+    assert "A rule gives the build a memory limit of 16 GiB, and no such store can do that" in lines
+
+
+@pytest.mark.anyio
+async def test_a_plugin_that_no_store_has_names_the_setting() -> None:
+    asked = {"marking", "pynixd-rule-plugins"}
+    said = "\n".join(await _refusal("x86_64-linux", asked, terms=Terms(plugins=("marking",)), offers={"marking"}))
+
+    assert "A rule gives the build the plugin 'marking', and no such store can do that" in said
+    assert "'derivation_plugins'" in said
 
 
 @pytest.mark.anyio

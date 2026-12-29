@@ -174,6 +174,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         nothing says nothing, or each command would print it."""
         sent: dict[tuple[str, str], list[str]] = {}
         limited: list[tuple[str, Mapping[Limit, SetLimit]]] = []
+        plugged: dict[tuple[str, str], list[str]] = {}
         client_spoke = False
         end = time.monotonic() + (HOST_PLAN_LIMIT if rules.client is None else RULE_LIMIT)
         of = str(len(builds))
@@ -194,12 +195,18 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                 if ruling.place is not None:
                     sent.setdefault((f"'{ruling.place.rule}'", ruling.place.words()), []).append(facts.drv.name)
                 limited.append((facts.drv.name, ruling.limits))
+                if (added := ruling.plugins) is not None:
+                    plugged.setdefault((added.rule, added.words()), []).append(facts.drv.name)
                 client_spoke = client_spoke or RouteSource.CLIENT in ruling.owners
         lines = [
             f"{rule} sends {len(names)} of {of} builds to {place}: {_some(names)}"
             for (rule, place), names in sorted(sent.items())
         ]
         lines += [f"{words} for {len(names)} of {of} builds: {_some(names)}" for words, names in plan_words(limited)]
+        lines += [
+            f"'{rule}' adds {plugins} to {len(names)} of {of} builds, and pynixd does not sign what they make: {_some(names)}"
+            for (rule, plugins), names in sorted(plugged.items())
+        ]
         if rules.client is None and not asked_all:
             lines.append(f"the rules of the host were asked about {of} builds only")
         if rules.client is not None and not client_spoke:

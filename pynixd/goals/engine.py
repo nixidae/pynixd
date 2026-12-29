@@ -41,9 +41,11 @@ from ..routes import (
     RuleFailure,
     RulesOfRequest,
     Ruling,
+    SetPlugins,
     facts_of,
     rules_of,
 )
+from ..rule_plugins import added_plugins
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -334,43 +336,63 @@ class GoalEngine:
                 timeout=None if reach is None else reach.timeout,
                 rule=None if reach is None else reach.rule,
                 limits=limit_words(ruling.limits),
+                plugins=None if ruling.plugins is None else f"'{ruling.plugins.rule}' adds {ruling.plugins.words()}",
             )
         for owner in {rule.owner for rule in rules.in_order}:
             if reach is not None and reach.source is owner:
                 result = RouteResult.POOL if reach.pools else RouteResult.BUILDERS
+            elif any(limit.owner is owner for limit in ruling.limits.values()):
+                result = RouteResult.LIMITS
             else:
-                result = RouteResult.LIMITS if owner in ruling.owners else RouteResult.NONE
+                result = RouteResult.SANDBOX if owner in ruling.owners else RouteResult.NONE
             metrics.ROUTES.labels(result=result, source=owner).inc()
         return ruling
 
     async def planned_route(self, rules: RulesOfRequest, facts: Facts) -> Ruling:
-        """What *rules* say about the build that *facts* are about: where it runs, and with which limits.
+        """What *rules* say about the build that *facts* are about: where it runs, with which limits and which plugins.
 
         Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
-        rule that fails or answers nonsense, and for a place that cannot take the build.
+        rule that fails or answers nonsense, for a plugin that cannot be added, and for a place that cannot take the build.
         """
         scheduler = self.ctx.scheduler
         if scheduler is None:
             return Ruling()
         place: tuple[Rule, Route] | None = None
         limits: dict[Limit, SetLimit] = {}
+        wanted: tuple[Rule, list[str]] | None = None
         for rule in rules.in_order:
             route = await self._ask(rule, facts)
             if route.limits is not None:
                 limits |= {
                     name: SetLimit(value, rule.source, rule.owner) for name, value in route.limits.given().items()
                 }
+            if route.sandbox is not None and route.sandbox.plugins is not None:
+                wanted = (rule, route.sandbox.plugins)
             if route.names_a_place and (rules.host_places or rule.owner is not RouteSource.HOST):
                 place = (rule, route)
+        ruling = Ruling(limits=limits, plugins=None if wanted is None else self._added_plugins(*wanted, facts))
         if place is None:
-            return Ruling(limits=limits)
+            return ruling
         rule, route = place
         try:
             # Only the place that counts: one that a later rule replaced can be wrong without harm.
-            reach = await scheduler.routed(route, facts.drv.system, frozenset(facts.drv.features))
+            reach = await scheduler.routed(route, facts.drv.system, ruling.terms.features.union(facts.drv.features))
         except MachinesError as error:
             raise RuleFailure(rule, str(error)) from error
-        return Ruling(dataclasses.replace(reach, source=rule.owner, rule=rule.source), limits)
+        return dataclasses.replace(ruling, place=dataclasses.replace(reach, source=rule.owner, rule=rule.source))
+
+    def _added_plugins(self, rule: Rule, names: list[str], facts: Facts) -> SetPlugins | None:
+        scheduler, store = self.ctx.scheduler, self.ctx.local_store
+        try:
+            added = added_plugins(
+                names,
+                facts.drv,
+                offered=None if scheduler is None else scheduler.plugins_for_rules(),
+                signs_each_path=isinstance(store, EngineStore) and store.bucket is not None,
+            )
+        except RouteError as error:
+            raise RuleFailure(rule, str(error)) from error
+        return SetPlugins(added, rule.source, rule.owner) if added else None
 
     async def _ask(self, rule: Rule, facts: Facts) -> Route:
         try:

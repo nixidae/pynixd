@@ -224,6 +224,9 @@ class QueuedBuild:
         """Whether the local store may never take this build."""
         self.rule: str | None = None
         """The rule that named :attr:`pools` or :attr:`builders`: a file of the host, or a client's option."""
+        self.left_unvouched: frozenset[StorePath] = frozenset()
+        """Outputs that an older build made, and for which pynixd does not answer. This store or a builder can still have them, so
+        each one stays here until this build has made it again."""
         self.limits: Mapping[Limit, SetLimit] = {}
         """What rules put into :attr:`options`, to name the rule when the build ends at a limit."""
         self.share: bool | None = None

@@ -17,12 +17,12 @@ from pynixd.build_queue import BuildQueue
 from pynixd.deferred import DeferredPath
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
-from pynixd.limits import Limit, SetLimit
 from pynixd.placement import TransferEstimator
-from pynixd.reach import ANYWHERE, Reach, RouteSource
+from pynixd.reach import ANYWHERE, Reach
 from pynixd.serde import BuildMode, BuildResultStatus, QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.serde.auth import Role
 from pynixd.staging import InputsUnavailable, Staged
+from pynixd.terms import Terms
 from tests._conftest.execution import FakeConn, FakeLocal, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
 from tests._conftest.probe import info
@@ -167,7 +167,7 @@ async def test_a_scheduler_that_stages_nothing_is_never_asked() -> None:
 async def test_a_memory_limit_counts_for_whether_this_host_can_build() -> None:
     """A host that cannot hold the limit does not build it, so the inputs need not come here."""
     goal = _parent(scheduler := _Scheduler(here=False))
-    goal._limits = {Limit.MEMORY: SetLimit(1 << 30, "/r.nix", RouteSource.HOST)}  # noqa: SLF001 -- what the rules said
+    goal._terms = Terms(memory=1 << 30)  # noqa: SLF001 -- what the rules said
 
     await goal._lets_inputs_wait(_parsed())  # noqa: SLF001 -- the policy under test
 

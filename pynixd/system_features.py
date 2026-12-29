@@ -86,14 +86,15 @@ PYNIXD_HANDLED_FEATURES: frozenset[str] = frozenset(
 )
 
 
-def vouched_for(required: Collection[str]) -> bool:
-    """Whether pynixd answers for the outputs of a derivation that requires *required*: signs them and their
-    realisations, runs its post-build hook on them, and takes what they refer to.
+def vouched_for(required: Collection[str], terms: Terms = NO_TERMS) -> bool:
+    """Whether pynixd answers for the outputs of a derivation that requires *required* and is built with *terms*: signs
+    them and their realisations, runs its post-build hook on them, and takes what they refer to.
 
-    Not for :attr:`SystemFeature.UNSANDBOXED`: such a build saw its machine. The rule reads the derivation, not the
+    Not for :attr:`SystemFeature.UNSANDBOXED`: such a build saw its machine. Not with a plugin that the derivation does
+    not require: it can change the output, and the path does not say so. The rule reads the request, not the
     store it ran on, so it holds after a hand-over too, where the build ran on the successor. nixidae/nixidae#2360.
     """
-    return SystemFeature.UNSANDBOXED not in required
+    return SystemFeature.UNSANDBOXED not in required and set(terms.plugins) <= set(required)
 
 
 def pool_asks(mandatory: AbstractSet[str], *, named: bool) -> AbstractSet[str]:
@@ -112,6 +113,11 @@ class Derived(Protocol):
 def terms_of(request: Derived) -> Terms:
     """What *request* asks of its builder beside the derivation. Raises :exc:`~pynixd.terms.TermsError`."""
     return read_terms(request.terms) if isinstance(request, BuildWithTermsRequest) else NO_TERMS
+
+
+def answers_for(request: Derived) -> bool:
+    """:func:`vouched_for` of what *request* builds."""
+    return vouched_for(request.derivation.required_system_features, terms_of(request))
 
 
 def with_terms(request: BuildDerivationRequest, terms: Terms) -> BuildDerivationRequest:

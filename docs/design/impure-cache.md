@@ -43,6 +43,9 @@ stdenv.mkDerivation {
 }
 ```
 
+A derivation that does not require the feature gets the tree too when [a rule](../guides/build-routes.md#give-a-build-a-plugin)
+says `sandbox.plugins = [ "impure-cache" ]`. It names its cache in the same way, its path stays as it is, and pynixd does not sign its outputs.
+
 A key is 1 to 64 characters of `[A-Za-z0-9._-]`, starting with a letter or a
 digit.
 

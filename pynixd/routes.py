@@ -24,10 +24,10 @@ from nix_daemon_protocol.build_result import BuildMode
 
 from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
-from .limits import Limit, SetLimit
+from .limits import Limit, SetLimit, terms_from
 from .reach import Reach, RouteSource
 from .system_features import derivation_features
-from .terms import LEAST_MEMORY
+from .terms import LEAST_MEMORY, Terms
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -259,6 +259,18 @@ class Limits(BaseModel):
         return {Limit(name): value for name, value in self.model_dump(exclude_none=True).items()}
 
 
+class SandboxRoute(BaseModel):
+    """What the build finds in its sandbox that its derivation does not ask for. When several rules set it, the last of them counts."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    plugins: list[str] | None = None
+    """Derivation plugins for this build, by the feature that each one serves, such as ``impure-cache``. One that the derivation requires itself
+    changes nothing. A plugin can change the output, and the path of the output does not say so. So pynixd does not sign the outputs, and
+    gives them to no hook and no cache. The build runs on a builder that has the plugin in ``derivation_plugins``, in pynixd's own
+    sandbox on the host, or fails. It gets one plugin at most, together with that of its derivation, and the path of each output must be known before the build."""
+
+
 class Route(BaseModel):
     """A rule's answer. The string after a field is its entry in ``docs/rules.md``.
 
@@ -275,6 +287,8 @@ class Route(BaseModel):
     no name here. Another name fails the build, and so do builders of which none can build the derivation. One that is down is waited for, up to its ``unreachable_wait``."""
     limits: Limits | None = None
     """How many cores, how much time and how much memory the build may take."""
+    sandbox: SandboxRoute | None = None
+    """What the build finds in its sandbox."""
 
     @model_validator(mode="after")
     def _one_place(self) -> Self:
@@ -288,18 +302,39 @@ class Route(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class SetPlugins:
+    names: tuple[str, ...]
+    """Those that the derivation does not require itself."""
+    rule: str
+    owner: RouteSource
+
+    def words(self) -> str:
+        each = " and ".join(f"'{name}'" for name in self.names)
+        return f"the plugin{'s' if len(self.names) > 1 else ''} {each}"
+
+
+@dataclass(frozen=True, slots=True)
 class Ruling:
     """What all rules together say about one build."""
 
     place: Reach | None = None
     """``None`` leaves the place to the client's options and to pynixd."""
     limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
+    plugins: SetPlugins | None = None
+
+    @property
+    def terms(self) -> Terms:
+        """What the builder must give the build beside its derivation."""
+        return terms_from(self.limits, () if self.plugins is None else self.plugins.names)
 
     @property
     def owners(self) -> set[RouteSource]:
         """Whose rules said something that counts."""
-        place = set() if self.place is None else {self.place.source}
-        return place | {limit.owner for limit in self.limits.values()}
+        others = {
+            None if self.place is None else self.place.source,
+            None if self.plugins is None else self.plugins.owner,
+        }
+        return {owner for owner in others if owner is not None} | {limit.owner for limit in self.limits.values()}
 
 
 NO_ROUTE = Route()
@@ -327,6 +362,7 @@ class RouteResult(enum.StrEnum):
     POOL = "pool"
     BUILDERS = "builders"
     LIMITS = "limits"
+    SANDBOX = "sandbox"
     RESTS = "rests"
     TIMEOUT = "timeout"
     FAILED = "failed"

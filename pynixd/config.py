@@ -31,7 +31,7 @@ from pydantic_settings import (
 )
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE
+from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
 from pynixd_store.developer import Subsystem
@@ -2100,10 +2100,13 @@ class ProvisioningPoolSettings(BaseModel):
 
     @property
     def all_features(self) -> set[str]:
-        """`features` and the features of `derivation_plugins` and `allow_no_chroot`, and that of a memory limit for Linux:
-        what a machine of this pool declares."""
+        """`features` and the features of `derivation_plugins` and `allow_no_chroot`, and those of the terms that a machine of
+        this pool can hold: a memory limit on Linux, and the plugins of a rule."""
         limits = {MEMORY_LIMIT_FEATURE} if any(system.endswith("-linux") for system in self.systems) else set[str]()
-        return set(self.features) | {spec.feature for spec in self.derivation_plugins} | self._unsandboxed | limits
+        plugins = {spec.feature for spec in self.derivation_plugins}
+        return (
+            set(self.features) | plugins | ({RULE_PLUGINS_FEATURE} if plugins else set()) | self._unsandboxed | limits
+        )
 
     @property
     def all_mandatory_features(self) -> set[str]:

@@ -248,11 +248,16 @@ async def _built(env: dict[str, str], output: DerivationOutput | None = None) ->
     executor = fake_executor(queue, {MACHINE: store}, here=here, stream=stream)
     noted: list[str] = []
 
-    async def note(paths: Any) -> None:
-        assert stream.calls == [], "the cold tier uploads a path as soon as it is valid"
-        noted.extend(paths)
+    class Rows:
+        async def add(self, paths: Any) -> None:
+            assert stream.calls == [], "the cold tier uploads a path as soon as it is valid"
+            noted.extend(map(str, paths))
 
-    executor._note_unvouched = note
+        async def among(self, paths: Any) -> set[StorePath]:
+            del paths
+            return set()
+
+    executor._unvouched_paths = Rows()  # type: ignore[assignment]  # what a run asks
     await executor.run(build, store)
     assert noted == ([str(OUT if output is None else output.path)] if "unsandboxed" in str(env) else [])
     assert build.answer.result().result.status == BuildResultStatus.BUILT

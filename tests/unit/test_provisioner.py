@@ -743,8 +743,9 @@ def test_a_pools_plugins_add_their_features_and_appear_once() -> None:
             "derivation_plugins": [{"kind": "impure-cache"}],
         }
     )
-    assert pool.all_features == {"big", "impure-cache"}, "only Linux has the cgroups of a memory limit"
-    assert pool_of(pool).features == frozenset({"big", "impure-cache"})
+    with_plugins = {"big", "impure-cache", "pynixd-rule-plugins"}
+    assert pool.all_features == with_plugins, "only Linux has the cgroups of a memory limit"
+    assert pool_of(pool).features == with_plugins
     with pytest.raises(ValueError, match="more than once"):
         ProvisioningPoolSettings.model_validate(
             {"name": "p", "template": "t", "systems": ["x"], "derivation_plugins": [{"kind": "impure-cache"}] * 2}
@@ -1460,9 +1461,9 @@ async def test_a_ticket_declares_the_prediction_after_a_narrowing(tmp_path: Path
 async def test_a_machine_that_proves_the_feature_restores_the_prediction(tmp_path: Path) -> None:
     async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
         await _prove(world, set(), set())
-        assert world.provisioner.pools[0].features == TERM_FEATURES
+        assert world.provisioner.pools[0].features == {"pynixd-memory-limit"}
         await _prove(world, {"kvm"})
-        assert world.provisioner.pools[0].features == {"kvm"} | TERM_FEATURES
+        assert world.provisioner.pools[0].features == {"kvm", "pynixd-memory-limit"}
 
 
 async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:

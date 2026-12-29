@@ -14,6 +14,8 @@ A plugin answers three questions, in this order:
 A plugin is deployment code that the administrator configures, as nix.conf is. A client never loads one, and a
 plugin that raises fails the build. Only a trusted client builds a derivation that requires a plugin's feature:
 pynixd refuses an untrusted one before the build is queued (:func:`pynixd.trust.plugin_refusal`, nixidae/nixidae#1945).
+A rule can also give a plugin to a build whose derivation does not require it (``docs/design/build-terms.md``). The plugin
+sees no difference.
 
 A plugin that keeps state between builds (an engine's layer cache) is also a :class:`ReclaimingPlugin`: pynixd's
 collector deletes that state by the rules it deletes store paths by (nixidae/nixidae#1946).
@@ -31,7 +33,7 @@ IMPURE_CACHE_FEATURE: Final = "impure-cache"
 """The feature of `impure_cache.ImpureCachePlugin`."""
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -180,14 +182,16 @@ class DerivationPlugins:
         """The plugins whose state the collector reclaims."""
         return tuple(plugin for plugin in self.by_feature.values() if isinstance(plugin, ReclaimingPlugin))
 
-    def for_derivation(self, drv: BasicDerivation) -> DerivationPlugin | None:
-        """The plugin that builds *drv*: the one whose feature it requires, or ``None``.
+    def for_build(self, drv: BasicDerivation, added: Collection[str] = ()) -> DerivationPlugin | None:
+        """The plugin that builds *drv*: the one whose feature it requires, or that a rule *added*, or ``None``.
 
-        Raises :exc:`PluginError` for a derivation that requires the features of two plugins: neither knows what the
+        Raises :exc:`PluginError` for a build with the features of two plugins: neither knows what the
         other changes, so no order of the two is right.
         """
-        matched = [self.by_feature[f] for f in sorted(drv.required_system_features) if f in self.by_feature]
+        wanted = {*drv.required_system_features, *added}
+        matched = [self.by_feature[f] for f in sorted(wanted) if f in self.by_feature]
         if len(matched) > 1:
             names = ", ".join(f"'{plugin.feature}'" for plugin in matched)
-            raise PluginError(f"the derivation requires the features {names}, of more than one plugin")
+            who = "the derivation requires" if not added else "the derivation and a rule ask for"
+            raise PluginError(f"{who} the features {names}, of more than one plugin")
         return matched[0] if matched else None

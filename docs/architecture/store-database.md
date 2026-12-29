@@ -121,8 +121,10 @@ names.
   store, which is in the row and again in the index: a short address makes it 290.
 
 The rows of the store `unvouched` have another meaning. They name the paths that a
-[build outside the sandbox](../guides/cloud-builders.md#run-tests-that-cannot-run-in-the-sandbox) made.
-The upload to the cold tier does not sign these. Here a lost row matters: pynixd would sign the path.
+[build outside the sandbox](../guides/cloud-builders.md#run-tests-that-cannot-run-in-the-sandbox) made, or one that
+got [a plugin from a rule](../guides/build-routes.md#give-a-build-a-plugin).
+The upload to the cold tier does not sign these, and a request signs no realisation of them. Here a lost row matters: pynixd would sign the path.
+A row goes away when a plain build makes the path again, after it was deleted.
 
 ### `PynixdOptimiseQueue`
 

@@ -82,6 +82,11 @@ Each of these is a decision with its reason. A report about one needs something 
 - *A rule changes the cores and the time limits of a build.* A trusted client can do that with Nix's own options, and on this machine an untrusted one too.
 - *The operation `BuildWithTerms` builds with terms that the derivation does not name* ([the terms of a build](design/build-terms.md)). pynixd names it to
   administrators only, and its handler closes the session of every other client before it reads the request.
+- *A rule gives a build a plugin that its derivation does not require* (`sandbox.plugins`), such as a directory that outlives the build. Rules count for trusted clients only, and such a
+  client can use each plugin of the store already, with a derivation that requires it. The settings say which plugins exist, also with `enforce_sandbox`. The path of the output does not name
+  the plugin, so pynixd does not answer for it: no signature, no hook, and a row `unvouched` in the store database ([Outputs](design/build-terms.md#outputs)).
+- *An untrusted client can get such an output, when it wants the same path.* Every user of a store shares its paths, and each trusted client can put any content at any path. The missing
+  signature stops it at the edge of the machine: another machine that asks for signatures does not take it.
 - *A rule reads who the client is.* It gets the user that the kernel named, or the fingerprint of the SSH key that logged in. The user name of SSH is
   what the client says, so a rule does not get it.
 - *pynixd imports a Python module that its settings name.* Whoever writes the settings is root.

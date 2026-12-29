@@ -116,6 +116,7 @@ It answers with an attribute set:
 | `limits.timeout` | the seconds that the build may run |
 | `limits.maxSilent` | the seconds that the build may print nothing |
 | `limits.memory` | the bytes of memory that the build may use |
+| `sandbox.plugins` | plugins that the build gets in its sandbox, such as a cache directory. pynixd does not sign what it makes |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
@@ -276,6 +277,31 @@ error: building '/nix/store/…-webkitgtk-2.50.drv' timed out after 3600 seconds
 - **Only pynixd's own sandbox on Linux can hold a build to it**: not a Nix daemon, a build pod, a build VM or a Mac. The build runs on a builder that can, or fails. It never
   runs without the limit. A builder that can has the feature `pynixd-memory-limit`; it needs a pynixd that knows it, and a cgroup from systemd (`Delegate=`), as
   the NixOS module sets it.
+
+### Give a build a plugin
+
+A [derivation plugin](../design/plugins.md) changes the sandbox of a build: `impure-cache` gives it a directory that the next build finds again.
+A recipe asks for one in `requiredSystemFeatures`, and that changes the path of its output. A rule gives it with no change of the path:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.elem "impureCacheKey" drv.attrs) { sandbox.plugins = [ "impure-cache" ]; }
+```
+
+The recipe here works with the directory and without it. It names its cache in the attribute `impureCacheKey`, and looks at `$PYNIXD_IMPURE_CACHE`, which is
+not set on a machine without a cache. [The cache of a build](../design/impure-cache.md) says how to write such a recipe.
+
+- **The machine decides what there is.** A rule can name only what `derivation_plugins` of this store, of a builder or of a pool has. For pools:
+  `provisioning.pools[].derivation_plugins`. The name is the feature that the plugin serves. A name that nobody has fails the build before its inputs.
+- **pynixd does not sign the outputs.** The plugin can change what the build writes, and the path does not say so. So the outputs work on this
+  machine, but they get no signature, your `post-build-hook` does not run for them, and no cache of pynixd's own takes them as signed. Another machine that wants the path builds it
+  itself. This stays so until the path is deleted here and built again without the rule, by a machine that does not have the old output.
+- **A build that uses such an output is signed as always.**
+- **The build runs with the plugin, or fails.** The plugin needs pynixd's own sandbox on the host: not a Nix daemon, a build pod or a build VM. A
+  build with `__noChroot` outside the sandbox gets none. Nor does one whose output path is not known before the build.
+- **One plugin for each build**, together with one that the derivation requires. One that it requires itself changes nothing, and its outputs are signed as before.
+- **Not with a store in a bucket** on this machine: it signs each path.
+- **When another client started the same build before**, without the rule, it goes on without the plugin, and you read a line about it. The other way round, the
+  other client gets the output that the plugin may have changed.
 
 ### Refuse a build
 

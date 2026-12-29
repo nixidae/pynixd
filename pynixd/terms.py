@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import functools
-from typing import Final
+from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
-from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, TERM_FEATURES as TERM_FEATURES
+from pynixd_store.builder.capabilities import (
+    MEMORY_LIMIT_FEATURE,
+    RULE_PLUGINS_FEATURE as RULE_PLUGINS_FEATURE,
+    TERM_FEATURES as TERM_FEATURES,
+)
 from pynixd_store.builder.cgroup import size_words
 
 LEAST_MEMORY: Final[int] = 64 * 2**20
@@ -16,6 +20,10 @@ LEAST_MEMORY: Final[int] = 64 * 2**20
 
 class TermsError(ValueError):
     """Terms that this pynixd cannot read; the text is for the client."""
+
+
+def _in_order(names: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted(set(names)))
 
 
 class Terms(BaseModel):
@@ -28,17 +36,26 @@ class Terms(BaseModel):
 
     memory: int | None = Field(default=None, ge=LEAST_MEMORY)
     """The most memory, in bytes, that all processes of the build have together."""
+    plugins: Annotated[tuple[str, ...], AfterValidator(_in_order)] = ()
+    """The derivation plugins that the build gets, by the feature each one serves, although its derivation does not require it."""
 
     @property
     def features(self) -> frozenset[str]:
-        return frozenset() if self.memory is None else frozenset({MEMORY_LIMIT_FEATURE})
+        memory = () if self.memory is None else (MEMORY_LIMIT_FEATURE,)
+        plugins = (*self.plugins, RULE_PLUGINS_FEATURE) if self.plugins else ()
+        return frozenset((*memory, *plugins))
 
     def words(self) -> str:
-        return "no memory limit" if self.memory is None else f"a memory limit of {size_words(self.memory)}"
+        memory = [] if self.memory is None else [f"a memory limit of {size_words(self.memory)}"]
+        plugins = [f"the plugin '{name}'" for name in self.plugins]
+        return " and ".join([*memory, *plugins]) or "no memory limit and no plugin"
 
     def to_text(self) -> str:
-        """The JSON text that :func:`read_terms` reads. The same terms give the same text."""
-        return self.model_dump_json(exclude_none=True)
+        """The JSON text that :func:`read_terms` reads. The same terms give the same text.
+
+        Only the terms that are set: a builder refuses a key that it does not know, also with nothing in it.
+        """
+        return self.model_dump_json(exclude_defaults=True)
 
 
 NO_TERMS: Final = Terms()

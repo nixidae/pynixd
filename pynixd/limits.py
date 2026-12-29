@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final
 from pynixd_store.builder.cgroup import size_words
 
 from .reach import RouteSource
-from .terms import NO_TERMS, Terms
+from .terms import Terms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -33,10 +33,11 @@ class SetLimit:
     owner: RouteSource
 
 
-def terms_from(limits: Mapping[Limit, SetLimit]) -> Terms:
-    """What of *limits* the builder has to know as a term: Nix has no setting for it (:mod:`pynixd.terms`)."""
+def terms_from(limits: Mapping[Limit, SetLimit], plugins: tuple[str, ...] = ()) -> Terms:
+    """What of *limits* the builder has to know as a term, as Nix has no setting for it (:mod:`pynixd.terms`), and the
+    *plugins* that a rule adds."""
     memory = limits.get(Limit.MEMORY)
-    return NO_TERMS if memory is None else Terms(memory=memory.value)
+    return Terms(memory=None if memory is None else memory.value, plugins=plugins)
 
 
 def _shown(key: Limit, value: int) -> str:

@@ -827,6 +827,7 @@ async def build(
     aws_credentials: Callable[[str | None], AwsCredentials | None] | None = None,
     helpers: Helpers | None = None,
     plugin: DerivationPlugin | None = None,
+    plugin_by_rule: bool = False,
     most_memory: int | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
@@ -1213,8 +1214,14 @@ async def build(
         if elsewhere is not None:
             _log.debug("build_site_host", drv=str(drv_path), reason=elsewhere)
         plugin_build = PluginBuild(drv_path, drv, user, on_host=chroot and isinstance(site, HostSite))
-        if plugin is not None and (refused := plugin.refusal(plugin_build)) is not None:
-            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(refused))
+        if plugin is not None:
+            refused = plugin.refusal(plugin_build)
+            if plugin_by_rule and (external is not None or not plugin_build.on_host):
+                refused = f"{NO_PLUGIN_FROM_A_RULE} '{plugin.feature}'"
+            if refused is not None:
+                # What a rule asks for is wrong on each machine: a `MiscFailure` would try the next one, and rent it.
+                status = BuildResultStatus.PERMANENT_FAILURE if plugin_by_rule else BuildResultStatus.MISC_FAILURE
+                return LocalBuildResult(status, show_error(refused))
         async with contextlib.AsyncExitStack() as stack:
             if plugin is not None:
                 try:
@@ -1950,6 +1957,10 @@ def _free_bytes(path: Path) -> int:
         return DISK_FULL_BYTES
     return st.f_bavail * st.f_bsize
 
+
+NO_PLUGIN_FROM_A_RULE: Final = (
+    "this build does not run in pynixd's sandbox on the host, so a rule cannot give it the plugin"
+)
 
 NO_MEMORY_LIMIT: Final = "this machine cannot hold the build to its memory limit: it gets no cgroup of its own here"
 

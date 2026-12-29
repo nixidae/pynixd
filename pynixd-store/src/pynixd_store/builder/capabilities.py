@@ -50,7 +50,11 @@ SWITCHES: Final[Mapping[str, str]] = MappingProxyType(
 MEMORY_LIMIT_FEATURE: Final = "pynixd-memory-limit"
 """What a sandbox offers that can hold one build to a number of bytes. pynixd's own name; a rule asks for it, and no derivation."""
 
-TERM_FEATURES: Final[frozenset[str]] = frozenset({MEMORY_LIMIT_FEATURE})
+RULE_PLUGINS_FEATURE: Final = "pynixd-rule-plugins"
+"""What a sandbox offers that gives a build a derivation plugin its derivation does not require. Beside the plugin's own feature:
+a derivation can require that one too, so it does not say that the builder reads plugins from a rule."""
+
+TERM_FEATURES: Final[frozenset[str]] = frozenset({MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE})
 """The features that only a term of a build asks for (:mod:`pynixd.terms`). A store offers one only when it says so, and an error
 lists one only to who asked for it: in a derivation it means nothing."""
 

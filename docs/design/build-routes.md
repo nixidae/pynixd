@@ -349,7 +349,7 @@ A restart of pynixd ends the request, as today. The client asks again and sends 
 | A route rests, as another client wants the build | one line to the client; log `route_rests` |
 | A build ran here although a client had a route | the placement trace has the reason. Today the same trace says only that the local store won |
 
-A counter `pynixd_routes_total` has the label `result`: `none`, `pool`, `builders`, `limits`, `rests`, `timeout` and `failed`. Its label `source` says whose
+A counter `pynixd_routes_total` has the label `result`: `none`, `pool`, `builders`, `limits`, `sandbox`, `rests`, `timeout` and `failed`. Its label `source` says whose
 rule it was: `host` or `client`, and `session` for a build that rests with `pynixd-pool-only`. When several rules are asked, `pool` counts for the one that decides, and
 `none` for the others.
 

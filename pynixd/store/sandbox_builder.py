@@ -48,8 +48,9 @@ from ..connection import KEPT_FROM_THE_DAEMON
 from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
-from ..system_features import terms_of
+from ..system_features import UNKNOWN_PATH_KINDS, answers_for, terms_of
 from ..terms import NO_TERMS, TERM_FEATURES
+from ..unvouched import UnvouchedPaths
 from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
@@ -169,6 +170,7 @@ class SandboxBuilder:
             if runner is not None
             else None
         )
+        self._signs_each_path = spec.bucket is not None
         self.plugins = derivation_plugins(spec.derivation_plugins, PluginContext(target.engine.layout.state_dir))
 
     async def build_derivation(self, request: BuildDerivationRequest) -> BuildDerivationResponse | None:
@@ -275,16 +277,23 @@ class SandboxBuilder:
     @property
     def term_features(self) -> frozenset[str]:
         """The features of the terms that this sandbox can hold (:mod:`pynixd.terms`). A build in a VM or a pod's container
-        has no cgroup of this machine that measures it."""
+        has no cgroup of this machine that measures it, and no place for a plugin. A bucket signs each of its paths, also
+        one that a plugin of a rule changed."""
         elsewhere = (self.runner_sandbox, self.sibling_sandbox, self.build_vm, self.darwin_build_vm)
-        if any(site is not None for site in elsewhere) or not limits_memory():
+        if any(site is not None for site in elsewhere):
             return frozenset()
-        return frozenset({capabilities.MEMORY_LIMIT_FEATURE})
+        memory = {capabilities.MEMORY_LIMIT_FEATURE} if limits_memory() else set[str]()
+        plugins = self.plugins.features and not self._signs_each_path
+        return frozenset(memory | ({capabilities.RULE_PLUGINS_FEATURE} if plugins else set()))
 
     def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
         """*settings* with what pynixd's own settings say: the features of the plugins, those of the terms and the
         registered labels, each granted as nix.conf grants one, ``only_no_chroot`` and ``require_own_proc``."""
         granted = self.plugin_features | self.term_features | self.registered_labels
+        layout = self.target.engine.layout
+        if settings.sandbox == "false" and layout.store_dir == layout.real_store_dir:
+            # No build here has a place for a plugin. One that a derivation requires may do without the sandbox.
+            granted -= {capabilities.RULE_PLUGINS_FEATURE}
         # Nix's settings cannot grant what this sandbox does not hold.
         declared = settings.system_features - TERM_FEATURES
         if (
@@ -308,11 +317,20 @@ class SandboxBuilder:
         self.registered_labels |= labels
 
     def _plugin_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the plugins refuse *request* before it starts: it requires the features of two, or one is off here."""
+        """Why the plugins refuse *request* before it starts: it asks for two, one is off here, or a rule adds one where
+        none can be added."""
+        added = terms_of(request).plugins
         try:
-            plugin = self.plugins.for_derivation(request.derivation)
+            plugin = self.plugins.for_build(request.derivation, added)
         except PluginError as e:
             return str(e)
+        if added:
+            if capabilities.RULE_PLUGINS_FEATURE not in self.term_features or not self.plugins.features.issuperset(
+                added
+            ):
+                return f"a rule gives the build {terms_of(request).words()}, and this store cannot do that"
+            if any(output.kind in UNKNOWN_PATH_KINDS for output in request.derivation.outputs.values()):
+                return "a rule gives the build a plugin, and this needs outputs with paths known before the build"
         if plugin is not None and plugin.feature not in self.plugin_features:
             return f"the plugin {plugin.name} builds nothing in a pod's container"
         return None
@@ -483,6 +501,8 @@ class SandboxBuilder:
         most_memory = terms.memory
         if terms != NO_TERMS:
             log.info("build_terms", drv=drv_path, terms=terms.words())
+        if not answers_for(request):
+            settings = dataclasses.replace(settings, secret_key_files=(), post_build_hook="")
         own_limit = False
         await activity.start()
         self.running += 1
@@ -505,7 +525,8 @@ class SandboxBuilder:
                     sample_seconds=self.usage_sample_seconds,
                     aws_credentials=_aws_credentials,
                     helpers=self.target.daemon_client.helpers,
-                    plugin=self.plugins.for_derivation(request.derivation),
+                    plugin=self.plugins.for_build(request.derivation, terms.plugins),
+                    plugin_by_rule=bool(terms.plugins),
                     most_memory=most_memory,
                 )
                 own_limit = most_memory is not None and bool(used) and used[-1].own_limit_hits > 0
@@ -534,8 +555,12 @@ class SandboxBuilder:
                     request, ((name, info.path) for name, info in built.outputs.items()), settings
                 )
             # Inside `actBuild`, which the goal keeps until it ends (`derivation-building-goal.cc:1079`).
-            if settings.post_build_hook and built.status is BuildResultStatus.BUILT:
-                failure = await self.hook.run(settings, request.drv_path, built.paths.values(), on_log)
+            if (
+                settings.post_build_hook
+                and built.status is BuildResultStatus.BUILT
+                and (vouched := await self._vouched(built))
+            ):
+                failure = await self.hook.run(settings, request.drv_path, vouched, on_log)
                 if failure is not None:
                     built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
         finally:
@@ -587,6 +612,14 @@ class SandboxBuilder:
                 resources=resources,
             )
         )
+
+    async def _vouched(self, built: local_builder.LocalBuildResult) -> list[StorePath]:
+        """The outputs for which pynixd answers: those that *built* made now, and those that were there and are not
+        :data:`~pynixd_store.held_by_tables.UNVOUCHED`."""
+        made = {info.path for info in built.outputs.values()}
+        there = set(built.paths.values()) - made
+        unvouched = await UnvouchedPaths(self.target).among(there)
+        return [path for path in built.paths.values() if path not in unvouched]
 
     async def probe(self) -> Proof:
         """What this sandbox builds into its target: nix.conf's systems and features, proven by builds.

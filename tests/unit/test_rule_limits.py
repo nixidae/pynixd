@@ -244,12 +244,16 @@ async def test_a_build_with_limits_says_no_line_of_its_own() -> None:
 
 
 def _goal(
-    scheduler: _QueueScheduler, name: str, limits: Mapping[Limit, SetLimit], request_id: int = 1
+    scheduler: _QueueScheduler,
+    name: str,
+    limits: Mapping[Limit, SetLimit],
+    request_id: int = 1,
+    plugins: tuple[str, ...] = (),
 ) -> BuildDerivationGoal:
     engine = FakeEngine(cast("Any", scheduler))
     cast("SimpleNamespace", engine.ctx).daemon_header = HOST
     engine.request_id = RequestId(request_id)
-    goal = BuildDerivationGoal(cast("GoalEngine", engine), with_terms(request(name), terms_from(limits)))
+    goal = BuildDerivationGoal(cast("GoalEngine", engine), with_terms(request(name), terms_from(limits, plugins)))
     goal.limits = limits
     return goal
 
@@ -338,11 +342,20 @@ async def test_words_in_the_log_of_a_failed_build_blame_no_rule() -> None:
     assert await _times_out(goal, scheduler, log, BuildResultStatus.PERMANENT_FAILURE) == log
 
 
-@pytest.mark.parametrize(("theirs", "reads"), [(2 * GIB, "a memory limit of 2 GiB"), (None, "no memory limit")])
-async def test_a_client_whose_memory_limit_does_not_count_reads_so(theirs: int | None, reads: str) -> None:
+@pytest.mark.parametrize(
+    ("theirs", "plugins", "reads"),
+    [
+        (2 * GIB, (), "a memory limit of 2 GiB"),
+        (None, (), "no memory limit and no plugin"),
+        (GIB, ("marking",), "a memory limit of 1 GiB and the plugin 'marking'"),
+    ],
+)
+async def test_a_client_whose_terms_do_not_count_reads_so(
+    theirs: int | None, plugins: tuple[str, ...], reads: str
+) -> None:
     """Two derivations of one request can resolve to one build too: neither may lose its limit without a word."""
     scheduler = _QueueScheduler()
-    first = _goal(scheduler, "a", _set(cores=1) if theirs is None else _set(memory=theirs), 1)
+    first = _goal(scheduler, "a", _set(cores=1) if theirs is None else _set(memory=theirs), 1, plugins)
     second = _goal(scheduler, "a", _set(memory=GIB), 2)
     said: list[str] = []
     client = _client()
@@ -363,7 +376,7 @@ async def test_a_client_whose_memory_limit_does_not_count_reads_so(theirs: int |
             for goal in (first, second):
                 goal.cancel()
     assert said == [
-        f"pynixd: this build started before, for another request. It has {reads}, not a memory limit of 1 GiB\n"
+        f"pynixd: this build started before, for another request, with {reads}. Your request has a memory limit of 1 GiB\n"
     ]
 
 

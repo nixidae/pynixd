@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
+    from .unvouched import UnvouchedPaths
 
 log = structlog.get_logger(__name__)
 
@@ -46,11 +47,13 @@ class Signer:
         key_files: Callable[[], Awaitable[Iterable[str]]],
         *,
         sign_added_paths: bool,
+        unvouched: UnvouchedPaths | None = None,
     ) -> None:
         self.store = store
         self._key_files = key_files
         self.sign_added_paths = sign_added_paths
         """Whether what an admin adds is signed (:attr:`~PynixdSettings.sign_added_paths`)."""
+        self._unvouched = unvouched
 
     async def sign(
         self, paths: Iterable[StorePath | str], *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
@@ -80,13 +83,19 @@ class Signer:
     ) -> list[Realisation]:
         """Each hash-keyed realisation with a signature of each key: Nix 2.34's ``signRealisation``.
 
-        It signs with the worker's ``secret-key-files``, which a trusted client's override replaces: *key_files*.
+        It signs with the worker's ``secret-key-files``, which a trusted client's override replaces: *key_files*. Not one
+        whose path pynixd does not answer for: the request that asks may have joined the build of another one, which had a plugin.
         """
         files = await self._key_files() if key_files is None else key_files
         keys = await anyio.to_thread.run_sync(read_secret_keys, files)
         signed = []
+        realisations = list(realisations)
+        paths = {
+            StorePath(str(each.out_path)).with_store_prefix() for each in realisations if each.out_path is not None
+        }
+        unvouched = set[StorePath]() if self._unvouched is None else await self._unvouched.among(paths)
         for realisation in realisations:
-            if realisation.out_path is None:
+            if realisation.out_path is None or StorePath(str(realisation.out_path)).with_store_prefix() in unvouched:
                 signed.append(realisation)
                 continue
             fingerprint = hash_keyed_realisation_fingerprint(

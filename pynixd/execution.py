@@ -50,6 +50,7 @@ from .serde import (
     AddTempRootRequest,
     AddTempRootsRequest,
     BuildDerivationResponse,
+    BuildMode,
     BuildResultStatus,
     DrvOutput,
     LogNext,
@@ -59,7 +60,7 @@ from .serde import (
 from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
 from .store.build_pod_parts import NoNodeNow, PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
-from .system_features import effective_required_features, terms_of, vouched_for
+from .system_features import answers_for, effective_required_features, terms_of
 from .tracing import Phase
 from .trust import warning_text
 from .wire import FEATURE_ADD_TEMP_ROOTS
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from .serde import BuildDerivationRequest, BuildResult
     from .service import StoreService
     from .store.build_pods import PodAttempt
+    from .unvouched import UnvouchedPaths
 
 log = structlog.get_logger(__name__)
 
@@ -353,7 +355,12 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
 
 def unvouched(build: QueuedBuild) -> bool:
     """Whether pynixd does not answer for what *build* made (:func:`~pynixd.system_features.vouched_for`)."""
-    return not vouched_for(build.request.derivation.required_system_features)
+    return not answers_for(build.request)
+
+
+def vouched_outputs(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePathSet:
+    """The outputs of *build* for which pynixd answers: those that it signs, and gives to a hook and to other stores."""
+    return set[StorePath]() if unvouched(build) else output_paths(build, resp) - build.left_unvouched
 
 
 def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
@@ -729,7 +736,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         ca_derivations: Callable[[], bool] = lambda: False,
         builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
         stager: Stager | None = None,
-        note_unvouched: Callable[[Collection[str]], Awaitable[None]] | None = None,
+        unvouched_paths: UnvouchedPaths | None = None,
     ) -> None:
         self.queue = queue
         self.local = local
@@ -755,7 +762,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
-        self._note_unvouched = note_unvouched
+        self._unvouched_paths = unvouched_paths
         """Records the outputs that pynixd does not answer for, where the cold tier reads it."""
         self.ca_derivations = ca_derivations
         """Whether the local store keeps a build trace: ``ca-derivations`` is on."""
@@ -791,6 +798,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build_resp: BuildDerivationResponse | None = None
         completed = False
         try:
+            # Before the build: the cold tier uploads a path as soon as it is valid.
+            await self._note_who_answers(build)
             async with self.stager.staging(str(build.request.drv_path), build.absent_inputs) as staged:
                 if (pods := self._pods(store)) is not None:
                     build_resp, completed = await self.build_in_pod(build, pods, store, staged)
@@ -808,11 +817,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                         await staged.into_local(StorePath(str(p)) for p in build.request.derivation.input_srcs)
                         await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
                     return
-                if unvouched(build) and self._note_unvouched is not None:
-                    # Before the build: the cold tier uploads a path as soon as it is valid.
-                    await self._note_unvouched([str(p) for p in build.request.derivation.output_paths().values()])
                 build_resp, completed = await self._build_remote(
-                    build, self._talks(store), store, confined=unvouched(build), staged=staged
+                    build,
+                    self._talks(store),
+                    store,
+                    confined=unvouched(build) or bool(build.left_unvouched),
+                    staged=staged,
                 )
 
         except Exception as e:
@@ -872,6 +882,35 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             )
         await build.post_log_and_fanout(LogNext(text=text))
 
+    async def _note_who_answers(self, build: QueuedBuild) -> None:
+        """Record the outputs that *build* will make as unvouched, or find those that an older build left so."""
+        build.left_unvouched = frozenset()
+        rows, mode = self._unvouched_paths, build.request.build_mode
+        if rows is None:
+            return
+        paths = {path for path in build.request.derivation.output_paths().values() if path != StorePath("")}
+        if not unvouched(build):
+            build.left_unvouched = frozenset(await rows.among(paths))
+            return
+        # One that is there stays as it is, also in a check. Only a repair makes it again.
+        await rows.add(paths if mode == BuildMode.REPAIR else paths - await self.local.query_valid_paths(paths))
+
+    async def _to_make_again(self, build: QueuedBuild, target: Reads) -> set[StorePath]:
+        """The outputs in :attr:`QueuedBuild.left_unvouched` that *build* on *target* has to make: neither this store nor
+        *target* has them. A builder that has one keeps it, and nothing in its answer says so."""
+        gone = set(build.left_unvouched)
+        for store in (self.local, target):
+            if gone:
+                gone -= await store.query_valid_paths(gone)
+        return gone
+
+    async def _made_again(self, build: QueuedBuild, resp: BuildDerivationResponse, again: set[StorePath]) -> None:
+        """pynixd answers for the outputs *again*, which *build* made. After they are here and not before: a build that
+        fails can go to a builder that has the old ones."""
+        if again and self._unvouched_paths is not None and resp.result.status == BuildResultStatus.BUILT:
+            await self._unvouched_paths.forget(again)
+            build.left_unvouched -= again
+
     async def _build_remote(
         self,
         build: QueuedBuild,
@@ -898,6 +937,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             build.options, charged.builds_here, build.cores_cap, keep_failed=self.settings.keep_failed_on_builders
         )
         may_defer = await self._may_defer(build, charged, confined=confined)
+        again = await self._to_make_again(build, target)
         outcome = await self.remote.build(
             build,
             target,
@@ -936,6 +976,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         # path that is not there. The error it got named the missing path,
         # never the copy that failed. Issue #12.
         try:
+            if outcome.pull_error is None:
+                await self._made_again(build, resp, again)
             await self.keep_outputs(build, resp, charged=charged, source=target.store_id, pull_error=outcome.pull_error)
         except Exception as e:
             log.exception("output_pull_failed", build_id=build.build_id, store_id=charged.store_id)
@@ -1031,6 +1073,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             await build.post_log(message)
 
         verbosity = build.options.verbosity if build.options is not None else Verbosity.INFO
+        again = await self._to_make_again(build, sandbox.target)
         try:
             with build.trace.phase(Phase.BUILD):
                 resp = without_error_prefix(
@@ -1063,6 +1106,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 await self.queue.fail(build.build_id, reason)
                 self.trigger()
                 return
+        await self._made_again(build, resp, again)
         resp = await self.post_build_hook_here(build, store, resp)
         if result_succeeded(resp.result):
             await self._record_observation(build, resp)
@@ -1194,11 +1238,13 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         NIX-DEVIATION (#27): Nix runs the hook after any build. A hook is how outputs are signed and pushed, and pynixd
         does not answer for a build outside the sandbox on a pool's machine (:func:`unvouched`).
         """
-        if store.builds_here or self.post_build_hook is None or not result_succeeded(resp.result) or unvouched(build):
+        if store.builds_here or self.post_build_hook is None or not result_succeeded(resp.result):
             return resp
-        failed = await self.post_build_hook.after(
-            build.request, build.options, output_paths(build, resp), build.post_log_and_fanout
-        )
+        vouched = vouched_outputs(build, resp)
+        # An answer can name no output, and Nix runs the hook all the same.
+        if not vouched and (unvouched(build) or build.left_unvouched):
+            return resp
+        failed = await self.post_build_hook.after(build.request, build.options, vouched, build.post_log_and_fanout)
         if failed is None:
             return resp
         return resp.model_copy(update={"result": failure(failed)})
@@ -1293,7 +1339,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         # not build. A client's own builder signs nothing with pynixd's key.
         signer = self._signer()
         if signer is not None and not charged.builds_here and not charged.session_only and not unvouched(build):
-            await signer.sign_pulled(all_output_paths)
+            await signer.sign_pulled(vouched_outputs(build, resp))
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.
         for path in all_output_paths:

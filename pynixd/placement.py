@@ -1789,7 +1789,9 @@ class Placer[S: PlacedStore]:
                 f"\nAvailable features: {{{', '.join(sorted(available - (TERM_FEATURES - required)))}}}"
             )
         if (terms := terms_of(build.request)).features - available:
-            reasons += f"\nA rule gives the build {terms.words()}, and no such store can hold it to that"
+            reasons += f"\nA rule gives the build {terms.words()}, and no such store can do that"
+            if terms.plugins:
+                reasons += ". A store has the plugins that its setting 'derivation_plugins' names"
         if build.not_here or build.rule is not None:
             reasons += f"\nIt may only run on {build.place_words()}"
         if not here_only:

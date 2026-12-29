@@ -59,7 +59,7 @@ from .config import (
 from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .context import PynixdContext, StoreStart
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
-from .execution import output_paths
+from .execution import vouched_outputs
 from .gc import Collector, cold_tier_of, store_usage
 from .goals import GoalEngine
 from .goals.substitute_paths import staging_importer, valid_substituting
@@ -92,6 +92,7 @@ from .tracing import NO_TRACING
 from .tracing_log import LoggedTracing
 from .trusted_file import Owners
 from .unix_server import UnixServer, bind_unix_server, serve_adopted, serve_unix_clients
+from .unvouched import UnvouchedPaths
 from .worker_threads import WorkerThreadUse
 
 if TYPE_CHECKING:
@@ -279,6 +280,7 @@ def _signer(local_store: Store) -> Signer | None:
         local_store,
         key_files,
         sign_added_paths=local_store.host.settings.sign_added_paths,
+        unvouched=UnvouchedPaths(local_store),
     )
 
 
@@ -1756,8 +1758,10 @@ class Server:
             raise
 
     def _hand_on_built_outputs(self, build: QueuedBuild, response: BuildDerivationResponse) -> None:
-        """Give the outputs of a build that succeeded to each store that keeps them: the GitHub Actions cache."""
-        paths = output_paths(build, response)
+        """Give the outputs of a build that succeeded to each store that keeps them: the GitHub Actions cache. Not those
+        that pynixd does not answer for."""
+        if not (paths := vouched_outputs(build, response)):
+            return
         for store in self.ctx.stores.values():
             store.take_built_outputs(self.ctx.local_store, paths)
 

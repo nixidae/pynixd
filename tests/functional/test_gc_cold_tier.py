@@ -30,6 +30,7 @@ from pynixd.exceptions import BackendError, CacheFault, NarGone
 from pynixd.gc import Collector
 from pynixd.store import S3BinaryCacheStore, Store, local_store_for
 from pynixd.unix_socket import open_unix_connection
+from pynixd.unvouched import UnvouchedPaths
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.gc import GarbagePlanner
 from pynixd_store.gc_sql import Bound, SqlPlan
@@ -180,7 +181,7 @@ async def test_what_a_build_outside_the_sandbox_made_goes_up_without_a_signature
     with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
         async with _pynixd(lab, tmp_path, bucket.endpoint) as (server, tier):
             assert server.ctx.scheduler is not None
-            await server.ctx.scheduler._note_unvouched([lab.child])
+            await UnvouchedPaths(server.ctx.local_store).add([StorePath(lab.child)])
             assert await _plan(server) == set(), "the note covers no path: nothing may be deleted for it"
             if workers:
                 async with _uploading(tier, workers) as uploader:

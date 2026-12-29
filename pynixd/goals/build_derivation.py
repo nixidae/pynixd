@@ -302,7 +302,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         elif queued is not None and (mine := terms_of(self.request)) != (theirs := terms_of(queued.request)):
             log.info("build_terms_of_another", build_id=int(build_id), terms=theirs.words(), left=mine.words())
             text = (
-                f"pynixd: this build started before, for another request. It has {theirs.words()}, not {mine.words()}\n"
+                f"pynixd: this build started before, for another request, with {theirs.words()}. Your request has "
+                f"{mine.words()}\n"
             )
             for client in list(self._subscribers):
                 await client.send(LogNext(text=text))

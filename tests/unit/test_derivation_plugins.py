@@ -31,9 +31,9 @@ def test_a_derivation_gets_the_plugin_of_the_feature_it_requires() -> None:
     plugins = DerivationPlugins.of([_plugin("a"), _plugin("b", "other")])
 
     assert plugins.features == {"a", "b"}
-    assert plugins.for_derivation(_drv("kvm b")) == _plugin("b", "other")
-    assert plugins.for_derivation(_drv("kvm")) is None
-    assert plugins.for_derivation(_drv("")) is None
+    assert plugins.for_build(_drv("kvm b")) == _plugin("b", "other")
+    assert plugins.for_build(_drv("kvm")) is None
+    assert plugins.for_build(_drv("")) is None
 
 
 def test_two_plugins_for_one_feature_do_not_load() -> None:
@@ -45,7 +45,7 @@ def test_a_derivation_that_requires_two_plugins_is_refused() -> None:
     plugins = DerivationPlugins.of([_plugin("a"), _plugin("b", "other")])
 
     with pytest.raises(PluginError, match="requires the features 'a', 'b', of more than one plugin"):
-        plugins.for_derivation(_drv("b a"))
+        plugins.for_build(_drv("b a"))
 
 
 def test_the_factory_gets_its_options_and_the_store_context() -> None:

@@ -1,6 +1,6 @@
 # The terms of a build
 
-Status (2026-12-29): reviewed twice, nixidae/nixidae#2410. Steps 1 and 2 are built: `limits.memory` works. The plugins are not built. This is step 6 of [what a rule decides](rules.md).
+Status (2026-12-29): reviewed twice, nixidae/nixidae#2410. Steps 1 to 3 are built: `limits.memory` and `sandbox.plugins` work. The kind `extra` is not built. This is step 6 of [what a rule decides](rules.md).
 
 The *terms* of a build are what it must get from its builder and what its derivation does not say: a memory limit, or a plugin that adds a path or a
 variable. A rule sets them. A builder builds with the terms, or not at all.
@@ -62,11 +62,13 @@ derivation_plugins = [
 
 ### Terms are features beside the derivation
 
-Each term needs one feature of the builder: `pynixd-memory-limit`, or the feature of the plugin (`impure-cache`, `extra-sccache`). The features of a build are those that its derivation requires and those of its terms.
+A term needs features of the builder: `pynixd-memory-limit`, or the feature of the plugin (`impure-cache`) and `pynixd-rule-plugins`. The features of a build are those that its derivation requires and those of its terms.
 `effective_required_features` takes the request in place of the derivation, so all that ask it get both. The derivation itself does not change, and the build does not see them.
 `derivation_features` reads the derivation alone: for the facts of a rule, which come before the ruling.
 
-- A pool predicts the features of its plugins as today, and `pynixd-memory-limit` for Linux machines. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
+- **Why a plugin needs two.** A derivation can require the feature of a plugin too. So a pynixd that does not read plugins from terms offers it as well: an older one in front of the
+  builders, or one that knows only the memory limit. `pynixd-rule-plugins` says that the builder reads them.
+- A pool predicts the features of its plugins as today, `pynixd-rule-plugins` when it has any, and `pynixd-memory-limit` for Linux machines. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
   A template can pin an old installer, so this is no rare case.
 - **Nobody declares such a feature.** A pool's ticket names the pool's features, and a machine repeats them as its own. An older installer would claim what it cannot do.
   So the ticket, the registration and `system-features` in nix.conf do not count for it. Only the sandbox itself offers it.
@@ -100,12 +102,13 @@ Each term needs one feature of the builder: `pynixd-memory-limit`, or the featur
 
 ### Plugins from a rule
 
-`sandbox.plugins` is a list of names. pynixd adds the feature of each to the build.
+`sandbox.plugins` is a list of names. A name is the feature that the plugin serves: that is what each pynixd sees of the others. One that the derivation requires itself is left out.
 
 - **A plugin sees no difference.** `impure-cache` still reads its key from `impureCacheKey` in the derivation. So a recipe can name its cache, work without it, and get it by a rule on the machines that have one.
 - **`extra`** is a new built-in kind: `name`, `env`, `paths`. It adds and does nothing else, so a build can have several of them beside one other plugin. Two that give the same variable or path are an error in the settings.
-- **An unknown name** fails the build before its inputs: neither this host, nor a store, nor a pool has it.
-- **Only in pynixd's sandbox on the host.** A build without the sandbox (`__noChroot`, a fixed output with `sandbox = relaxed`), in a VM or by an external builder has no place to add a path. It fails, as `impure-cache` does today.
+- **What no builder can do fails before the inputs** (`rule_plugins.added_plugins`): a name that neither this host, nor a store, nor a pool has; two plugins; no `impureCacheKey` for `impure-cache`. While a builder of
+  the settings has not said what it has, a name can be its plugin, and the build fails later, for lack of a store. The builder checks again.
+- **Only in pynixd's sandbox on the host.** A build without the sandbox (`__noChroot`, a fixed output with `sandbox = relaxed`), in a VM or by an external builder has no place to add a path. It fails for good, as nearly each such cause is in the derivation. A host with `sandbox = false` does not offer `pynixd-rule-plugins`.
 - **Only outputs whose path is known before the build.** Others fail, as for the feature `unsandboxed`: the row that keeps them unsigned is written before the build.
 
 **Variables.** A name that the build has already fails it: a name in its environment, an attribute, one in `passAsFile`, an output. A structured attribute counts too, as stdenv reads `.attrs.sh` over the environment. Values stay out of the log. They are no secret all the same: the settings are in the store, and the build can print them.
@@ -123,10 +126,19 @@ A plugin from a rule can change an output, and not its path. pynixd does not ans
 | the signature on a pulled output and on a realisation, the post-build hook, deferred outputs | as for `unsandboxed`, by the same test |
 | the signature and the hook of a build on this host and on the builder | none. New: the settings of this build have no `secret_key_files` and no `post_build_hook` |
 | the stores that take each built output (`_hand_on_built_outputs`, the cache of GitHub Actions) | nothing. New |
-| the row `unvouched` | written before the build, also here. A build for which pynixd answers takes the row away: without that, a path stays unsigned after the rule is gone |
-| a store in a bucket, which signs each path | not together with such a plugin: `sandbox.plugins` fails there, as `allow_no_chroot` does in the settings |
+| the row `unvouched` | one for each output, written before the build, also here. Not for an output that is there already, and not for a check: these stay as they are |
+| a plain build of a path with a row | takes the row away once the new output is here: without that, a path stays unsigned after the rule is gone. Only for an output that neither this host nor the builder had before the build. A builder that has the old one keeps it, and its answer does not say so |
+| a build with such an old output beside a new one | signs, hooks and hands on the new one alone |
+| a plain check of a path with a row | signs nothing, and the row stays: the old output is the one that is here |
+| a request that joined the build of another one | asks the row before it signs a realisation, as its own request has no plugin |
+| a store in a bucket, which signs each path | not together with such a plugin: `sandbox.plugins` fails there, as `allow_no_chroot` does in the settings, and a builder with such a store does not offer `pynixd-rule-plugins` |
 
 An output is valid on this host, as each built path is. A build that uses it is signed.
+
+**What stays open.** Two pynixd that share one builder know nothing of each other's rows. When one built a path with a plugin there, and the other one then asks the builder for the plain build, it
+gets that output and signs it. This needs two controllers with different rules, one builder that lives longer than a build, and the same derivation.
+A plain build takes the row away after its output is valid, so a cold tier can upload that output in between, without a signature. The other order is worse: a build that fails would lose the row, and the next one could
+sign the old output of a builder. A path that was deleted and then comes from a cache keeps its row too: it has the signatures of the cache, and none of pynixd's.
 
 ### Two clients
 
@@ -159,7 +171,9 @@ The first request runs, and the others join, as for a place. A client whose own 
 ## Upgrade
 
 - No table and no ticket field changes. An older installer does not know the kind `extra`: its pynixd does not start with it, so a pool that gets the first `extra` needs a new installer. The guide says so.
-- An older builder names neither the feature nor the operation, and gets no such build.
+- An older builder names neither the feature nor the operation, and gets no such build. One of step 2 names the operation and the feature `impure-cache`, and not `pynixd-rule-plugins`. It refuses each key of the terms
+  that it does not know, so a term that is not set is not on the wire. When such a one stands *in front of* newer builders, it repeats their features, `pynixd-rule-plugins` too, and then refuses the build with an error that names
+  the key. So update the instance in front first.
 - The way back: an older pynixd refuses the kind `extra`, `limits.memory` and `sandbox`, each by name. The old generation has none of them.
 
 ## Tests
@@ -182,7 +196,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 
 1. The lock of `impure-cache`, by itself. Built: a build that was cancelled while it waited kept the key for ever.
 2. The operation, the features, and `limits.memory`. Built.
-3. `sandbox.plugins` for the plugins of today, with the outputs. The page on [trust](../trust.md) changes in the same commit.
+3. `sandbox.plugins` for the plugins of today, with the outputs. Built. The page on [trust](../trust.md) changed in the same commit.
 4. The kind `extra`.
 
 ## Findings
@@ -218,6 +232,18 @@ A review of the code of step 2, on the same day:
 | A builder with `systems` in the settings never offers a term | accepted | its handshake decides about terms, whatever the settings say |
 | A build that the machine killed asks for more room than its limit | accepted | capped, as in placement |
 | A builder fetches a fixed-output input again without the limit | documented | no rule is asked for such a download, and each limit is lost there. The guide says so |
+
+A review of the code of step 3, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A plain build takes the row away before it runs. When it fails, the next one can sign the old output of a builder | accepted | the row goes after the output is here |
+| With several outputs, one answer counts for all: an old output is signed beside a new one | accepted | each output counts for itself, and pynixd asks the builder which ones it has |
+| A rule fails while a builder that dials in is away | accepted | what such a builder had counts |
+| A derivation that requires the plugin itself fails when its only builder is an older one | accepted | such a name is left out before the check |
+| A host with `sandbox = false` offers the plugins and then fails the build | accepted | it does not offer them |
+| An instance of step 2 in front of newer builders | documented | above |
+| A plain check of an output that a plugin changed signs the old one, and hands it to the hook and the caches | accepted | found by a planted fault that no test saw. A check asks the rows too |
 
 ## Open
 

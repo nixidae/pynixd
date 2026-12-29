@@ -32,7 +32,6 @@ from pynixd_store import active_builds
 from pynixd_store.build_stats import (
     identity_of,
 )
-from pynixd_store.held_by_tables import UNVOUCHED
 from pynixd_store.hintfmt import magenta
 
 from . import metrics, state
@@ -74,8 +73,9 @@ from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
-from .system_features import derivation_features, effective_required_features
-from .terms import NO_TERMS, Terms
+from .system_features import KNOWN_FEATURES, derivation_features, effective_required_features
+from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, Terms
+from .unvouched import UnvouchedPaths
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence, Set
@@ -304,14 +304,31 @@ class Scheduler:
             stager=Stager(
                 local, importer, self._staging_roots, puller=lambda hold: functools.partial(self._pull_held, hold)
             ),
-            note_unvouched=self._note_unvouched,
+            unvouched_paths=UnvouchedPaths(local),
         )
         for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(builder.store)
 
-    async def _note_unvouched(self, paths: Collection[str]) -> None:
-        if (db := self.local_store.db) is not None:
-            await db.held_by.record(UNVOUCHED, paths, int(time.time()))
+    def plugins_for_rules(self) -> frozenset[str] | None:
+        """The derivation plugins that this host, a builder or a pool can give a build, by the feature of each. ``None``
+        while a builder of the settings has not said what it has."""
+        settings = self.ctx.settings
+        found = {spec.feature for pool in settings.provisioning.pools for spec in pool.derivation_plugins}
+        if (sandbox := self.local_store.sandbox_builder) is not None and any(
+            RULE_PLUGINS_FEATURE in features for features in self.local_store.feature_matrix.values()
+        ):
+            found |= sandbox.plugin_features
+        matrices = [store.feature_matrix for store_id, store in self.stores.items() if store_id != LOCAL_STORE_ID]
+        for matrix in [*matrices, self.coming.known()]:
+            for features in matrix.values():
+                if RULE_PLUGINS_FEATURE in features:
+                    # A builder names its labels and its plugins alike.
+                    found |= features - KNOWN_FEATURES - TERM_FEATURES
+        builders = {
+            StoreId(name) for name, spec in settings.stores.items() if name != LOCAL_STORE_ID and not spec.no_schedule
+        }
+        silent = any(name not in self.stores or not self.stores[name].feature_matrix for name in builders)
+        return None if silent else frozenset(found)
 
     def builder_for(self, store: ScheduledStore, builds_into: Store) -> Builder:
         """The builder of *store*, made on first sight; another store object under a known id is another builder."""
