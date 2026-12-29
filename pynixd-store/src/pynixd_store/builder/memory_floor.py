@@ -49,8 +49,8 @@ SAMPLE_SECONDS: Final = 0.1
 """Seconds between two moves while a build runs. ``MemAvailable`` gives no event, and a PSI trigger fires only once tasks
 stall. What other work takes in this time comes from the floor."""
 AFTER_SECONDS: Final = 30.0
-"""How long page cache gives way after the last build on a machine that is short of memory. Other work reads back what it
-lost, and that swapped out 80 MiB of an idle service when nothing made room."""
+"""How long page cache gives way after the last build. Other work reads back what it lost, and that swapped out 80 MiB of
+an idle service when nothing made room."""
 LEAST_CACHE: Final = 16 * 1024 * 1024
 """With less page cache than this in ``builds``, the kernel would search it in vain."""
 OWN_CACHE: Final = 256 * 1024 * 1024
@@ -61,11 +61,12 @@ LEAST_MISSED: Final = 64 * 1024 * 1024
 MISSED_SHARE: Final = 0.25
 """Page cache is in use when more than this part of what was taken, and more than :data:`LEAST_MISSED`, is read again."""
 COUNT_SECONDS: Final = 10.0
-"""How long the two are counted before the count starts again."""
+"""How long the two are counted, at least, before the count starts again."""
 LEAST_PAUSE: Final = 1.0
 MOST_PAUSE: Final = 64.0
 FORGET_SECONDS: Final = 2 * MOST_PAUSE
-"""After this long without a request, what came back since says nothing about the last one."""
+"""After this long since the last pause began, the next one is short again: the longest pause, and as long again to watch the
+request after it. It counts time with no request too."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -187,54 +188,73 @@ class Cache:
     """Page cache that others use too, taken for as long as nobody misses it.
 
     A cgroup may have none left that the kernel can take, and what is taken from a program in use is read from the disk
-    again at once. To ask again then frees nothing, and keeps the disk busy. So a request that failed, or whose pages came
-    back, is followed by a pause, twice as long each time. After it one request tries again.
+    again. To ask again then frees nothing, and keeps the disk busy. So a request that failed, or whose pages came back, is
+    followed by a pause. After it one request tries again, and what comes back is watched for as long as the pause was. Each
+    time that pages come back, or a request fails, the pause is twice as long, until neither was seen for
+    :data:`FORGET_SECONDS`: a program that reads its files every few seconds shows only after as many that they were in use.
+
+    It asks also when all that the cgroup has is not enough. Page cache that nobody uses keeps idle work out of swap all the
+    same: with a rule against it, a build had 40 to 240 MiB of an idle service swapped out, and 0 without.
+
+    What came back is known from marks that the kernel keeps for the pages it took, and it drops marks too. With the
+    multi-generational LRU it told of 6 MiB when 300 had come back. :class:`SwapHold <pynixd_store.builder.swap_hold.SwapHold>`
+    turns that LRU off while builds run.
     """
 
     def __init__(self, reclaim: Path) -> None:
         self._reclaim, self._stat = reclaim, reclaim.with_name("memory.stat")
-        self._last = 0.0
+        self._last = self._next = self._missed_at = 0.0
         self._pause = 0.0
-        self._next = 0.0
+        self._tries = False
+        """The one request after a pause is due, or its pages are watched."""
         self._taken = 0
-        self._failed = False
         self._mark: tuple[float, int] | None = None
-        """When the kept count of :attr:`_taken` began, and the pages that had come back until then."""
+        """When the kept count of :attr:`_taken` began, and the bytes that had come back until then."""
+
+    @property
+    def waits(self) -> bool:
+        return time.monotonic() < self._next
 
     def free(self, size: int) -> None:
-        """Ask for up to *size* bytes, unless it is no use now."""
+        """Ask for a part of the *size* bytes that are missing, unless it is no use now."""
         now = time.monotonic()
         if size <= 0 or now < self._next:
             return
-        if now - self._last > FORGET_SECONDS:
-            self._pause, self._mark = 0.0, None
         back = cgroup.fields(self._stat.read_text())["workingset_refault_file"] * mmap.PAGESIZE
+        if now - self._last > MOST_PAUSE + (self._pause if self._tries else 0.0):
+            self._mark = None  # What came back in so long a time says nothing about the last request.
         if self._mark is not None:
             begun, before = self._mark
             missed = back - before
-            if self._failed or missed > max(LEAST_MISSED, self._taken * MISSED_SHARE):
-                self._pause = min(MOST_PAUSE, max(LEAST_PAUSE, self._pause * 2))
-                self._next, self._mark = now + self._pause, None
-                tell(
-                    Subsystem.YIELDING,
-                    "reclaim_pause",
-                    path=str(self._reclaim),
-                    seconds=self._pause,
-                    taken_mib=self._taken // MIB,
-                    missed_mib=missed // MIB,
-                )
+            if missed > max(LEAST_MISSED, self._taken * MISSED_SHARE):
+                self._wait(now, missed)
                 return
-            if self._pause or now - begun > COUNT_SECONDS:
-                self._mark = None
-                self._pause = self._pause / 2 if self._pause > LEAST_PAUSE else 0.0
+            if self._tries or now - begun > COUNT_SECONDS:
+                self._mark, self._tries = None, False
+        if now - self._missed_at > FORGET_SECONDS:
+            self._pause = 0.0
         if self._mark is None:
             self._mark, self._taken = (now, back), 0
         size = min(size, BITE)
         self._last = now
-        self._failed = not _asked(self._reclaim, size)
         self._taken += size
-        if self._pause:
-            self._next = now + LEAST_PAUSE
+        if not _asked(self._reclaim, size):
+            self._wait(now, 0)
+        elif self._tries:
+            self._next = now + self._pause
+
+    def _wait(self, now: float, missed: int) -> None:
+        self._pause = min(MOST_PAUSE, max(LEAST_PAUSE, self._pause * 2))
+        self._next, self._missed_at = now + self._pause, now
+        self._mark, self._tries = None, True
+        tell(
+            Subsystem.YIELDING,
+            "reclaim_pause",
+            path=str(self._reclaim),
+            seconds=self._pause,
+            taken_mib=self._taken // MIB,
+            missed_mib=missed // MIB,
+        )
 
 
 def _asked(reclaim: Path, size: int) -> bool:
@@ -254,9 +274,11 @@ class Ahead:
     What the builds read and wrote goes first, then what the rest of pynixd did, such as the paths that it copied into its
     store: *own* is the cgroup of pynixd. *shared*, that of a cgroup with other work, is last.
 
-    Without a build too: one in a pod of its own gets no limit from here, and its memory comes from the same machine. But
-    then others give way only while the machine has page cache to spare. Other work that fills a machine by itself needs
-    its last.
+    Others give way for builds of this process alone, so *shared* is asked while one runs and :data:`AFTER_SECONDS` longer.
+    For a build in a pod of its own the kernel makes room, as for any pod. Without a build, a
+    machine that uses all of its memory for page cache is well: pods that used 1 GB of it read 17 GB from the disk in a
+    minute, when it was asked then too (nixidae/nixidae#2408). A build that starts finds less free memory for it, and
+    where the floor is out of reach it had some 100 MiB more of an idle service swapped out.
     """
 
     def __init__(self, builds: Path, floor: int, shared: Frees | None, own: Path | None) -> None:
@@ -274,9 +296,11 @@ class Ahead:
             _asked(self._builds / "memory.reclaim", short)
         if self._own is not None:
             path, cache = self._own
-            cache.free(min(self._short(), held(path).cache - OWN_CACHE))
-        spare = available_bytes(MEMINFO.read_text()) >= self._floor
-        if self._shared is not None and (spare or time.monotonic() < self._until):
+            spare = held(path).cache - OWN_CACHE
+            cache.free(min(self._short(), spare))
+            if spare > BITE and not cache.waits:
+                return  # The next step takes more of it, and others keep theirs.
+        if self._shared is not None and time.monotonic() < self._until:
             self._shared.free(self._short())
 
     def _short(self) -> int:
@@ -317,7 +341,7 @@ async def keep(floor: int, others: Path | None, asked: Frees | None) -> None:
         limit, lift = partial(move, builds, floor, shared, Moves()), partial(_lift, builds)
         tg.start_soon(steer, builds, limit, lift, SAMPLE_SECONDS, IDLE_SECONDS)
         if frees is not None or reason is None:
-            # As often without a build: a server that reads its page cache back took 1 GiB in 0.5 s, and that swapped.
+            # As often without a build: the next one may take memory before a slower look sees it.
             ahead = Ahead(builds, floor, frees, own if reason is None else None)
             tg.start_soon(steer, builds, ahead.step, None, SAMPLE_SECONDS, SAMPLE_SECONDS)
 

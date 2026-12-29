@@ -2,8 +2,8 @@
 kernel while builds run.
 
 Whoever writes a cgroup's ``memory.reclaim`` chooses the amount, and may have that cgroup swapped out. So a pynixd that
-runs builds in a container gets no such file. :func:`serve` runs in a container of its own, holds the file, and decides
-all of it: the amount is what the machine lacks of the floor, nothing is swapped, and
+runs builds in a container gets no such file. :func:`serve` runs in a container of its own and holds the file. pynixd
+chooses when, as it knows whether builds run, and :func:`serve` decides the rest: the amount is what the machine lacks of the floor, nothing is swapped, and
 :class:`Cache <pynixd_store.builder.memory_floor.Cache>` waits while others read back what they lost. The settings are
 those of :class:`SwapHold <pynixd_store.builder.swap_hold.SwapHold>`, at its values alone. The hold ends by itself when
 pynixd is silent, so a killed one leaves nothing behind.

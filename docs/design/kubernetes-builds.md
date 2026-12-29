@@ -194,6 +194,8 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
   (`memoryReservationPolicy: TieredReservation`). A request at the root then takes from the node's services alone, and
   containerd and the kubelet read their programs from the disk again and again (nixidae/nixidae#2276). A request that
   frees too little, or whose pages come back at once, is followed by a longer and longer pause.
+- **Page cache in use is not free.** So other work gives way only while a build runs and 30 s longer
+  (nixidae/nixidae#2408, measured below).
 - **Disk.** pynixd moves `io.max` of all builds by how long other volumes on the same disk wait (`pressure.yield_disk_ms`).
   It needs a file system of its own for the store, or for the build directories (`build-dir`).
 - **Room in the build directories.** Give the build directories a volume (`nodeBuilders.volume`), and all builds of a
@@ -230,6 +232,34 @@ The kernel counts a large file as one write of about 100 MB. On a partition, a l
 That is the time in which this disk writes such a file.
 
 Other work gets its cores one or two seconds after it wants them.
+
+Pods that use all of their page cache read back what a request took. The guest has a floor of 1 GiB and about 420 MiB free, and most of
+its page cache is outside the pods. What the pods read from the disk:
+
+| the pods' page cache, all in use, for 60 s | before | now |
+| --- | --- | --- |
+| 150 MiB, no build | 900 MiB | 0 |
+| 1000 MiB, no build, multi-generational LRU | 17,235 MiB | 0 |
+| 1000 MiB, no build, classic LRU | 11,551 MiB | not measured: nothing is asked for |
+| 150 MiB, a build that eats memory | 751 MiB | 750 MiB |
+| 1000 MiB, a build that eats memory | 7,225 MiB | 2,642 to 3,559 MiB |
+
+- **No build, nothing asked.** A build that starts then finds less free memory. Where the pods have page cache enough for the
+  floor, an idle service lost no more to swap: 0 MiB in each of four runs, against 0 to 25 MiB before. **It costs something where
+  the floor is out of reach.** With 150 MiB in the pods, a build had more than 50 MiB of an idle service swapped out in 20 of 28
+  runs, against 5 of 19 before, and 225 MiB in the mean against 130. The pods no longer read gigabytes for it on a node with
+  no build. To reverse this: a node where that swap hurts more. The first run of each guest is left out of all these figures.
+- **The pause remembers.** The pods of the last row read their files every 3 s. A pause that ends after one quiet second
+  never finds them. So a request after a pause is watched for as long as the pause was. In a simulation of half an hour, pods
+  that read 1000 MiB every 1 to 60 s then read back about 10 GiB, 6 MB/s. Before, those of 3 s read back 336 GiB.
+- **Too little is asked for too.** A rule against it was tried: when all the page cache of the pods is less than what is
+  missing, ask for nothing. In the rows of 150 MiB that saved the pods theirs. But when the pods do not use their page cache and a
+  service uses its own, the kernel then swapped out an idle service in place of it: 40, 234 and 240 MiB in three runs with the
+  swap hold, and up to 777 MiB without. With no such rule: 0 in each of nine runs.
+- **It needs the classic LRU.** The kernel says in `workingset_refault_file` what came back, and with the multi-generational LRU
+  it counted 6 of 300 MiB. The swap hold turns that LRU off while builds run. Without the hold, or with `vm.swappiness`
+  at 0, a build beside pods that use their page cache can still make them read it again and again (nixidae/nixidae#2418).
+- **Build pods.** A build in a pod of its own runs outside the builder, so nothing makes room for it in advance.
 
 Files that a build writes have the kernel swap for another reason. A build that writes 1 MiB at a time wants one block of
 that size for the page cache. When free memory is in pieces, the kernel frees pages until it has such a block, and takes idle

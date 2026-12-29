@@ -427,8 +427,9 @@ class PressureSettings(BaseModel):
 
     The floor stays free below the ``memory.max`` of this cgroup too. And its page cache counts as free for builds, so pynixd
     drops page cache ahead of them until the floor is free, and the kernel need not swap out other work to make room: that
-    of its builds first, then its own, then that of this cgroup. While other work reads back at once what it lost, pynixd
-    waits, and :attr:`swap_hold` alone keeps it out of swap. It needs Linux 6.9, and to write the ``memory.reclaim``.
+    of its builds first, then its own, then that of this cgroup. This cgroup gives way only while builds run and shortly
+    after. While other work reads back at once what it lost, pynixd waits, and
+    :attr:`swap_hold` alone keeps it out of swap. It needs Linux 6.9, and to write the ``memory.reclaim``.
 
     Name a slice here when the machine protects one with ``MemoryMin=`` or ``MemoryLow=``: a request above it takes from
     what is not protected alone. In a container, a directory with the ``memory.max``, ``memory.current``, ``memory.stat``

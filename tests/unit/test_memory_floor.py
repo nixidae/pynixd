@@ -134,15 +134,30 @@ async def test_the_floor_stays_free_below_the_limit_of_named_other_work(
 def test_page_cache_makes_room_and_nothing_is_swapped(builds: Path, tmp_path: Path) -> None:
     """The kernel swaps out idle work beside page cache when it makes room by itself."""
     machine = _reclaim(tmp_path)
+    _run(builds)
     Ahead(builds, 4 * GIB, Cache(machine), builds.parent).step()
     assert machine.read_text() == f"{BITE} swappiness=0"
     assert not (builds / "memory.reclaim").exists(), "the builds have no page cache"
     assert not (builds.parent / "memory.reclaim").exists(), "pynixd has none to spare"
 
 
+def test_others_keep_theirs_while_pynixd_has_much_to_give(builds: Path, tmp_path: Path) -> None:
+    """The page cache of all pods has that of the builder in it, so by itself it does not show that the pods have enough."""
+    shared, own = _reclaim(tmp_path), _reclaim(builds.parent, cache=OWN_CACHE + 2 * BITE)
+    _run(builds)
+    ahead = Ahead(builds, 4 * GIB, Cache(shared), builds.parent)
+    ahead.step()
+    assert own.read_text() == f"{BITE} swappiness=0"
+    assert not shared.exists()
+    _stat(builds.parent, cache=OWN_CACHE + 2 * BITE, refaults=GIB // mmap.PAGESIZE)
+    ahead.step()
+    assert shared.exists(), "pynixd reads its own back, so that is no way out"
+
+
 def test_what_pynixd_read_goes_too(builds: Path, tmp_path: Path) -> None:
     """The store that a builder fills is page cache of its pod, and no build's (nixidae/nixidae#2276)."""
     shared, own = _reclaim(tmp_path), _reclaim(builds.parent, cache=OWN_CACHE + 7)
+    _run(builds)
     Ahead(builds, 4 * GIB, Cache(shared), builds.parent).step()
     assert own.read_text() == "7 swappiness=0"
     assert shared.read_text() == f"{BITE} swappiness=0", "it was not enough"
@@ -195,11 +210,64 @@ def test_page_cache_that_is_read_back_is_left_alone(tmp_path: Path, clock: Calla
     assert _requests(cache, reclaim, clock, 600) > 1000, "it tries again when nobody misses it"
 
 
-def test_what_came_back_long_after_a_request_does_not_count(tmp_path: Path, clock: Callable[[float], None]) -> None:
+@pytest.mark.parametrize("every", [1, 3, 10, 30])
+def test_page_cache_that_is_read_back_later_is_in_use_too(
+    tmp_path: Path, clock: Callable[[float], None], every: int
+) -> None:
+    """Pods that read their files every 3 s read 7 GB from the disk in a minute, beside a build (nixidae/nixidae#2408)."""
+    reclaim = _reclaim(tmp_path)
+    cache, gone, back = Cache(reclaim), 0, 0
+    for tenth in range(18000):
+        if tenth % (every * 10) == 0:
+            back, gone = back + gone, 0
+            _stat(tmp_path, refaults=back // mmap.PAGESIZE)
+        reclaim.unlink(missing_ok=True)
+        cache.free(BITE - gone)
+        if reclaim.exists():
+            gone += int(reclaim.read_text().split()[0])
+        clock(0.1)
+    assert back <= 30 * BITE, "in half an hour"
+
+
+def test_a_request_after_a_pause_that_nobody_misses_ends_the_waiting(
+    tmp_path: Path, clock: Callable[[float], None]
+) -> None:
+    reclaim = _reclaim(tmp_path)
+    cache = Cache(reclaim)
+    _requests(cache, reclaim, clock, 0.1)
+    _stat(tmp_path, refaults=GIB // mmap.PAGESIZE)
+    assert _requests(cache, reclaim, clock, 2 * memory_floor.LEAST_PAUSE) == 1
+    clock(0.1)
+    assert _requests(cache, reclaim, clock, 5) == 50
+
+
+def test_a_long_pause_is_forgotten_when_nobody_missed_anything_for_long(
+    tmp_path: Path, clock: Callable[[float], None]
+) -> None:
+    reclaim = _reclaim(tmp_path)
+    cache, back = Cache(reclaim), 0
+    for _ in range(6):
+        while not _requests(cache, reclaim, clock, 0.1):
+            pass
+        back += GIB
+        _stat(tmp_path, refaults=back // mmap.PAGESIZE)
+        while not cache.waits:
+            _requests(cache, reclaim, clock, 0.1)
+    assert _requests(cache, reclaim, clock, 30) == 0
+    _requests(cache, reclaim, clock, 2 * memory_floor.FORGET_SECONDS)
+    _stat(tmp_path, refaults=(back + 10 * GIB) // mmap.PAGESIZE)
+    assert _requests(cache, reclaim, clock, 0.1) == 0
+    assert _requests(cache, reclaim, clock, 2) > 0, "the first pause is short again"
+
+
+@pytest.mark.parametrize("gap", [100, 3600])
+def test_what_came_back_long_after_a_request_does_not_count(
+    tmp_path: Path, clock: Callable[[float], None], gap: int
+) -> None:
     reclaim = _reclaim(tmp_path)
     cache = Cache(reclaim)
     assert _requests(cache, reclaim, clock, 1) == 10
-    clock(3600)
+    clock(gap)
     _stat(tmp_path, refaults=10 * GIB // mmap.PAGESIZE)
     assert _requests(cache, reclaim, clock, 1) == 10
 
@@ -222,6 +290,10 @@ def test_a_cgroup_with_nothing_to_give_is_left_alone(
     assert len(made) < 20, "in ten minutes"
 
 
+def _run(builds: Path, *, populated: int = 1) -> None:
+    (builds / "cgroup.events").write_text(f"populated {populated}\nfrozen 0\n")
+
+
 def _stat(cgroup: Path, *, cache: int = 0, refaults: int = 0) -> None:
     text = f"active_file 0\ninactive_file {cache}\nworkingset_refault_file {refaults}\n"
     (cgroup / "memory.stat").write_text(text)
@@ -234,23 +306,28 @@ def _reclaim(cgroup: Path, *, cache: int = 0) -> Path:
     return cgroup / "memory.reclaim"
 
 
-def test_other_work_keeps_its_last_page_cache(builds: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """But not while builds run, nor just after: what it reads back then would swap out idle work."""
+def test_other_work_keeps_its_page_cache_without_a_build(
+    builds: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Just after one it does not: what it reads back then would swap out idle work."""
     machine = _reclaim(tmp_path)
-    memory_floor.MEMINFO.write_text(f"MemFree: {1024**2} kB\nMemAvailable: {2 * 1024**2} kB\n")
     ahead = Ahead(builds, 4 * GIB, Cache(machine), builds.parent)
     ahead.step()
     assert not machine.exists()
-    (builds / "cgroup.events").write_text("populated 1\nfrozen 0\n")
+    _run(builds)
     ahead.step()
     assert machine.exists()
     machine.unlink()
-    (builds / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+    _run(builds, populated=0)
     ahead.step()
     assert machine.exists()
     machine.unlink()
-    later = time.monotonic() + memory_floor.AFTER_SECONDS
-    monkeypatch.setattr(time, "monotonic", lambda: later)
+    ended = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: ended + memory_floor.AFTER_SECONDS - 1)
+    ahead.step()
+    assert machine.exists()
+    machine.unlink()
+    monkeypatch.setattr(time, "monotonic", lambda: ended + memory_floor.AFTER_SECONDS)
     ahead.step()
     assert not machine.exists()
 

@@ -80,6 +80,15 @@ RESERVED_MIB: Final = 3200
 requests, hard for all together, and again soft for the burstable ones."""
 PROGRAM_MIB: Final = 300
 """The file that the node's service reads all the time, as it does its own program."""
+OUTSIDE_MIB: Final = 1300
+"""Page cache that belongs to no pod."""
+IN_USE_MIB: Final = 150
+"""All the page cache of the pods. They read it again every few seconds."""
+MUCH_IN_USE_MIB: Final = 1000
+UNUSED_MIB: Final = 500
+"""All the page cache of the pods, read once. The rest of the machine's is in use then."""
+FREE_MIB: Final = 450
+"""Less than the floor, by more than :data:`UNUSED_MIB` and less than :data:`MUCH_IN_USE_MIB`."""
 SWAPPINESS: Final = Path("/proc/sys/vm/swappiness")
 LRU_GEN: Final = Path("/sys/kernel/mm/lru_gen/enabled")
 SAVED: Final = Path("/run/best-effort-swappiness")
@@ -105,6 +114,14 @@ class Eats(StrEnum):
     TMPFS = "tmpfs"
     CACHE = "cache"
     """It writes files on a disk."""
+
+
+class Pods(StrEnum):
+    """What pods do with their page cache."""
+
+    USE_LITTLE = "little"
+    USE_MUCH = "much"
+    USE_NONE = "unused"
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +164,7 @@ class Crowded:
 
 @dataclass(frozen=True, slots=True)
 class Reserved:
-    """A service of the node, while pynixd's own page cache fills a node that protects the memory of its pods."""
+    """A service of the node, while a pod's page cache fills a node that protects the memory of its pods."""
 
     frees: Frees
     read_again_mib: int
@@ -155,6 +172,25 @@ class Reserved:
     free_mib: int
     """At the end."""
     case: str = "reserved"
+
+
+@dataclass(frozen=True, slots=True)
+class Outside:
+    """Pods whose page cache is not all of the machine's."""
+
+    build: bool
+    pods: Pods
+    cache_mib: int
+    """The page cache of the pods."""
+    read_again_mib: int
+    """What the pods read from the disk again, because their page cache was taken."""
+    swapped_out_mib: int
+    short_mib: int
+    """What the free memory lacked of the floor before the builder came."""
+    free_mib: int
+    available_mib: int
+    """Both at the end."""
+    case: str = "outside"
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,7 +325,7 @@ def fragment(mib: str) -> None:
     signal.pause()
 
 
-def read_again(path: str) -> None:
+def read_again(path: str, pause: str = "0.2") -> None:
     """A server that reads all of a mapped file, for ever: page cache in use."""
     with Path(path).open("rb") as file:
         mapped = mmap.mmap(file.fileno(), 0, prot=mmap.PROT_READ)
@@ -299,7 +335,7 @@ def read_again(path: str) -> None:
             for at in order:
                 mapped[at]
             READ.write_text(str(times))
-            time.sleep(0.2)
+            time.sleep(float(pause))
 
 
 async def _ask_the_machine() -> None:
@@ -531,10 +567,10 @@ def reserved(*, frees: Frees, data: Path) -> Reserved:
             while int(READ.read_text() or 0) < 3:
                 time.sleep(0.5)
             before = refaults(SERVICE)
-            # No build runs: the page cache is that of the store that pynixd fills.
+            # A pod fills the node with page cache: pynixd gives its own before it asks for any. The build has it ask.
             with (
                 a_builder(frees=frees, floor=True, hold_swap=True),
-                running(child(LEAF, fill, str(store), "3500", "400")),
+                running(child(BUILD, hold, "1", "1"), child(POD, fill, str(store), "3500", "400")),
             ):
                 time.sleep(30)
                 free = memory_floor.meminfo_bytes(Path("/proc/meminfo").read_text(), "MemFree") // MIB
@@ -547,8 +583,53 @@ def reserved(*, frees: Frees, data: Path) -> Reserved:
     return Reserved(frees, again * mmap.PAGESIZE // MIB, free)
 
 
+def free_mib() -> int:
+    return memory_floor.meminfo_bytes(Path("/proc/meminfo").read_text(), "MemFree") // MIB
+
+
+def outside(*, build: bool, pods: Pods, data: Path, seconds: float = 25.0) -> Outside:
+    cache = {Pods.USE_LITTLE: IN_USE_MIB, Pods.USE_MUCH: MUCH_IN_USE_MIB, Pods.USE_NONE: UNUSED_MIB}[pods]
+    subprocess.run(["swapoff", "-a"], check=True)
+    subprocess.run(["swapon", "/dev/disk/by-id/virtio-swap"], check=True)
+    program, other = data / "program", data / "other"
+    sizes = {POD: (program, cache), SERVICE: (other, OUTSIDE_MIB + IN_USE_MIB - cache)}
+    for file, mib in sizes.values():
+        file.write_bytes(os.urandom(mib * MIB))
+    os.sync()
+    Path("/proc/sys/vm/drop_caches").write_text("3")
+    never = "3600"
+    pauses = {POD: never, SERVICE: "0.5"} if pods is Pods.USE_NONE else {POD: "3", SERVICE: never}
+    try:
+        with running(*(child(where, read_again, str(file), pauses[where]) for where, (file, _) in sizes.items())):
+            # Not all: a page that was not dropped stays with this script.
+            while any(memory_floor.held(where).cache < 0.9 * mib * MIB for where, (_, mib) in sizes.items()):
+                time.sleep(0.5)
+            idle = child(SERVICE, hold, str(free_mib() - FREE_MIB), "2000")
+            with running(idle):
+                wait_held(idle)
+                time.sleep(SETTLE)
+                short, before, swapped = FLOOR_MIB - free_mib(), read_bytes(POD), swapped_out_mib()
+                with a_builder(frees=Frees.PODS, floor=True, hold_swap=True):
+                    if build:
+                        _eaten(hold, ("8000", "400"), seconds)
+                    else:
+                        time.sleep(seconds)
+                    free, available = free_mib(), available_mib()
+                    again, swapped = read_bytes(POD) - before, swapped_out_mib() - swapped
+    finally:
+        program.unlink(missing_ok=True)
+        other.unlink(missing_ok=True)
+    return Outside(build, pods, cache, again // MIB, swapped, short, free, available)
+
+
 def refaults(path: Path) -> int:
     return cgroup.fields((path / "memory.stat").read_text())["workingset_refault_file"]
+
+
+def read_bytes(path: Path) -> int:
+    """From every disk. With the multi-generational LRU, ``workingset_refault_file`` missed up to 294 of 300 MiB."""
+    words = (path / "io.stat").read_text().split()
+    return sum(int(word.partition("=")[2]) for word in words if word.startswith("rbytes="))
 
 
 def wait_held(*processes: subprocess.Popen[bytes]) -> None:
@@ -686,7 +767,7 @@ def main() -> None:
     on = "on" in options
     match kind:
         case "cpu":
-            report: Cpu | Memory | Crowded | Reserved | Disk = cpu(
+            report: Cpu | Memory | Crowded | Reserved | Outside | Disk = cpu(
                 limit=on, beside=Beside(options[1]), behind="behind" in options
             )
         case "memory":
@@ -695,6 +776,8 @@ def main() -> None:
             report = crowded(limit=on, rate=options[1])
         case "reserved":
             report = reserved(frees=Frees(options[0]), data=Path(options[1]))
+        case "outside":
+            report = outside(build="build" in options, pods=Pods(options[0]), data=Path(options[-1]))
         case "limited":
             report = limited(limit=on)
         case "disk":

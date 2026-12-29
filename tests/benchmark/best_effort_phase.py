@@ -20,6 +20,7 @@ HURTS_MIB: Final = 50
 """Swapped out without a limit, or the case proves nothing."""
 READS_AGAIN_MIB: Final = 200
 """Of a file of 300 MiB, which the service reads all the time."""
+FLOOR_MIB: Final = 1024
 CACHE_RUNS: Final = 3
 CACHE_RUNS_MOST: Final = 8
 WHERE: Final = ("/mnt/etcd", "/mnt/store")
@@ -130,6 +131,15 @@ async def _memory(vm: Machine, case: Case) -> None:
     taken, kept = [await case(frees, "/mnt/data", name="reserved") for frees in ("machine", "pods")]
     _require(taken["read_again_mib"] > READS_AGAIN_MIB, "a request to the machine takes nothing from a service", taken)
     _require(kept["read_again_mib"] < READS_AGAIN_MIB / 4, "a service lost its page cache to pynixd", taken, kept)
+    # Without a build pods keep their page cache, whether it could be enough for the floor or not (nixidae/nixidae#2408).
+    for uses in ("little", "much"):
+        pods = await case(uses, "/mnt/data", name="outside")
+        _require(pods["short_mib"] > 0 and pods["free_mib"] < FLOOR_MIB, "the floor was free", pods)
+        _require(pods["read_again_mib"] < pods["cache_mib"] / 10, "pods lost page cache with no build", pods)
+    # Beside one they give what they do not use, also when it is not enough.
+    pods = await case("unused", "build", "/mnt/data", name="outside")
+    _require(pods["short_mib"] > pods["cache_mib"], "the pods could free the floor", pods)
+    _require(pods["swapped_out_mib"] == 0, "idle work was swapped out in place of page cache", pods)
     # The hold must not have the kernel kill what could swap, as `vm.swappiness` at 0 does.
     for options, name in ((("400",), "crowded"), (("2000",), "crowded"), ((), "limited")):
         on = await case("on", *options, name=name)
