@@ -84,7 +84,14 @@ vivariumLib.mkTest {
           # Launched builders carry a join token; no other builder exists here.
           authorized_builder_keys = null;
         };
-        rules.plugin.factory = "pynixd_nel:Nel";
+        rules = {
+          plugin.factory = "pynixd_nel:Nel";
+          files = [
+            # The example of the guide: it has to open.
+            ../../../docs/guides/chromium-pool.nix
+            ../../provisioning/host-rule.nix
+          ];
+        };
         provisioning = {
           acceptor_host = "10.9.0.1";
           acceptor_port = acceptorPort;

@@ -214,7 +214,7 @@ async def test_pynixd_asks_it_as_its_plugin() -> None:
     chosen = rule_plugin(settings({}))
     assert chosen is not None
     rule = RequestRule(
-        chosen.load(),
+        chosen.load(None),
         Rule("pynixd-rule", '{ drv, ... }: if drv.pname == "hello" then { } else { pool.nmae = "big"; }'),
     )
     async with anyio.create_task_group() as tasks:
@@ -231,7 +231,7 @@ def test_wrong_options_are_refused(options: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="lib"):  # noqa: PT012 -- either call may refuse
         chosen = rule_plugin(settings(options))
         assert chosen is not None
-        chosen.load()
+        chosen.load(None)
 
 
 def test_no_lib_at_all_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

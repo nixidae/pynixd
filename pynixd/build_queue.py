@@ -219,6 +219,8 @@ class QueuedBuild:
         launches one, whatever the pool's :attr:`mandatory_features`."""
         self.not_here = False
         """Whether only a machine of :attr:`pools` may take this build, and never the local store."""
+        self.rule: str | None = None
+        """The rule that named :attr:`pools`: a file of the host, or a client's option."""
         self.share: bool | None = None
         """Whether the machine takes other builds beside this one, for a build that a client's rule sends to a pool.
         ``None`` without a rule. One request that says no is enough."""
@@ -430,9 +432,11 @@ class QueuedBuild:
         if not wishes:
             return False
         reach = agreed(wishes)
-        rests = {_rests(wish) for wish in wishes if wish.not_here and not reach.not_here}
+        resting = {_rests(wish): wish.source for wish in wishes if wish.not_here and not reach.not_here}
+        rests = set(resting)
         if new := rests - self._told_rests:
-            metrics.ROUTES.labels(result="rests").inc(len(new))
+            for line in new:
+                metrics.ROUTES.labels(result="rests", source=resting[line]).inc()
             log.info("route_rests", build_id=self.build_id)
             self.notices.extend(sorted(new))
         # A wish that rests no more takes its line back, unless a pass has sent it already.
@@ -440,6 +444,7 @@ class QueuedBuild:
         self._told_rests = rests
         before = (self.builders, self.pools, self.not_here, self.share)
         self.builders, self.pools, self.not_here = reach.builders, reach.pools, reach.not_here
+        self.rule = reach.rule
         self._keep_time()
         refuses = reach.not_here and any(wish.share is False for wish in wishes)
         self.share = False if refuses else reach.share

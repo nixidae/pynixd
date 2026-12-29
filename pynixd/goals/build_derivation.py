@@ -14,6 +14,7 @@ from pynixd_store.store_path import StorePath
 from .. import metrics
 from ..build_result import result_succeeded
 from ..exceptions import DelegationLoopError
+from ..reach import RouteSource
 from ..routes import RouteResult
 from ..serde import (
     BuildDerivationRequest,
@@ -117,7 +118,8 @@ def _no_machine(build: QueuedBuild, route: Reach | None, patience: float) -> Bui
     pools = ", ".join(sorted(route.pools if route is not None else build.pools))
     why = f": {build.told_wait}" if build.told_wait else ""
     log.warning("route_timeout", build_id=int(build.build_id), pools=pools, after_s=patience)
-    metrics.ROUTES.labels(result=RouteResult.TIMEOUT).inc()
+    source = RouteSource.SESSION if route is None else route.source
+    metrics.ROUTES.labels(result=RouteResult.TIMEOUT, source=source).inc()
     return BuildDerivationResponse(
         result=BuildResult(
             status=BuildResultStatus.TIMED_OUT,

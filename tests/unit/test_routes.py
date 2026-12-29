@@ -30,7 +30,7 @@ from pynixd.goals.build_derivation import BuildDerivationGoal
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.instance import Server
-from pynixd.reach import Reach
+from pynixd.reach import Reach, RouteSource
 from pynixd.routes import (
     DrvFacts,
     Facts,
@@ -38,15 +38,17 @@ from pynixd.routes import (
     Route,
     RouteError,
     Rule,
+    RuleFailure,
+    RulesOfRequest,
     client_rule,
     facts_of,
     package_of,
     read_route,
+    rules_of,
 )
 from pynixd.rule_plugin import rule_plugin
 from pynixd.serde import BasicDerivation, BuildMode, BuildResultStatus, LogNext, QueryMissingRequest
 from pynixd.serde.auth import Role
-from pynixd.session_builders import SessionBuilderError
 from pynixd.system_features import effective_required_features
 from pynixd.wire import BytesWriter
 from pynixd_store.builder.plugin import PluginError
@@ -71,6 +73,7 @@ if TYPE_CHECKING:
 DRV = StorePath("/nix/store/00000000000000000000000000000001-chromium-unwrapped-143.0.drv")
 BIG = {"pool": {"name": "big"}}
 RULE = Rule("pynixd-rule", "r")
+ASKED = RulesOfRequest(client=RULE)
 
 
 def _facts(path: str = str(DRV)) -> Facts:
@@ -216,7 +219,7 @@ async def test_the_first_limit_ends_the_rule_for_the_request(monkeypatch: pytest
     started = time.monotonic()
     async with _open(plugin) as rule:
         for number in range(50):
-            with pytest.raises(RouteError, match="the rule in pynixd-rule took longer than"):
+            with pytest.raises(RouteError, match="the rule took longer than"):
                 await rule.route(_facts(f"/nix/store/0-{number}"))
     assert time.monotonic() - started < 2, "each derivation waited for the limit"
     assert [event for event in plugin.events if event.startswith("ask")] == ([] if slow == "opens" else ["ask 0"])
@@ -276,7 +279,7 @@ def _settings(name: str, options: dict[str, Any] | None = None, **more: Any) -> 
 def test_the_plugin_gets_its_own_settings() -> None:
     chosen = rule_plugin(_settings("Configured", {"lib": "/x", "inner": {"depth": 3}}))
     assert chosen is not None
-    plugin = chosen.load()
+    plugin = chosen.load(None)
     assert isinstance(plugin, Configured)
     assert plugin.options == _Options(lib="/x", inner=_Inner(depth=3))
     assert rule_plugin(PynixdSettings()) is None
@@ -301,7 +304,7 @@ def test_a_plugin_that_cannot_use_its_options_says_so() -> None:
     chosen = rule_plugin(_settings("Configured", {"lib": "/nowhere"}))
     assert chosen is not None
     with pytest.raises(PluginError, match="Configured' does not start: ValueError: no lib /nowhere"):
-        chosen.load()
+        chosen.load(None)
 
 
 def test_an_unknown_option_of_the_plugin_is_an_unknown_setting() -> None:
@@ -429,8 +432,14 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     plugin = Plugin(lambda _facts: {"pool": {"name": "big", "timeout": 300}})
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(RULE, DRV, _parsed()) == Reach(
-            frozenset(), frozenset({"big"}), not_here=True, share=True, timeout=300
+        assert await engine.route(ASKED, DRV, _parsed()) == Reach(
+            frozenset(),
+            frozenset({"big"}),
+            not_here=True,
+            share=True,
+            timeout=300,
+            source=RouteSource.CLIENT,
+            rule="pynixd-rule",
         )
     assert plugin.events == ["open r", "ask 143.0.drv", "closed"]
 
@@ -448,8 +457,8 @@ async def test_a_pool_that_cannot_take_the_build_fails_it(
 ) -> None:
     engine = _engine(World(), Plugin(lambda _facts: answer))
     async with engine.running():
-        with pytest.raises(SessionBuilderError, match=says):
-            await engine.route(RULE, DRV, _parsed(system, env))
+        with pytest.raises(RuleFailure, match=says):
+            await engine.route(ASKED, DRV, _parsed(system, env))
 
 
 async def test_a_download_is_not_asked_about() -> None:
@@ -457,7 +466,7 @@ async def test_a_download_is_not_asked_about() -> None:
     plugin = Plugin(lambda _facts: BIG)
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(RULE, DRV, _parsed("builtin")) is None
+        assert await engine.route(ASKED, DRV, _parsed("builtin")) is None
     assert plugin.events == []
 
 
@@ -465,7 +474,7 @@ async def test_without_a_plugin_the_build_fails() -> None:
     engine = _engine(World(), None)
     async with engine.running():
         with pytest.raises(RouteError, match=r"has no plugin for them \('rules.plugin'\)"):
-            await engine.route(RULE, DRV, _parsed())
+            await engine.route(ASKED, DRV, _parsed())
 
 
 async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
@@ -473,7 +482,7 @@ async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
     async with engine.running():
         pass
     with pytest.raises(RouteError, match="the request has ended"):
-        await engine.route(RULE, DRV, _parsed())
+        await engine.route(ASKED, DRV, _parsed())
 
 
 async def _plan(
@@ -564,10 +573,19 @@ async def _ensure(
     engine = _Engine()
     engine.child_goal = _Child
 
-    async def route(rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+    async def route(rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
         del drv_path, parsed
-        EVENTS.append(("route", rule.text))
-        return answer()
+        assert rules.client is not None
+        EVENTS.append(("route", rules.client.text))
+        try:
+            return answer()
+        except RouteError as error:
+            raise RuleFailure(rules.client, str(error)) from error
+
+    def rules_for(clients: list[ClientConn]) -> RulesOfRequest:
+        return rules_of((), [client.pynixd_options for client in clients], builders=False)
+
+    engine.rules_for = rules_for  # type: ignore[method-assign]  # the engine's question
 
     engine.route = route  # type: ignore[attr-defined]  # the engine's question
     goal = EnsureDerivedPathGoal(

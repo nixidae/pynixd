@@ -157,8 +157,8 @@ BUILDS_COMPLETED = Counter(
 
 ROUTES = Counter(
     "pynixd_routes_total",
-    "Answers of the clients' rules for single builds, and what became of them (docs/design/build-routes.md)",
-    ["result"],
+    "Answers of rules for single builds, by whose rule it was, and what became of them (docs/design/build-routes.md)",
+    ["result", "source"],
 )
 
 BUILT_OUTPUTS = Counter(

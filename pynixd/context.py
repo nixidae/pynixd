@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from .health import LoopLagMonitor
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
-    from .routes import RulePlugin
+    from .routes import Rule, RulePlugin
     from .scheduler import Scheduler
     from .service import Builds
     from .session_builders import SessionBuilders
@@ -108,7 +108,9 @@ class PynixdContext:
     session_builders: SessionBuilders | None = None
     """The stores of trusted clients' ``builders``; :class:`Server` sets it."""
     rule_plugin: RulePlugin | None = None
-    """What reads a client's ``pynixd-rule`` (``rules.plugin``); :class:`Server` loads it."""
+    """What reads a rule (``rules.plugin``); :class:`Server` loads it."""
+    host_rules: tuple[Rule, ...] = ()
+    """``rules.files``, which :class:`Server` reads at its start."""
     provisioner: Provisioner | None = None
     """The builders it launches, for ``pynixd state``; set when ``provisioning.pools`` is."""
     trust: TrustPolicy = field(default_factory=TrustPolicy)

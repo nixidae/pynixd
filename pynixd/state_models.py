@@ -80,7 +80,9 @@ class BuildRow(_Model):
     not_here: bool = False
     """Whether only a machine of :attr:`pools` may take it."""
     pools: list[str] = []
-    """The pools that its clients named."""
+    """The pools that its clients or a rule named."""
+    rule: str | None = None
+    """The rule that named them: a file of the host (``rules.files``), or a client's option."""
     guest: bool = False
     """Whether it runs on a machine that a client's rule rented for another build, and does not keep it."""
     leaves_in_s: dict[int, float] = {}

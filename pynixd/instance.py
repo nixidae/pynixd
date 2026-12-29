@@ -64,6 +64,7 @@ from .goals import GoalEngine
 from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
+from .host_rules import HostRuleError, read_host_rules
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .operation_parts import PartsObserver, time_the_worker_threads
 from .placement import StartFailure, hands_off
@@ -88,6 +89,7 @@ from .system_features import effective_required_features
 from .tcp_listen import adopt_tcp
 from .tracing import NO_TRACING
 from .tracing_log import LoggedTracing
+from .trusted_file import Owners
 from .unix_server import UnixServer, bind_unix_server, serve_adopted, serve_unix_clients
 from .worker_threads import WorkerThreadUse
 
@@ -400,7 +402,7 @@ class Server:
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
         if chosen is not None:
-            self.ctx.rule_plugin = chosen.load()
+            self.ctx.rule_plugin = chosen.load(Owners.of_this_process(DEFAULT_STORE_DIR))
         sessions = self.ctx.sessions
         self.ctx.session_builders = SessionBuilders(
             settings,
@@ -1760,6 +1762,17 @@ class Server:
         """Open stores, start tasks, and bind every listener."""
         local_store = self.ctx.local_store
         s = self.settings
+        if self.ctx.rule_plugin is not None:
+            # First: a start that fails for a file has touched nothing.
+            try:
+                self.ctx.host_rules = await read_host_rules(
+                    s.rules.files, self.ctx.rule_plugin, Owners.of_this_process(DEFAULT_STORE_DIR)
+                )
+            except HostRuleError as error:
+                log.error("host_rules_refused", error=str(error))
+                raise
+            if self.ctx.host_rules:
+                log.info("host_rules_read", files=[rule.source for rule in self.ctx.host_rules])
 
         # Bind before the store work, as nix-daemon does; accept after it. A
         # client that connects early waits in the backlog. Nix's functional

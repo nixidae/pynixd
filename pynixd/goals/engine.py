@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -25,7 +26,19 @@ from pynixd_store.verify import RepairError
 from .. import metrics, session
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
-from ..routes import Facts, RequestRule, RouteError, RouteResult, Rule, facts_of
+from ..machines import MachinesError
+from ..reach import RouteSource
+from ..routes import (
+    Facts,
+    RequestRule,
+    RouteError,
+    RouteResult,
+    Rule,
+    RuleFailure,
+    RulesOfRequest,
+    facts_of,
+    rules_of,
+)
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -36,6 +49,7 @@ from ..serde import (
     QueryMissingResponse,
     QueryValidPathsRequest,
 )
+from ..serde.auth import Role
 from ..store.engine_store import EngineStore
 from ..system_features import BUILTIN_SYSTEM, SystemFeature, effective_required_features
 from ..tracing import NO_OP_TRACE
@@ -60,8 +74,8 @@ if TYPE_CHECKING:
     from ..connection import ClientConn
     from ..context import PynixdContext
     from ..reach import Reach
+    from ..routes import PoolRoute, Route
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse, SetOptionsRequest
-    from ..serde.auth import Role
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
     from .results import GoalResult
@@ -133,7 +147,7 @@ class GoalEngine:
         self.substitution_import_limiter = anyio.Semaphore(4)
         self._contents: dict[str, bool] = {}
         """``Worker::pathContentsGoodCache`` (``worker.cc:556``): a path's contents are checked once per request."""
-        self._rule: RequestRule | None = None
+        self._rules: dict[Rule, RequestRule] = {}
         self._ended = False
         self.hold: Hold | None = None
         """Roots what each goal makes, for the client of a build request."""
@@ -198,8 +212,8 @@ class GoalEngine:
                 finally:
                     # A build request has released its builds by now. A goal that still runs opens no new rule.
                     self._ended = True
-                    if self._rule is not None:
-                        self._rule.close()
+                    for rule in self._rules.values():
+                        rule.close()
         finally:
             self._background = None
 
@@ -262,53 +276,82 @@ class GoalEngine:
             return False
         return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route)
 
-    async def route(self, rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+    def rules_for(self, clients: Sequence[ClientConn]) -> RulesOfRequest:
+        """The rules to ask for the builds of *clients*. The host's count for a trusted client that waits, and not for
+        pynixd's own work. Raises :exc:`RouteError` for options that contradict each other."""
+        host = self.ctx.host_rules if clients and self.role >= Role.ADMIN else ()
+        builders = any(client.options is not None and "builders" in client.options.overrides for client in clients)
+        return rules_of(host, [client.pynixd_options for client in clients], builders=builders)
+
+    async def route(self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
         """:meth:`planned_route` for a build that starts now, counted and logged."""
-        reach = await self.planned_route(rule, drv_path, parsed)
-        if reach is None:
-            metrics.ROUTES.labels(result=RouteResult.NONE).inc()
-        else:
-            log.info("route_taken", drv_path=str(drv_path), pools=sorted(reach.pools), timeout=reach.timeout)
-            metrics.ROUTES.labels(result=RouteResult.POOL).inc()
+        reach = await self.planned_route(rules, drv_path, parsed)
+        if reach is not None:
+            log.info(
+                "route_taken",
+                drv_path=str(drv_path),
+                pools=sorted(reach.pools),
+                timeout=reach.timeout,
+                rule=reach.rule,
+            )
+            metrics.ROUTES.labels(result=RouteResult.POOL, source=reach.source).inc()
+        for owner in {rule.owner for rule in rules.in_order} - ({reach.source} if reach is not None else set()):
+            metrics.ROUTES.labels(result=RouteResult.NONE, source=owner).inc()
         return reach
 
-    async def planned_route(self, rule: Rule, drv_path: StorePath, parsed: Derivation) -> Reach | None:
-        """Where the client's *rule* sends the build of *parsed*, or ``None`` for no route.
+    async def planned_route(self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+        """Where *rules* send the build of *parsed*, or ``None`` for no route.
 
-        Raises :exc:`RouteError` for a rule that fails or answers nonsense, and :exc:`MachinesError` for a pool that
-        cannot take the build. A ``builtin`` derivation, such as a download, runs in the daemon that has it: no pool
+        Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
+        rule that fails or answers nonsense, and for a pool that cannot take the build. A ``builtin`` derivation, such as a download, runs in the daemon that has it: no pool
         names that system, and no rule is asked.
         """
         scheduler = self.ctx.scheduler
-        if scheduler is None or parsed.platform == BUILTIN_SYSTEM:
+        if not rules.in_order or scheduler is None or parsed.platform == BUILTIN_SYSTEM:
             return None
-        opened = self._open_rule(rule)
         derivation = outline(parsed)
         features = effective_required_features(derivation)
-        facts = facts_of(
-            drv_path,
-            derivation,
-            features=features,
-            fixed_output=parsed.is_fixed_output,
-            expected_seconds=await scheduler.expected_seconds(derivation),
+        facts = Facts(
+            drv=facts_of(
+                drv_path,
+                derivation,
+                features=features,
+                fixed_output=parsed.is_fixed_output,
+                expected_seconds=await scheduler.expected_seconds(derivation),
+            )
         )
-        pool = (await opened.route(Facts(drv=facts))).pool
-        return (
-            None
-            if pool is None
-            else scheduler.routed(pool.name, parsed.platform, features, pool.timeout, share=pool.share)
-        )
+        place: tuple[Rule, PoolRoute] | None = None
+        for rule in rules.in_order:
+            pool = (await self._ask(rule, facts)).pool
+            if pool is not None and (rules.host_places or rule.owner is not RouteSource.HOST):
+                place = (rule, pool)
+        if place is None:
+            return None
+        rule, pool = place
+        try:
+            # Only the pool that counts: one that a later rule replaced can be wrong without harm.
+            reach = scheduler.routed(pool.name, parsed.platform, features, pool.timeout, share=pool.share)
+        except MachinesError as error:
+            raise RuleFailure(rule, str(error)) from error
+        return dataclasses.replace(reach, source=rule.owner, rule=rule.source)
+
+    async def _ask(self, rule: Rule, facts: Facts) -> Route:
+        try:
+            return await self._open_rule(rule).route(facts)
+        except RouteError as error:
+            raise RuleFailure(rule, str(error)) from error
 
     def _open_rule(self, rule: Rule) -> RequestRule:
-        """The rule of this request, opened at the first call. :meth:`running` closes it."""
-        if self._rule is None:
+        """*rule*, opened for this request at the first call. :meth:`running` closes it."""
+        opened = self._rules.get(rule)
+        if opened is None:
             if self._ended:
                 raise RouteError("the request has ended")
             if self.ctx.rule_plugin is None:
                 raise RouteError("this pynixd reads no rules: it has no plugin for them ('rules.plugin')")
-            self._rule = RequestRule(self.ctx.rule_plugin, rule)
-            self.goal_group.spawn(self._rule.run, session=session.NO_SESSION)
-        return self._rule
+            opened = self._rules[rule] = RequestRule(self.ctx.rule_plugin, rule)
+            self.goal_group.spawn(opened.run, session=session.NO_SESSION)
+        return opened
 
     def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
         """Why this request may not build *derivation* on any machine, or ``None``."""

@@ -18,8 +18,7 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
-from ..machines import MachinesError
-from ..routes import RULE_LIMIT, RouteError, Rule, client_rule
+from ..routes import RULE_LIMIT, RouteError, RuleFailure, RulesOfRequest
 from ..serde import (
     LogNext,
     QueryMissingRequest,
@@ -43,6 +42,10 @@ if TYPE_CHECKING:
     from .engine import GoalEngine
 
 log = structlog.get_logger(__name__)
+
+HOST_PLAN_LIMIT = 1.0
+"""Seconds that a plan asks the rules of the host. Every plan of a trusted client pays it, and the build itself says where
+it goes. Measured: 1000 builds take about a second."""
 
 _NAMES_IN_A_LINE = 10
 
@@ -147,36 +150,45 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             response.logs.add(LogNext(text=f"warning: {text}\n"))
         if walk is not None and self.client is not None:
             try:
-                rule = client_rule(self.client.pynixd_options)
+                rules = self.engine.rules_for([self.client])
             except RouteError as error:
                 response.logs.add(LogNext(text=f"warning: {error}\n"))
             else:
-                if rule is not None and walk.builds:
-                    response.logs.add(LogNext(text=f"{await self._what_the_rule_does(rule, walk.builds)}\n"))
+                if rules.in_order and walk.builds:
+                    for line in await self._what_the_rules_do(rules, walk.builds):
+                        response.logs.add(LogNext(text=f"{line}\n"))
         return response
 
-    async def _what_the_rule_does(self, rule: Rule, builds: Mapping[StorePath, Derivation]) -> str:
-        """What the client's rule does with this plan. A client asks for one before it builds, and for a dry run: so a
-        rule that names nothing, or fails, says so before a build runs in the wrong place."""
-        sent: dict[str, list[str]] = {}
-        end = time.monotonic() + RULE_LIMIT
+    async def _what_the_rules_do(self, rules: RulesOfRequest, builds: Mapping[StorePath, Derivation]) -> list[str]:
+        """What the rules do with this plan. A client asks for one before it builds, and for a dry run: so its rule that
+        names nothing, or any that fails, says so before a build runs in the wrong place. A rule of the host that names
+        nothing says nothing, or each command would print it."""
+        sent: dict[tuple[str, str], list[str]] = {}
+        end = time.monotonic() + (HOST_PLAN_LIMIT if rules.client is None else RULE_LIMIT)
         of = str(len(builds))
+        asked_all = True
         for asked, (drv_path, parsed) in enumerate(sorted(builds.items(), key=lambda one: str(one[0]))):
             if time.monotonic() > end:
                 of = f"the first {asked} of {len(builds)}"
+                asked_all = False
                 break
             try:
-                reach = await self.engine.planned_route(rule, drv_path, parsed)
-            except (RouteError, MachinesError) as error:
-                return f"warning: '{rule.source}' fails for '{drv_path}': {error}"
-            for pool in reach.pools if reach is not None else ():
-                sent.setdefault(pool, []).append(drv_path.base_name().removesuffix(".drv"))
-        if not sent:
-            return f"'{rule.source}' sends none of {of} builds to a pool"
-        return "\n".join(
-            f"'{rule.source}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
-            for pool, names in sorted(sent.items())
-        )
+                reach = await self.engine.planned_route(rules, drv_path, parsed)
+            except RuleFailure as error:
+                log.warning("route_plan_failed", drv_path=str(drv_path), rule=error.rule.source, error=error.said)
+                return [f"warning: '{error.rule.source}' fails for '{drv_path}': {error.said}"]
+            if reach is not None and reach.rule is not None:
+                for pool in reach.pools:
+                    sent.setdefault((reach.rule, pool), []).append(drv_path.base_name().removesuffix(".drv"))
+        lines = [
+            f"'{rule}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
+            for (rule, pool), names in sorted(sent.items())
+        ]
+        if rules.client is None and not asked_all:
+            lines.append(f"the rules of the host were asked about {of} builds only")
+        if rules.client is not None and not any(rule == rules.client.source for rule, _ in sent):
+            lines.append(f"'{rules.client.source}' sends none of {of} builds to a pool")
+        return lines
 
     def _enqueue(self, walk: _Walk, derived_path: DerivedPath) -> None:
         """Classify one derived path, unless the walk did that already.

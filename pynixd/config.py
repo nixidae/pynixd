@@ -973,6 +973,16 @@ class RulesSettings(BaseModel):
     plugin: RulePluginSpec | None = None
     """Lets a trusted client send a rule, with the option ``pynixd-rule``. ``None`` refuses each build of a session that
     sends one."""
+    files: list[Path] = Field(default_factory=list)
+    """Rules of the host, one in each file, for the builds of every trusted client. The last one that names a pool
+    decides, and a client's own rule or option goes before them. pynixd reads the files once, at its start. It refuses a
+    file that another user than root, or the one that pynixd runs as, can change or put in place."""
+
+    @model_validator(mode="after")
+    def _files_need_a_plugin(self) -> RulesSettings:
+        if self.files and self.plugin is None:
+            raise ValueError("files needs plugin, which reads their language: 'pynixd_nel:Nel' for Nix")
+        return self
 
 
 class ContainerfilePluginSpec(BaseModel):
@@ -3391,7 +3401,8 @@ class PynixdSettings(BaseSettings):
 
     pynixd takes the first file that defines ``filter(logger, level, event)`` and calls it for each event that
     :attr:`log_level` lets through. *event* is a dictionary, with the name of the event in ``event``. Return the
-    dictionary to keep the event, or ``None`` to drop it.
+    dictionary to keep the event, or ``None`` to drop it. The file runs in pynixd's process, so pynixd leaves it out when
+    another user than root, or the one that pynixd runs as, can change it or put it in place, and logs a warning.
     """
 
     # Logging (the log-level threshold; filtering is handled by plugins)

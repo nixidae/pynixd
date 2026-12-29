@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -28,8 +29,8 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..build_result import result_succeeded
-from ..machines import MachinesError
-from ..routes import RouteError, RouteResult, Rule, client_rule
+from ..reach import RouteSource
+from ..routes import RouteError, RouteResult, RuleFailure
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -330,19 +331,27 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             self._ahead = str(drv_path)
 
     async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
-        """Take where the client's rule sends this build; the failure of the build when the rule gives no answer."""
-        rule: Rule | None = None
+        """Take where the rules send this build; the failure of the build when a rule gives no answer."""
         try:
-            rules = (client_rule(client.pynixd_options) for client in self._watchers)
-            rule = next((rule for rule in rules if rule is not None), None)
-            if rule is None:
+            rules = self.engine.rules_for(self._watchers)
+            if not rules.in_order:
                 return None
-            self._route = await self._timed("ask the rule", self.engine.route(rule, drv_path, parsed))
-        except (RouteError, MachinesError) as error:
-            log.warning("route_failed", drv_path=str(drv_path), error=str(error))
-            metrics.ROUTES.labels(result=RouteResult.FAILED).inc()
-            source = "" if rule is None else f"'{rule.source}': "
-            return goal_failure(f"Cannot build '{_magenta(str(drv_path))}'.\nReason: {source}{error}")
+            if self.build_mode != BuildMode.NORMAL:
+                # It builds here whatever a rule says (`Scheduler.build_derivation`), so the client reads of no pool.
+                rules = dataclasses.replace(rules, host_places=False)
+            self._route = await self._timed("ask the rules", self.engine.route(rules, drv_path, parsed))
+        except RouteError as error:
+            rule = error.rule if isinstance(error, RuleFailure) else None
+            log.warning(
+                "route_failed", drv_path=str(drv_path), rule=None if rule is None else rule.source, error=str(error)
+            )
+            owner = RouteSource.CLIENT if rule is None else rule.owner
+            metrics.ROUTES.labels(result=RouteResult.FAILED, source=owner).inc()
+            return goal_failure(f"Cannot build '{_magenta(str(drv_path))}'.\nReason: {error}")
+        if self._route is not None and self._route.source is RouteSource.HOST:
+            # The client did not ask for it, and would not know why a machine starts.
+            name = drv_path.base_name().removesuffix(".drv")
+            await self._say(f"'{self._route.rule}' sends '{name}' to pool '{', '.join(sorted(self._route.pools))}'\n")
         return None
 
     def _release_ahead(self) -> None:

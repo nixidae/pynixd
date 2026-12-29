@@ -42,6 +42,8 @@ class PynixdOption(StrEnum):
     """A rule that decides about single builds, in the language of ``rules.plugin`` (:mod:`pynixd.routes`)."""
     ROUTE = "pynixd-route"
     """A second name of :attr:`RULE`. A session sends one of the two."""
+    HOST_RULES = "pynixd-host-rules"
+    """A Nix boolean, true by default: whether the rules of the host (``rules.files``) count for the session's builds."""
 
 
 TRUSTED_ONLY: frozenset[PynixdOption] = frozenset(PynixdOption)

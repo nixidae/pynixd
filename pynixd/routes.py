@@ -1,4 +1,4 @@
-"""A client's rule that sends single builds to a pool: docs/design/build-routes.md and docs/design/rules.md.
+"""Rules, of the host and of a client, that send single builds to a pool: docs/design/build-routes.md and docs/design/rules.md.
 
 Core knows no language. A plugin (:class:`RulePlugin`, ``rules.plugin``) opens the text of a rule and gives back an
 :data:`Ask`, which answers the facts of one derivation with JSON data. Here is the rest: what the facts and the answer hold, how long
@@ -21,11 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 
-from .command_options import PynixdOption
+from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
+from .reach import RouteSource
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Set
+    from collections.abc import Mapping, Sequence, Set
 
     from pynixd_store.store_path import StorePath
 
@@ -85,8 +86,9 @@ class RulePlugin(Protocol):
 @dataclass(frozen=True, slots=True)
 class Rule:
     source: str
-    """Where it comes from, in the words of a message: the option's name."""
+    """Where it comes from, in the words of a message: the option's name, or the file."""
     text: str
+    owner: RouteSource = RouteSource.CLIENT
 
 
 def client_rule(options: Mapping[PynixdOption, str]) -> Rule | None:
@@ -95,6 +97,44 @@ def client_rule(options: Mapping[PynixdOption, str]) -> Rule | None:
     if len(given) > 1:
         raise RouteError(f"the session sends '{given[0]}' and '{given[1]}', two names of one option: send one")
     return Rule(given[0], options[given[0]]) if given else None
+
+
+@dataclass(frozen=True, slots=True)
+class RulesOfRequest:
+    """The rules that a request asks about each of its builds."""
+
+    host: tuple[Rule, ...] = ()
+    client: Rule | None = None
+    host_places: bool = True
+    """Whether the rules of the host may name a pool, besides that they may refuse a build. Not when the client's options
+    say where its builds run."""
+
+    @property
+    def in_order(self) -> tuple[Rule, ...]:
+        """The last one that names a place decides."""
+        return self.host if self.client is None else (*self.host, self.client)
+
+
+def rules_of(
+    host: tuple[Rule, ...], options: Sequence[Mapping[PynixdOption, str]], *, builders: bool
+) -> RulesOfRequest:
+    """What the sessions with *options* ask: the rules of the *host*, and the first rule that one of them sent.
+
+    *builders*: whether one of them sent Nix's option ``builders``. Raises :exc:`RouteError` for options that contradict
+    each other or say nothing.
+    """
+    client = next((rule for rule in map(client_rule, options) if rule is not None), None)
+    said = next((one[PynixdOption.HOST_RULES] for one in options if PynixdOption.HOST_RULES in one), "true")
+    try:
+        wanted = said_yes(PynixdOption.HOST_RULES, said)
+        # By its value: `pynixd-pool-only false` names no place.
+        named = builders or any(
+            one.get(PynixdOption.POOL) or said_yes(PynixdOption.POOL_ONLY, one.get(PynixdOption.POOL_ONLY, "false"))
+            for one in options
+        )
+    except ValueError as error:
+        raise RouteError(str(error)) from None
+    return RulesOfRequest(host if wanted else (), client, host_places=not named)
 
 
 class PoolRoute(BaseModel):
@@ -120,6 +160,17 @@ NO_ROUTE = Route()
 
 class RouteError(ValueError):
     """A rule that gives no usable answer; the text is for the client."""
+
+
+class RuleFailure(RouteError):
+    """What went wrong with *rule*; its text names the rule, and how a client goes on without one of the host."""
+
+    def __init__(self, rule: Rule, said: str) -> None:
+        self.rule = rule
+        self.said = said
+        if rule.owner is RouteSource.HOST:
+            self.said += f"\nThis is a rule of the host. '--option {PynixdOption.HOST_RULES} false' leaves it out."
+        super().__init__(f"'{rule.source}': {self.said}")
 
 
 class RouteResult(enum.StrEnum):
@@ -176,7 +227,7 @@ def read_route(answer: object) -> Route:
 
 
 class RequestRule:
-    """The rule of one request: open from the first derivation it must build until its builds are released.
+    """One rule of one request: open from the first derivation it must build until its builds are released.
 
     :meth:`run` owns the open rule, in a task of its own, since a rule must close in the task that opened it.
     """
@@ -215,7 +266,7 @@ class RequestRule:
         if scope.cancelled_caught:
             if self._end.is_set():
                 log.warning("route_rule_stuck", limit=RULE_LIMIT)
-            self._broken = self._too_long()
+            self._broken = _too_long()
 
     def close(self) -> None:
         self._end.set()
@@ -239,12 +290,13 @@ class RequestRule:
                 return read_route(await self._ask(facts))
         except TimeoutError:
             # For the request, not for this derivation alone: a request of 1000 would wait 5 s for each.
-            self._broken = self._too_long()
+            self._broken = _too_long()
             return RouteError(self._broken)
         except RouteError as error:
             return error
         except Exception as error:
             return RouteError(error_text(error))
 
-    def _too_long(self) -> str:
-        return f"the rule in {self._rule.source} took longer than {RULE_LIMIT:.0f} s"
+
+def _too_long() -> str:
+    return f"the rule took longer than {RULE_LIMIT:.0f} s"

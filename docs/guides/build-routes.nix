@@ -7,6 +7,9 @@ in
 {
   services.pynixd = {
     package = pkgs.lib.mkForce pynixd.packages.pynixd-nel;
-    settings.rules.plugin.factory = "pynixd_nel:Nel";
+    settings.rules = {
+      plugin.factory = "pynixd_nel:Nel";
+      files = [ ./chromium-pool.nix ];
+    };
   };
 }

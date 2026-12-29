@@ -1,8 +1,8 @@
 # Customize where each build runs
 
 pynixd normally picks the machine for a build. With a **rule**, you decide for single builds. A rule
-is a small function in Nix that you send with your command. pynixd asks it about each derivation that
-it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, or
+is a small function in Nix. The host has it in a file, for every command, or you send it with one command. pynixd asks it
+about each derivation that it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, or
 [refuse it](#refuse-a-build). Every other build goes where it always goes.
 
 No output path changes, because the rule is not part of any derivation. The feature is called NEL, for
@@ -14,23 +14,15 @@ Nix Expression Language.
 that runs it needs about a hundred `aarch64-linux` builds, and most take seconds. The Chromium build takes hours on a
 small machine. So Chromium goes to a large rented machine, and the rest stays on the machines that are there anyway:
 
-```nix
-# chromium-pool.nix
-{ drv, lib }:
-let
-  chromium = [
-    "chromium-unwrapped" # nixpkgs' browser; `chromium` is a small wrapper around it
-    "domicile-engine-build" # the same source with Domicile's patches
-    "chromium-prepared" # its source tree: built elsewhere, all of it travels to the machine first
-  ];
-in
-lib.optionalAttrs (drv.system == "aarch64-linux" && lib.elem drv.pname chromium) {
-  pool.name = "arm-big";
-}
+```{literalinclude} chromium-pool.nix
+:language: nix
 ```
 
+The host has the file in its [settings](#what-you-need), so no command has to name it:
+
 ```console
-$ pynix build --option pynixd-rule "$(cat chromium-pool.nix)" --file . --attr phone
+$ pynix build --file . --attr phone
+'/nix/store/…-chromium-pool.nix' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
 What happens depends on what is missing:
@@ -55,10 +47,43 @@ change to the phone rented the large machine, for builds of a few seconds.
   :language: nix
   ```
 
-- **A client that Nix trusts**, on the socket or over [SSH](ssh-clients.md). The function
-  runs in pynixd's process, so an untrusted client cannot send one.
-- **A client that sends pynixd's options**, such as `pynix`. A stock `nix` drops
-  options that it does not know. It can send the rule over SSH, see [below](#from-a-stock-nix).
+- **A client that Nix trusts**, on the socket or over [SSH](ssh-clients.md). pynixd asks no rule for
+  the builds of an untrusted client, and takes none from it.
+
+## The rules of the host
+
+`rules.files` is a list, with one rule in each file. pynixd reads the files when it starts. A changed file counts after
+the next reload of pynixd, which a NixOS switch does by itself. A rule with a syntax error fails the build of the
+system, and the running pynixd stays.
+
+**Who decides.** pynixd asks each file, in the order of the list. The last rule that names a pool decides where the build runs.
+What you say with a command goes before the files: first [a rule of your own](#a-rule-for-one-command), then `--builders`,
+`pynixd-pool` and `pynixd-pool-only`.
+
+**To go on without them.** `--option pynixd-host-rules false` leaves the files out for one command. The client must send pynixd's
+options, as `pynix` does. For the whole host, start pynixd with `PYNIXD_RULES='{"files": []}'` in its environment.
+
+**Who may write them.** A rule runs in pynixd's process, as root. So pynixd refuses a file that somebody else than root, or the user
+that pynixd runs as, can change. The same is true for each directory and each link on the way to it. A file in the Nix store is
+always good. A file in your home directory is not, and neither is one in a
+ConfigMap or Secret that Kubernetes mounts as a directory, which is open to everybody: mount the single file (`subPath`). The error names the part that is open:
+
+```text
+rules.files: pynixd does not use '/srv/rules/pool.nix': group 100 can write '/srv/rules' (mode 0775)
+```
+
+**It is no lock.** When an untrusted client wants the same build at the same time, the build may run here.
+
+## A rule for one command
+
+Send the rule with the option `pynixd-rule`. The host needs the plugin for it, and no file:
+
+```console
+$ pynix build --option pynixd-rule "$(cat chromium-pool.nix)" --file . --attr phone
+```
+
+The client must send pynixd's options, as `pynix` does. A stock `nix` drops
+options that it does not know. It can send the rule over SSH, see [below](#from-a-stock-nix).
 
 ## Write a rule
 
@@ -104,10 +129,10 @@ $ pynix build --dry-run --file . --attr chromium --option pynixd-rule "$(cat chr
 ```
 
 A real build prints the same line before it starts. `sends none of 57 builds to a pool`
-means that the rule matches nothing.
+means that the rule matches nothing. A rule of the host prints its line only when it sends something.
 
 Then leave out `--dry-run`. The client reads why the build waits, and
-`sudo pynixd state` shows the machine under `provisioning`, and under `builds` the pool and
+`sudo pynixd state` shows the machine under `provisioning`, and under `builds` the pool, the rule that named it (`rule`) and
 the seconds that each request still waits (`leaves_in_s`).
 
 ## More rules
@@ -216,7 +241,7 @@ Other clients do not notice.
 
 Nothing but `lib`: no file, no environment, no network, no clock and no build. Its evaluation is
 pure. But it runs in pynixd's process, so a rule that uses up the memory stops pynixd, and the builds
-with it. That is why only trusted clients may send one.
+with it. That is why only trusted clients may send one, and why a file of the host has to be safe from others.
 
 The option `lib` of the plugin takes another `lib` than the package's own:
 `rules.plugin.options.lib = "${pkgs.path}/lib"`.

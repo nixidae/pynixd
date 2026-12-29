@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -11,11 +12,13 @@ from pynixd_store.builder.plugin import PluginError
 
 from .plugins import find_callable
 from .routes import RulePlugin
+from .trusted_file import UntrustedFileError, check_trusted
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .config import PynixdSettings
+    from .trusted_file import Owners
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,8 +31,18 @@ class ChosenRulePlugin:
     unknown_settings: tuple[str, ...]
     """The options that ``allow_unknown_settings`` skipped."""
 
-    def load(self) -> RulePlugin:
-        """The plugin. Raises :exc:`PluginError`, also for options that the plugin cannot use."""
+    def load(self, owners: Owners | None) -> RulePlugin:
+        """The plugin. Raises :exc:`PluginError`, also for options that the plugin cannot use.
+
+        Each option that is a path names what the plugin runs or reads, so nobody but *owners* may be able to change
+        it (:mod:`~pynixd.trusted_file`); ``None`` does not ask.
+        """
+        for name, value in self.options:
+            if owners is not None and isinstance(value, Path):
+                try:
+                    check_trusted(value, owners)
+                except (OSError, UntrustedFileError) as e:
+                    raise PluginError(f"rules.plugin.options.{name}: pynixd does not use '{value}': {e}") from e
         try:
             plugin = self.make(self.options)
         except Exception as e:

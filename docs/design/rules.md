@@ -1,7 +1,7 @@
 # What a rule decides
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Step 1](#steps) is built: the settings, the option and the plugin's class. What exists besides is one kind of answer: a
-client's rule [sends a build to a pool](build-routes.md).
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 and 2](#steps) are built: the settings, the option, the plugin's class, and the rules of the host. What exists is one kind of answer: a
+rule [sends a build to a pool](build-routes.md).
 
 A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
 host can have rules of its own, in files. A rule stays a function from facts to data. pynixd's core carries the data out, and the settings of
@@ -134,16 +134,17 @@ pynixd accepts a file only when nobody but root, or the user that pynixd runs as
    descriptor and reads from the same one.
 
 A POSIX ACL that lets somebody write shows in the group bits. An ACL of macOS does not, so on macOS only a file in the store is accepted. In a user namespace that does not map root,
-root's files belong to `nobody`, and pynixd refuses them. The message says so. A process that opened the file for writing while it was still open to it can write
+root's files belong to `nobody`, and pynixd refuses them. The message says so. In the store, whoever owns pynixd's own code counts too: a guest that has the store of its host sees `nobody` there, for pynixd's
+code and for the rule (found by the guest `tests.provisioning`). A process that opened the file for writing while it was still open to it can write
 until pynixd has read it: the check is no proof about the past.
 
-This is `StrictModes` of sshd, with links. The Python files of the setting `plugins` get the same check. The directory in the option `lib` gets it for itself, and not for each file in it.
+This is `StrictModes` of sshd, with links. Each option of the plugin that is a path, such as `lib`, gets the same check for itself, and a directory not for each file in it. The Python files of the setting `plugins` get it too. pynixd goes on without one that it refuses, and logs a warning: it filters the log and decides nothing.
 
 **Whose builds.** pynixd asks the host's rules when a trusted client waits for the build. An answer can spend money or open the sandbox. pynixd's own work, such as a goal with
 no client, asks none. Three kinds of builds never come to a rule, as today:
 
 - a build that another Nix sends to this host as its builder (`BuildDerivation`). That Nix has decided already;
-- a check or a repair that the store does itself;
+- a check or a repair that the store does itself. A client's `--rebuild` or `--repair` asks the rules, which can refuse it. It always builds here, so a pool of the host's rule does not count;
 - `builtin:fetchurl` and its like.
 
 **One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool`, later `builders` and `here`), the
@@ -245,7 +246,7 @@ recorded passes with the factor, to see which builds move.
 ### Steps
 
 1. **The plugin's class and options, and the names.** Built. Closes the gap in `check-settings`. A host changes its settings once, here.
-2. **`rules.files`**, with the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
+2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
 3. **Facts and the reference.**
 4. **Places.** In `Reach`.
 5. **Cores and times.**
@@ -267,11 +268,11 @@ A rule that sees the whole plan (`{ plan, lib }`) stays possible: it is another 
 
 | Who waits, for what | What ends it | The other side is cancelled | It raises or dies | It never answers | The one who waits is cancelled |
 | --- | --- | --- | --- | --- | --- |
-| The start, `handover` and `check-settings`, for the files | each file is read, in a thread | nobody cancels it but the end of the program | the program fails; in a hand-over the old process goes on | a file on a dead network mount: 10 s for all files, then it fails. The thread stays until the program ends | nothing is held |
+| The start, `handover` and `check-settings`, for the files | each file is read, in a thread | nobody cancels it but the end of the program | the program fails; in a hand-over the old process goes on | a file on a dead network mount: 10 s for all files, then it fails. The thread is a daemon thread, so the program ends without it. A path in the plugin's options has no such limit | nothing is held |
 | The same three, for each rule to open once | the rule is open, and is closed again | as above | it fails with the words of the plugin | `RULE_LIMIT`, 5 s for each, then it fails | the rule closes |
 | A goal, for the answer of each rule, one after the other | the last rule answers | a rule runs in a task of the request, and ends with it | the build of this derivation fails | 5 s for each rule; then that rule fails the rest of the request, as today | it holds the turn of one rule (`RequestRule._turn`), and leaves it |
 
-A request with N files waits N × 5 s at most, once. That is a cost of the host's own rules. The plan (`QueryMissing`) keeps its one limit of 5 s for all.
+A request with N files waits N × 5 s at most, once. That is a cost of the host's own rules. The plan (`QueryMissing`) keeps its one limit of 5 s for all, and has 1 s when only the host has rules: each plan of a trusted client pays it (measured: about 1 s for 1000 builds).
 
 ## Harm to others
 

@@ -83,7 +83,9 @@ async def _plan(
 ) -> Any:
     ctx = cast(
         "PynixdContext",
-        SimpleNamespace(local_store=store or Store(), scheduler=SimpleNamespace(substitution_queue=Queue(known))),
+        SimpleNamespace(
+            local_store=store or Store(), scheduler=SimpleNamespace(substitution_queue=Queue(known)), host_rules=()
+        ),
     )
     request = QueryMissingRequest(derived_paths={DerivedPath(path)})
     return await GoalEngine(ctx, Role.ADMIN).query_missing(request, client)

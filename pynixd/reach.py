@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,17 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from nix_daemon_protocol.ids import StoreId
+
+
+class RouteSource(enum.StrEnum):
+    """Who named the pool of a build; the ``source`` label of ``pynixd_routes_total``."""
+
+    HOST = "host"
+    """A rule in ``rules.files``."""
+    CLIENT = "client"
+    """The rule of a client."""
+    SESSION = "session"
+    """The options of a client, for each of its builds."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +37,9 @@ class Reach:
     """For a client's rule: whether the machine takes other builds too (:mod:`~pynixd.sharing`). ``None`` without one."""
     timeout: float | None = None
     """Seconds this request waits for such a machine, all waits for the build together; then the build fails for it."""
+    source: RouteSource = RouteSource.SESSION
+    rule: str | None = None
+    """For a rule: its name, which is the file or the option."""
 
 
 ANYWHERE = Reach()

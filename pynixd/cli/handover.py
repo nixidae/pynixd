@@ -8,9 +8,12 @@ import anyio
 from pydantic import ValidationError
 
 from pynixd_store.builder.plugin import PluginError
+from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from ..handover import Offer, hand_over, keeps_bucket, restart_instead
+from ..host_rules import HostRuleError, read_host_rules
 from ..rule_plugin import rule_plugin
+from ..trusted_file import Owners
 from .base import load_settings, setup_logging
 
 
@@ -31,8 +34,9 @@ def handover_main(args: argparse.Namespace) -> None:
     try:
         # Before the running daemon hears of it: it can refuse the hand-over, and then the unit restarts with these.
         if (chosen := rule_plugin(settings)) is not None:
-            chosen.load()
-    except (PluginError, ValidationError) as error:
+            owners = Owners.of_this_process(DEFAULT_STORE_DIR)
+            anyio.run(read_host_rules, settings.rules.files, chosen.load(owners), owners)
+    except (HostRuleError, PluginError, ValidationError) as error:
         raise SystemExit(
             f"pynixd handover: the running daemon keeps serving, as the new settings are wrong: {error}"
         ) from None

@@ -1,5 +1,7 @@
 """A rule in Nix sends one derivation of a request to the pool, and the rest builds here. nixidae/nixidae#2410.
 
+A client sends one, and the controller has one of its own (`host-rule.nix`), for which no client sends anything.
+
 The controller runs `packages.pynixd-nel`. Both derivations need no feature, so the controller could build both. Each one
 writes the boot id of the kernel that built it, which tells the guests apart.
 """
@@ -19,8 +21,8 @@ in lib.optionalAttrs (lib.hasPrefix "nel-heavy" drv.name) { pool = { name = pool
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 
-async def build(vm: Machine, attr: str, rule: str | None, timeout: float) -> str:
-    option = "" if rule is None else f"--option pynixd-rule {shlex.quote(rule)}"
+async def build(vm: Machine, attr: str, rule: str | None, timeout: float, more: str = "") -> str:
+    option = more if rule is None else f"--option pynixd-rule {shlex.quote(rule)}"
     built = await vm.succeed(
         f"pynix build --store daemon --file /root/nel.nix --attr {attr} {option} 2>/root/nel.err", timeout=timeout
     )
@@ -61,6 +63,9 @@ async def test(vms: Machines) -> None:
           guest = drv "nel-guest" "read id < {BOOT_ID}; echo $id > $out";
           late = drv "nel-late" "echo late > $out";
           other = drv "nel-other" "echo ${{heavy}} > $out";
+          hostHeavy = drv "host-heavy" "read id < {BOOT_ID}; echo $id > $out; echo ${{light}} >> $out";
+          hostHere = drv "host-heavy-here" "read id < {BOOT_ID}; echo $id > $out";
+          hostRefused = drv "host-refused" "echo > $out";
         }}
         """,
     )
@@ -119,3 +124,22 @@ async def test(vms: Machines) -> None:
     await build(controller, "other", RULE, 60)
     assert {one["id"] for one in await pool_instances(controller)} == before, "a build with no match launched a machine"
     print("[test] the same rule launches nothing for an output that is there, and for a derivation it does not name")
+
+    before = {one["id"] for one in await pool_instances(controller)}
+    out = await build(controller, "hostHere", None, 60, "--option pynixd-host-rules false")
+    assert (await controller.files.read_text(out)).strip() == here, "the option did not leave the host's rule out"
+    _ = await controller.fail(
+        "pynix build --store daemon --file /root/nel.nix --attr hostRefused 2>/root/nel.err", timeout=60
+    )
+    said = await controller.files.read_text("/root/nel.err")
+    assert "host-rule.nix': " in said, said
+    assert "the host builds no host-refused" in said, said
+    assert "pynixd-host-rules false" in said, said
+    assert {one["id"] for one in await pool_instances(controller)} == before, "a machine started for neither"
+
+    out = await build(controller, "hostHeavy", None, 600)
+    [built_on, _] = (await controller.files.read_text(out)).split()
+    assert built_on != here, "the host's rule did not send the build to the machine"
+    said = await controller.files.read_text("/root/nel.err")
+    assert "host-rule.nix' sends 'host-heavy' to pool 'big'" in said, said
+    print("[test] the rule of the host sent a build to the pool, and the client sent no option")
