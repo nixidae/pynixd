@@ -88,11 +88,8 @@ def _part(seconds: float, kind: Kind = Kind.SQLITE, name: str = "f") -> Part:
     return Part(name, seconds, {kind: seconds}, "db.sqlite")
 
 
-def _longest_kind(part: Part) -> Kind:
-    return max(part.spent, key=lambda kind: part.spent[kind])
-
-
 # --- What the database tells ---
+# Each test plants one wait and looks for it in its own kind. The kinds of real work can take longer on a busy host.
 
 
 async def test_the_turn_the_lock_and_the_connection_are_told_apart(
@@ -108,7 +105,8 @@ async def test_the_turn_the_lock_and_the_connection_are_told_apart(
         tg.start_soon(write, "second")
         await anyio.sleep(0.1)
     second = next(part for part in told if part.name == "second")
-    assert (_longest_kind(second), second.error) == (Kind.WRITE_QUEUE, None)
+    assert second.spent[Kind.WRITE_QUEUE] >= 0.05
+    assert second.error is None
     assert second.behind is not None
     assert next(part for part in told if part.name == "first").behind is None
 
@@ -120,7 +118,6 @@ async def test_the_turn_the_lock_and_the_connection_are_told_apart(
             await anyio.sleep(0.4)
             other.execute("COMMIT")
     (locked_out,) = told
-    assert _longest_kind(locked_out) is Kind.WRITE_LOCK
     # The pauses between two tries are in it.
     assert locked_out.spent[Kind.WRITE_LOCK] >= 0.35
 
@@ -132,13 +129,14 @@ async def test_the_turn_the_lock_and_the_connection_are_told_apart(
         for place in places:
             backend.slots.release(place)
     (reader,) = told
-    assert _longest_kind(reader) is Kind.CONNECTION
+    assert reader.spent[Kind.CONNECTION] >= 0.05
+    assert not reader.spent.get(Kind.WRITE_QUEUE)
 
     told.clear()
     async with db.connection() as session:
         await session.fetchall("SELECT x FROM t")
         await anyio.sleep(0.1)
-    assert _longest_kind(told[0]) is Kind.CALLER
+    assert told[0].spent[Kind.CALLER] >= 0.05
 
 
 async def test_a_write_that_never_gets_the_lock_is_told(
@@ -151,7 +149,7 @@ async def test_a_write_that_never_gets_the_lock_is_told(
             async with db.transaction("w"):
                 pass
     (part,) = told
-    assert (part.name, part.error, _longest_kind(part)) == ("w", "DatabaseBusy", Kind.WRITE_LOCK)
+    assert (part.name, part.error) == ("w", "DatabaseBusy")
     assert part.spent[Kind.WRITE_LOCK] >= 0.2
 
 
@@ -182,7 +180,6 @@ async def test_a_caller_that_leaves_is_told_and_takes_no_place(db: LocalStoreDB,
     (part,) = told
     assert part.error == "CancelledError"
     kinds = {"turn": Kind.WRITE_QUEUE, "connection": Kind.CONNECTION, "statement": Kind.SQLITE}
-    assert _longest_kind(part) is kinds[wait]
     assert part.spent[kinds[wait]] >= 0.1
     assert part.name != "unknown"
     assert (backend.slots.in_use, backend.writers.in_use) == (0, 0)
@@ -216,7 +213,7 @@ async def test_who_waits_for_a_read_of_another_is_told(told: list[Part]) -> None
         for key in range(3):
             tg.start_soon(reads.get, key)
     # The second waits for the first and then reads, the third waits for both.
-    assert [_longest_kind(part) for part in told] == [Kind.SHARED_READ] * 2
+    assert [set(part.spent) for part in told] == [{Kind.SHARED_READ}] * 2
     assert sorted(round(part.seconds, 2) for part in told)[1] >= 0.1
 
 
