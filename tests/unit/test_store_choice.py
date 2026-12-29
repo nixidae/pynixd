@@ -803,6 +803,8 @@ async def test_a_store_s_declared_cores_are_sent(model: MemoryModel | None) -> N
         pytest.param(MemoryModel(2.0 * GIB, 2.0 * GIB), 1 * GIB, None, None, CoreChoice(1, 4 * GIB), id="no-fit"),
         pytest.param(MemoryModel(2.0 * GIB, 2.0 * GIB), None, None, None, CoreChoice(None, 130 * GIB), id="unmeasured"),
         pytest.param(None, 18 * GIB, None, 16, CoreChoice(16, None), id="no-model"),
+        pytest.param(MemoryModel(2.0 * GIB, 2.0 * GIB), 999 * GIB, 96, None, CoreChoice(64, 130 * GIB), id="too-many"),
+        pytest.param(MemoryModel(2.0 * GIB, 2.0 * GIB), None, 96, None, CoreChoice(64, 130 * GIB), id="too-many-here"),
     ],
 )
 def test_the_cores_a_store_gets(

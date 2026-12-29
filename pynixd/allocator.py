@@ -625,15 +625,18 @@ def choose_cores(
 
     *hard_ceiling* is sent whatever the choice: a kill's, or the cores the store's Nix declares, which the client's
     ``cores`` would otherwise override on the builder. Without a model or a room, it alone. A build that fits at no
-    count gets 1 core: placement gave it the store with the most room. nixidae/nixidae#1558, #1568.
+    count gets 1 core: placement gave it the store with the most room. nixidae/nixidae#1558, #1568. With a model, more
+    client cores than the store has are capped too: the memory is reserved for the store's.
     """
     ceiling = min((c for c in (store_cores, client_cores, hard_ceiling) if c), default=None)
     if model is None:
         return CoreChoice(hard_ceiling, None)
+    too_many = client_cores is not None and ceiling is not None and client_cores > ceiling
+    sent = ceiling if too_many else hard_ceiling
     if room_bytes is None or ceiling is None:
-        return CoreChoice(hard_ceiling, model.peak(ceiling or 1))
+        return CoreChoice(sent, model.peak(ceiling or 1))
     cores = model.most_cores_within(room_bytes, ceiling) or 1
-    return CoreChoice(None if cores == ceiling and hard_ceiling is None else cores, model.peak(cores))
+    return CoreChoice(None if cores == ceiling and sent is None else cores, model.peak(cores))
 
 
 def _mib(count: int | None) -> int:

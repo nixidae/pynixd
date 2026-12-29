@@ -141,7 +141,7 @@ def test_the_cgroup_counts_the_oom_kills(tmp_path: Path) -> None:
     assert read(tmp_path).oom_kills == 2
 
 
-async def test_the_cores_it_ran_with_come_from_the_cap_then_the_client_then_the_store() -> None:
+async def test_the_cores_it_ran_with_come_from_the_smaller_of_cap_and_client_then_the_store() -> None:
     store = FakeStore(BUILDER)
     store.cores = 64
     queue = BuildQueue()
@@ -151,6 +151,9 @@ async def test_the_cores_it_ran_with_come_from_the_cap_then_the_client_then_the_
     assert ran_with(build, store) == 32
     build.cores_cap = 8
     assert ran_with(build, store) == 8
+    # The store's `build_cores`, which is sent as a cap; `builder_options` sends the client's 32.
+    build.cores_cap = 64
+    assert ran_with(build, store) == 32
 
 
 def test_the_cap_reaches_the_builders_options() -> None:

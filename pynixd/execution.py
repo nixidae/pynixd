@@ -629,12 +629,10 @@ def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
 
 
 def ran_with(build: QueuedBuild, store: Talks) -> int | None:
-    """The cores the last attempt of *build* had on *store*: the cap, the client's :attr:`cores`, or the store's own."""
-    if build.cores_cap is not None:
-        return build.cores_cap
-    if build.options is not None and build.options.build_cores > 0:
-        return build.options.build_cores
-    return store.cores
+    """The cores the last attempt of *build* had on *store*: the smaller of the cap and the client's :attr:`cores`, as
+    :func:`builder_options` sends them, or the store's own."""
+    asked = build.options.build_cores if build.options is not None else 0
+    return min((cores for cores in (build.cores_cap, asked) if cores), default=store.cores)
 
 
 def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
