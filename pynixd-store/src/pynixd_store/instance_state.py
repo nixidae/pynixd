@@ -10,6 +10,7 @@ never in another store's.
 from __future__ import annotations
 
 import statistics
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import structlog
@@ -23,7 +24,10 @@ from .placement_tables import PlacementTables
 from .provisioning_tables import ProvisioningTables
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from .build_stats import BuildObservation, DerivationIdentity
+    from .database import Row
     from .memory_model import MemoryModel
     from .records_db import RecordsDB
 
@@ -39,6 +43,25 @@ LINK_ROWS = 1000
 was among them for hours. nixidae/nixidae#2337."""
 DISPATCH_ROWS = 50
 """The newest of them that the dispatch round trip reads."""
+
+
+@dataclass(frozen=True, slots=True)
+class BuildHistory:
+    """What the builds before say about the next one; ``None`` with no history."""
+
+    build_ms: int | None = None
+    memory: MemoryModel | None = None
+
+
+def _median_ms(rows: list[Row]) -> int | None:
+    return int(statistics.median(int(ms) for (ms,) in rows)) if rows else None
+
+
+def _fitted(rows: list[Row]) -> MemoryModel | None:
+    return fit(
+        MemoryPoint(cores=int(cores or 0), peak_bytes=int(peak), killed=bool(kills), whole=source != UsageSource.RUSAGE)
+        for cores, peak, kills, source in rows
+    )
 
 
 class InstanceState:
@@ -124,83 +147,58 @@ class InstanceState:
             return None
         return row_id
 
-    async def expected_build_ms(self, identity: DerivationIdentity) -> int | None:
-        """The median time of the identity's recent ``BUILT`` builds, on any store.
-
-        Falls back to the name and system under any shape: a derivation that
-        gained an attribute is still mostly the same build.
-        """
-        if not self.usable:
-            return None
+    async def _newest(self, of_shape: str, of_name: str, identities: Sequence[DerivationIdentity]) -> list[list[Row]]:
+        """The newest rows of each of *identities* by its shape, else by its name and system under any shape: a derivation
+        that gained an attribute is still mostly the same build. No rows when the history cannot be read."""
+        if not self.usable or not identities:
+            return [[] for _ in identities]
         try:
-            for query, params in (
-                (
-                    self._db.sql.observations.build_ms_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self._db.sql.observations.build_ms_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self._db.fetchall(query, params)
-                if rows:
-                    return int(statistics.median(int(row[0]) for row in rows))
+            async with self._db.connection() as session:
+                rows = await session.fetchall_each(
+                    of_shape, [(one.name, one.system, one.shape, OBSERVATIONS_KEPT) for one in identities]
+                )
+                unseen = [place for place, found in enumerate(rows) if not found]
+                by_name = await session.fetchall_each(
+                    of_name, [(identities[place].name, identities[place].system, OBSERVATIONS_KEPT) for place in unseen]
+                )
         except DatabaseError:
-            log.debug("expected_build_ms_failed", name=identity.name, exc_info=True)
-        return None
+            log.debug("build_history_failed", names=[one.name for one in identities[:3]], exc_info=True)
+            return [[] for _ in identities]
+        for place, found in zip(unseen, by_name, strict=True):
+            rows[place] = found
+        return rows
+
+    async def histories(self, identities: Sequence[DerivationIdentity]) -> list[BuildHistory]:
+        """:meth:`expected_build_ms` and :meth:`memory_model` of many builds, in their order."""
+        sql = self._db.sql.observations
+        times = await self._newest(sql.build_ms_of_shape, sql.build_ms_of_name, identities)
+        peaks = await self._newest(sql.memory_points_of_shape, sql.memory_points_of_name, identities)
+        return [BuildHistory(_median_ms(ms), _fitted(peak)) for ms, peak in zip(times, peaks, strict=True)]
+
+    async def expected_build_ms(self, identity: DerivationIdentity) -> int | None:
+        """The median time of the identity's recent ``BUILT`` builds, on any store."""
+        sql = self._db.sql.observations
+        [rows] = await self._newest(sql.build_ms_of_shape, sql.build_ms_of_name, [identity])
+        return _median_ms(rows)
 
     async def memory_model(self, identity: DerivationIdentity) -> MemoryModel | None:
         """The peak memory of the identity's recent ``BUILT`` and killed attempts, on any store, as a function of cores.
 
-        A VM build counts its host peak: the guest's RAM is what the host's available memory loses. Falls back to the
-        name and system under any shape, as :meth:`expected_build_ms` does.
+        A VM build counts its host peak: the guest's RAM is what the host's available memory loses.
         """
-        if not self.usable:
-            return None
-        try:
-            for query, params in (
-                (
-                    self._db.sql.observations.memory_points_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self._db.sql.observations.memory_points_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self._db.fetchall(query, params)
-                if rows:
-                    return fit(
-                        MemoryPoint(
-                            cores=int(cores or 0),
-                            peak_bytes=int(peak),
-                            killed=bool(kills),
-                            whole=source != UsageSource.RUSAGE,
-                        )
-                        for cores, peak, kills, source in rows
-                    )
-        except DatabaseError:
-            log.debug("memory_model_failed", name=identity.name, exc_info=True)
-        return None
+        sql = self._db.sql.observations
+        [rows] = await self._newest(sql.memory_points_of_shape, sql.memory_points_of_name, [identity])
+        return _fitted(rows)
 
     async def cores_used(self, identity: DerivationIdentity) -> float | None:
-        """The median cores the identity's recent ``BUILT`` builds kept busy: CPU time over build time, on any store.
-
-        Falls back to the name and system under any shape, as :meth:`expected_build_ms` does.
-        """
-        if not self.usable:
+        """The median cores the identity's recent ``BUILT`` builds kept busy: CPU time over build time, on any store."""
+        sql = self._db.sql.observations
+        [rows] = await self._newest(sql.cpu_of_shape, sql.cpu_of_name, [identity])
+        if not rows:
             return None
-        try:
-            for query, params in (
-                (
-                    self._db.sql.observations.cpu_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self._db.sql.observations.cpu_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self._db.fetchall(query, params)
-                if rows:
-                    return statistics.median(
-                        (int(user) + int(system or 0)) / (int(build_ms) * 1000) for user, system, build_ms in rows
-                    )
-        except DatabaseError:
-            log.debug("cores_used_failed", name=identity.name, exc_info=True)
-        return None
+        return statistics.median(
+            (int(user) + int(system or 0)) / (int(build_ms) * 1000) for user, system, build_ms in rows
+        )
 
     async def expected_build_ms_on(self, identity: DerivationIdentity, store_id: str) -> BuildEstimate:
         """The median time of the identity's recent ``BUILT`` builds on *store_id*, and which history answered.

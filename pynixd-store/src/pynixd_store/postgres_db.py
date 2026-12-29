@@ -25,7 +25,7 @@ from .postgres_errors import translated
 from .postgres_locks import PostgresSharedLocks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 
     from .database import Session, SyncSession, Write
     from .db_migrations import SchemaState
@@ -102,6 +102,9 @@ class PostgresSession:
         with _fenced(self._fence):
             cursor = await self._conn.execute(sql, params)
             return [tuple(row) for row in await cursor.fetchall()]
+
+    async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
+        return [await self.fetchall(sql, params) for params in each]
 
     async def execute(self, sql: str, params: Params = ()) -> int:
         with _fenced(self._fence):

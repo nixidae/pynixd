@@ -17,7 +17,7 @@ from pynixd_store.build_stats import (
     StoreLink,
 )
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
-from pynixd_store.instance_state import DISPATCH_ROWS, OBSERVATIONS_KEPT, InstanceState
+from pynixd_store.instance_state import DISPATCH_ROWS, OBSERVATIONS_KEPT, BuildHistory, InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.sql import SQLITE
 from pynixd_store.store_layout import StoreLayout
@@ -59,6 +59,23 @@ async def test_an_observation_and_its_samples_are_kept(store_db: LocalStoreDB) -
     assert second is not None
     assert second > first
     assert await _count(store_db, BUILD_OBSERVATION_SAMPLE_TABLE) == 2
+
+
+async def test_the_history_of_many_builds_is_the_one_of_each(store_db: LocalStoreDB, tmp_path: Path) -> None:
+    records = InstanceState(store_db)
+    for build_ms in (100, 200, 300):
+        seen = BuildObservation(store_id="remote", status=BUILT, build_ms=build_ms, peak_memory_bytes=1 << 33, cores=4)
+        await records.record_build_observation(HELLO, seen)
+    other = DerivationIdentity(name="other", system="x86_64-linux", shape="s1", keys=(), features=())
+    asked = [other, HELLO, RESHAPED, HELLO]
+    histories = await records.histories(asked)
+    assert [each.build_ms for each in histories] == [None, 200, 200, 200]
+    assert histories == [
+        BuildHistory(await records.expected_build_ms(one), await records.memory_model(one)) for one in asked
+    ]
+    assert await records.histories([]) == []
+    closed = LocalStoreDB.inactive(StoreLayout.chroot(tmp_path))
+    assert await InstanceState(closed).histories([HELLO]) == [BuildHistory()]
 
 
 async def test_the_estimates_read_the_newest_built_rows(store_db: LocalStoreDB) -> None:

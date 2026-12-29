@@ -33,7 +33,7 @@ from .wal_checkpoint import FALLBACK_PAGES, FORGET_INTERRUPT, NOOP_SINCE, WalChe
 from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .database import Session, SyncSession, Write
@@ -274,6 +274,18 @@ class SqliteSession:
         with translated():
             async with self._conn.execute(sql, params) as cursor:
                 return [tuple(row) for row in await cursor.fetchall()]
+
+    async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
+        if not isinstance(self._conn, TimedConnection):
+            return [await self.fetchall(sql, params) for params in each]
+        answers: list[list[Row]] = []
+
+        def read(conn: sqlite3.Connection) -> None:
+            answers.extend([tuple(row) for row in conn.execute(sql, params).fetchall()] for params in each)
+
+        with translated():
+            await self._conn.in_thread(read)
+        return answers
 
     async def execute(self, sql: str, params: Params = ()) -> int:
         with translated():
@@ -524,6 +536,9 @@ class _ThreadSession:
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
         return self._session.fetchall(sql, params)
+
+    async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
+        return [self._session.fetchall(sql, params) for params in each]
 
     async def execute(self, sql: str, params: Params = ()) -> int:
         return self._session.execute(sql, params)

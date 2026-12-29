@@ -93,6 +93,10 @@ class Session(Protocol):
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]: ...
 
+    async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
+        """The rows of *sql* for each of *each*, in their order. On SQLite they cross to the thread of the connection once."""
+        ...
+
     async def execute(self, sql: str, params: Params = ()) -> int:
         """Run a statement that answers no rows; the number of rows it changed."""
         ...
