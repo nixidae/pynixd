@@ -195,6 +195,7 @@ class Provisioner:
         self._scheduler.claim = self.claim
         self._scheduler.pool_store_added = self._joined_store
         self._scheduler.pool_refusals = self.refusals
+        self._scheduler.placer.sharing.takes_guests = self._takes_guests
         weighted = any(pool.claim_weight is not None for pool in self.pools)
         self._scheduler.estimator.needs_build_estimates = weighted
         self._scheduler.ahead.enabled = weighted
@@ -380,6 +381,7 @@ class Provisioner:
                 provider_id=row.provider_id,
                 age_s=round(now - one.launched_at, 1),
                 builds=one.builds,
+                shares=None if one.store_id is None else self._scheduler.placer.sharing.answer(one.store_id),
                 idle_s=None if one.idle_since is None else round(now - one.idle_since, 1),
                 notice_s=None if one.notice is None else round(one.notice - now, 1),
                 boot_s=None if one.boot_seconds is None else round(one.boot_seconds, 1),
@@ -446,11 +448,11 @@ class Provisioner:
 
     def _held(self, row: InstanceRow, now: float, machine: Machine | None) -> Held:
         store_id = store_id_of(row.id)
-        builds = sum(1 for build in self._scheduler.queue.building if build.assigned_store_id == store_id)
+        there = [build for build in self._scheduler.queue.building if build.assigned_store_id == store_id]
         pending = row.state == PENDING
         # Outputs a build left there are the next build's inputs (docs/design/deferred-outputs.md).
         holding = self._scheduler.queue.holds.holding(store_id)
-        if pending or builds or holding:
+        if pending or holding or not all(build.guest for build in there):
             self._idle_since.pop(row.id, None)
             idle_since = None
         else:
@@ -461,12 +463,22 @@ class Provisioner:
             pool=row.pool,
             state=InstanceState.PENDING if pending else InstanceState.RUNNING,
             launched_at=row.launched_at_ms / 1000,
-            builds=builds,
+            builds=len(there),
+            guests=sum(build.guest for build in there),
+            full=any(build.placed_share is False for build in there),
             idle_since=idle_since,
             notice=None if machine is None else machine.notice,
             boot_seconds=boot_seconds(row),
             used=self._used(store_id),
         )
+
+    def _takes_guests(self, store_id: StoreId) -> bool:
+        """Whether a guest may still start on the machine: not past its idle time, which a guest does not renew."""
+        one = next((one for _, one in self._seen if one.store_id == store_id), None)
+        pool = None if one is None else next((pool for pool in self.pools if pool.name == one.pool), None)
+        if one is None or pool is None or pool.single_use or one.notice is not None:
+            return False
+        return one.idle_since is None or self._clock() - one.idle_since < pool.idle_limit(one.boot_seconds)
 
     def _retire(self, row: InstanceRow, one: Held, waiting: Sequence[Want]) -> Held:
         """*one*, retiring when a waiting build of its pool needs what its machine lacks.
@@ -501,7 +513,7 @@ class Provisioner:
                 continue
             if one.state is InstanceState.PENDING:
                 deadlines.append(one.launched_at + pool.launch_timeout - now)
-            elif one.idle_since is not None:
+            elif one.idle_since is not None and not one.builds:
                 deadlines.append(one.idle_since + pool.idle_limit(one.boot_seconds) - now)
         deadlines.extend(at - now for proof in self._proofs.values() if (at := proof.next_change(now)) is not None)
         return max(min(deadlines), 0.0) + 0.05
@@ -549,6 +561,8 @@ class Provisioner:
         """Tell the builds that wait for a pool with all its machines at work."""
         demand = attribute(self.pools, waiting)
         for pool in self.pools:
+            wants = [want for want in waiting if pool.builds(want)]
+            least = pool.slots if any(want.alone for want in wants) else 1
             # As `decide` counts them: one that goes away gives its place to another.
             lasting = [
                 one
@@ -558,7 +572,7 @@ class Provisioner:
                 and one.notice is None
                 and not one.retiring
             ]
-            full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) for one in lasting)
+            full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) >= least for one in lasting)
             if demand[pool.name] and full and pool.name not in decision.launch:
                 await self._tell_waiting(
                     pool.name, f"it may have {pool.max_instances} at once, and each one is at work"

@@ -690,7 +690,9 @@ class Scheduler:
             )
         return Reach(frozenset(), pools, not_here=True)
 
-    def routed(self, pool: str, platform: str, features: Set[str], timeout: float | None) -> Reach:
+    def routed(
+        self, pool: str, platform: str, features: Set[str], timeout: float | None = None, *, share: bool = True
+    ) -> Reach:
         """The reach of a build that a client's rule sends to *pool*. Raises :exc:`SessionBuilderError` for a pool that
         does not exist, or that its settings say cannot build it: before the inputs, and not after hours of them."""
         builders = self.ctx.session_builders
@@ -701,7 +703,7 @@ class Scheduler:
         if not pool_of(settings).builds(Want(platform, frozenset(features), pools=frozenset({pool}))):
             needs = f"{platform} with {{{', '.join(sorted(features))}}}" if features else platform
             raise SessionBuilderError(f"pool '{pool}' does not build for {needs}")
-        return Reach(frozenset(), frozenset({pool}), not_here=True, timeout=timeout)
+        return Reach(frozenset(), frozenset({pool}), not_here=True, share=share, timeout=timeout)
 
     async def expect(
         self,
@@ -776,7 +778,7 @@ class Scheduler:
         here_anyway = reach.not_here and request.build_mode != BuildMode.NORMAL
         if here_anyway:
             # A check or a repair acts on this store, so it builds here or nowhere.
-            reach = dataclasses.replace(reach, not_here=False)
+            reach = dataclasses.replace(reach, not_here=False, share=None)
         sandbox = self.local_store.sandbox_builder
         external = frozenset() if sandbox is None else await sandbox.external_builder_systems(options)
         # No await after the enqueue: a caller cancelled there would hold a claim and not know its build.

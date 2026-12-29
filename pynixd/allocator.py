@@ -128,6 +128,8 @@ class Placeable(Protocol):
     @property
     def not_here(self) -> bool: ...
     @property
+    def guest_on(self) -> frozenset[StoreId]: ...
+    @property
     def external_systems(self) -> frozenset[str]: ...
     @property
     def leaves_machine(self) -> bool: ...
@@ -648,8 +650,9 @@ def outside_its_reach(store: SessionMember, build: Placeable, *, local: bool) ->
 
 
 def steered_features(store: SessionMember, build: Placeable, features: set[str]) -> set[str]:
-    """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named."""
-    if store.pool is not None and store.pool in build.pools:
+    """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named, or
+    a machine that takes *build* as a guest (:mod:`~pynixd.sharing`)."""
+    if store.pool is not None and (store.pool in build.pools or store.store_id in build.guest_on):
         return features | (store.mandatory_features - pool_asks(store.mandatory_features, named=True))
     return features
 

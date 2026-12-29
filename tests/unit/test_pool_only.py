@@ -6,6 +6,7 @@ The local store here builds everything the pool does, and is free. So each build
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from typing import TYPE_CHECKING
 
@@ -149,7 +150,9 @@ async def test_a_build_for_the_pool_only_waits_for_a_machine_beside_a_free_local
     build = await world.build(env=env, max_jobs=max_jobs)
     assert world.placed == []
     assert not build.is_done
-    assert world.waiting() == [Want(SYSTEM, pools=frozenset({"big"}))]
+    assert [dataclasses.replace(want, waited=None) for want in world.waiting()] == [
+        Want(SYSTEM, pools=frozenset({"big"}))
+    ]
 
     machine = world.machine_joins()
     await world.scheduler.schedule()
@@ -216,7 +219,8 @@ def test_a_build_that_prefers_the_local_store_pays_for_its_pool_ahead_of_the_que
 async def test_a_busy_machine_of_the_pool_makes_it_count_at_once(world: World) -> None:
     """`pressure_wait` is for a build that another store may take soon. No other store takes this one."""
     build = await world.build()
-    assert wants([build], held={build.build_id}, now=1e9) == [Want(SYSTEM, pools=BIG_NAME, held_for=None)]
+    now = build.enqueued_at + 5
+    assert wants([build], held={build.build_id}, now=now) == [Want(SYSTEM, pools=BIG_NAME, held_for=None, waited=5)]
     build.not_here = False
     assert wants([build], held={build.build_id}, now=1e9)[0].held_for is not None, "the control"
 

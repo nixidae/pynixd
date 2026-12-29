@@ -284,7 +284,11 @@ class GoalEngine:
             expected_seconds=await scheduler.expected_seconds(derivation),
         )
         pool = (await rule.route(facts)).pool
-        return None if pool is None else scheduler.routed(pool.name, parsed.platform, features, pool.timeout)
+        return (
+            None
+            if pool is None
+            else scheduler.routed(pool.name, parsed.platform, features, pool.timeout, share=pool.share)
+        )
 
     def _open_rule(self, text: str) -> RequestRule:
         """The rule of this request, opened at the first call. :meth:`running` closes it."""

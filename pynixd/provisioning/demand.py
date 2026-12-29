@@ -10,7 +10,8 @@ build whose client named a pool does: that pool's new machine takes it. A
 enough machines (:attr:`QueuedBuild.worth_a_launch`) counts for none.
 
 A build that only a pool may take (:attr:`QueuedBuild.not_here`) counts at once and always: no other store will ever
-free a slot for it, and ``preferLocalBuild`` has no local store to prefer.
+free a slot for it, and ``preferLocalBuild`` has no local store to prefer. While a guest has the slot of a machine that is
+up, :func:`~pynixd.provisioning.decide.without_slot` lets it wait a while.
 
 A pool's backlog (:func:`backlogs`) counts by the same rule, over every queued
 build and every build a goal will run once its inputs exist
@@ -62,12 +63,14 @@ def counts_without_store(build: QueuedBuild) -> bool:
     return build.worth_a_launch and counting(build.builders, build.pools, build.request.build_mode, build_local=False)
 
 
-def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
+def want_of(build: QueuedBuild, held_for: float | None = None, waited: float | None = None) -> Want:
     return Want(
         build.request.derivation.platform,
         frozenset(effective_required_features(build.request.derivation)),
         held_for=held_for,
         pools=build.pools,
+        alone=build.share is False,
+        waited=waited,
         gave_up=frozenset(store_id for store_id in build.store_failures if build.is_blacklisted(store_id)),
     )
 
@@ -75,7 +78,11 @@ def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
 def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: float = 0.0) -> list[Want]:
     """Each build as demand. One in *held* waits for a busy store; *now* is :func:`time.monotonic`."""
     return [
-        want_of(build, now - build.enqueued_at if build.build_id in held and not build.not_here else None)
+        want_of(
+            build,
+            held_for=now - build.enqueued_at if build.build_id in held and not build.not_here else None,
+            waited=now - build.enqueued_at if build.not_here else None,
+        )
         for build in builds
         if build.is_pending and (counts(build) if build.build_id in held else counts_without_store(build))
     ]

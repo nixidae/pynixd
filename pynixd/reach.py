@@ -21,6 +21,8 @@ class Reach:
     """The provisioning pools that the client named."""
     not_here: bool = False
     """Whether the build may run on a machine of *pools* only, and never on the local store."""
+    share: bool | None = None
+    """For a client's rule: whether the machine takes other builds too (:mod:`~pynixd.sharing`). ``None`` without one."""
     timeout: float | None = None
     """Seconds this request waits for such a machine, all waits for the build together; then the build fails for it."""
 

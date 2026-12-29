@@ -217,6 +217,15 @@ class QueuedBuild:
         launches one, whatever the pool's :attr:`mandatory_features`."""
         self.not_here = False
         """Whether only a machine of :attr:`pools` may take this build, and never the local store."""
+        self.share: bool | None = None
+        """Whether the machine takes other builds beside this one, for a build that a client's rule sends to a pool.
+        ``None`` without a rule. One request that says no is enough."""
+        self.placed_share: bool | None = None
+        """:attr:`share` when it started: a client that joins later changes nothing on the machine."""
+        self.guest_on: frozenset[StoreId] = frozenset()
+        """The machines that take it now although it lacks a feature their pool requires (:mod:`~pynixd.sharing`)."""
+        self.guest = False
+        """Whether it started on one of :attr:`guest_on`: it does not keep the machine."""
         self.wishes: dict[RequestId | None, Reach] = {}
         """Where each request that holds the build lets it run, the oldest first. ``None`` is every request that is no
         goal's (:attr:`standalone`), together: the wish of one that has left counts until the last of them leaves."""
@@ -410,7 +419,7 @@ class QueuedBuild:
     def settle(self, given_up: AbstractSet[RequestId] = frozenset()) -> bool:
         """Take what the requests agree on now (:func:`~pynixd.reach.agreed`); those in *given_up* count only alone.
 
-        Answers whether that changed where the build may run."""
+        Answers whether that changed where the build may run, or beside what."""
         wishes = [reach for holder, reach in self.wishes.items() if holder not in given_up] or list(
             self.wishes.values()
         )
@@ -425,10 +434,12 @@ class QueuedBuild:
         # A wish that rests no more takes its line back, unless a pass has sent it already.
         self.notices = [line for line in self.notices if line not in self._told_rests - rests]
         self._told_rests = rests
-        before = (self.builders, self.pools, self.not_here)
+        before = (self.builders, self.pools, self.not_here, self.share)
         self.builders, self.pools, self.not_here = reach.builders, reach.pools, reach.not_here
         self._keep_time()
-        return before != (self.builders, self.pools, self.not_here)
+        refuses = reach.not_here and any(wish.share is False for wish in wishes)
+        self.share = False if refuses else reach.share
+        return before != (self.builders, self.pools, self.not_here, self.share)
 
     @property
     def worth_a_launch(self) -> bool:

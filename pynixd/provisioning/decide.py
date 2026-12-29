@@ -22,6 +22,9 @@ A single-use pool's instance takes one build. Once it has, it gives no slot
 but still counts against the pool's maximum, and it is terminated as soon as
 that build ends, whether or not builds wait: a build that waits needs a new
 instance, not this one.
+
+A guest (:mod:`~pynixd.sharing`) holds a slot, but the machine is there for the builds with a rule. So one of those
+waits :attr:`Pool.pressure_wait` for the guest's end before it counts as short of a slot (:attr:`Want.waited`).
 """
 
 from __future__ import annotations
@@ -143,6 +146,10 @@ class Want:
     """For a build a busy store holds, seconds since it was queued; None when no store can take it."""
     pools: frozenset[str] = frozenset()
     """The pools the build's client named in ``builders``; empty is any pool whose features it meets."""
+    alone: bool = False
+    """The build takes a whole machine: its client's rule says ``share = false``."""
+    waited: float | None = None
+    """For a build that a client's rule sends to a pool, seconds since it was queued."""
     gave_up: frozenset[StoreId] = frozenset()
     """The builders the build failed on too often: their free slots are none for it. nixidae/nixidae#2411."""
 
@@ -157,8 +164,13 @@ class Held:
     launched_at: float
     builds: int = 0
     """Builds it runs now."""
+    guests: int = 0
+    """Those of them that are guests (:mod:`~pynixd.sharing`)."""
+    full: bool = False
+    """It takes no more builds, whatever its slots: the build there has it alone."""
     idle_since: float | None = None
-    """When its last build ended, or its builder registered; None while it builds."""
+    """When its last build ended, or its builder registered; None while it builds. A guest (:mod:`~pynixd.sharing`) does
+    not count, so a machine with a build can have one."""
     notice: float | None = None
     """When an interruption ends it."""
     boot_seconds: float | None = None
@@ -195,23 +207,39 @@ def _by_pool(pools: Sequence[Pool], waiting: Sequence[Want]) -> dict[str, list[W
 
 
 def without_slot(pool: Pool, wants: Sequence[Want], held: Sequence[Held]) -> int:
-    """How many of *wants* get no free slot of *held*, when none takes a slot of a builder it gave up on.
+    """How many slots *wants* lack in *held*, when none takes a slot of a builder it gave up on. One that wants a machine
+    :attr:`~Want.alone` takes, or lacks, all its slots. One that has not :attr:`~Want.waited` long takes a guest's slot too.
 
-    The builds that gave up on most choose first, as they have the fewest slots to choose from.
+    The builds that gave up on most choose first, as they have the fewest slots to choose from, and those that want a whole
+    machine before the others.
     """
     free = {one.id: free_slots(pool, one) for one in held}
+    lent = {one.id: one.guests for one in held}
     gave_up = Counter(store_id for want in wants for store_id in want.gave_up)
-    if not gave_up:
+    if not gave_up and not any(want.alone for want in wants) and not any(lent.values()):
         return max(len(wants) - sum(free.values()), 0)
+
+    def patient(want: Want) -> bool:
+        return want.waited is not None and want.waited < pool.pressure_wait
+
     short = 0
-    for want in sorted(wants, key=lambda want: len(want.gave_up), reverse=True):
-        usable = [one for one in held if free[one.id] and one.store_id not in want.gave_up]
+    for want in sorted(wants, key=lambda want: (want.alone, len(want.gave_up), not patient(want)), reverse=True):
+        least = pool.slots if want.alone else 1
+        usable = [
+            one
+            for one in held
+            if one.store_id not in want.gave_up and free[one.id] + (lent[one.id] if patient(want) else 0) >= least
+        ]
         if not usable:
-            short += 1
+            short += least
             continue
         # One that others gave up on goes first: the rest stay for those builds.
-        taken = max(usable, key=lambda one: 0 if one.store_id is None else gave_up[one.store_id])
-        free[taken.id] -= 1
+        taken = max(
+            usable, key=lambda one: (free[one.id] >= least, 0 if one.store_id is None else gave_up[one.store_id])
+        )
+        empty = min(least, free[taken.id])
+        free[taken.id] -= empty
+        lent[taken.id] -= least - empty
     return short
 
 
@@ -281,7 +309,7 @@ def free_slots(pool: Pool, one: Held) -> int:
     """The builds *one* can still take: all its slots while it boots, none once a single-use one is used."""
     if one.state is InstanceState.PENDING:
         return pool.slots
-    if pool.single_use and one.used:
+    if one.full or (pool.single_use and one.used):
         return 0
     return max(pool.slots - one.builds, 0)
 
@@ -310,7 +338,7 @@ def decide(
                 terminate[one.id] = EndReason.LAUNCH_TIMEOUT
             elif one.retiring:
                 # Before `used`, which a drained single-use one is too: this end counts for the back-off.
-                if one.idle_since is not None:
+                if _idle(one):
                     terminate[one.id] = EndReason.LACKING
             elif pool.single_use and one.used and one.builds == 0:
                 terminate[one.id] = EndReason.USED

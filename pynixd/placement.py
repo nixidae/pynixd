@@ -53,6 +53,7 @@ from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
+from .sharing import Sharing
 from .small_lane import in_the_lane, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
@@ -626,6 +627,8 @@ class Placer[S: PlacedStore]:
         """The matrix of each builder that may still register for a build, given the builders that failed it and the
         features it requires (:meth:`ComingBuilders.coming <pynixd.coming_builders.ComingBuilders.coming>`), read on
         each call."""
+        self.sharing = Sharing()
+        """Who else may use a machine that a client's rule rented."""
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (:attr:`demand.launchable`)."""
         self.pool_refusals = pool_refusals
@@ -688,7 +691,10 @@ class Placer[S: PlacedStore]:
             if store.node_name is not None and store.most_builds is not None:
                 self._on_node.setdefault(store.node_name, []).append(store_id)
 
-        for build in schedulable:
+        self.sharing.begin_pass(self.stores().keys())
+        # Builds with a rule first: the others take what those leave of a machine. Of these, first the ones that want a
+        # machine alone: behind the others, they never find an empty one.
+        for build in sorted(schedulable, key=lambda build: (build.share is None, build.share is not False)):
             if await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved):
                 waiting_slot.append(build)
         await self._fill_the_lanes(waiting_slot, running_builds, assigned_this_pass, reserved)
@@ -740,6 +746,7 @@ class Placer[S: PlacedStore]:
                 notes.outcome = None
             if notes.outcome is Outcome.WAITING:
                 build.trace.waiting(notes.reason or "waiting")
+                self.sharing.waits(build)
                 if notes.claimed_by is not None:
                     self._claimed[notes.claimed_by] = self._claimed.get(notes.claimed_by, 0) + 1
             if notes.outcome is not None:
@@ -791,6 +798,12 @@ class Placer[S: PlacedStore]:
         if (target := self.handoff()) is not None and hands_off(target, build, build_features):
             return self._hand_off(build, target, running_builds, assigned_this_pass, notes)
 
+        barred = self.sharing.look(
+            build,
+            self.stores().values(),
+            self.queue.building,
+            lambda store: not lane and self._has_room(store, running_builds, assigned_this_pass),
+        )
         transfer = await self.estimator.transfer_seconds(build)
         expected = expected_build_seconds(build, self.local_id)
         ranked = self.ranking.rank_stores(
@@ -802,6 +815,10 @@ class Placer[S: PlacedStore]:
             expected_build_seconds=expected,
         )
         notes.excluded = list(ranked.excluded)
+        left_to_others = next((barred[c.store_id] for c in ranked if c.store_id in barred), None)
+        if barred:
+            notes.excluded += [ExcludedStore(c.store_id, barred[c.store_id]) for c in ranked if c.store_id in barred]
+            ranked = RankedStores([c for c in ranked if c.store_id not in barred], ranked.excluded)
 
         local_store = self.local
         local_can_build = local_store is not None and (
@@ -893,6 +910,12 @@ class Placer[S: PlacedStore]:
             notes.end(Outcome.FAILED, "no store can build it")
             await self._fail_no_compatible_store(build, build_features, here_only=here_only)
             return False
+
+        if left_to_others is not None and not ranked and not here_only and not build.not_here:
+            # As for a machine at its build limit: demand only after the pool's `pressure_wait`.
+            self.held_by_pressure.add(build.build_id)
+            notes.end(Outcome.WAITING, left_to_others)
+            return True
 
         if ranked:
             roomy = [c for c in ranked if lane or self._has_room(c.store, running_builds, assigned_this_pass)]
@@ -1034,6 +1057,7 @@ class Placer[S: PlacedStore]:
                 expected_peak_bytes=choice.peak_bytes,
                 reason=notes.reason,
             )
+            self.sharing.started(build, rs.store)
             self.spawn(build, rs.store)
             assigned_this_pass[rs.store_id] = assigned_this_pass.get(rs.store_id, 0) + 1
             if build.expected_peak_bytes:

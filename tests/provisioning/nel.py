@@ -58,6 +58,8 @@ async def test(vms: Machines) -> None:
         in rec {{
           light = drv "nel-light" "read id < {BOOT_ID}; echo $id > $out";
           heavy = drv "nel-heavy" "read id < {BOOT_ID}; echo $id > $out; echo ${{light}} >> $out";
+          guest = drv "nel-guest" "read id < {BOOT_ID}; echo $id > $out";
+          late = drv "nel-late" "echo late > $out";
           other = drv "nel-other" "echo ${{heavy}} > $out";
         }}
         """,
@@ -96,7 +98,21 @@ async def test(vms: Machines) -> None:
     said = await controller.files.read_text("/root/nel.err")
     assert "waits for a machine of pool 'big'" in said, said
     print(f"[test] the rule launched {launched['id']} for one of two derivations, {took:.0f} s")
+
+    # `max-jobs 0` keeps this build off the controller. It requires nothing, and the pool requires a feature.
+    guest = await controller.succeed(
+        "pynix build --store daemon --option max-jobs 0 --file /root/nel.nix --attr guest", timeout=120
+    )
+    text = await controller.files.read_text(json.loads(guest.stdout)["outputs"]["out"])
+    assert text.strip() == there, "the build with no rule did not run on the machine that is up"
+    after = {one["id"] for one in await pool_instances(controller)}
+    assert after == before | {launched["id"]}, "a build with no rule launched a machine"
+    print("[test] a build with no rule ran on the machine that the rule rented")
     await cloud.wait_ended(launched["id"], timeout=180)
+    _ = await controller.fail(
+        "pynix build --store daemon --option max-jobs 0 --file /root/nel.nix --attr late", timeout=60
+    )
+    assert {one["id"] for one in await pool_instances(controller)} == after, "a guest launched a machine"
 
     before = {one["id"] for one in await pool_instances(controller)}
     assert await build(controller, "heavy", RULE, 60) == heavy

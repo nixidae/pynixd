@@ -81,6 +81,8 @@ class BuildRow(_Model):
     """Whether only a machine of :attr:`pools` may take it."""
     pools: list[str] = []
     """The pools that its clients named."""
+    guest: bool = False
+    """Whether it runs on a machine that a client's rule rented for another build, and does not keep it."""
     leaves_in_s: dict[int, float] = {}
     """The seconds that each request with a ``pool.timeout`` still waits for a machine (docs/design/build-routes.md)."""
     waits_for: str | None = None
@@ -277,8 +279,10 @@ class ProvisionedRow(_Model):
     age_s: float
     builds: int = 0
     """Builds it runs now."""
+    shares: bool | None = None
+    """Whether it takes other builds too, by the last client's rule that used it; None for one that no rule used."""
     idle_s: float | None = None
-    """How long it has run no build; None while it builds or boots."""
+    """How long it has run no build, or guests only; None while it runs another build or boots."""
     notice_s: float | None = None
     """Seconds left of an interruption notice. The daemon leaves a None out of its answer."""
     boot_s: float | None = None

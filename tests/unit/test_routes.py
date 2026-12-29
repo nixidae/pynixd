@@ -253,7 +253,7 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     engine = _engine(World(), plugin)
     async with engine.running():
         assert await engine.route("r", DRV, _parsed()) == Reach(
-            frozenset(), frozenset({"big"}), not_here=True, timeout=300
+            frozenset(), frozenset({"big"}), not_here=True, share=True, timeout=300
         )
     assert plugin.events == ["open r", "ask 143.0.drv", "closed"]
 

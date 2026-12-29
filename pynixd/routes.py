@@ -65,6 +65,8 @@ class PoolRoute(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     name: str
+    share: bool = True
+    """Whether other builds may use the machine too."""
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     """Seconds the client waits for a machine, all waits for the build together. ``None``: until it leaves."""
 

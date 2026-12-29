@@ -140,6 +140,9 @@ A trusted client's `pynixd-route` holds a **rule**: a function that gets the fac
 
 An `ssh-ng://` client sends no `SetOptions`, so it names the pool on its SSH command instead: `?remote-program=nix-daemon%20--option%20pynixd-pool%20NAME` (`pynixd/command_options.py`). The SSH server reads only `pynixd-` settings there, and warns the client of every other one. `ssh-ng://localhost` (that authority exactly) runs `remote-program` locally with no ssh (`fakeSSH`, `ssh.cc:82`), so it never reaches pynixd's SSH server: use `user@host` or an address.
 
+### Guest
+A build that runs on a machine which another client's rule rented, although it lacks a feature that the pool requires (`QueuedBuild.guest`, `pynixd/sharing.py`). It starts no machine, gives way to builds with a route, and does not renew the machine's idle time. `pool.share = false` in the route keeps guests, and all other builds, off.
+
 ### `set-options-by-name`
 A handshake feature of huggorm's Nix (`huggorm/nix/patches/nix-set-options-by-name.patch`). A client that names it sends every overridden setting by name in `SetOptions`, the header ones included, plus its unregistered `pynixd-` settings; over ssh-ng it sends `SetOptions` only when the daemon names it too. So `pynix --store ssh-ng://host --option pynixd-pool NAME` steers. `pynixd/session_options.py` decides what a session keeps: `pynixd-` names on every transport, and from a remote client by name only the settings in `remote_settings`, over the daemon's own header (`DaemonHeader`).
 

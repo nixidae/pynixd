@@ -1,6 +1,6 @@
 # A client's rule sends single builds to a pool
 
-Status: steps 1 and 2 of the [steps](#steps) are built, step 3 is not (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
+Status: built, all three [steps](#steps) (nixidae/nixidae#2410). A client can name a [pool](../guides/cloud-builders.md) for all
 its builds, but not for one of them, and pynixd still builds here when it can. This page adds a **route**: the client
 sends a small program with its request, pynixd asks it about each derivation that it must build, and a build with a route
 runs on that pool only. pynixd's core knows routes and no language. The language is a **plugin** in pynixd's process, and only
@@ -219,14 +219,31 @@ them off, for a measurement or a build that needs all cores.
 - **It may run there although it lacks the pool's `mandatory_features`**, except `unsandboxed`. `steered_features` waives them
   for a machine that shares now, as it does for a client that names the pool. The machine is then one more store in the
   ranking, so a short build stays where its inputs are.
-- **Builds with a route go first.** A shared build gets a slot only when no build with a route waits for the pool. One that
-  runs is not stopped, so a build with a route can wait for its end.
-- **It does not keep the machine.** The idle time counts from the last build with a route, and a shared build starts only
-  before its end. So the bill grows by the length of one shared build at most.
-- **A machine shares** while each build with a route that runs there or waits for the pool allows it. With none, the last
-  answer counts. A `single_use` pool never shares, and neither does a machine that no route started.
+- **It is a guest** (`QueuedBuild.guest`) only when the pool would refuse it otherwise. A build that has the pool's
+  `mandatory_features`, or any build for a pool that requires none, uses and rents the machine as before.
+- **It never waits for the machine.** The waiver counts only while the machine has room. A build that no other store takes
+  then fails at once, as it does with no machine.
+- **Builds with a route go first.** A scheduling pass places them before the others, and while one still waits for a machine that it
+  could use, nothing else starts there. The builds that this keeps off wait as for a full machine, and count as demand only
+  after the pool's `pressure_wait`.
+- **A guest that runs is not stopped**, so a build with a route can wait for its slot. It does so for `pressure_wait`, and
+  only then counts as short of a slot (`Want.waited`). At once, each build of a chain would rent a machine, because guests
+  take the slot between two of them. Without an end, a guest of four hours would hold the build that the client rented for.
+- **It does not keep the machine.** The idle time counts from the last build that is no guest, and a guest starts only before
+  its end. So the machine stays up for the length of one guest more at most, or of those that run at once. Its outputs come to the
+  controller at once, as a deferred one would keep the machine.
+- **A machine shares** by the answer of the last build with a route that started there. A `single_use` pool never shares, and
+  neither does a machine that no route used.
 
-A shared build that AWS interrupts goes back to the queue, as any build of a builder that leaves. The provisioner keeps
+With `share = false`, the build waits for a machine with no other build, and nothing starts beside it, also no other build with a
+route. While it waits, no build starts on a machine that it could use, so the machine empties. It goes before the other
+builds with a route, whatever its name, else they would fill each machine first. In `decide`, such a build
+needs all slots of a machine (`Want.alone`), and a machine that has one is full (`Held.full`). When several clients
+want the build, one `false` is enough.
+
+`pynixd-pool-only` says nothing about sharing: a machine that it started takes no guest.
+
+A guest that AWS interrupts goes back to the queue, as any build of a builder that leaves. `Sharing` (`pynixd/sharing.py`) keeps
 the answer beside the machine, in memory: a restart ends the machines too.
 
 ### Two clients want the same build
@@ -258,8 +275,7 @@ that says to ask again.
    state and hand-over, the wishes of each request, and the messages of a wait. It needs the repair of a machine that its build
    cannot use (nixidae/nixidae#2411) first. It has a use alone: today `--max-jobs 0` does this, and not over `ssh-ng://`.
 2. **Routes**: `pynixd-route`, `routes.py`, the wait of inputs, NEL, and the package `pynixd-nel`.
-3. **Share.** Until then only builds with a route use the machine, as with `share = false`. A rule that sets the key before
-   this step fails as for an unknown key.
+3. **Share.** Before it, only builds with a route use the machine, and a rule that sets the key fails as for an unknown key.
 
 Each step is safe alone: without the options, nothing changes. Step 3 is the default for routes from its landing on.
 
@@ -283,7 +299,7 @@ A proof on real EC2 comes last, once a host runs the package: one small build in
 | An open rule, with its evaluator and thread | the first goal of a request that must build | the first limit that passes marks it as ended | the request (`GoalEngine`), after it released its builds |
 | The collector's marker threads, and memory that it keeps | the first evaluator | the collector | the end of pynixd. The plugin calls `release_memory()` when a rule that used much closes |
 | The wish of a request on a `QueuedBuild` | `BuildQueue.enqueue`, under the queue's lock | nobody | `release_build`, or the build's end |
-| Whether a machine shares, and when its last build with a route ended | the provisioner, when a build with a route starts there | the provisioner | the machine's end |
+| Whether a machine shares | `Sharing`, when a build with a route starts there | the next one that starts there | the machine's end |
 | The time that a request has waited | the goal, in `_wait_within_my_limits` | the goal | the goal |
 
 No table and no file.
@@ -297,7 +313,7 @@ No table and no file.
 | The request, for its rule to close | the evaluation has ended | a thread: it cannot be cancelled from outside | it is logged | 5 s, then a cancel, and log `route_rule_stuck`. Inside a long builtin the request waits until that ends: no hard limit, [accepted](#open) | shielded for these 5 s, and as long as a builtin runs. A stop of pynixd waits too, until systemd kills it |
 | A request with a route, for a machine | a machine of the pool joins with room | the launch fails: the provisioner tries again after 30 s, or later by its back-off, and the client reads why | the same. A machine that AWS takes back puts the build in the queue again; `pool.timeout` counts on | `pool.timeout`. Without it no limit: the client reads the reason, and a person ends it | its wish goes. The last one to leave takes the build out of the queue, and a machine on its way ends as idle |
 | The same, when its machine fails the build and stays up | the machine counts as no room for this build, so another one starts | a machine | the same | the build gives up on two machines of the pool (`QueuedBuild.worth_a_launch`), then it fails. A fault that the machine answers counts for each store, so it may fail after one | as above |
-| A build with a route, for a slot that a shared build has | the shared build ends | its slot is free at once | the same | the limits of the shared build, which may be none; `pool.timeout` of the one that waits | its wish goes, as above |
+| A build with a route, for a slot that a shared build has | the shared build ends, or another machine joins: after `pressure_wait`, one is rented, if the pool may have one more | its slot is free at once | the same | the limits of the shared build, which may be none; `pool.timeout` of the one that waits | its wish goes, as above |
 | A hand-over, for a build that only a pool takes | it does not wait: refused before it starts, and such a build fails during it | nothing to wait for | nothing to wait for | nothing to wait for | nothing to wait for |
 
 A restart of pynixd ends the request, as today. The client asks again and sends its rule again.

@@ -45,6 +45,7 @@ It answers with an attribute set:
 | --- | --- |
 | `{ }` | pynixd places the build as usual |
 | `pool.name` | the build runs on a machine of this pool and nowhere else |
+| `pool.share` | `false` gives the build a machine with nothing else on it. Without it, [others may use the machine](#who-else-uses-the-machine) |
 | `pool.timeout` | the seconds to wait for a machine; then the build fails. Without it, the build waits until you stop it |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
@@ -100,6 +101,24 @@ lib.optionalAttrs (lib.elem drv.pname [ "chromium-unwrapped" "webkitgtk" "llvm" 
   pool = { name = "big"; timeout = 600; };
 }
 ```
+
+## Who else uses the machine
+
+You pay for the machine, so pynixd uses it. Until its idle time is over, it also takes ordinary builds of every client,
+also when the pool has `mandatory_features` that they lack. They cost little:
+
+- they never start a machine, and never wait for this one;
+- a build with a rule goes before them. One that already runs keeps its slot, so when the machine is full, your next
+  build waits for it. After the pool's `pressure_wait` (60 seconds), pynixd rents another machine, if `max_instances`
+  lets it;
+- they do not keep the machine up. It ends when it was idle for its time, counted from the last build
+  that is not such a guest. A guest that still runs then may finish.
+
+With `pool.share = false`, the build waits for an empty machine and has it alone. Use this for a
+measurement, or for a build that needs all the memory.
+
+`sudo pynixd state` shows a guest under `builds` (`guest`), and under `provisioning` whether a machine takes
+them (`shares`).
 
 ## When a build does not go where the rule says
 

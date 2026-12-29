@@ -107,6 +107,8 @@ class _World:
         enforce_sandbox: bool = False,
         single_use: bool = False,
         allow_no_chroot: bool = False,
+        slots: int = 1,
+        max_instances: int = 2,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -130,7 +132,8 @@ class _World:
                     fetch_fixed_inputs_from=fetch_fixed_inputs_from,
                     deferred_optimise=deferred_optimise,
                     pressure_wait=60.0,
-                    max_instances=2,
+                    slots=slots,
+                    max_instances=max_instances,
                     idle_seconds=60.0,
                     launch_timeout=120.0,
                     claim_weight=claim_weight,
