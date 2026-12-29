@@ -154,7 +154,6 @@ async def test(vms: Machines) -> None:
     out = await build(controller, "second", NEXT, 600)
     assert (await controller.files.read_text(out)).strip() != here, "the build ran on the controller"
     said = await controller.files.read_text("/root/nel.err")
-    assert "sends 1 of 1 builds to pool 'scarce', else pool 'big'" in said, said
     assert "pool 'scarce': its provider has none free now" in said, said
     assert len({one["id"] for one in await pool_instances(controller)} - before) == 1, "not one machine of `big`"
     print("[test] the first pool had no machine, so the second one started it")

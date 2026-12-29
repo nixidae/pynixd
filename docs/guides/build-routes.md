@@ -22,7 +22,7 @@ The host has the file in its [settings](#what-you-need), so no command has to na
 
 ```console
 $ pynix build --file . --attr phone
-'/nix/store/…-chromium-pool.nix' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
+'/nix/store/…-chromium-pool.nix' sends 'chromium-unwrapped-151.0' to pool 'arm-big'
 ```
 
 What happens depends on what is missing:
@@ -137,8 +137,8 @@ $ pynix build --dry-run --file . --attr chromium --option pynixd-rule "$(cat chr
 'pynixd-rule' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
-A real build prints the same line before it starts. `names no place for any of 57 builds`
-means that the rule matches nothing. A rule of the host prints its line only when it sends something.
+`names no place for any of 57 builds` means that the rule matches nothing. A stock `nix` prints the line before each real build
+too; `pynix` prints it for a dry run only. A rule of the host prints its line only when it sends something.
 
 Then leave out `--dry-run`. The client reads why the build waits, and
 `sudo pynixd state` shows the machine under `provisioning`, and under `builds` the pool, the rule that named it (`rule`) and
