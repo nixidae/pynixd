@@ -116,7 +116,7 @@ It answers with an attribute set:
 | `limits.timeout` | the seconds that the build may run |
 | `limits.maxSilent` | the seconds that the build may print nothing |
 | `limits.memory` | the bytes of memory that the build may use |
-| `sandbox.plugins` | plugins that the build gets in its sandbox, such as a cache directory. pynixd does not sign what it makes |
+| `sandbox.plugins` | plugins that the build gets in its sandbox, such as a cache directory. `rules.sign_plugin_outputs` says whether pynixd signs what it makes |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
@@ -292,14 +292,15 @@ not set on a machine without a cache. [The cache of a build](../design/impure-ca
 
 - **The machine decides what there is.** A rule can name only what `derivation_plugins` of this store, of a builder or of a pool has. For pools:
   `provisioning.pools[].derivation_plugins`. The name is the feature that the plugin serves. A name that nobody has fails the build before its inputs.
-- **pynixd does not sign the outputs.** The plugin can change what the build writes, and the path does not say so. So the outputs work on this
-  machine, but they get no signature, your `post-build-hook` does not run for them, and no cache of pynixd's own takes them as signed. Another machine that wants the path builds it
-  itself. This stays so until the path is deleted here and built again without the rule, by a machine that does not have the old output.
-- **A build that uses such an output is signed as always.**
+- **pynixd signs and pushes the outputs, as those of any build.** The plugin can change what the build writes, and the path does not say so. So use a plugin that helps the build
+  and does not change its result, such as a compiler cache. Otherwise other machines take the changed output from your cache as the normal one.
+- **To keep such outputs on this machine**, set `rules.sign_plugin_outputs = false`. They work here, but they get no signature, your `post-build-hook` does not run for them, and no cache
+  of pynixd's own takes them as signed. Another machine that wants the path builds it itself. This stays so until the path is deleted here and built again without the rule, by a machine
+  that does not have the old output. A build that uses such an output is signed as always.
 - **The build runs with the plugin, or fails.** The plugin needs pynixd's own sandbox on the host: not a Nix daemon, a build pod or a build VM. A
-  build with `__noChroot` outside the sandbox gets none. Nor does one whose output path is not known before the build.
+  build with `__noChroot` outside the sandbox gets none. With `rules.sign_plugin_outputs = false`, nor does one whose output path is not known before the build.
 - **One plugin for each build**, together with one that the derivation requires, and any number of the kind `extra` beside it (below). One that the derivation requires itself changes nothing, and its outputs are signed as before.
-- **Not with a store in a bucket** on this machine: it signs each path.
+- **With `rules.sign_plugin_outputs = false`, not with a store in a bucket** on this machine: it signs each path.
 - **When another client started the same build before**, without the rule, it goes on without the plugin, and you read a line about it. The other way round, the
   other client gets the output that the plugin may have changed.
 
@@ -324,7 +325,7 @@ derivation_plugins = [
 { drv, ... }: if drv.pname == "my-app" then { sandbox.plugins = [ "extra-sccache" ]; } else { }
 ```
 
-The rule writes `extra-` before the name. All that is above about plugins is true here too, so pynixd does not sign the outputs.
+The rule writes `extra-` before the name. All that is above about plugins is true here too, also about signatures.
 
 - **Use a target directly in `/build`**, such as `/build/sccache`. The compiler wrappers of nixpkgs refuse a file outside it. A target that the sandbox makes itself, such as `/etc` or `/nix`, is an error in the settings.
 - **Without `write`** the directory is read-only, with all that is mounted below it, and each file keeps its owner. A file that only root can read stays closed to the build.

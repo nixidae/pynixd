@@ -91,10 +91,11 @@ def vouched_for(required: Collection[str], terms: Terms = NO_TERMS) -> bool:
     them and their realisations, runs its post-build hook on them, and takes what they refer to.
 
     Not for :attr:`SystemFeature.UNSANDBOXED`: such a build saw its machine. Not with a plugin that the derivation does
-    not require: it can change the output, and the path does not say so. The rule reads the request, not the
+    not require, when the terms say :attr:`~pynixd.terms.Terms.unsigned`: it can change the output, and the path does not
+    say so. The rule reads the request, not the
     store it ran on, so it holds after a hand-over too, where the build ran on the successor. nixidae/nixidae#2360.
     """
-    return SystemFeature.UNSANDBOXED not in required and set(terms.plugins) <= set(required)
+    return SystemFeature.UNSANDBOXED not in required and not (terms.unsigned and set(terms.plugins) - set(required))
 
 
 def pool_asks(mandatory: AbstractSet[str], *, named: bool) -> AbstractSet[str]:

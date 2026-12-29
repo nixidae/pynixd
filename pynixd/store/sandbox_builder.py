@@ -277,14 +277,13 @@ class SandboxBuilder:
     @property
     def term_features(self) -> frozenset[str]:
         """The features of the terms that this sandbox can hold (:mod:`pynixd.terms`). A build in a VM or a pod's container
-        has no cgroup of this machine that measures it, and no place for a plugin. A bucket signs each of its paths, also
-        one that a plugin of a rule changed."""
+        has no cgroup of this machine that measures it, and no place for a plugin."""
         elsewhere = (self.runner_sandbox, self.sibling_sandbox, self.build_vm, self.darwin_build_vm)
         if any(site is not None for site in elsewhere):
             return frozenset()
         memory = {capabilities.MEMORY_LIMIT_FEATURE} if limits_memory() else set[str]()
-        plugins = self.plugins.features and not self._signs_each_path
-        return frozenset(memory | ({capabilities.RULE_PLUGINS_FEATURE} if plugins else set()))
+        plugins = {capabilities.RULE_PLUGINS_FEATURE} if self.plugins.features else set[str]()
+        return frozenset(memory | plugins)
 
     def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
         """*settings* with what pynixd's own settings say: the features of the plugins, those of the terms and the
@@ -319,7 +318,8 @@ class SandboxBuilder:
     def _plugin_unsupported(self, request: BuildDerivationRequest) -> str | None:
         """Why the plugins refuse *request* before it starts: it asks for two, one is off here, or a rule adds one where
         none can be added."""
-        added = terms_of(request).plugins
+        terms = terms_of(request)
+        added = terms.plugins
         try:
             plugins = self.plugins.for_build(request.derivation, added)
         except PluginError as e:
@@ -328,9 +328,13 @@ class SandboxBuilder:
             if capabilities.RULE_PLUGINS_FEATURE not in self.term_features or not self.plugins.features.issuperset(
                 added
             ):
-                return f"a rule gives the build {terms_of(request).words()}, and this store cannot do that"
-            if any(output.kind in UNKNOWN_PATH_KINDS for output in request.derivation.outputs.values()):
-                return "a rule gives the build a plugin, and this needs outputs with paths known before the build"
+                return f"a rule gives the build {terms.words()}, and this store cannot do that"
+            if terms.unsigned and self._signs_each_path:
+                return (
+                    "nobody may sign what a plugin of a rule made, and this store is in a bucket, which signs each path"
+                )
+            if terms.unsigned and any(o.kind in UNKNOWN_PATH_KINDS for o in request.derivation.outputs.values()):
+                return "nobody may sign what a plugin of a rule made, and this needs outputs with paths known before the build"
         off = next((plugin for plugin in plugins if plugin.feature not in self.plugin_features), None)
         return None if off is None else f"the plugin {off.name} builds nothing in a pod's container"
 

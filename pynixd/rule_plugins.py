@@ -20,12 +20,17 @@ _BUILT_IN: Final = frozenset({CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE})
 
 
 def added_plugins(
-    names: Collection[str], drv: DrvFacts, *, offered: Collection[str] | None, signs_each_path: bool
+    names: Collection[str],
+    drv: DrvFacts,
+    *,
+    offered: Collection[str] | None,
+    unsigned: bool,
+    signs_each_path: bool,
 ) -> tuple[str, ...]:
     """The plugins among *names* that the build of *drv* gets and does not require itself. Pure.
 
     *offered*: the plugins that this host, a builder or a pool has, or ``None`` when nobody can tell now.
-    *signs_each_path*: the store of this host is a bucket. Raises :exc:`RouteError` for what no builder can do: here the
+    *unsigned*: pynixd does not answer for the outputs. *signs_each_path*: the store of this host is a bucket. Raises :exc:`RouteError` for what no builder can do: here the
     client reads it before the inputs, and no machine starts.
     """
     added = tuple(sorted(set(names) - set(drv.features)))
@@ -40,16 +45,18 @@ def added_plugins(
         raise RouteError(
             f"a build has one plugin at most beside those of the kind 'extra', and this one gets {' and '.join(map(repr, both))}"
         )
-    if signs_each_path:
+    if unsigned and signs_each_path:
         raise RouteError(
-            "'sandbox.plugins' does not go with a store in a bucket: it signs each path, and pynixd does not answer for these"
+            "'sandbox.plugins' does not go with a store in a bucket and 'rules.sign_plugin_outputs = false': the bucket signs each path"
         )
     if drv.builder.startswith("builtin:"):
         raise RouteError(
             f"'sandbox.plugins' needs a build that runs a program, and '{drv.builder}' is a part of pynixd"
         )
-    if None in drv.outputs.values():
-        raise RouteError("'sandbox.plugins' needs outputs with paths known before the build")
+    if unsigned and None in drv.outputs.values():
+        raise RouteError(
+            "'sandbox.plugins' needs outputs with paths known before the build, as 'rules.sign_plugin_outputs' is false"
+        )
     if IMPURE_CACHE_FEATURE in added and KEY_ATTRIBUTE not in drv.attrs:
         raise RouteError(
             f"the plugin '{IMPURE_CACHE_FEATURE}' needs the attribute '{KEY_ATTRIBUTE}' in the derivation, the cache's name"

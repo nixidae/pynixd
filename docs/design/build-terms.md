@@ -23,7 +23,7 @@ must see a cache would build without it, for hours, and say so in one line.
 | Plugins of a store, empty by default, sent to a pool's machines | `derivation_plugins`: settings, join ticket, installer | what the host allows |
 | What a plugin adds: paths and variables | `SandboxAdditions` | the same |
 | A mount that is a clone, with its own flags and owners | `clone_mount.mount_clone` | paths of the host |
-| Outputs for which pynixd does not answer | `vouched_for`, `unvouched`, a row in `PynixdHeldBy` | outputs of a build that a rule gave a plugin |
+| Outputs for which pynixd does not answer | `vouched_for`, `unvouched`, a row in `PynixdHeldBy` | outputs of a build that a rule gave a plugin, with `rules.sign_plugin_outputs = false` |
 | One cgroup for each build, ended as a whole when memory ends | `cgroup.build_cgroup`, `memory.oom.group` | `memory.max` goes here. Today only all builds together have a limit (`memory_floor.py`) |
 | The size of a build pod | `pod_size.py` | not in this step: a pod takes no terms |
 | An allow-list of host paths that a derivation asks for | `allowed-impure-host-deps`, `__impureHostDeps` | the derivation has to ask, and it has no read-only mode |
@@ -111,7 +111,7 @@ A term needs features of the builder: `pynixd-memory-limit`, or the feature of t
 - **What no builder can do fails before the inputs** (`rule_plugins.added_plugins`): a name that neither this host, nor a store, nor a pool has; two plugins; no `impureCacheKey` for `impure-cache`. While a builder of
   the settings has not said what it has, a name can be its plugin, and the build fails later, for lack of a store. The builder checks again.
 - **Only in pynixd's sandbox on the host.** A build without the sandbox (`__noChroot`, a fixed output with `sandbox = relaxed`), in a VM or by an external builder has no place to add a path. It fails for good, as nearly each such cause is in the derivation. A host with `sandbox = false` does not offer `pynixd-rule-plugins`.
-- **Only outputs whose path is known before the build.** Others fail, as for the feature `unsandboxed`: the row that keeps them unsigned is written before the build.
+- **With `rules.sign_plugin_outputs = false`, only outputs whose path is known before the build.** Others fail, as for the feature `unsandboxed`: the row that keeps them unsigned is written before the build.
 
 **Variables.** A name that the build has already fails it: a name in its environment, an attribute, one in `passAsFile`, an output. The builder checks this, not the pynixd in front: only the builder has the settings of the plugin. A structured attribute counts too, as stdenv reads `.attrs.sh` over the environment. Values stay out of the log. They are no secret all the same: the settings are in the store, and the build can print them.
 
@@ -124,9 +124,18 @@ The mount is a private clone with `nosuid`, `nodev` and, without `write`, read-o
 
 ### Outputs
 
-A plugin from a rule can change an output, and not its path. pynixd does not answer for such an output. When the *derivation* requires the plugin, its path names the plugin, and all stays as today: pynixd signs it.
+A plugin from a rule can change an output, and not its path. The setting `rules.sign_plugin_outputs` decides who answers for such an output. The maintainer chose the default on 2026-12-29:
 
-| Reader | With a plugin from a rule |
+- **`true`, the default.** pynixd treats it as the output of any build of a trusted client: signature, post-build hook, caches, a store in a bucket. No row, and also a floating output. Only a trusted client's builds
+  meet a rule, and such a client can put any content at any path already. The cost: when a plugin changes what a build writes, other machines take the changed output, and nothing on it says so.
+- **`false`.** pynixd does not answer for it, as the table says. When the *derivation* requires the plugin, its path names the plugin, and pynixd signs it all the same.
+
+The instance that asks the rule decides, not the builder. With `false` the terms say `unsigned`, so a builder, the request that joined and a successor all read the same answer. With `true` the terms have no
+such key, and a builder signs and runs its hook as for each build.
+
+A change of the setting changes no output that is there. One with a row keeps it until a build makes it again.
+
+| Reader | With a plugin from a rule and `false` |
 | --- | --- |
 | the signature on a pulled output and on a realisation, the post-build hook, deferred outputs | as for `unsandboxed`, by the same test |
 | the signature and the hook of a build on this host and on the builder | none. New: the settings of this build have no `secret_key_files` and no `post_build_hook` |
@@ -179,7 +188,8 @@ The first request runs, and the others join, as for a place. A client whose own 
 - An older builder names neither the feature nor the operation, and gets no such build. One of step 2 names the operation and the feature `impure-cache`, and not `pynixd-rule-plugins`. It refuses each key of the terms
   that it does not know, so a term that is not set is not on the wire. When such a one stands *in front of* newer builders, it repeats their features, `pynixd-rule-plugins` too, and then refuses the build with an error that names
   the key. So update the instance in front first.
-- The way back: an older pynixd refuses the kind `extra`, `limits.memory` and `sandbox`, each by name. The old generation has none of them.
+- A builder that was built between step 3 and the setting refuses the key `unsigned` by name, and never signs such an output itself. No release has that state.
+- The way back: an older pynixd refuses `rules.sign_plugin_outputs`, the kind `extra`, `limits.memory` and `sandbox`, each by name. The old generation has none of them.
 
 ## Tests
 
@@ -193,7 +203,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 | Paths, on real mounts (suite `root`) | read-only also for a mount below; `nosuid`; two build users one after the other; a missing source; each refused target; the clone is gone after a build that passes, fails and is cancelled |
 | No sandbox | `__noChroot`, a fixed output under `relaxed`, a VM: each fails |
 | Variables | each way to have the name already, with and without structured attributes |
-| Outputs | each row of the table, here and on a builder; the row goes away after a plain build; a floating output |
+| Outputs | with `true`, the signature and the hook, no row, and a floating output. With `false`, each row of the table, here and on a builder; the row goes away after a plain build; a floating output |
 | Two clients, and two derivations of one client that resolve to one | who runs, and who reads the line |
 | A hand-over | a successor with and without the operation |
 
@@ -277,4 +287,4 @@ A review of the code of step 4, on the same day:
 
 ## Open
 
-For the maintainer: **may pynixd sign and push an output of a build that a rule gave a plugin?** This page says no. One condition decides it.
+Nothing. The maintainer decided on 2026-12-29 that pynixd signs and pushes an output of a build that a rule gave a plugin, with a setting to turn it off ([Outputs](#outputs)).

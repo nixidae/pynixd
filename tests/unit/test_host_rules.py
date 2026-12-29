@@ -331,11 +331,12 @@ async def test_the_counter_says_whose_rule_it_was() -> None:
 # ── What the client reads ─────────────────────────────────────────
 
 
-async def _plan(host: tuple[Rule, ...], options: Mapping[PynixdOption, str]) -> list[str]:
+async def _plan(host: tuple[Rule, ...], options: Mapping[PynixdOption, str], *, signs: bool = True) -> list[str]:
     drvs = [StorePath(f"/nix/store/{number:032}-p{number}-1.drv") for number in (1, 2)]
     derivations = {str(drv): _parsed() for drv in drvs}
     derivations[str(drvs[1])].input_drvs = {drvs[0]: ["out"]}
     engine, _ = _engine(host)
+    engine.ctx.settings.rules.sign_plugin_outputs = signs
     engine.ctx._stores[LOCAL_STORE_ID] = cast("Any", MissingStore(derivations))
     cast("Any", engine.ctx.scheduler).substitution_queue = MissingQueue({})
     response = await engine.query_missing(

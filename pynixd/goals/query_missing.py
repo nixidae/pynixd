@@ -203,8 +203,10 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             for (rule, place), names in sorted(sent.items())
         ]
         lines += [f"{words} for {len(names)} of {of} builds: {_some(names)}" for words, names in plan_words(limited)]
+        signs = self.engine.ctx.settings.rules.sign_plugin_outputs
+        unsigned = "" if signs else ", and pynixd does not sign what they make"
         lines += [
-            f"'{rule}' adds {plugins} to {len(names)} of {of} builds, and pynixd does not sign what they make: {_some(names)}"
+            f"'{rule}' adds {plugins} to {len(names)} of {of} builds{unsigned}: {_some(names)}"
             for (rule, plugins), names in sorted(plugged.items())
         ]
         if rules.client is None and not asked_all:

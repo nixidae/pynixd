@@ -986,6 +986,11 @@ class RulesSettings(BaseModel):
     enabled: bool = True
     """Whether the rules in :attr:`files` count for a client that does not say so. A trusted client says it with the option
     ``pynixd-host-rules``: ``true`` asks them, ``false`` leaves them out. A rule that a client sends itself always counts."""
+    sign_plugin_outputs: bool = True
+    """Whether pynixd signs the outputs of a build that got a plugin from a rule (``sandbox.plugins``), and gives them to the
+    post-build hook and the caches, as those of any build. The plugin can change an output, and its path does not say so.
+    ``false`` keeps such an output on this machine, without a signature, and a machine that wants the path builds it itself.
+    Then the path of each output must be known before the build, and the store may not be in a bucket."""
 
     @model_validator(mode="after")
     def _files_need_a_plugin(self) -> RulesSettings:

@@ -56,9 +56,12 @@ if TYPE_CHECKING:
 X86 = "x86_64-linux"
 CACHE = "impure-cache"
 PLUGIN = Terms(plugins=(CACHE,))
+UNSIGNED = Terms(plugins=(CACHE,), unsigned=True)
 OUT = "/nix/store/00000000000000000000000000000002-x"
 DEV = "/nix/store/00000000000000000000000000000003-x-dev"
 KEY = {"impureCacheKey": "k"}
+KNOWN = DerivationOutput(path=OUT)
+FLOATING = DerivationOutput(path="", method="r:sha256", hash_digest="")
 
 
 # ── The terms ─────────────────────────────────────────────────────
@@ -98,13 +101,17 @@ def test_the_feature_of_the_plugin_alone_does_not_make_a_builder(offered: set[st
     [
         ("", NO_TERMS, True),
         ("", Terms(memory=LEAST_MEMORY), True),
-        ("", PLUGIN, False),
+        ("", PLUGIN, True),
+        ("", UNSIGNED, False),
         (CACHE, NO_TERMS, True),
-        (CACHE, PLUGIN, True),
+        (CACHE, UNSIGNED, True),
         ("unsandboxed", NO_TERMS, False),
+        ("unsandboxed", PLUGIN, False),
     ],
 )
-def test_pynixd_answers_for_a_plugin_that_the_path_names(required: str, terms: Terms, vouched: bool) -> None:
+def test_pynixd_answers_for_a_plugin_unless_the_terms_say_no_and_the_path_does_not_name_it(
+    required: str, terms: Terms, vouched: bool
+) -> None:
     asked = request("x")
     asked.derivation.env["requiredSystemFeatures"] = required
     assert vouched_for(required.split(), terms) is vouched
@@ -136,7 +143,7 @@ ALL = {CACHE, "containerfile", "marking", "extra-a", "extra-c"}
     ],
 )
 def test_the_plugins_that_a_rule_adds(names: list[str], env: dict[str, str], added: tuple[str, ...]) -> None:
-    assert added_plugins(names, _facts(env), offered=ALL, signs_each_path=False) == added
+    assert added_plugins(names, _facts(env), offered=ALL, unsigned=True, signs_each_path=False) == added
 
 
 @pytest.mark.parametrize(
@@ -162,37 +169,52 @@ def test_the_plugins_that_a_rule_adds(names: list[str], env: dict[str, str], add
 )
 def test_what_no_builder_can_do_fails_before_the_inputs(names: list[str], env: dict[str, str], says: str) -> None:
     with pytest.raises(RouteError, match=says):
-        added_plugins(names, _facts(env), offered=ALL, signs_each_path=False)
+        added_plugins(names, _facts(env), offered=ALL, unsigned=True, signs_each_path=False)
 
 
 def test_a_builder_that_runs_no_program_takes_none() -> None:
     """It would succeed, without the variable that the rule gives it."""
     fetch = _facts().model_copy(update={"builder": "builtin:fetchurl"})
-    assert added_plugins([], fetch, offered=ALL, signs_each_path=False) == ()
+    assert added_plugins([], fetch, offered=ALL, unsigned=True, signs_each_path=False) == ()
     with pytest.raises(RouteError, match="'builtin:fetchurl' is a part of pynixd"):
-        added_plugins(["extra-a"], fetch, offered=ALL, signs_each_path=False)
+        added_plugins(["extra-a"], fetch, offered=ALL, unsigned=True, signs_each_path=False)
 
 
 def test_an_output_with_no_path_and_a_store_that_signs_each_path_take_none() -> None:
     with pytest.raises(RouteError, match="paths known before the build"):
-        added_plugins(["marking"], _facts(path=""), offered=ALL, signs_each_path=False)
+        added_plugins(["marking"], _facts(path=""), offered=ALL, unsigned=True, signs_each_path=False)
     with pytest.raises(RouteError, match="a store in a bucket"):
-        added_plugins(["marking"], _facts(), offered=ALL, signs_each_path=True)
+        added_plugins(["marking"], _facts(), offered=ALL, unsigned=True, signs_each_path=True)
     assert (
         added_plugins(
-            [CACHE], _facts({**KEY, "requiredSystemFeatures": CACHE}, path=""), offered=ALL, signs_each_path=True
+            [CACHE],
+            _facts({**KEY, "requiredSystemFeatures": CACHE}, path=""),
+            offered=ALL,
+            unsigned=True,
+            signs_each_path=True,
         )
         == ()
     )
 
 
+def test_a_signed_output_of_a_plugin_needs_no_known_path_and_can_go_to_a_bucket() -> None:
+    assert added_plugins(["marking"], _facts(path=""), offered=ALL, unsigned=False, signs_each_path=True) == (
+        "marking",
+    )
+
+
 def test_a_derivation_that_requires_the_plugin_builds_where_it_did() -> None:
     """An older builder has it, and offers it to no rule."""
-    assert added_plugins([CACHE], _facts({"requiredSystemFeatures": CACHE}), offered=set(), signs_each_path=False) == ()
+    assert (
+        added_plugins(
+            [CACHE], _facts({"requiredSystemFeatures": CACHE}), offered=set(), unsigned=True, signs_each_path=False
+        )
+        == ()
+    )
 
 
 def test_a_builder_that_has_not_answered_may_have_the_plugin() -> None:
-    assert added_plugins(["later"], _facts(), offered=None, signs_each_path=False) == ("later",)
+    assert added_plugins(["later"], _facts(), offered=None, unsigned=True, signs_each_path=False) == ("later",)
 
 
 def _pool(**settings: Any) -> ProvisioningPoolSettings:
@@ -229,8 +251,11 @@ def test_the_plugins_that_a_rule_can_name_are_those_of_the_pools_and_the_builder
     assert world.scheduler.plugins_for_rules() is None, "a builder that is down"
 
 
-async def _ruling(host: tuple[Rule, ...], client: object = None, *, pool_has: tuple[str, ...] = (CACHE,)) -> Ruling:
+async def _ruling(
+    host: tuple[Rule, ...], client: object = None, *, pool_has: tuple[str, ...] = (CACHE,), signs: bool = True
+) -> Ruling:
     engine, _ = _engine(host)
+    engine.ctx.settings.rules.sign_plugin_outputs = signs
     pool = engine.ctx.settings.provisioning.pools[0]
     pool.derivation_plugins = [ImpureCachePluginSpec(kind="impure-cache")] if pool_has else []
     options = {} if client is None else {PynixdOption.RULE: json.dumps(client)}
@@ -258,6 +283,12 @@ async def test_the_last_rule_that_names_plugins_decides(
     ruling = await _ruling(_host(*host), client)
     assert (None if ruling.plugins is None else ruling.plugins.rule) == decides
     assert ruling.terms == (NO_TERMS if decides is None else PLUGIN)
+
+
+@pytest.mark.parametrize("signs", [True, False])
+async def test_the_setting_reaches_the_terms(signs: bool) -> None:
+    ruling = await _ruling(_host(ADDS), signs=signs)
+    assert ruling.terms == (PLUGIN if signs else UNSIGNED)
 
 
 async def test_a_plugin_that_nobody_has_names_the_rule() -> None:
@@ -290,11 +321,14 @@ async def test_the_counter_and_the_log_know_a_rule_with_a_plugin_alone() -> None
     assert event["plugins"] == "'/0.nix' adds the plugin 'impure-cache'"
 
 
-async def test_the_plan_says_the_plugin_and_that_nobody_signs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("signs", "says"), [(True, ""), (False, ", and pynixd does not sign what they make")])
+async def test_the_plan_says_the_plugin_and_when_nobody_signs(
+    monkeypatch: pytest.MonkeyPatch, signs: bool, says: str
+) -> None:
     monkeypatch.setattr("pynixd.scheduler.Scheduler.plugins_for_rules", lambda _self: frozenset({"marking"}))
     adds = {"by name": True, "p1": {"sandbox": {"plugins": ["marking"]}}}
-    assert await _plan(_host(NOTHING, adds), {}) == [
-        "'/1.nix' adds the plugin 'marking' to 1 of 2 builds, and pynixd does not sign what they make: p1-1\n"
+    assert await _plan(_host(NOTHING, adds), {}, signs=signs) == [
+        f"'/1.nix' adds the plugin 'marking' to 1 of 2 builds{says}: p1-1\n"
     ]
 
 
@@ -321,10 +355,9 @@ def test_only_a_sandbox_on_the_host_with_plugins_offers_them_to_a_rule(monkeypat
     monkeypatch.setattr(sandbox_builder, "limits_memory", lambda: False)
     assert _sandbox().term_features == {RULE_PLUGINS_FEATURE}
     assert _sandbox(derivation_plugins=()).term_features == set()
-    in_a_vm, bucket = _sandbox(), _sandbox()
+    in_a_vm = _sandbox()
     in_a_vm.build_vm = object()
-    bucket._signs_each_path = True
-    assert in_a_vm.term_features == bucket.term_features == set()
+    assert in_a_vm.term_features == set()
 
 
 @pytest.mark.parametrize(("sandbox", "offers"), [("true", True), ("relaxed", True), ("false", False)])
@@ -340,19 +373,24 @@ def test_a_store_with_no_sandbox_offers_no_plugin_to_a_rule(sandbox: str, offers
 
 
 @pytest.mark.parametrize(
-    ("plugins", "output", "says"),
+    ("terms", "output", "bucket", "says"),
     [
-        (("marking",), DerivationOutput(path=OUT), None),
-        (("big-parallel",), DerivationOutput(path=OUT), "this store cannot do that"),
-        (("marking",), DerivationOutput(path="", method="r:sha256", hash_digest=""), "paths known before the build"),
+        (Terms(plugins=("marking",), unsigned=True), KNOWN, False, None),
+        (Terms(plugins=("big-parallel",)), KNOWN, False, "this store cannot do that"),
+        (Terms(plugins=("marking",), unsigned=True), FLOATING, False, "paths known before the build"),
+        (Terms(plugins=("marking",)), FLOATING, False, None),
+        (Terms(plugins=("marking",), unsigned=True), KNOWN, True, "which signs each path"),
+        (Terms(plugins=("marking",)), KNOWN, True, None),
     ],
 )
 def test_the_builder_checks_what_its_front_should_not_send(
-    plugins: tuple[str, ...], output: DerivationOutput, says: str | None
+    terms: Terms, output: DerivationOutput, bucket: bool, says: str | None
 ) -> None:
     asked = request("x")
     asked.derivation.outputs["out"] = output
-    said = _sandbox()._plugin_unsupported(with_terms(asked, Terms(plugins=plugins)))
+    sandbox = _sandbox()
+    sandbox._signs_each_path = bucket
+    said = sandbox._plugin_unsupported(with_terms(asked, terms))
     assert said is None if says is None else says in str(said)
 
 
@@ -419,13 +457,14 @@ async def _run(
     return build, sandbox, then
 
 
+@pytest.mark.parametrize("signed", [NO_TERMS, PLUGIN])
 @pytest.mark.parametrize("here", [True, False])
-async def test_the_outputs_are_noted_before_the_build_and_nobody_signs_them(here: bool) -> None:
-    _, sandbox, then = await _run(PLUGIN, rows := Rows(), here=here)
+async def test_the_outputs_are_noted_before_the_build_and_nobody_signs_them(here: bool, signed: Terms) -> None:
+    _, sandbox, then = await _run(UNSIGNED, rows := Rows(), here=here)
     assert then == rows.held == {StorePath(OUT)}
     assert (sandbox.signed, sandbox.hooks) == ([], [])
 
-    _, sandbox, then = await _run(NO_TERMS, rows := Rows(), here=here)
+    _, sandbox, then = await _run(signed, rows := Rows(), here=here)
     assert then == rows.held == set()
     if not here:
         assert (sandbox.signed, sandbox.hooks) == ([{StorePath(OUT)}], [{StorePath(OUT)}]), "the control"
@@ -433,11 +472,11 @@ async def test_the_outputs_are_noted_before_the_build_and_nobody_signs_them(here
 
 async def test_a_plugin_changes_no_output_that_is_there_already() -> None:
     """A build of `dev` alone leaves the `out` of a plain build as it is; a check changes none, a repair each."""
-    await _run(PLUGIN, rows := Rows(), outputs=(OUT, DEV), valid=(OUT,))
+    await _run(UNSIGNED, rows := Rows(), outputs=(OUT, DEV), valid=(OUT,))
     assert rows.held == {StorePath(DEV)}
-    await _run(PLUGIN, rows := Rows(), here=True, mode=BuildMode.CHECK, valid=(OUT,))
+    await _run(UNSIGNED, rows := Rows(), here=True, mode=BuildMode.CHECK, valid=(OUT,))
     assert rows.held == set()
-    await _run(PLUGIN, rows := Rows(), here=True, mode=BuildMode.REPAIR, valid=(OUT,))
+    await _run(UNSIGNED, rows := Rows(), here=True, mode=BuildMode.REPAIR, valid=(OUT,))
     assert rows.held == {StorePath(OUT)}
 
 
@@ -487,7 +526,7 @@ async def test_a_plain_check_does_not_answer_for_the_old_output() -> None:
     assert sandbox.signed == sandbox.hooks == [{StorePath(OUT)}], "the control"
 
 
-@pytest.mark.parametrize("terms", [PLUGIN, NO_TERMS])
+@pytest.mark.parametrize("terms", [UNSIGNED, PLUGIN, NO_TERMS])
 async def test_no_store_takes_an_output_that_pynixd_does_not_answer_for(terms: Terms) -> None:
     """Neither one of a plugin, nor one that was left by an older build beside a new one."""
     queue = BuildQueue()
@@ -500,7 +539,7 @@ async def test_no_store_takes_an_output_that_pynixd_does_not_answer_for(terms: T
     answer = BuildDerivationResponse(result=BuildResult(status=int(BuildResultStatus.BUILT)))
     Server._hand_on_built_outputs(cast("Any", server), queue.by_id[build_id], answer)
 
-    assert taken == ([] if terms == PLUGIN else [{StorePath(OUT)}])
+    assert taken == ([] if terms == UNSIGNED else [{StorePath(OUT)}])
 
 
 @pytest.mark.parametrize("held", [True, False])

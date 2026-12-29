@@ -383,16 +383,18 @@ class GoalEngine:
 
     def _added_plugins(self, rule: Rule, names: list[str], facts: Facts) -> SetPlugins | None:
         scheduler, store = self.ctx.scheduler, self.ctx.local_store
+        unsigned = not self.ctx.settings.rules.sign_plugin_outputs
         try:
             added = added_plugins(
                 names,
                 facts.drv,
                 offered=None if scheduler is None else scheduler.plugins_for_rules(),
+                unsigned=unsigned,
                 signs_each_path=isinstance(store, EngineStore) and store.bucket is not None,
             )
         except RouteError as error:
             raise RuleFailure(rule, str(error)) from error
-        return SetPlugins(added, rule.source, rule.owner) if added else None
+        return SetPlugins(added, rule.source, rule.owner, unsigned) if added else None
 
     async def _ask(self, rule: Rule, facts: Facts) -> Route:
         try:

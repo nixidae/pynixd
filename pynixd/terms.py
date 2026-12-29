@@ -38,6 +38,9 @@ class Terms(BaseModel):
     """The most memory, in bytes, that all processes of the build have together."""
     plugins: Annotated[tuple[str, ...], AfterValidator(_in_order)] = ()
     """The derivation plugins that the build gets, by the feature each one serves, although its derivation does not require it."""
+    unsigned: bool = False
+    """Nobody answers for an output that :attr:`plugins` can have changed
+    (:attr:`~pynixd.config.RulesSettings.sign_plugin_outputs`)."""
 
     @property
     def features(self) -> frozenset[str]:

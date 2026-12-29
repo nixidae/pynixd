@@ -42,7 +42,9 @@ EXPR = """{ name, extra ? "{}" }: derivation ({
 
 
 @contextlib.asynccontextmanager
-async def _pynixd(tmp_path: Path, rule: object, *, sandbox: str = "true", **places: Any) -> AsyncIterator[Server]:
+async def _pynixd(
+    tmp_path: Path, rule: object, *, sandbox: str = "true", signs: bool | None = None, **places: Any
+) -> AsyncIterator[Server]:
     key = tmp_path / "key"
     if not key.exists():
         key.write_text(SecretKey.generate("here").to_string())
@@ -72,6 +74,8 @@ async def _pynixd(tmp_path: Path, rule: object, *, sandbox: str = "true", **plac
         stores={StoreId("local"): local_store_for(spec)}, unix_path=tmp_path / "s", ssh_port=None, http_port=None
     )
     async with server:
+        if signs is not None:
+            server.ctx.settings.rules.sign_plugin_outputs = signs
         server.ctx.rule_plugin = ByName()
         server.ctx.host_rules = (Rule("/plugins.nix", json.dumps(rule), RouteSource.HOST),)
         yield server
@@ -123,7 +127,7 @@ async def test_several_extra_plugins_go_beside_another_one(tmp_path: Path) -> No
     async with _pynixd(tmp_path, {"all": rule, "taken": rule, "both": both}) as server:
         code, path, err = await _build(tmp_path, "all", extra=says)
         assert code == 0, err
-        assert await _state(server, tmp_path, path) == ("set:-O1:9", False, False, True)
+        assert await _state(server, tmp_path, path) == ("set:-O1:9", True, True, False)
 
         code, _, err = await _build(tmp_path, "taken", extra=says | {"FLAGS": "-O3"})
         assert code != 0
@@ -134,8 +138,19 @@ async def test_several_extra_plugins_go_beside_another_one(tmp_path: Path) -> No
         assert f"another plugin of this build adds the variable '{VARIABLE}' too" in err
 
 
-async def test_the_output_of_a_plugin_from_a_rule_stays_unsigned_until_a_plain_build(tmp_path: Path) -> None:
+CONTENT_ADDRESSED = {"__contentAddressed": True, "outputHashMode": "recursive", "outputHashAlgo": "sha256"}
+
+
+async def test_an_output_with_no_path_before_the_build_can_have_a_plugin_when_pynixd_signs(tmp_path: Path) -> None:
     async with _pynixd(tmp_path, {"marked": ADDS}) as server:
+        code, path, err = await _build(tmp_path, "marked", extra=CONTENT_ADDRESSED)
+        assert code == 0, err
+        text, _signed, hooked, unvouched = await _state(server, tmp_path, path)
+        assert (text, hooked, unvouched) == ("set", True, False)
+
+
+async def test_with_the_setting_off_an_output_stays_unsigned_until_a_plain_build(tmp_path: Path) -> None:
+    async with _pynixd(tmp_path, {"marked": ADDS}, signs=False) as server:
         code, marked, err = await _build(tmp_path, "marked")
         assert code == 0, err
         code, plain, err = await _build(tmp_path, "plain")
@@ -165,13 +180,13 @@ async def test_the_output_of_a_plugin_from_a_rule_stays_unsigned_until_a_plain_b
         ({"sandbox": {"plugins": ["mraking"]}}, {}, "no builder and no pool has the plugin 'mraking'"),
         (
             ADDS,
-            {"__contentAddressed": True, "outputHashMode": "recursive", "outputHashAlgo": "sha256"},
+            CONTENT_ADDRESSED,
             "needs outputs with paths known before the build",
         ),
     ],
 )
 async def test_a_build_that_can_have_no_plugin_fails(tmp_path: Path, rule: object, extra: object, says: str) -> None:
-    async with _pynixd(tmp_path, {"marked": rule}):
+    async with _pynixd(tmp_path, {"marked": rule}, signs=False):
         code, _, err = await _build(tmp_path, "marked", extra=extra)
     assert code != 0
     assert says in err
@@ -179,7 +194,11 @@ async def test_a_build_that_can_have_no_plugin_fails(tmp_path: Path, rule: objec
 
 async def test_a_build_outside_the_sandbox_gets_no_plugin(tmp_path: Path) -> None:
     """In a store at its own path: one that lies elsewhere always has the sandbox."""
-    places = {"store_dir": tmp_path / "store", "state_dir": tmp_path / "var/nix", "log_dir": tmp_path / "var/log/nix"}
+    places: dict[str, Any] = {
+        "store_dir": tmp_path / "store",
+        "state_dir": tmp_path / "var/nix",
+        "log_dir": tmp_path / "var/log/nix",
+    }
     env = {
         "NIX_STORE_DIR": str(places["store_dir"]),
         "NIX_STATE_DIR": str(tmp_path / "c"),
@@ -195,13 +214,15 @@ async def test_a_build_outside_the_sandbox_gets_no_plugin(tmp_path: Path) -> Non
     assert "a rule cannot give it the plugin 'marking'" in said["marked"][2]
 
 
-async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unsigned", [False, True])
+async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(tmp_path: Path, unsigned: bool) -> None:
+    """Its own settings do not decide who signs: the instance in front does."""
     plain = probe_request("wired", get_current_system(), "", ["-c", f"echo ${{{VARIABLE}:-unset}} > $out"])
     asked = BuildWithTermsRequest(
         drv_path=plain.drv_path,
         derivation=plain.derivation,
         build_mode=plain.build_mode,
-        terms=Terms(plugins=("marking",)).to_text(),
+        terms=Terms(plugins=("marking",), unsigned=unsigned).to_text(),
     )
     async with _pynixd(tmp_path, {}) as server, client(tmp_path / "s", tmp_path / "local") as peer:
         assert any(name.endswith(":pynixd-rule-plugins") for name in peer.features)
@@ -209,4 +230,4 @@ async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(tmp_path: P
             answer = await conn.call(asked)
         assert answer.result.status == BuildResultStatus.BUILT, answer.result.error_msg
         out = plain.derivation.outputs["out"].path
-        assert await _state(server, tmp_path, out) == ("set", False, False, True)
+        assert await _state(server, tmp_path, out) == ("set", not unsigned, not unsigned, unsigned)

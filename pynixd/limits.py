@@ -33,11 +33,11 @@ class SetLimit:
     owner: RouteSource
 
 
-def terms_from(limits: Mapping[Limit, SetLimit], plugins: tuple[str, ...] = ()) -> Terms:
+def terms_from(limits: Mapping[Limit, SetLimit], plugins: tuple[str, ...] = (), *, unsigned: bool = False) -> Terms:
     """What of *limits* the builder has to know as a term, as Nix has no setting for it (:mod:`pynixd.terms`), and the
-    *plugins* that a rule adds."""
+    *plugins* that a rule adds, with *unsigned* for their outputs."""
     memory = limits.get(Limit.MEMORY)
-    return Terms(memory=None if memory is None else memory.value, plugins=plugins)
+    return Terms(memory=None if memory is None else memory.value, plugins=plugins, unsigned=unsigned)
 
 
 def _shown(key: Limit, value: int) -> str:

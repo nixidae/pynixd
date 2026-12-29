@@ -185,7 +185,7 @@ An unknown key fails the build. So does a key that the host does not allow, with
 
 **Keys that change what the builder sees.** The group `sandbox` can change an output and do not change its path. Nix has two settings
 of this kind, `impure-env` and `extra-sandbox-paths`, for a whole host and for trusted users. The risk is the same: the output can go to a cache, and
-other machines take it as the plain build. So a host has none by default, pynixd logs them for each build, and [keeps such an output unsigned](build-terms.md#outputs).
+other machines take it as the plain build. So a host has none by default, pynixd logs them for each build, and [`rules.sign_plugin_outputs`](build-terms.md#outputs) says whether it signs such an output.
 
 **A limit is part of a request, and a build is shared.** For each key this page says what holds when two clients want one build and
 only one has the key:
