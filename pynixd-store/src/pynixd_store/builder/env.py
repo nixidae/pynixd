@@ -164,6 +164,8 @@ _STRING_SETS = ("__impureHostDeps", "impureEnvVars", "requiredSystemFeatures")
 _SH_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STORE_PATH_BASE = re.compile(r"[0-9a-df-np-sv-z]{32}-([A-Za-z0-9+\-._?=]{1,211})")
 _EXPORT_FILE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+_PLACEHOLDER = re.compile(r"/[0-9a-df-np-sv-z]{52}")
+"""``DownstreamPlaceholder::render`` (``downstream-placeholder.cc:8``): a SHA-256 in Nix32."""
 _TOKEN_SEPARATORS = re.compile(r"[ \t\n\r]+")
 """``tokenizeString``'s default separators; :meth:`str.split` splits on more."""
 
@@ -370,8 +372,11 @@ def _flatten(value: Any) -> Iterable[str]:
 def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
     """What ``derivationOptionsFromStructuredAttrs`` throws for a plain ``exportReferencesGraph``, or ``None``.
 
-    ``derivation-options.cc:334`` and ``:339`` check each pair in order, and ``toStorePath`` (``store-api.cc:137``)
+    ``derivation-options.cc:312`` and ``:317`` check each pair in order, and ``toStorePath`` (``store-api.cc:137``)
     refuses a path outside the store. Structured attrs warn and go on, so they throw nothing here.
+
+    The placeholder of an input's output stands for its path until the input is built. Nix looks it up among the
+    inputs (``:127``); this takes any text of that form, and a build refuses one that nothing resolves.
     """
     if "__json" in env:
         return None
@@ -382,6 +387,8 @@ def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
     for name, path in zip(words[::2], words[1::2], strict=True):
         if not _EXPORT_FILE_NAME.fullmatch(name):
             return f"invalid file name '{magenta(name)}' in 'exportReferencesGraph'"
+        if _PLACEHOLDER.fullmatch(path):
+            continue
         if not path.startswith(f"{store_dir}/") or path == f"{store_dir}/":
             return f"path '{magenta(path)}' is not in the Nix store"
     return None
