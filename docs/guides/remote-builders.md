@@ -197,13 +197,17 @@ with other work still gets the builds that only it can do. The build limit
 protects the machine. It starts at the number of cores and falls when memory or
 disk is under pressure.
 
-A small build does not wait for large ones to end. When a store is at its build limit,
+A small build does not wait for large ones to end, and it does not go to a slower machine
+because of them. When a store is at its build limit,
 it still takes a few small builds: one for each 8 cores of the machine, and at least
 one. A build is small when its history says so: under 5 seconds, and under 1 GiB of
 memory. A build without a history is not small. The memory must be free, and the
 `max-jobs` of the client still counts. A build that takes longer than expected counts
 against the build limit after 25 seconds. No builder gets more builds than the maximum
-that you set for it, such as `max_jobs` or `slots`: small builds then wait for a slot. In
+that you set for it, such as `max_jobs` or `slots`: small builds then wait for a slot. A
+build that has another machine to go to takes such a place only on a machine with more
+points, or on the local store when it is a `preferLocalBuild`. It does not while the memory
+or the disk there is short. In
 `pynixd state --section builds`, `small` and `lane` show which builds these are.
 
 Set `ranking.min_schedule_score` to keep builds off a busy machine. A store with

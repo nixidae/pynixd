@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Final
 
 import anyio
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.allocator import BuildAllocator, TelemetryStoreRanker
 from pynixd.build_queue import BuildQueue
 from pynixd.config import PlacementTraceSettings, PressureSettings, StoreRankingSettings
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 
     import pytest
 
-    from nix_daemon_protocol.ids import BuildId, StoreId
+    from nix_daemon_protocol.ids import BuildId
     from pynixd.build_queue import QueuedBuild
     from pynixd.placement_trace import PlacementDecision
 
@@ -77,6 +77,8 @@ class Work:
     """What the history expects; ``None`` with :attr:`known`: what the build does."""
     known: bool = True
     """Whether the build has a history."""
+    prefer_local: bool = False
+    failed_on: tuple[StoreId, ...] = ()
 
     @property
     def predicted_seconds(self) -> float | None:
@@ -89,15 +91,20 @@ class Work:
         return [replace(self, name=f"{self.name}-{n:04}", arrives=self.arrives + n * every) for n in range(count)]
 
 
+OTHER: Final = StoreId("other")
+"""The builder beside the local store, with :attr:`Simulation.other_seconds`."""
+
+
 @dataclass(slots=True)
 class Ran:
     """What happened to one build."""
 
     work: Work
     started: float | None = None
+    store: StoreId | None = None
     ended: float | None = None
     beside: int = 0
-    """The builds that ran when it started."""
+    """The builds that ran on its store when it started."""
     limit: int = 0
     """The store's build limit when it started."""
     held_by: dict[str, float] = field(default_factory=lambda: defaultdict(float))
@@ -117,6 +124,8 @@ class Machine:
     ceiling: int = 48
     cpu_some: Callable[[float], float] = lambda _now: 0.0
     """PSI ``cpu`` ``some`` ``avg10`` at a time."""
+    io_full: float = 0.0
+    """PSI ``io`` ``full`` ``avg10``."""
 
 
 class _Recorder(PlacementTrace):
@@ -135,13 +144,28 @@ class _Recorder(PlacementTrace):
 
 
 class _Expected:
-    """The local store's estimate of each build, from its history."""
+    """Each store's estimate of each build, from its history."""
+
+    def __init__(self, other_seconds: float | None) -> None:
+        self.other_seconds = other_seconds
+        self.measured = False
+        """Whether a ``preferLocalBuild`` goes to the other store when the wait for the local one is long."""
 
     async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
         build.estimates.setdefault(
             LOCAL_STORE_ID, StoreEstimate(inputs_bytes=0, pull_bytes=0, build_ms=build.expected_duration)
         )
-        return {}
+        if self.other_seconds is None:
+            return {}
+        build.estimates.setdefault(
+            OTHER,
+            StoreEstimate(
+                inputs_bytes=0, pull_bytes=0, build_ms=build.expected_duration, setup_seconds=self.other_seconds
+            ),
+        )
+        if self.measured:
+            build.inputs_measured.add(OTHER)
+        return {OTHER: self.other_seconds}
 
 
 class _Started(Spawned):
@@ -155,7 +179,11 @@ class _Started(Spawned):
 
 
 class Simulation:
-    """One store and its clients. :meth:`run` plays the builds and answers what happened to each, by name."""
+    """One store and its clients. :meth:`run` plays the builds and answers what happened to each, by name.
+
+    With *other_seconds*, an idle builder with room for every build stands beside it, and each build costs that many
+    seconds more there.
+    """
 
     def __init__(
         self,
@@ -164,7 +192,9 @@ class Simulation:
         *,
         max_jobs: dict[int, int] | None = None,
         ranking: StoreRankingSettings = DYNHETZ_RANKING,
+        other_seconds: float | None = None,
     ) -> None:
+        self.other_seconds = other_seconds
         self.machine = machine or Machine()
         self.max_jobs = max_jobs or {}
         """Each client's ``max-jobs``; 64 for one not named."""
@@ -178,14 +208,19 @@ class Simulation:
         self.store.cores = self.machine.cores
         self.limit = self.store.build_limit = BuildLimit("local", self.machine.ceiling, self.pressure)
         self.trace = _Recorder()
+        stores = {LOCAL_STORE_ID: self.store}
+        self.other = FakeStore(OTHER, monitor=FakeMonitor())
+        if other_seconds is not None:
+            stores[OTHER] = self.other
+        self.expected = _Expected(other_seconds)
         self.placer = fake_placer(
             self.queue,
-            BuildAllocator({LOCAL_STORE_ID: self.store}, self.store, TelemetryStoreRanker(ranking)),
+            BuildAllocator(stores, self.store, TelemetryStoreRanker(ranking)),
             _Started(self._start),
             local=self.store,
-            stores={LOCAL_STORE_ID: self.store},
+            stores=stores,
             settings=ranking,
-            estimator=_Expected(),
+            estimator=self.expected,
         )
         self.placer.trace = self.trace
         self.ran: dict[str, Ran] = {}
@@ -212,8 +247,11 @@ class Simulation:
 
     @property
     def free_bytes(self) -> int:
-        held = sum(self._work[build.build_id].peak_bytes for build in self.queue.building)
+        held = sum(self._work[build.build_id].peak_bytes for build in self._running_on(LOCAL_STORE_ID))
         return self.machine.memory_bytes - self.machine.others_bytes - held
+
+    def _running_on(self, store_id: StoreId | None) -> list[QueuedBuild]:
+        return [build for build in self.queue.building if build.assigned_store_id == store_id]
 
     async def run(self, work: Iterable[Work], *, until: float) -> dict[str, Ran]:
         """Play *work* for *until* seconds."""
@@ -243,7 +281,11 @@ class Simulation:
             build_id, _ = await self.queue.enqueue(
                 BuildDerivationRequest(
                     drv_path=StorePath(path=f"/nix/store/{len(self._work):032}-{work.name}.drv"),
-                    derivation=BasicDerivation(platform="x86_64-linux", builder="", env={"name": work.name}),
+                    derivation=BasicDerivation(
+                        platform="x86_64-linux",
+                        builder="",
+                        env={"name": work.name} | ({"preferLocalBuild": "1"} if work.prefer_local else {}),
+                    ),
                     build_mode=BuildMode.NORMAL,
                 ),
                 expected_duration=None if seconds is None else int(seconds * 1000),
@@ -252,6 +294,7 @@ class Simulation:
                 options=options(self.max_jobs.get(work.client, 64)),
             )
             self._work[build_id] = work
+            self.queue.by_id[build_id].store_failures.update(dict.fromkeys(work.failed_on, 1))
             if work.known:
                 self.queue.by_id[build_id].memory_model = MemoryModel(work.peak_bytes, 0.0)
             self._triggered = True
@@ -263,13 +306,15 @@ class Simulation:
         build.started_at = self.now
         ran = self.ran[work.name]
         ran.started = self.elapsed
-        ran.beside = len(self.queue.building) - 1
+        ran.store = build.assigned_store_id
+        ran.beside = len(self._running_on(ran.store)) - 1
         ran.limit = self.limit.limit
         self.lowest_free_bytes = min(self.lowest_free_bytes, self.free_bytes)
         scope = build.worker
         if scope is None:
             raise RuntimeError("the placer started a build with no worker")
-        self._at(self.elapsed + work.seconds, self._end(build, scope))
+        more = self.other_seconds or 0.0 if ran.store == OTHER else 0.0
+        self._at(self.elapsed + work.seconds + more, self._end(build, scope))
 
     def _end(self, build: QueuedBuild, scope: anyio.CancelScope) -> Callable[[], Awaitable[None]]:
         async def end() -> None:
@@ -288,7 +333,10 @@ class Simulation:
     async def _sample(self) -> None:
         """As :class:`ScheduledStore` takes a sample: the figures stay until the next one."""
         self.monitor.health = SystemHealth(
-            psi=PsiSnapshot(cpu=PsiMetric(some_avg10=self.machine.cpu_some(self.elapsed))),
+            psi=PsiSnapshot(
+                cpu=PsiMetric(some_avg10=self.machine.cpu_some(self.elapsed)),
+                io=PsiMetric(full_avg10=self.machine.io_full),
+            ),
             meminfo=MemInfo(mem_total=self.machine.memory_bytes // 1024, mem_available=max(0, self.free_bytes) // 1024),
             cores=float(self.machine.cores),
             # Its default holds the real clock, taken when the class was made.
@@ -303,7 +351,7 @@ class Simulation:
         """As :meth:`Scheduler.schedule`."""
         self.placer.pass_id += 1
         pending = await self.queue.get_pending()
-        counts = {LOCAL_STORE_ID: 0} | running_builds(pending)
+        counts = dict.fromkeys(self.placer.stores(), 0) | running_builds(pending)
         waiting = await self.placer.assign([build for build in pending if not build.is_building], counts)
         self._waiting = bool(waiting)
 

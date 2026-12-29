@@ -80,6 +80,11 @@ class BuildLimit:
         """
         return running - in_lane < self.limit and running < self.ceiling
 
+    @property
+    def strained(self) -> bool:
+        """Whether the memory or the disk of the host holds the limit down: one more build slows those that run."""
+        return self.reason in {LimitReason.memory_pressure, LimitReason.io_pressure, LimitReason.low_memory}
+
     def note_waiting(self) -> None:
         """A build waits for this limit: the next sample counts it as demand, whatever runs then."""
         self._waited = True

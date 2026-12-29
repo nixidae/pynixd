@@ -78,6 +78,7 @@ design/bucket-path-locks
 design/kubernetes-ha-routing
 design/node-drain
 design/reserved-nodes
+design/small-builds-at-a-full-store
 design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs

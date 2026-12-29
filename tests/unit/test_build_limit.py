@@ -12,7 +12,7 @@ import time
 
 import anyio
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd import state as state_collector
 from pynixd.config import PressureSettings, PynixdSettings
 from pynixd.context import PynixdContext
@@ -309,6 +309,23 @@ async def test_a_build_killed_for_memory_waits_for_room_and_says_why() -> None:
     assert builds is not None
     assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
     assert scheduler.held_by_pressure == set()
+
+
+async def test_a_build_that_prefers_the_full_local_store_says_so_beside_a_store_with_room() -> None:
+    full = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    full.build_limit.limit = 0
+    idle = MockStore("idle", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: full, StoreId("idle"): idle})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    request = _request("1")
+    request.derivation.env["preferLocalBuild"] = "1"
+    await scheduler.queue.enqueue(request, from_goal_path=True, goal_request_id=RequestId(7), options=_options(4))
+
+    await scheduler.schedule()
+
+    builds = state_collector.collect(ctx, ["builds"]).builds
+    assert builds is not None
+    assert [(row.state, row.waits_for) for row in builds] == [("pending", "pressure")]
 
 
 async def test_reads_never_wait_for_the_build_limit() -> None:

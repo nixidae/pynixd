@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
+from itertools import takewhile
 from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
@@ -54,7 +55,7 @@ from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
 from .sharing import Sharing
-from .small_lane import in_the_lane, lane_takes
+from .small_lane import holds_the_lane, in_the_lane, is_small, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
 from .system_features import effective_required_features
@@ -92,11 +93,17 @@ ROOM_WAIT: Final = 600.0
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
-    """When the soonest running build on *store_id* is expected to end, or ``None`` when no estimate says."""
+    """When the soonest running build on *store_id* is expected to end, or ``None`` when no estimate says.
+
+    The end of a build in the lane frees no slot of the build limit, so those do not count.
+    """
+    now = time.monotonic()
     running = [
-        (build.expected_duration, build.started_at) for build in queue.building if build.assigned_store_id == store_id
+        (build.expected_duration, build.started_at)
+        for build in queue.building
+        if build.assigned_store_id == store_id and not holds_the_lane(build, now)
     ]
-    return slot_wait_seconds(running, time.monotonic())
+    return slot_wait_seconds(running, now)
 
 
 def request_has_a_local_slot(queue: BuildQueue, local_id: StoreId, request_id: RequestId) -> bool:
@@ -389,6 +396,8 @@ class TransferEstimator:
 class HasRoom(Protocol):
     @property
     def ceiling(self) -> int: ...
+    @property
+    def strained(self) -> bool: ...
     def has_room(self, running: int, /, in_lane: int = 0) -> bool: ...
     def note_waiting(self) -> None: ...
 
@@ -646,6 +655,14 @@ class Placer[S: PlacedStore]:
         self.held_by_pressure: set[BuildId] = set()
         """Builds the last pass left pending because each candidate store
         was at its build limit."""
+        self.wants_lane: dict[BuildId, Sequence[S]] = {}
+        """Builds the last pass left pending because a build limit holds them, each with the full stores it may use:
+        what :meth:`_fill_the_lanes` offers a lane. Besides those of :attr:`held_by_pressure`, for which each candidate
+        is full: a ``preferLocalBuild`` that waits for the full local store beside one with room, and a build whose
+        client has no local slot left, for the full stores that are not local."""
+        self._lane_in_use: set[StoreId] = set()
+        """The stores whose lane a small build of :attr:`wants_lane` waits for since the last pass. It has nowhere else
+        to go, so a build that has somewhere does not take the lane before it (:meth:`_better_lane`)."""
         self.waits_after_kill: set[BuildId] = set()
         """Builds the last pass left pending because no store had the memory they need after a kill
         (:func:`takes_after_kill`). Apart from :attr:`held_by_pressure`, which a provisioner launches machines for."""
@@ -679,6 +696,14 @@ class Placer[S: PlacedStore]:
         waiting_slot: list[QueuedBuild] = []
         assigned_this_pass: dict[StoreId, int] = {}
         reserved = reserved_memory(self.queue.by_id.values())
+        self._lane_in_use = {
+            store.store_id
+            for build in schedulable
+            for store in self.wants_lane.get(build.build_id, ())
+            if is_small(build, store.cores)
+            and not (store.store_id == self.local_id and local_slot_is_full(self.queue, self.local_id, build))
+        }
+        self.wants_lane = {}
         self.held_by_pressure = set()
         self.waits_after_kill = set()
         self.no_candidate = set()
@@ -924,6 +949,7 @@ class Placer[S: PlacedStore]:
                 build.last_resort_from = None
             if not roomy:
                 self.held_by_pressure.add(build.build_id)
+                self.wants_lane[build.build_id] = [c.store for c in ranked]
                 for c in ranked:
                     # At its node's label, a store wants no higher build limit: a removed label would let a crowd in.
                     if not leaves_builds_nothing(c.store) and not has_build_room(
@@ -997,6 +1023,15 @@ class Placer[S: PlacedStore]:
                     local_store, running_builds, assigned_this_pass, self.queue.building
                 ):
                     local_store.build_limit.note_waiting()
+                full = [
+                    c.store
+                    for c in ranked
+                    if c.store_id not in notes.roomy
+                    and (c.store_id == self.local_id) == prefer_local
+                    and not (prefer_local and notes.local_slot_full)
+                ]
+                if full:
+                    self.wants_lane[build.build_id] = full
                 notes.end(
                     Outcome.WAITING,
                     "preferLocalBuild: the local slot is expected sooner than a delegation pays"
@@ -1004,6 +1039,11 @@ class Placer[S: PlacedStore]:
                     else "the local slot is full, and no other candidate has room",
                 )
                 return True
+            if not lane:
+                better = self._better_lane(rs, ranked, build, notes, running_builds, assigned_this_pass)
+                if better is not None:
+                    rs, lane = better, True
+                    notes.roomy.add(rs.store_id)
             share = self.settings.explore_share
             explored = (
                 explore_store(
@@ -1141,19 +1181,63 @@ class Placer[S: PlacedStore]:
         assigned_this_pass: dict[StoreId, int],
         reserved: dict[StoreId, int],
     ) -> None:
-        """Start the small builds of *waiting* that a build limit holds in the lanes, first come first served.
+        """Start the small builds of :attr:`wants_lane` in the lanes, first come first served.
 
         After the pass, so a small build takes a normal slot where there is one. By arrival and not by name, so a
         client's small builds wait for those that came before them, and for no other.
         """
-        held = [build for build in waiting if build.build_id in self.held_by_pressure]
+        held = [build for build in waiting if build.build_id in self.wants_lane]
         for build in sorted(held, key=lambda b: (b.enqueued_at, int(b.build_id))):
             if not any(
-                self._lane_takes(store, build, running_builds, assigned_this_pass) for store in self.stores().values()
+                self._lane_takes(store, build, running_builds, assigned_this_pass)
+                for store in self.wants_lane[build.build_id]
             ):
                 continue
             if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
                 self.held_by_pressure.discard(build.build_id)
+                self.wants_lane.pop(build.build_id, None)
+
+    def _better_lane(
+        self,
+        picked: RankedStore[S],
+        ranked: Iterable[RankedStore[S]],
+        build: QueuedBuild,
+        notes: _Notes[S],
+        running_builds: Mapping[StoreId, int],
+        assigned_this_pass: Mapping[StoreId, int],
+    ) -> RankedStore[S] | None:
+        """The full store that is better than *picked* and whose lane takes *build*, or ``None``. Better is what ranks
+        before it, and for a ``preferLocalBuild`` the local store alone.
+
+        The filter for room drops a full store before its estimate counts. 1,994 small builds that dynhetz expected to
+        end in 1.7 s went to a builder with room, and took 10.4 s there. nixidae/nixidae#2337.
+
+        *build* has another place to go, so it does not go where its memory or disk is short. It also leaves one more
+        slot below the maximum of the store and its node: a build that takes longer than expected frees the lane after
+        a while, and keeps that slot.
+        """
+        better = (
+            [c for c in ranked if c.store_id == self.local_id]
+            if notes.prefer_local
+            else takewhile(lambda c: c.store_id != picked.store_id, ranked)
+        )
+        for candidate in better:
+            store_id = candidate.store_id
+            if (
+                store_id not in (notes.roomy or ())
+                and store_id not in self._lane_in_use
+                and store_id not in build.store_failures
+                and not (store_id == self.local_id and notes.local_slot_full)
+                and not candidate.store.build_limit.strained
+                and self._lane_takes(
+                    candidate.store,
+                    build,
+                    running_builds,
+                    {**assigned_this_pass, store_id: assigned_this_pass.get(store_id, 0) + 1},
+                )
+            ):
+                return candidate
+        return None
 
     def _has_room(
         self, store: S, running_builds: Mapping[StoreId, int], assigned_this_pass: Mapping[StoreId, int]

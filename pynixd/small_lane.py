@@ -54,13 +54,15 @@ def is_small(build: QueuedBuild, cores: int | None) -> bool:
     return build.expected_duration < SMALL_SECONDS * 1000 and build.memory_model.peak(cores or 1) < SMALL_BYTES
 
 
+def holds_the_lane(build: InLane, now: float) -> bool:
+    """Whether *build* is in a lane, and so does not count against the build limit."""
+    return build.lane_since is not None and now - build.lane_since < LANE_SECONDS
+
+
 def in_the_lane(building: Iterable[InLane], store_id: StoreId, now: float | None = None) -> int:
     """How many of the running builds are in the lane of *store_id*, and so do not count against its build limit."""
     now = time.monotonic() if now is None else now
-    return sum(
-        build.assigned_store_id == store_id and build.lane_since is not None and now - build.lane_since < LANE_SECONDS
-        for build in building
-    )
+    return sum(build.assigned_store_id == store_id and holds_the_lane(build, now) for build in building)
 
 
 def lane_slots(store: Candidate) -> int:
@@ -75,7 +77,7 @@ def lane_takes(store: Candidate, build: QueuedBuild, building: Collection[Queued
     Neither the build limit nor what running builds may still reserve counts: only the memory that is free, less the
     peaks of the builds that started after the store measured it. A store without a figure has none to run out of.
     A store with a pod for each build has no lane: there the cluster makes the room. Nor has one that the ranking left
-    out: ``min_schedule_score`` keeps every build off a busy machine.
+    out: ``min_schedule_score`` keeps every build off a busy machine, but a ``preferLocalBuild`` off none.
     """
     if store.own_pods or not is_small(build, store.cores):
         return False
