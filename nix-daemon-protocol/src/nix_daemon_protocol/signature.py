@@ -58,11 +58,25 @@ class Signature(WireScalar):
         return self
 
 
+def check_key_name(name: str) -> None:
+    """``key_name::validate`` of Nix master (``named-key.cc:32``): :exc:`ValueError` for a name that Nix refuses.
+
+    NIX-DEFECT (#23): Nix up to 2.36 takes any name (``local-keys.cc:21``), and then writes the signatures of a path
+    with a space between them, and those of a ``.narinfo`` with a line each. A name with a space or a line feed is
+    then read back as something else. pynixd refuses it as master does.
+    """
+    if not name or any(char == ":" or char <= " " or char == "\x7f" for char in name):
+        raise ValueError(
+            f"invalid key name '{magenta(name)}': it must be non-empty, without ':', spaces, or other control characters"
+        )
+
+
 def parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
-    """``parseColonBase64`` at ``local-keys.cc:21``."""
+    """``parseColonBase64`` at ``local-keys.cc:21``, and :func:`check_key_name`."""
     name, sep, data = text.partition(":")
     if not sep or not name:
         raise ValueError(f"{magenta(kind)} is corrupt")
+    check_key_name(name)
     raw = decode_base64(data)
     if not raw:
         raise ValueError(f"{magenta(kind)} is corrupt")

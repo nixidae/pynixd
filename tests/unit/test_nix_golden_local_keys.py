@@ -1,4 +1,4 @@
-"""Signing keys against `src/libutil-tests/local-keys.cc` (nixidae/nixidae#1693)."""
+"""Signing keys against `src/libutil-tests/crypto/secret-key.cc` (nixidae/nixidae#1693)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import base64
 from pynixd_store.signing import PublicKey, SecretKey
 from tests._conftest.nix_golden import unaccounted
 
-SOURCE = "libutil-tests/local-keys.cc"
+SOURCE = "libutil-tests/crypto/secret-key.cc"
 
-PORTED = {"local_keys.signAndVerify", "local_keys.rfc8032TestVector"}
+PORTED = {"secret_key.signAndVerify", "secret_key.rfc8032TestVector"}
 
 NOT_PORTED: dict[str, str] = {}
 
@@ -31,6 +31,7 @@ def test_sign_and_verify() -> None:
     assert key.sign(b"hello world") == key.sign(b"hello world")
     assert key.sign_fingerprint("hello world").startswith("test-key-1:")
     assert public(key).verify(b"hello world", key.sign(b"hello world"))
+    assert not public(key).verify(b"goodbye world", key.sign(b"hello world"))
 
     again = SecretKey.from_string(key.to_string())
     assert (again.name, again.key) == (key.name, key.key)
