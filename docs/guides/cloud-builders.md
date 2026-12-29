@@ -158,7 +158,7 @@ it. A check with `--rebuild` starts none.
   option, the build may run anywhere again, so nobody waits for a machine that they did
   not ask for. A pynixd before 2026-12-29 ignores the option with a warning.
 - To send *one* build of a command to a pool, and its dependencies nowhere special, give
-  a rule: [Send one build to a rented machine](build-routes.md).
+  a rule: [Customize where each build runs](build-routes.md).
 
 ## When a machine ends
 

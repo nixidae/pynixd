@@ -1,10 +1,48 @@
-# Send one build to a rented machine
+# Customize where each build runs
 
-Some builds need a large machine, and the builds around them do not. With NEL, a client
-sends a small function in Nix with its command, and the function names the
-[pool](cloud-builders.md) for single builds. pynixd rents a machine when such a build must
-really run, and builds everything else as usual. No output path changes, because the
-function is not part of any derivation.
+pynixd normally picks the machine for a build. With a **rule**, you decide for single builds. A rule
+is a small function in Nix that you send with your command. pynixd asks it about each derivation that
+it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, or
+[refuse it](#refuse-a-build). Every other build goes where it always goes.
+
+No output path changes, because the rule is not part of any derivation. The feature is called NEL, for
+Nix Expression Language.
+
+## Example: only Chromium rents a machine
+
+[Domicile](https://github.com/domicile-os/domicile) is a desktop with its own build of Chromium. A phone
+that runs it needs about a hundred `aarch64-linux` builds, and most take seconds. The Chromium build takes hours on a
+small machine. So Chromium goes to a large rented machine, and the rest stays on the machines that are there anyway:
+
+```nix
+# chromium-pool.nix
+{ drv, lib }:
+let
+  chromium = [
+    "chromium-unwrapped" # nixpkgs' browser; `chromium` is a small wrapper around it
+    "domicile-engine-build" # the same source with Domicile's patches
+    "chromium-prepared" # its source tree: built elsewhere, all of it travels to the machine first
+  ];
+in
+lib.optionalAttrs (drv.system == "aarch64-linux" && lib.elem drv.pname chromium) {
+  pool.name = "arm-big";
+}
+```
+
+```console
+$ pynix build --option pynixd-route "$(cat chromium-pool.nix)" --file . --attr phone
+```
+
+What happens depends on what is missing:
+
+| State | Effect |
+| --- | --- |
+| Chromium is in the store or in a cache | no machine starts, also when 50 other builds run |
+| Chromium must be built | its dependencies build as usual. Then pynixd rents a machine, builds Chromium there, and copies the result back |
+| Other builds wait while that machine is up | they [may use it](#who-else-uses-the-machine), but do not keep it up |
+
+Without the rule, the command named the whole pool (`--builders pynixd-pool://arm-big`). Then each small
+change to the phone rented the large machine, for builds of a few seconds.
 
 ## What you need
 
@@ -24,21 +62,9 @@ function is not part of any derivation.
 
 ## Write a rule
 
-The rule is a function. It gets one derivation, and nixpkgs' `lib` if it asks for it:
-
-```nix
-# chromium.nix
-{ drv, lib }:
-let
-  pools = {
-    x86_64-linux = "x86-big";
-    aarch64-linux = "arm-big";
-  };
-in
-lib.optionalAttrs (drv.pname == "chromium-unwrapped" && pools ? ${drv.system}) {
-  pool.name = pools.${drv.system};
-}
-```
+The rule is a function. It gets one derivation, and nixpkgs' `lib` if it asks for it. pynixd asks it once for each
+derivation whose outputs are in no store and no cache, before the dependencies of that derivation are built. The rule
+does not see the rest of the build, so it cannot say "all of this, if Chromium is in it".
 
 It answers with an attribute set:
 
@@ -50,7 +76,7 @@ It answers with an attribute set:
 | `pool.timeout` | the seconds to wait for a machine; then the build fails. Without it, the build waits until you stop it |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
-place.
+place. These are all the answers today, with [`throw`](#refuse-a-build). nixidae/nixidae#2410 collects ideas for more.
 
 It sees these facts of a derivation:
 
@@ -73,7 +99,7 @@ shows the names.
 A dry run asks the rule about each build, and rents nothing:
 
 ```console
-$ pynix build --dry-run --file . --attr chromium --option pynixd-route "$(cat chromium.nix)"
+$ pynix build --dry-run --file . --attr chromium --option pynixd-route "$(cat chromium-pool.nix)"
 'pynixd-route' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
@@ -85,6 +111,21 @@ Then leave out `--dry-run`. The client reads why the build waits, and
 the seconds that each request still waits (`leaves_in_s`).
 
 ## More rules
+
+One rule for two systems, each with its own pool:
+
+```nix
+{ drv, lib }:
+let
+  pools = {
+    x86_64-linux = "x86-big";
+    aarch64-linux = "arm-big";
+  };
+in
+lib.optionalAttrs (drv.pname == "chromium-unwrapped" && pools ? ${drv.system}) {
+  pool.name = pools.${drv.system};
+}
+```
 
 Every build that took more than an hour before:
 
@@ -101,6 +142,30 @@ Three packages, and not for longer than ten minutes without a machine:
 lib.optionalAttrs (lib.elem drv.pname [ "chromium-unwrapped" "webkitgtk" "llvm" ]) {
   pool = { name = "big"; timeout = 600; };
 }
+```
+
+Each derivation of your own that has the attribute `iAmBig`. To add the attribute changes the derivation, so it is built
+again once. A name costs nothing:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.elem "iAmBig" drv.attrs) { pool.name = "big"; }
+```
+
+### Refuse a build
+
+A rule that throws stops the build of that derivation, before its dependencies are built. Use it when a
+large build here means that something went wrong, such as a missing cache:
+
+```nix
+{ drv, lib }:
+lib.throwIf (drv.pname == "llvm") "${drv.name} must come from a cache: do not build it here" { }
+```
+
+```text
+error: Cannot build '/nix/store/bz6gc02w…-llvm-1.drv'.
+       Reason: 'pynixd-route': RuleError: error:
+       …
+              error: llvm-1 must come from a cache: do not build it here
 ```
 
 ## Who else uses the machine
@@ -169,4 +234,7 @@ store="ssh-ng://user@builder.example.org?remote-program=$(printf %s "$remote" | 
 nix build --store "$store" --eval-store auto --file . hello
 ```
 
-The design, with what was measured: [A client's rule sends single builds to a pool](../design/build-routes.md).
+## How it works
+
+pynixd's core knows no language. It gives a plugin the facts of one derivation, and reads the answer as data. NEL is the
+plugin for Nix, and one for another language can take its place (`provisioning.route_plugin`). The design, with what was measured: [A client's rule sends single builds to a pool](../design/build-routes.md).
