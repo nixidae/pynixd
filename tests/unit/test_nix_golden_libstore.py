@@ -22,6 +22,7 @@ from tests.unit import (
     test_nix_golden_filetransfer_request as filetransfer_request,
     test_nix_golden_filetransfer_retry as filetransfer_retry,
     test_nix_golden_machines as machines,
+    test_nix_golden_named_key as named_key,
     test_nix_golden_outputs_query as outputs_query,
     test_nix_golden_outputs_spec as outputs_spec,
     test_nix_golden_path as path,
@@ -49,6 +50,7 @@ PORTS: list[ModuleType] = [
     filetransfer_request,
     filetransfer_retry,
     machines,
+    named_key,
     outputs_query,
     outputs_spec,
     path,
@@ -92,6 +94,18 @@ WHOLE_FILE: dict[str, tuple[str, frozenset[str]]] = {
         "Nix's process-wide interrupt flag (`setInterrupted`), which an interrupted handshake must clear; pynixd "
         "has no such flag: a stopped connection is the cancellation of its anyio task",
         frozenset({"DaemonConnection.interruptedHandshakeClearsInterrupt"}),
+    ),
+    "filetransfer.cc": (
+        "curl's queue of transfers that wait for one HTTP/1.1 connection; pynixd's HTTP client is aiohttp, and a "
+        "transfer that waits for a connection there has no connect timeout running",
+        frozenset({"FileTransferTest.http1QueueSizeEqualToNumberOfConnections"}),
+    ),
+    "path-bench.cc": (
+        BENCH,
+        frozenset(
+            f"BM_MaybeParseStorePath.{n}"
+            for n in ("ValidCanonical", "SubpathNixFile", "OutsideStore", "InvalidBasename")
+        ),
     ),
     "ref-scan-bench.cc": (BENCH, frozenset({"BENCHMARK.BM_RefScanSinkRandom"})),
     "register-valid-paths-bench.cc": (BENCH, frozenset({"BENCHMARK.BM_RegisterValidPathsDerivations"})),

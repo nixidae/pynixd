@@ -43,7 +43,7 @@ async def substitutable_paths(
     ``Store::querySubstitutablePaths`` at ``store-api.cc:504`` skips each
     substituter without ``want-mass-query`` (``:526``), so a cache that opts
     out of mass queries gets none, and pynixd skips it too
-    (``binary-cache.sh:53``). Nix then asks the others one after another;
+    (``binary-cache.sh:59``). Nix then asks the others one after another;
     pynixd asks them at once for each path and takes the first hit
     (:meth:`SubstitutionQueue.can_substitute`). The set is the same: a path
     counts when any of them holds it.

@@ -176,7 +176,7 @@ WHOLE_FILE: dict[str, tuple[str, dict[str, int]]] = {
     "position.cc": (EVALUATOR, {"Position": 4}),
     "processes.cc": (
         OS,
-        {"statusOk": 1, "runProgram": 2, "runProgram2": 3, "spawnProgram": 3, "RootSpawnProgram": 1},
+        {"statusOk": 1, "runProgram": 2, "runProgram2": 3, "spawnProgram": 4, "RootSpawnProgram": 1},
     ),
     "ref.cc": (CONTAINER, {"ref": 6}),
     "sort.cc": (
@@ -188,6 +188,10 @@ WHOLE_FILE: dict[str, tuple[str, dict[str, int]]] = {
             "RandomPeekSort": 4,
             "SortProperty": 5,
         },
+    ),
+    "signals.cc": (
+        "Nix's process-wide interrupt callbacks; pynixd stops work by the cancellation of its anyio task",
+        {"SignalCallbacks": 1},
     ),
     "spawn.cc": (OS, {"SpawnTest": 2}),
     "strings.cc": (
@@ -213,6 +217,7 @@ WHOLE_FILE: dict[str, tuple[str, dict[str, int]]] = {
     "unix/file-descriptor.cc": (OS, {"closeExtraFDs": 2}),
     "unix/file-system-at.cc": (OS, {"fchmodatTryNoFollow": 2}),
     "unix/unix-domain-socket.cc": (OS, {"MessageWithFds": 2, "UnixDomainSocketLongPath": 3}),
+    "with-top.cc": (CONTAINER, {"WithTop": 2}),
     "xml-writer.cc": (
         "`XMLWriter` writes the XML of `nix-env --xml` and `nix eval --xml`; pynixd writes only the XML bodies of S3 "
         "and Azure requests",

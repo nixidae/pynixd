@@ -206,3 +206,34 @@ def test_pynixd_reads_the_json_nix_writes() -> None:
 def test_pynixd_writes_the_json_nix_writes() -> None:
     written = TypeAdapter(StorePath).dump_json(StorePath(f"{HASH_PART}-foo.drv"))
     assert json.loads(written) == json.loads((unit_test_data(SOURCE) / GOLDEN).read_text("utf-8"))
+
+
+@ports("StorePathTest.errorMessagesAndBoundaries")
+def test_a_bad_path_is_refused_in_nix_words() -> None:
+    def refused(base: str, message: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            check_base(base)
+        assert message in re.sub(r"\x1b\[[0-9;]*m", "", str(caught.value))
+
+    refused(HASH_PART, "too short to be a valid store path basename")
+    for bad in "eoutG_":
+        refused(f"{'g' * 31}{bad}-foo", "contains illegal base-32 character")
+    refused(f"{HASH_PART}_foo", "hash part is not followed by a '-'")
+    refused(f"{HASH_PART}-a!b", "is not a valid store path: name 'a!b' contains illegal character '!'")
+    refused(
+        f"{HASH_PART}-..-1",
+        "is not a valid store path: name '..-1' is not valid: first dash-separated component must not be '..'",
+    )
+    for path in ("", f"/nix/store/{HASH_PART}-foo\0bar"):
+        with pytest.raises(ValueError):
+            StorePath.in_store(path, "/nix/store")
+    for name, message in {
+        "": "name must not be empty",
+        ".": "name '.' is not valid",
+        ".-1": "must not be '.'",
+        "..-1": "must not be '..'",
+        "a!b$": "illegal character '!'",
+    }.items():
+        with pytest.raises(ValueError) as caught:
+            check_name(name)
+        assert message in re.sub(r"\x1b\[[0-9;]*m", "", str(caught.value))

@@ -27,6 +27,9 @@ NOT_PORTED: dict[str, str] = {
     ),
     "hashFormat.testRoundTripPrintParse": "the names of hash formats serve `nix hash`, which runs in the client",
     "hashFormat.testParseHashFormatOptException": "the names of hash formats serve `nix hash`, which runs in the client",
+    "BLAKE3HashTest.comparisonWorks": (
+        "a comparison of two `Hash` objects; pynixd has none: it compares digests of one algorithm, as bytes or text"
+    ),
     "BLAKE3HashJsonTest.from_json": "pynixd reads an SRI hash only as a SHA-256 NAR hash (`parse_any_sha256`)",
 }
 

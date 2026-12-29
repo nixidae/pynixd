@@ -97,7 +97,7 @@ def file_url(path: Path) -> str:
 
 
 def clear_store(root: Path) -> None:
-    """`clearStore` (`common/functions.sh:40`): the next store in *root* starts empty, in the same store directory."""
+    """`clearStore` (`common/functions.sh:57`): the next store in *root* starts empty, in the same store directory."""
     for directory in ("store", "var"):
         rmtree_robust(root / directory)
 

@@ -76,6 +76,9 @@ NOT_PORTED: dict[str, dict[str, str]] = {
     },
     "libstore-tests/http-binary-cache-store.cc": {
         "HttpsBinaryCacheStoreTest.queryPathInfo": HTTPS_SERVER,
+        "HttpsBinaryCacheStoreTest.topoSortPathsMissing": (
+            "`Store::topoSortPaths` of a path that the cache lacks; pynixd sorts path infos it already holds"
+        ),
         "HttpsBinaryCacheStoreMtlsTest.queryPathInfo": HTTPS_SERVER,
         "HttpsBinaryCacheStoreMtlsTest.rejectsWithoutClientCert": HTTPS_SERVER,
         "HttpsBinaryCacheStoreMtlsTest.rejectsWrongClientCert": HTTPS_SERVER,

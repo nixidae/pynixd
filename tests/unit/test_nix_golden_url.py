@@ -76,6 +76,7 @@ NOT_PORTED: dict[str, str] = {
     "ParseURLRelativeTestSuite.resolve": RELATIVE,
     "ParsedURLPathSegmentsTest.segmentsAreCorrect": PARSED_URL,
     "ParsedURLPathSegmentsTest.to_string": PARSED_URL,
+    "VerbatimURL.lastPathSegment": "names what the fetchers and `nix store prefetch-file` download; pynixd names no download",
     "nix.isValidSchemeName": "pynixd opens a store only for a scheme it names; any other scheme stays with the daemon",
     "UrlPathTest.pathToUrlPath": URL_PATH,
     "UrlPathTest.urlPathToPath": URL_PATH,
