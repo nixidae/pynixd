@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import enum
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from nix_daemon_protocol.ids import StoreId
 
 
@@ -28,11 +27,12 @@ class Reach:
     """The stores and pools one request lets a build run on."""
 
     builders: frozenset[StoreId] | None = None
-    """The stores of the client's ``builders``, the only remote ones besides *pools*; ``None`` is pynixd's own."""
+    """The remote stores that the client's ``builders`` or a rule names, the only ones besides *pools*; ``None`` is
+    pynixd's own."""
     pools: frozenset[str] = frozenset()
-    """The provisioning pools that the client named."""
+    """The provisioning pools that the client or a rule named."""
     not_here: bool = False
-    """Whether the build may run on a machine of *pools* only, and never on the local store."""
+    """Whether the build may never run on the local store."""
     share: bool | None = None
     """For a client's rule: whether the machine takes other builds too (:mod:`~pynixd.sharing`). ``None`` without one."""
     timeout: float | None = None
@@ -41,8 +41,29 @@ class Reach:
     rule: str | None = None
     """For a rule: its name, which is the file or the option."""
 
+    @property
+    def only_rented(self) -> bool:
+        """Whether only a machine that a pool starts may take the build."""
+        return self.not_here and bool(self.pools)
+
+    def allows_as(self, other: Reach) -> bool:
+        """Whether both let the build run on the same stores."""
+        return (self.builders, self.pools, self.not_here) == (other.builders, other.pools, other.not_here)
+
+    def words(self) -> str:
+        """The place, for a client."""
+        return place_words(self.builders, self.pools, not_here=self.not_here)
+
 
 ANYWHERE = Reach()
+
+
+def place_words(builders: Set[StoreId] | None, pools: Set[str], *, not_here: bool) -> str:
+    pool = f"pool '{', '.join(sorted(pools))}'" if pools else None
+    if builders is None:
+        return "any builder" if pool is None else f"{pool} or any other builder"
+    named = [f"builder '{store_id}'" for store_id in sorted(builders)]
+    return " or ".join([*filter(None, [pool]), *named, *([] if not_here else ["this host"])])
 
 
 def agreed(wishes: Sequence[Reach]) -> Reach:

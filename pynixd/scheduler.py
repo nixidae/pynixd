@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 import anyio
 import structlog
 
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest, QueryActiveBuildsResponse
 from pynixd_store import active_builds
 from pynixd_store.build_stats import (
@@ -56,7 +57,7 @@ from .placement import (
 )
 from .placement_trace import PlacementTrace
 from .provisioning.decide import Want, pool_of
-from .reach import Reach
+from .reach import ANYWHERE, Reach
 from .serde import (
     BuildDerivationRequest,
     BuildDerivationResponse,
@@ -81,7 +82,7 @@ if TYPE_CHECKING:
     from anyio.abc import TaskGroup
 
     from nix_daemon_protocol.derived_path import DerivedPath
-    from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
+    from nix_daemon_protocol.ids import BuildId, RequestId
     from nix_daemon_protocol.store_path import StorePath
     from pynixd_store.active_builds import ActiveBuilds
 
@@ -90,6 +91,7 @@ if TYPE_CHECKING:
     from .context import PynixdContext
     from .deferred import DeferredPath
     from .psi import SystemHealth
+    from .routes import PoolRoute, Route
     from .serde import (
         BasicDerivation,
         BuildDerivationRequest,
@@ -107,6 +109,10 @@ log = structlog.get_logger(__name__)
 STOP_WAIT_SECONDS = 30.0
 """How long :meth:`Scheduler.close` waits for the cancelled builds to unwind. Each build's teardown is shielded and
 bounded on its own; this bound only keeps a stuck one from holding the server's shutdown."""
+
+
+def _needs(platform: str, features: Set[str]) -> str:
+    return f"{platform} with {{{', '.join(sorted(features))}}}" if features else platform
 
 
 def nest(build: QueuedBuild, builds: Iterable[QueuedBuild], askers: Sequence[ClientConn]) -> None:
@@ -690,20 +696,50 @@ class Scheduler:
             )
         return Reach(frozenset(), pools, not_here=True)
 
-    def routed(
-        self, pool: str, platform: str, features: Set[str], timeout: float | None = None, *, share: bool = True
-    ) -> Reach:
-        """The reach of a build that a client's rule sends to *pool*. Raises :exc:`SessionBuilderError` for a pool that
-        does not exist, or that its settings say cannot build it: before the inputs, and not after hours of them."""
+    async def routed(self, route: Route, platform: str, features: Set[str]) -> Reach:
+        """The reach of a build that a rule gives a place, or :data:`~pynixd.reach.ANYWHERE`.
+
+        Raises :exc:`SessionBuilderError` for a place that does not exist, or that its settings say cannot build it:
+        before the inputs, and not after hours of them.
+        """
+        if route.builders is not None:
+            return await self._on_builders(route.builders, platform, features)
+        return ANYWHERE if route.pool is None else self._on_pool(route.pool, platform, features)
+
+    async def _on_builders(self, names: Sequence[str], platform: str, features: Set[str]) -> Reach:
+        # By the settings and not by the stores that are up: a builder that is down is waited for.
+        known = {
+            name for name, spec in self.ctx.settings.stores.items() if name != LOCAL_STORE_ID and not spec.no_schedule
+        }
+        here = self.local_builder
+        if here is not None and not here.no_schedule:
+            known.add(LOCAL_STORE_ID)
+        for name in names:
+            if name not in known:
+                raise SessionBuilderError(
+                    f"pynixd has no builder '{name}' in its settings. A rule can name: {', '.join(sorted(known)) or 'none'}"
+                )
+        builders = frozenset(StoreId(name) for name in names if name != LOCAL_STORE_ID)
+        if not builders and not await self.can_build_here(platform, set(features), None):
+            raise SessionBuilderError(f"this host does not build for {_needs(platform, features)}")
+        return Reach(builders, not_here=LOCAL_STORE_ID not in names)
+
+    def _on_pool(self, route: PoolRoute, platform: str, features: Set[str]) -> Reach:
+        pool = route.name
         builders = self.ctx.session_builders
         if builders is None:
             raise SessionBuilderError(f"pynixd has no provisioning pool '{pool}'")
         builders.named_pools([pool])
         [settings] = [one for one in self.ctx.settings.provisioning.pools if one.name == pool]
         if not pool_of(settings).builds(Want(platform, frozenset(features), pools=frozenset({pool}))):
-            needs = f"{platform} with {{{', '.join(sorted(features))}}}" if features else platform
-            raise SessionBuilderError(f"pool '{pool}' does not build for {needs}")
-        return Reach(frozenset(), frozenset({pool}), not_here=True, share=share, timeout=timeout)
+            raise SessionBuilderError(f"pool '{pool}' does not build for {_needs(platform, features)}")
+        return Reach(
+            frozenset() if route.only else None,
+            frozenset({pool}),
+            not_here=route.only,
+            share=route.share,
+            timeout=route.timeout,
+        )
 
     async def expect(
         self,
@@ -776,6 +812,7 @@ class Scheduler:
 
         reach = route or await self.reach(options, askers)
         here_anyway = reach.not_here and request.build_mode != BuildMode.NORMAL
+        asked = reach
         if here_anyway:
             # A check or a repair acts on this store, so it builds here or nowhere.
             reach = dataclasses.replace(reach, not_here=False, share=None)
@@ -797,7 +834,7 @@ class Scheduler:
         )
         queued = self.queue.by_id.get(res[0])
         if queued is not None and here_anyway:
-            queued.notices.append("a check or a repair always builds here, not on a pool")
+            queued.notices.append(f"a check or a repair always builds here, not on {asked.words()}")
         if queued is not None and slot_of is not None:
             queued.slot_of = slot_of
         if queued is not None and queued.service is None:

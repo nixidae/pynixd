@@ -23,7 +23,7 @@ from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
 from .pod_size import GROWTH
-from .reach import ANYWHERE, Reach, agreed
+from .reach import ANYWHERE, Reach, agreed, place_words
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
 from .session import NO_SESSION, SharedGroup
@@ -210,7 +210,8 @@ class QueuedBuild:
         self.placement: PlacementDecision | None = None
         """The decision that started the running attempt, for the trace."""
         self.builders: frozenset[StoreId] | None = None
-        """The stores of the client's ``builders``, the only remote stores this build may use; ``None`` is pynixd's own.
+        """The stores that the client's ``builders`` or a rule names, the only remote stores this build may use besides
+        machines of :attr:`pools`; ``None`` is pynixd's own.
 
         This one, :attr:`pools` and :attr:`not_here` are what the requests in :attr:`wishes` agree on.
         """
@@ -218,9 +219,9 @@ class QueuedBuild:
         """The provisioning pools the client's ``builders`` names: their builders take this build, and lack of one
         launches one, whatever the pool's :attr:`mandatory_features`."""
         self.not_here = False
-        """Whether only a machine of :attr:`pools` may take this build, and never the local store."""
+        """Whether the local store may never take this build."""
         self.rule: str | None = None
-        """The rule that named :attr:`pools`: a file of the host, or a client's option."""
+        """The rule that named :attr:`pools` or :attr:`builders`: a file of the host, or a client's option."""
         self.share: bool | None = None
         """Whether the machine takes other builds beside this one, for a build that a client's rule sends to a pool.
         ``None`` without a rule. One request that says no is enough."""
@@ -353,9 +354,9 @@ class QueuedBuild:
             self._building.add(self)
 
     def _keep_time(self) -> None:
-        """Start or stop the clock of :meth:`waited`, after a change of :attr:`worker` or :attr:`not_here`."""
+        """Start or stop the clock of :meth:`waited`, after a change of :attr:`worker` or :attr:`only_rented`."""
         now = time.monotonic()
-        if self.not_here and self._worker is None:
+        if self.only_rented and self._worker is None:
             if self._waits_since is None:
                 self._waits_since = now
         elif self._waits_since is not None:
@@ -367,6 +368,15 @@ class QueuedBuild:
         :func:`time.monotonic`. Not the time in which it may run elsewhere: another client's wish, and no wait for a
         machine."""
         return self._waited + (0.0 if self._waits_since is None else now - self._waits_since)
+
+    @property
+    def only_rented(self) -> bool:
+        """Whether only a machine that one of :attr:`pools` starts may take this build."""
+        return self.not_here and bool(self.pools)
+
+    def place_words(self) -> str:
+        """Where this build may run, for a client."""
+        return place_words(self.builders, self.pools, not_here=self.not_here)
 
     @property
     def is_building(self) -> bool:
@@ -432,7 +442,11 @@ class QueuedBuild:
         if not wishes:
             return False
         reach = agreed(wishes)
-        resting = {_rests(wish): wish.source for wish in wishes if wish.not_here and not reach.not_here}
+        resting = {
+            _rests(wish, reach): wish.source
+            for wish in wishes
+            if (wish.not_here and not reach.not_here) or (wish.rule is not None and not wish.allows_as(reach))
+        }
         rests = set(resting)
         if new := rests - self._told_rests:
             for line in new:
@@ -868,10 +882,11 @@ class _Sender:
         await self._moved.wait()
 
 
-def _rests(wish: Reach) -> str:
-    """What a client reads when its build may run elsewhere than on its pool alone."""
-    pools = ", ".join(sorted(wish.pools))
-    return f"another client wants this build too, and not only on pool '{pools}': it may run here"
+def _rests(wish: Reach, reach: Reach) -> str:
+    """What a client reads when its *wish* does not count, and another client's *reach* does."""
+    if wish.only_rented and not reach.not_here:
+        return f"another client wants this build too, and not only on {wish.words()}: it may run here"
+    return f"another client wants this build too, on {reach.words()}: that counts, and not {wish.words()}"
 
 
 def _the_order_nix_takes(build: QueuedBuild) -> tuple[int, str, str, int]:
@@ -1204,7 +1219,7 @@ class BuildQueue:
             build = self._by_id.get(build_id)
             if build is None or build.is_done:
                 return False
-            if only_waiting and (build.is_building or not build.not_here):
+            if only_waiting and (build.is_building or not build.only_rented):
                 return False
             build.holders.discard(request_id)
             self._drop_wish_locked(build, request_id)

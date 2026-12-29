@@ -101,11 +101,11 @@ class Sharing:
 
 
 def _may_be_a_guest(build: QueuedBuild, store: PlacedStore) -> bool:
-    """Not one that requires what the pool requires: that one would rent the machine itself. A build of a client that
-    named its own builders or pools stays with them, and a check runs here."""
+    """Not one that requires what the pool requires: that one would rent the machine itself. A build with builders or
+    pools of its own stays with them, unless a rule lets it run elsewhere too, and a check runs here."""
     return (
         build.builders is None
-        and not build.pools
+        and store.pool not in build.pools
         and build.request.build_mode == BuildMode.NORMAL
         and not store.mandatory_features <= effective_required_features(build.request.derivation)
     )

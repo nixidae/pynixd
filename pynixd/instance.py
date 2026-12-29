@@ -46,6 +46,7 @@ from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, builder_platforms, metrics, store as store_package, wire
 from ._lazy import ssh_connection_lost
+from .allocator import outside_the_session
 from .bucket_logs import BuildLogSweep
 from .bucket_losses import BucketLossWatch
 from .config import (
@@ -870,7 +871,7 @@ class Server:
             # when it exits, after the drain that the ready starts. A restart releases it at once.
             return "the store database has a lease; restart instead"
         scheduler = self.ctx.scheduler
-        if scheduler is not None and (waiting := sum(b.not_here and b.is_pending for b in scheduler.queue.queue)):
+        if scheduler is not None and (waiting := sum(b.only_rented and b.is_pending for b in scheduler.queue.queue)):
             # The successor names the systems of the stores that are up, not of its pools, and this process starts no
             # machine once it drains.
             return f"{waiting} builds wait for a machine of a pool, and a build does not take its pool to a successor"
@@ -1109,33 +1110,35 @@ class Server:
         Not by its open connections: between a build's end and the copy of its outputs a builder has none, and a
         release there left the client waiting for ever (tests.upgrade ``remote``). Without a hand-off, a builder goes
         once no build here waits or runs: a queued build could lose the one builder of its system. With one, a builder
-        goes once no build runs on it and nothing is held on it, while the target takes every waiting build.
+        goes once no build runs on it and nothing is held on it, while the target takes every waiting build that may use it.
         """
         scheduler = self.ctx.scheduler
         running: Counter[StoreId] = Counter()
+        staying: list[QueuedBuild] = []
         if scheduler is not None:
             if scheduler.handoff is None:
                 counts = scheduler.queue.counts()
                 if counts.pending or counts.building:
                     return
-            elif not self._only_the_successor_waits(scheduler):
-                return
+            staying = self._not_for_the_successor(scheduler)
             running = scheduler.workers_on()
         for store_id, store in list(self.ctx.stores.items()):
             held = scheduler is not None and scheduler.queue.holds.holding(store_id)
-            if store.reconnects_on_close and not store.in_flight and not running[store_id] and not held:
+            wanted = any(outside_the_session(store, build) is None for build in staying)
+            if store.reconnects_on_close and not store.in_flight and not running[store_id] and not held and not wanted:
                 log.info("drain_releases_reverse_builder", store_id=store_id)
                 await self.remove_store(store_id, drain_timeout=0, missing_ok=True)
 
     @staticmethod
-    def _only_the_successor_waits(scheduler: Scheduler) -> bool:
-        """Whether the hand-off target takes each waiting build, so none needs a builder of this process."""
+    def _not_for_the_successor(scheduler: Scheduler) -> list[QueuedBuild]:
+        """The waiting builds that the hand-off target does not take: they need the builders of this process."""
         target = scheduler.handoff
-        return target is not None and all(
-            hands_off(target, b, effective_required_features(b.request.derivation))
+        return [
+            b
             for b in scheduler.queue.queue
             if b.is_pending
-        )
+            and (target is None or not hands_off(target, b, effective_required_features(b.request.derivation)))
+        ]
 
     async def _drain_watch(self) -> None:
         started = time.monotonic()

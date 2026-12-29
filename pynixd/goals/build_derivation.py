@@ -115,15 +115,15 @@ def _timed_out(seconds: int) -> BuildDerivationResponse:
 def _no_machine(build: QueuedBuild, route: Reach | None, patience: float) -> BuildDerivationResponse:
     """The end of a client's wait for a machine of its pool, with the last reason it read. The pool of its *route*: those
     of *build* are another client's now."""
-    pools = ", ".join(sorted(route.pools if route is not None else build.pools))
+    place = build.place_words() if route is None else route.words()
     why = f": {build.told_wait}" if build.told_wait else ""
-    log.warning("route_timeout", build_id=int(build.build_id), pools=pools, after_s=patience)
+    log.warning("route_timeout", build_id=int(build.build_id), place=place, after_s=patience)
     source = RouteSource.SESSION if route is None else route.source
     metrics.ROUTES.labels(result=RouteResult.TIMEOUT, source=source).inc()
     return BuildDerivationResponse(
         result=BuildResult(
             status=BuildResultStatus.TIMED_OUT,
-            error_msg=f"no machine of pool '{pools}' took the build within {patience:g} seconds{why}",
+            error_msg=f"no machine of {place} took the build within {patience:g} seconds{why}",
         )
     )
 
@@ -381,7 +381,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 # The machine may have joined in this moment: then the build runs, and nothing is over.
                 if (
                     left <= 0
-                    and build.not_here
+                    and build.only_rented
                     and await scheduler.queue.release_build(build_id, self.engine.request_id, only_waiting=True)
                 ):
                     return _no_machine(build, self.route, patience)

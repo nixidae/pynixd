@@ -112,7 +112,9 @@ class FakeGoalEngine:
     def release_expected(self, drv_path: str) -> None:
         del drv_path
 
-    async def builds_elsewhere(self, platform: str, features: Any, options: Any, clients: Any) -> bool:
+    async def builds_elsewhere(
+        self, platform: str, features: Any, options: Any, clients: Any, *, route: Any = None
+    ) -> bool:
         """No scheduler: no input waits for a builder."""
         del platform, features, options, clients
         return False

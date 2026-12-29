@@ -1,4 +1,4 @@
-"""Rules, of the host and of a client, that send single builds to a pool: docs/design/build-routes.md and docs/design/rules.md.
+"""Rules, of the host and of a client, that say where single builds run: docs/design/build-routes.md and docs/design/rules.md.
 
 Core knows no language. A plugin (:class:`RulePlugin`, ``rules.plugin``) opens the text of a rule and gives back an
 :data:`Ask`, which answers the facts of one derivation with JSON data. Here is the rest: what the facts and the answer hold, how long
@@ -13,11 +13,11 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, Self, runtime_checkable
 
 import anyio
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 from nix_daemon_protocol.build_result import BuildMode
@@ -202,18 +202,28 @@ def rules_of(
 
 
 class PoolRoute(BaseModel):
-    """The build runs on a machine of this pool and nowhere else. pynixd rents one when none is up."""
+    """The build runs on a machine of this pool. pynixd rents one when none is up."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     name: str
     """The ``name`` of a pool in ``provisioning.pools``. A pool that does not exist, or cannot build for the ``system`` and the
     ``features`` of the derivation, fails the build."""
+    only: bool = True
+    """Whether the build runs on the pool and nowhere else. With ``false`` it may also run on this host and on each builder that
+    it could use without the rule. The pool then starts a machine when all of them are busy for its ``pressure_wait``, or when
+    none of them can build the derivation."""
     share: bool = True
     """Whether other builds may use the machine too. ``false`` waits for a machine with nothing else on it."""
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     """The seconds that the client waits for a machine, all waits for this build together; then the build fails. ``null``: until
-    the client leaves. It is no limit for the build itself."""
+    the client leaves. It is no limit for the build itself. Not with ``only = false``: such a build waits for no machine alone."""
+
+    @model_validator(mode="after")
+    def _waits_for_a_machine(self) -> Self:
+        if self.timeout is not None and not self.only:
+            raise ValueError("'timeout' is the wait for a machine, and with 'only = false' the build may run elsewhere")
+        return self
 
 
 class Route(BaseModel):
@@ -225,7 +235,21 @@ class Route(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     pool: PoolRoute | None = None
-    """Where the build runs. Without it, pynixd places the build as usual."""
+    """The build runs on a rented machine."""
+    builders: list[str] | None = Field(default=None, min_length=1)
+    """The build runs on these builders and nowhere else: names in the setting ``stores``, and ``local`` for this host. Unlike with
+    Nix's option ``--builders``, this host counts only when you name it. A builder that dials in, or that a client brought, has
+    no name here. Another name fails the build. One that is down is waited for, up to its ``unreachable_wait``."""
+
+    @model_validator(mode="after")
+    def _one_place(self) -> Self:
+        if self.pool is not None and self.builders is not None:
+            raise ValueError("'pool' and 'builders' are two places, and a build has one")
+        return self
+
+    @property
+    def names_a_place(self) -> bool:
+        return self.pool is not None or self.builders is not None
 
 
 NO_ROUTE = Route()
@@ -251,6 +275,7 @@ class RouteResult(enum.StrEnum):
 
     NONE = "none"
     POOL = "pool"
+    BUILDERS = "builders"
     RESTS = "rests"
     TIMEOUT = "timeout"
     FAILED = "failed"

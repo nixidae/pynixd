@@ -55,6 +55,11 @@ class SessionMember(Protocol):
     def session_only(self) -> bool: ...
     @property
     def pool(self) -> str | None: ...
+
+
+class Steered(SessionMember, Protocol):
+    """What :func:`steered_features` reads of a store."""
+
     @property
     def mandatory_features(self) -> frozenset[str]: ...
 
@@ -64,7 +69,7 @@ class Monitored(Protocol):
     def monitor(self) -> Monitor | None: ...
 
 
-class Candidate(SessionMember, Protocol):
+class Candidate(Steered, Protocol):
     """What the allocator reads of a store."""
 
     @property
@@ -637,10 +642,10 @@ def _mib(count: int | None) -> int:
 
 def outside_the_session(store: SessionMember, build: Placeable) -> str | None:
     """Why remote *store* is not one of the stores *build* may use, or ``None`` (``pynixd/session_builders.py``)."""
-    if build.builders is not None or build.pools:
-        if store.store_id in (build.builders or ()) or (store.pool is not None and store.pool in build.pools):
-            return None
-        return "not one of the client's builders"
+    if store.pool is not None and store.pool in build.pools:
+        return None
+    if build.builders is not None:
+        return None if store.store_id in build.builders else "not one of the client's builders"
     return "another client's builder" if store.session_only else None
 
 
@@ -648,11 +653,11 @@ def outside_its_reach(store: SessionMember, build: Placeable, *, local: bool) ->
     """Why *build* may not use *store* at all, or ``None``: :func:`outside_the_session`, and for the *local* store
     :attr:`Reach.not_here <pynixd.reach.Reach.not_here>`."""
     if local:
-        return "the client wants a machine of its pool only" if build.not_here else None
+        return "the client or a rule keeps the build off this host" if build.not_here else None
     return outside_the_session(store, build)
 
 
-def steered_features(store: SessionMember, build: Placeable, features: set[str]) -> set[str]:
+def steered_features(store: Steered, build: Placeable, features: set[str]) -> set[str]:
     """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named, or
     a machine that takes *build* as a guest (:mod:`~pynixd.sharing`)."""
     if store.pool is not None and (store.pool in build.pools or store.store_id in build.guest_on):

@@ -78,11 +78,14 @@ class BuildRow(_Model):
     lane: bool = False
     """Whether it runs in the lane for small builds, beside the store's build limit."""
     not_here: bool = False
-    """Whether only a machine of :attr:`pools` may take it."""
+    """Whether the local store may never take it."""
     pools: list[str] = []
     """The pools that its clients or a rule named."""
+    builders: list[str] | None = None
+    """The builders that its clients or a rule named, the only ones that may take it besides :attr:`pools` and the local
+    store; ``None``: pynixd's own."""
     rule: str | None = None
-    """The rule that named them: a file of the host (``rules.files``), or a client's option."""
+    """The rule that named the pools or builders: a file of the host (``rules.files``), or a client's option."""
     guest: bool = False
     """Whether it runs on a machine that a client's rule rented for another build, and does not keep it."""
     leaves_in_s: dict[int, float] = {}

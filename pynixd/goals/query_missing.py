@@ -187,16 +187,15 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                     log.warning("route_plan_failed", drv_path=facts.drv.path, rule=error.rule.source, error=error.said)
                     return [f"warning: '{error.rule.source}' fails for '{facts.drv.path}': {error.said}"]
                 if reach is not None and reach.rule is not None:
-                    for pool in reach.pools:
-                        sent.setdefault((reach.rule, pool), []).append(facts.drv.name)
+                    sent.setdefault((reach.rule, reach.words()), []).append(facts.drv.name)
         lines = [
-            f"'{rule}' sends {len(names)} of {of} builds to pool '{pool}': {_some(names)}"
-            for (rule, pool), names in sorted(sent.items())
+            f"'{rule}' sends {len(names)} of {of} builds to {place}: {_some(names)}"
+            for (rule, place), names in sorted(sent.items())
         ]
         if rules.client is None and not asked_all:
             lines.append(f"the rules of the host were asked about {of} builds only")
         if rules.client is not None and not any(rule == rules.client.source for rule, _ in sent):
-            lines.append(f"'{rules.client.source}' sends none of {of} builds to a pool")
+            lines.append(f"'{rules.client.source}' names no place for any of {of} builds")
         return lines
 
     async def _facts(self, rules: RulesOfRequest, builds: Mapping[StorePath, Derivation]) -> AsyncGenerator[Facts]:

@@ -160,6 +160,10 @@ def test_an_answer_is_a_route(answer: object, route: Route) -> None:
         ({"pool": {"name": 3}}, "pool.name"),
         ({"pool": {"name": "big", "timeout": "300"}}, "pool.timeout"),
         ({"pool": {"name": "big", "timeout": 0}}, "pool.timeout"),
+        ({"pool": {"name": "big", "timeout": 300, "only": False}}, "'timeout' is the wait for a machine"),
+        ({"builders": []}, "builders"),
+        ({"builders": "sg1"}, "builders"),
+        ({"pool": {"name": "big"}, "builders": ["sg1"]}, "two places"),
         (None, "the answer"),
         ([], "the answer"),
         (True, "the answer"),
@@ -583,7 +587,7 @@ async def test_a_large_plan_reads_the_facts_in_parts_and_asks_about_each_build(m
 
 async def test_the_plan_says_that_a_rule_names_nothing() -> None:
     said, _ = await _plan(lambda _facts: {})
-    assert said == ["'pynixd-rule' sends none of 2 builds to a pool\n"]
+    assert said == ["'pynixd-rule' names no place for any of 2 builds\n"]
 
 
 async def test_the_plan_names_ten_builds_and_counts_the_rest() -> None:
@@ -612,7 +616,7 @@ async def test_a_slow_rule_does_not_hold_a_large_plan(monkeypatch: pytest.Monkey
     [said], plugin = await _plan(lambda _facts: slow(), 50)
     asked = sum(event.startswith("ask") for event in plugin.events)
     assert asked < 10
-    assert said == f"'pynixd-rule' sends none of the first {asked} of 50 builds to a pool\n"
+    assert said == f"'pynixd-rule' names no place for any of the first {asked} of 50 builds\n"
 
 
 async def test_a_plan_without_a_rule_asks_nothing() -> None:
@@ -622,7 +626,7 @@ async def test_a_plan_without_a_rule_asks_nothing() -> None:
 
 async def test_the_plan_speaks_of_the_option_that_the_client_sent() -> None:
     said, _ = await _plan(lambda _facts: {}, options=(PynixdOption.ROUTE,))
-    assert said == ["'pynixd-route' sends none of 2 builds to a pool\n"]
+    assert said == ["'pynixd-route' names no place for any of 2 builds\n"]
 
 
 async def test_the_plan_warns_of_a_rule_under_both_names() -> None:

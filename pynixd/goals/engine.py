@@ -77,7 +77,7 @@ if TYPE_CHECKING:
     from ..connection import ClientConn
     from ..context import PynixdContext
     from ..reach import Reach
-    from ..routes import PoolRoute, Route
+    from ..routes import Route
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse, SetOptionsRequest
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
@@ -326,11 +326,12 @@ class GoalEngine:
             log.info(
                 "route_taken",
                 drv_path=str(drv_path),
-                pools=sorted(reach.pools),
+                place=reach.words(),
                 timeout=reach.timeout,
                 rule=reach.rule,
             )
-            metrics.ROUTES.labels(result=RouteResult.POOL, source=reach.source).inc()
+            result = RouteResult.POOL if reach.pools else RouteResult.BUILDERS
+            metrics.ROUTES.labels(result=result, source=reach.source).inc()
         for owner in {rule.owner for rule in rules.in_order} - ({reach.source} if reach is not None else set()):
             metrics.ROUTES.labels(result=RouteResult.NONE, source=owner).inc()
         return reach
@@ -339,24 +340,22 @@ class GoalEngine:
         """Where *rules* send the build that *facts* are about, or ``None`` for no route.
 
         Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
-        rule that fails or answers nonsense, and for a pool that cannot take the build.
+        rule that fails or answers nonsense, and for a place that cannot take the build.
         """
         scheduler = self.ctx.scheduler
         if scheduler is None:
             return None
-        place: tuple[Rule, PoolRoute] | None = None
+        place: tuple[Rule, Route] | None = None
         for rule in rules.in_order:
-            pool = (await self._ask(rule, facts)).pool
-            if pool is not None and (rules.host_places or rule.owner is not RouteSource.HOST):
-                place = (rule, pool)
+            route = await self._ask(rule, facts)
+            if route.names_a_place and (rules.host_places or rule.owner is not RouteSource.HOST):
+                place = (rule, route)
         if place is None:
             return None
-        rule, pool = place
+        rule, route = place
         try:
-            # Only the pool that counts: one that a later rule replaced can be wrong without harm.
-            reach = scheduler.routed(
-                pool.name, facts.drv.system, frozenset(facts.drv.features), pool.timeout, share=pool.share
-            )
+            # Only the place that counts: one that a later rule replaced can be wrong without harm.
+            reach = await scheduler.routed(route, facts.drv.system, frozenset(facts.drv.features))
         except MachinesError as error:
             raise RuleFailure(rule, str(error)) from error
         return dataclasses.replace(reach, source=rule.owner, rule=rule.source)
@@ -423,13 +422,20 @@ class GoalEngine:
             scheduler.ahead.release(drv_path)
 
     async def builds_elsewhere(
-        self, platform: str, features: set[str], options: SetOptionsRequest | None, clients: Sequence[ClientConn]
+        self,
+        platform: str,
+        features: set[str],
+        options: SetOptionsRequest | None,
+        clients: Sequence[ClientConn],
+        *,
+        route: Reach | None = None,
     ) -> bool:
-        """Whether a scheduler that stages deferred inputs must build this elsewhere (:meth:`Scheduler.can_build_here`)."""
+        """Whether a scheduler that stages deferred inputs must build this elsewhere (:meth:`Scheduler.can_build_here`).
+        *route* is where a rule sends the build, in place of what the *clients* say."""
         scheduler = self.ctx.scheduler
         if scheduler is None or not scheduler.defers_inputs:
             return False
-        if (await scheduler.reach(options, clients)).not_here:
+        if (route or await scheduler.reach(options, clients)).not_here:
             return True
         return not await scheduler.can_build_here(platform, features, options)
 

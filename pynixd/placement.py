@@ -696,12 +696,14 @@ def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[
 
 def hands_off(target: PlacedStore, build: QueuedBuild, features: set[str]) -> bool:
     """Whether the hand-off *target* takes *build*: it can build it, the build never failed there, and a check or
-    repair build goes only to a target that builds into the served store. A build that only a pool takes stays: its
-    pool's name does not travel with it.
+    repair build goes only to a target that builds into the served store. A build that may not run on the local store
+    stays, and so does one whose rule names builders: its place does not travel with it.
 
     A failure falls back to the ranking of the other stores, so the target needs no fallback of its own.
     """
-    if build.not_here or (build.request.build_mode != BuildMode.NORMAL and not target.builds_here):
+    if build.not_here or (build.rule is not None and build.builders is not None):
+        return False
+    if build.request.build_mode != BuildMode.NORMAL and not target.builds_here:
         return False
     return incapable_reason(target, build, features) is None and target.store_id not in build.store_failures
 
@@ -1005,11 +1007,8 @@ class Placer[S: PlacedStore]:
             await self.queue.cancel_unwanted(build.build_id)
             return False
 
-        if build.not_here and self.starts_no_machines():
-            text = "pynixd is being replaced, and this build may only run on a machine of a pool: ask for it again"
-            notes.end(Outcome.FAILED, text)
-            await self.queue.fail(build.build_id, text, BuildResultStatus.TRANSIENT_FAILURE)
-            await build.post_log_and_fanout(LogNext(text=f"pynixd: {text}\n"))
+        if build.only_rented and self.starts_no_machines():
+            await self._fail_for_want_of_a_machine(build, notes)
             return False
 
         if (target := self.handoff()) is not None and hands_off(target, build, build_features):
@@ -1124,6 +1123,9 @@ class Placer[S: PlacedStore]:
             if used_up:
                 notes.end(Outcome.FAILED, "every capable store failed it too often")
                 await self._fail_all_compatible_blacklisted(build, build_features, used_up)
+                return False
+            if self.starts_no_machines() and self.launchable(build):
+                await self._fail_for_want_of_a_machine(build, notes)
                 return False
             notes.end(Outcome.FAILED, "no store can build it")
             await self._fail_no_compatible_store(build, build_features, here_only=here_only)
@@ -1605,10 +1607,21 @@ class Placer[S: PlacedStore]:
 
     def builder_may_come(self, build: QueuedBuild, build_features: set[str]) -> bool:
         """Whether a builder may still come for *build*: a pool may launch one, or a builder that is not connected now
-        may register. A client's builders and pools register none of the second kind."""
-        return self.launchable(build) or (
-            build.builders is None and not build.pools and self._dynamic_supports(build, build_features)
+        may register. A client's builders and pools register none of the second kind.
+
+        A process that is being replaced launches none. It waits for its successor all the same, which may take the build.
+        """
+        launches = not self.starts_no_machines() or self.handoff() is None
+        return (launches and self.launchable(build)) or (
+            build.builders is None and self._dynamic_supports(build, build_features)
         )
+
+    async def _fail_for_want_of_a_machine(self, build: QueuedBuild, notes: _Notes[S]) -> None:
+        """Without this the build waits for the end of the drain, as this process starts no machine."""
+        text = "pynixd is being replaced, and this build may only run on a machine of a pool: ask for it again"
+        notes.end(Outcome.FAILED, text)
+        await self.queue.fail(build.build_id, text, BuildResultStatus.TRANSIENT_FAILURE)
+        await build.post_log_and_fanout(LogNext(text=f"pynixd: {text}\n"))
 
     def _compatible_and_used_up(self, build: QueuedBuild, build_features: set[str]) -> list[S] | None:
         """The stores that support *build*, when the build failed on each of them too often; else ``None``."""
@@ -1769,8 +1782,8 @@ class Placer[S: PlacedStore]:
                 f"\nRequired features: {{{', '.join(sorted(required))}}}"
                 f"\nAvailable features: {{{', '.join(sorted(available))}}}"
             )
-        if build.not_here:
-            reasons += f"\nIt may only run on a machine of pool '{', '.join(sorted(build.pools))}'"
+        if build.not_here or build.rule is not None:
+            reasons += f"\nIt may only run on {build.place_words()}"
         if not here_only:
             for store_id, failure in sorted(self.start_failures().items()):
                 if not failure.store.supports_derivation(platform, steered_features(failure.store, build, required)):

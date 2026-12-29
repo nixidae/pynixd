@@ -193,7 +193,7 @@ async def test_a_build_whose_pool_can_take_it_no_more_fails(world: World) -> Non
     world.scheduler.launchable = lambda _build: False
     await world.scheduler.schedule()
     assert build.is_done
-    assert "only run on a machine of pool 'big'" in str(build.answer.result().result.error_msg)
+    assert "only run on pool 'big'" in str(build.answer.result().result.error_msg)
     assert world.placed == []
 
 

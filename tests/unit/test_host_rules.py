@@ -354,7 +354,10 @@ BY_NAME = {"by name": True, "p1": BIG}
         (
             [BY_NAME],
             NOTHING,
-            ["'/0.nix' sends 1 of 2 builds to pool 'big': p1-1\n", "'pynixd-rule' sends none of 2 builds to a pool\n"],
+            [
+                "'/0.nix' sends 1 of 2 builds to pool 'big': p1-1\n",
+                "'pynixd-rule' names no place for any of 2 builds\n",
+            ],
         ),
         ([BIG], BIG, ["'pynixd-rule' sends 2 of 2 builds to pool 'big': p1-1, p2-1\n"]),
     ],

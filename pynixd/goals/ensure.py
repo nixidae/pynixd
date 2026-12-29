@@ -353,7 +353,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if self._route is not None and self._route.source is RouteSource.HOST:
             # The client did not ask for it, and would not know why a machine starts.
             name = drv_path.base_name().removesuffix(".drv")
-            await self._say(f"'{self._route.rule}' sends '{name}' to pool '{', '.join(sorted(self._route.pools))}'\n")
+            await self._say(f"'{self._route.rule}' sends '{name}' to {self._route.words()}\n")
         return None
 
     def _release_ahead(self) -> None:
@@ -1780,9 +1780,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return False
         known_paths = all(path and path.base() for path in parsed.output_paths().values())
         features = required_features(parsed.required_system_features, known_paths=known_paths)
-        if self._route is not None:
-            return self._route.not_here
-        return await self.engine.builds_elsewhere(parsed.platform, features, options, list(self._watchers))
+        return await self.engine.builds_elsewhere(
+            parsed.platform, features, options, list(self._watchers), route=self._route
+        )
 
     @property
     def _input_mode(self) -> BuildMode:
