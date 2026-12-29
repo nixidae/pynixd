@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from pynixd.config import PynixdSettings
+from pynixd.connection import ClientConn
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde import (
     DerivedPath,
@@ -26,6 +28,7 @@ from pynixd.serde import (
 from pynixd.serde.auth import Role
 from pynixd.store.base import Store as RealStore
 from pynixd.substitution_queue import SubstitutionAvailability
+from pynixd.wire import BytesWriter
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_path import DrvOutput
 from tests._conftest.client_options import set_options
@@ -84,7 +87,10 @@ async def _plan(
     ctx = cast(
         "PynixdContext",
         SimpleNamespace(
-            local_store=store or Store(), scheduler=SimpleNamespace(substitution_queue=Queue(known)), host_rules=()
+            local_store=store or Store(),
+            scheduler=SimpleNamespace(substitution_queue=Queue(known)),
+            settings=PynixdSettings(),
+            host_rules=(),
         ),
     )
     request = QueryMissingRequest(derived_paths={DerivedPath(path)})
@@ -111,7 +117,8 @@ async def test_the_references_of_a_substitute_are_counted() -> None:
 
 @pytest.mark.anyio
 async def test_substitute_false_substitutes_nothing() -> None:
-    client = SimpleNamespace(options=_options(use_substitutes=False), pynixd_options={})
+    client = ClientConn(BytesWriter("client"))
+    client.options = _options(use_substitutes=False)
 
     response = await _plan(HELLO, {HELLO: _available(10)}, client=client)
 

@@ -194,7 +194,10 @@ class DaemonProxy:
         hangup: Callable[[], Awaitable[None]] | None = None,
         pid: int | None = None,
         grant: BuildGrant | None = None,
+        user: str | None = None,
+        ssh_key: str | None = None,
     ) -> None:
+        """*user* and *ssh_key*: :attr:`ClientConn.user` and :attr:`ClientConn.ssh_key`."""
         self.r = client_r
         self.pid = pid
         """The client's process, where the transport knows it (Unix only)."""
@@ -228,6 +231,7 @@ class DaemonProxy:
         """Which listener accepted this session. A metric label, so it is one
         of a fixed few words and never an address."""
         self.client.on_this_machine = transport in _THIS_MACHINE
+        self.client.transport, self.client.user, self.client.ssh_key = transport, user, ssh_key
         self._op_timing: dict[int, tuple[int, float]] = {}
         self._encode_timing: dict[int, tuple[int, float]] = {}
         self._temp_roots: TempRoots | None = None

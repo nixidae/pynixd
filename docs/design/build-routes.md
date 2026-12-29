@@ -109,8 +109,7 @@ so a spelling mistake does not build Chromium here without a word.
 | `pool.timeout` | seconds that this client waits for a machine, all waits for this build together; then the build fails for it. Left out: it waits until it leaves |
 | `pool.share` | whether other builds may use the machine too. Left out: `true` |
 
-The rule sees `drv`: `path`, `name`, `pname`, `system`, `features`, `attrs`, `fixedOutput`, `preferLocal` and
-`expectedSeconds`, which is null with no history. `attrs` holds the *names* of the attributes. pynixd keeps the values of
+The rule sees `drv`, with the facts that [the reference](../rules.md) lists. `attrs` holds the *names* of the attributes. pynixd keeps the values of
 only ten structured attributes, and 45 % of the sampled `.drv` files use structured attributes. So a marker is
 `lib.elem "iAmBig" drv.attrs`. A marker is part of the derivation and rebuilds it once; a name needs none.
 

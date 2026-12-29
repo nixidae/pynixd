@@ -43,6 +43,8 @@ _ROLE_INFO = "pynixd_role"
 """The connection's extra-info key that carries the role its key earned."""
 _GRANT_INFO = "pynixd_grant"
 """The connection's extra-info key that carries a build pod's :class:`BuildGrant`, or ``None``."""
+_KEY_INFO = "pynixd_key"
+"""The connection's extra-info key that carries the fingerprint of the key that logged in."""
 _COMMAND_INFO = "pynixd_command"
 """The connection's extra-info key that carries the forced command of its key, or ``None``."""
 
@@ -166,7 +168,12 @@ class _NixSSHServer(asyncssh.SSHServer):
                 conn.disconnect(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE, "Too many authentication failures")
             return False
         conn.set_extra_info(
-            **{_ROLE_INFO: login.role, _COMMAND_INFO: login.command, _GRANT_INFO: self._keyring.grant_of(key)}
+            **{
+                _ROLE_INFO: login.role,
+                _COMMAND_INFO: login.command,
+                _GRANT_INFO: self._keyring.grant_of(key),
+                _KEY_INFO: key.get_fingerprint(),
+            }
         )
         return True
 
@@ -270,6 +277,7 @@ async def start_ssh_server(
                 transport="ssh",
                 hangup=ssh_hangup(process),
                 grant=process.get_extra_info(_GRANT_INFO),
+                ssh_key=process.get_extra_info(_KEY_INFO),
             )
             proxy.client.pynixd_options = settings.options
             await proxy.run()

@@ -3,17 +3,33 @@
 from __future__ import annotations
 
 import gc
+import json
+import os
+import re
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import anyio
 import huggorm
 import pytest
 
 from pynixd.config import PynixdSettings
-from pynixd.routes import Ask, DrvFacts, Facts, RequestRule, RouteError, Rule, RulePlugin
+from pynixd.routes import (
+    Ask,
+    ClientFacts,
+    DrvFacts,
+    Facts,
+    InputFacts,
+    MemoryFacts,
+    RequestRule,
+    RouteError,
+    Rule,
+    RulePlugin,
+    read_route,
+)
 from pynixd.rule_plugin import rule_plugin
 from pynixd_nel import Nel, Options, RuleError
 from pynixd_nel.rules import KEPT_HEAP
@@ -36,13 +52,18 @@ def drv(name: str = "chromium-unwrapped-151.0", pname: str = "chromium-unwrapped
         name=name,
         pname=pname,
         system="aarch64-linux",
+        builder="/bin/bash",
         features=["big-parallel"],
+        outputs={"out": "/nix/store/0-x", "ca": None},
+        inputs=[InputFacts(name="clang-21", path="/nix/store/0-clang-21.drv")],
         attrs=["name", "src"],
         fixedOutput=False,
         preferLocal=False,
         expectedSeconds=None,
+        expectedMemory=MemoryFacts(base=1 << 33, perCore=1 << 30),
+        mode="build",
     )
-    return Facts(drv=facts)
+    return Facts(drv=facts, client=ClientFacts(transport="unix", user="carl"))
 
 
 @pytest.fixture
@@ -68,19 +89,10 @@ async def test_the_rule_of_the_guide(rules: RulePlugin) -> None:
 
 
 async def test_a_rule_sees_every_fact(rules: RulePlugin) -> None:
-    facts = drv().drv
-    seen = await answer(rules, "{ drv }: drv", Facts(drv=facts))
-    assert seen == {
-        "path": facts.path,
-        "name": facts.name,
-        "pname": facts.pname,
-        "system": facts.system,
-        "features": facts.features,
-        "attrs": facts.attrs,
-        "fixedOutput": False,
-        "preferLocal": False,
-        "expectedSeconds": None,
-    }
+    seen = await answer(rules, "{ drv, client }: { inherit drv client; }")
+    assert seen == json.loads(drv().model_dump_json())
+    assert await answer(rules, "{ drv, ... }: drv.expectedMemory.base / drv.expectedMemory.perCore") == 8
+    assert await answer(rules, "{ client, ... }: [ client.user client.sshKey ]") == ["carl", None]
 
 
 @pytest.mark.parametrize(
@@ -89,7 +101,7 @@ async def test_a_rule_sees_every_fact(rules: RulePlugin) -> None:
         ("{ drv, lib }: drv.nme", ["attribute 'nme' missing", "«string»:1:15", "Did you mean one of name or pname?"]),
         ('{ ... }: throw "not on a Sunday"', ["not on a Sunday"]),
         ("{ drv", ["syntax error", "«string»:1:6"]),
-        ("{ drv, lbi }: { }", ["the rule asks for 'lbi', and a rule gets 'drv' and 'lib'"]),
+        ("{ drv, lbi }: { }", ["the rule asks for 'lbi', and a rule gets 'client' and 'drv' and 'lib'"]),
         ('{ pool.name = "big"; }', ["this is a value of the type attrs", "{ drv, lib }: { }"]),
         ("drv: { }", ["does not name its arguments"]),
         ("builtins.head", ["does not name its arguments"]),
@@ -102,6 +114,17 @@ async def test_a_wrong_rule_says_what_is_wrong(rules: RulePlugin, text: str, wor
     said = str(refused.value)
     assert all(each in said for each in words), said
     assert "\x1b" not in said
+
+
+PAGE = Path(os.environ.get("PYNIXD_RULES_PAGE", Path(__file__).parents[2] / "docs/rules.md"))
+
+
+@pytest.mark.skipif(not PAGE.exists(), reason="the package builds without the docs; `checks.nel` brings them")
+async def test_each_example_of_the_reference_answers(rules: RulePlugin) -> None:
+    examples = re.findall(r"^```nix\n(.*?)^```$", PAGE.read_text(), re.MULTILINE | re.DOTALL)
+    assert len(examples) == 6
+    for text in examples:
+        read_route(await answer(rules, text))
 
 
 async def test_a_derivation_that_fails_does_not_end_the_rule(rules: RulePlugin) -> None:
@@ -240,22 +263,33 @@ def test_no_lib_at_all_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         Nel(Options())
 
 
-def test_the_import_changes_nothing_that_pynixd_relies_on() -> None:
+def test_a_rule_changes_nothing_in_the_process_but_the_stack_limit() -> None:
     """Nix's own programs block signals and set the umask when they start. A child of its own, since this process has the
-    plugin already."""
+    plugin already.
+
+    The evaluator raises the soft stack limit to 60 MiB (``EvalState``, ``libexpr/eval.cc``), and a build would inherit it. So the
+    build child has to set it back (nixidae/nixidae#2423).
+    """
     script = """
 import os, resource, signal, sys
+import anyio
 sys.path[:] = sys.argv[1:]
 def state():
     mask = os.umask(0)
     os.umask(mask)
-    limits = [resource.getrlimit(each) for each in (resource.RLIMIT_STACK, resource.RLIMIT_NOFILE, resource.RLIMIT_CORE)]
+    limits = {each: resource.getrlimit(each) for name in dir(resource) if name.startswith('RLIMIT_')
+              and (each := getattr(resource, name)) != resource.RLIMIT_STACK}
     handlers = {each: signal.getsignal(each) for each in signal.valid_signals()}
     return mask, limits, signal.pthread_sigmask(signal.SIG_BLOCK, []), handlers, dict(os.environ), os.getcwd()
 before = state()
 import pynixd_nel
-pynixd_nel.Nel(pynixd_nel.Options())
-sys.exit(0 if state() == before else 1)
+async def ask():
+    async with pynixd_nel.Nel(pynixd_nel.Options()).open("{ client, ... }: { }") as rule:
+        from pynixd.routes import ClientFacts, Facts
+        assert await rule(Facts.model_construct(drv=None, client=ClientFacts())) == {}
+anyio.run(ask)
+after = state()
+sys.exit(0 if after == before else f"{before}\\n{after}")
 """
     subprocess.run([sys.executable, "-c", script, *sys.path], check=True)
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL

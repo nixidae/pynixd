@@ -75,6 +75,8 @@ Each of these is a decision with its reason. A report about one needs something 
 - *The text of `pynixd-rule` is not checked for owner and mode.* It is no file.
 - *A rule can end pynixd with an endless list.* Trusted clients only. systemd starts pynixd again.
 - *`pynixd-host-rules false` leaves the rules of the host out.* A rule is no lock.
+- *A rule reads who the client is.* It gets the user that the kernel named, or the fingerprint of the SSH key that logged in. The user name of SSH is
+  what the client says, so a rule does not get it.
 - *pynixd imports a Python module that its settings name.* Whoever writes the settings is root.
 - *`check-settings` does not check owners.* It runs in a build, where every file has another owner. The start and the hand-over check them.
 - *In the store, the owner of pynixd's own code counts as an owner of a rule.* In a container that has the store of its host, root's files show as `nobody`'s.

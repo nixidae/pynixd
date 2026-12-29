@@ -17,9 +17,11 @@ from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
+from pynixd_store.build_stats import identity_of
 from pynixd_store.builder.settings import no_chroot_refusal
 from pynixd_store.drv_parser import drv_bytes, outline
 from pynixd_store.hintfmt import magenta
+from pynixd_store.instance_state import BuildHistory
 from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
 
@@ -29,6 +31,7 @@ from ..exceptions import BackendError
 from ..machines import MachinesError
 from ..reach import RouteSource
 from ..routes import (
+    ClientFacts,
     Facts,
     RequestRule,
     RouteError,
@@ -51,7 +54,7 @@ from ..serde import (
 )
 from ..serde.auth import Role
 from ..store.engine_store import EngineStore
-from ..system_features import BUILTIN_SYSTEM, SystemFeature, effective_required_features
+from ..system_features import BUILTIN_SYSTEM, SystemFeature
 from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
@@ -64,7 +67,7 @@ from .results import goal_failure, goal_success
 from .substitute import ProbePathGoal, SubstituteAttempt, SubstitutePathGoal, substituter_fingerprint
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.ids import BuildId
     from pynixd_store.content_address import ContentAddress
@@ -281,11 +284,44 @@ class GoalEngine:
         pynixd's own work. Raises :exc:`RouteError` for options that contradict each other."""
         host = self.ctx.host_rules if clients and self.role >= Role.ADMIN else ()
         builders = any(client.options is not None and "builders" in client.options.overrides for client in clients)
-        return rules_of(host, [client.pynixd_options for client in clients], builders=builders)
+        options = [client.pynixd_options for client in clients]
+        rules = rules_of(host, options, builders=builders)
+        if not clients:
+            return rules
+        # A request has one client; a goal with more is shared inside of it.
+        first = clients[0]
+        who = ClientFacts(transport=first.transport, user=first.user, sshKey=first.ssh_key)
+        return dataclasses.replace(rules, asked_for=who)
 
-    async def route(self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
+    async def facts(
+        self, rules: RulesOfRequest, builds: Mapping[StorePath, Derivation], mode: BuildMode | None = None
+    ) -> list[Facts]:
+        """What a rule sees of each of *builds*, in their order. *mode* is ``None`` for a plan.
+
+        A ``builtin`` derivation, such as a download, has none: it runs in the daemon that has it, no pool names that system,
+        and no rule is asked.
+        """
+        asked = [
+            (path, parsed, outline(parsed)) for path, parsed in builds.items() if parsed.platform != BUILTIN_SYSTEM
+        ]
+        db = self.ctx.instance_state
+        histories = (
+            [BuildHistory()] * len(asked) if db is None else await db.histories([identity_of(o) for *_, o in asked])
+        )
+        return [
+            Facts(drv=facts_of(path, parsed, derivation, history=history, mode=mode), client=rules.asked_for)
+            for (path, parsed, derivation), history in zip(asked, histories, strict=True)
+        ]
+
+    async def route(
+        self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode
+    ) -> Reach | None:
         """:meth:`planned_route` for a build that starts now, counted and logged."""
-        reach = await self.planned_route(rules, drv_path, parsed)
+        if not rules.in_order:
+            return None
+        reach = None
+        for facts in await self.facts(rules, {drv_path: parsed}, mode):
+            reach = await self.planned_route(rules, facts)
         if reach is not None:
             log.info(
                 "route_taken",
@@ -299,27 +335,15 @@ class GoalEngine:
             metrics.ROUTES.labels(result=RouteResult.NONE, source=owner).inc()
         return reach
 
-    async def planned_route(self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
-        """Where *rules* send the build of *parsed*, or ``None`` for no route.
+    async def planned_route(self, rules: RulesOfRequest, facts: Facts) -> Reach | None:
+        """Where *rules* send the build that *facts* are about, or ``None`` for no route.
 
         Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
-        rule that fails or answers nonsense, and for a pool that cannot take the build. A ``builtin`` derivation, such as a download, runs in the daemon that has it: no pool
-        names that system, and no rule is asked.
+        rule that fails or answers nonsense, and for a pool that cannot take the build.
         """
         scheduler = self.ctx.scheduler
-        if not rules.in_order or scheduler is None or parsed.platform == BUILTIN_SYSTEM:
+        if scheduler is None:
             return None
-        derivation = outline(parsed)
-        features = effective_required_features(derivation)
-        facts = Facts(
-            drv=facts_of(
-                drv_path,
-                derivation,
-                features=features,
-                fixed_output=parsed.is_fixed_output,
-                expected_seconds=await scheduler.expected_seconds(derivation),
-            )
-        )
         place: tuple[Rule, PoolRoute] | None = None
         for rule in rules.in_order:
             pool = (await self._ask(rule, facts)).pool
@@ -330,7 +354,9 @@ class GoalEngine:
         rule, pool = place
         try:
             # Only the pool that counts: one that a later rule replaced can be wrong without harm.
-            reach = scheduler.routed(pool.name, parsed.platform, features, pool.timeout, share=pool.share)
+            reach = scheduler.routed(
+                pool.name, facts.drv.system, frozenset(facts.drv.features), pool.timeout, share=pool.share
+            )
         except MachinesError as error:
             raise RuleFailure(rule, str(error)) from error
         return dataclasses.replace(reach, source=rule.owner, rule=rule.source)

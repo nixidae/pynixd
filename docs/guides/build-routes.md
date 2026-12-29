@@ -110,21 +110,16 @@ It answers with an attribute set:
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). nixidae/nixidae#2410 collects ideas for more.
 
-It sees these facts of a derivation:
-
-| `drv.` | |
-| --- | --- |
-| `name`, `pname` | `chromium-unwrapped-151.0` and `chromium-unwrapped`. When the derivation has no `pname`, it is the name without the version |
-| `system` | such as `aarch64-linux` |
-| `features` | its `requiredSystemFeatures` |
-| `expectedSeconds` | how long the build ran before, or `null` when pynixd never saw it |
-| `fixedOutput`, `preferLocal` | a download; `preferLocalBuild` |
-| `attrs` | the *names* of its attributes, not the values |
-| `path` | the `.drv` file |
+It decides from facts about the derivation (`drv`) and about who waits for it (`client`): the name, the system, the inputs, the time
+and memory of the builds before, and more. [What a rule gets and answers](../rules.md) lists them all.
 
 **Look up the right name.** In nixpkgs, `chromium` is a small wrapper that builds in seconds. The
 large build is its dependency `chromium-unwrapped`. The [dry run](#try-it-without-a-machine)
 shows the names.
+
+**Do not match on the name alone.** Every client's builds come to a rule of the host, and any derivation can have any name. A test
+that is called `chromium-unwrapped` then rents the large machine for a second of work. So ask for something else that only the large
+build has: a feature such as `big-parallel`, an attribute of its recipe, or an input.
 
 ## Try it without a machine
 

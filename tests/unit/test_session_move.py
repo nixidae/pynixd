@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import pwd
 import socket
 from typing import TYPE_CHECKING
 
@@ -172,7 +173,10 @@ async def test_an_idle_session_moves_and_the_successor_answers(
         assert answered_by == [old, new, new]
         assert (first.valid, second.valid, third.valid) == (False, True, True)
         assert len(old.sessions) == 0
-        assert len(new.sessions) == 1
+        (moved,) = new.sessions.proxies()
+        user = pwd.getpwuid(os.getuid()).pw_name
+        assert (proxy.client.transport, proxy.client.user) == ("unix", "tester")
+        assert (moved.client.transport, moved.client.user) == ("unix", user), "the successor asks the kernel again"
         await conn.close()
         await _until("the successor's session ends", lambda: len(new.sessions) == 0)
         await control.aclose(unlink=True)

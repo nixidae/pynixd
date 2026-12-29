@@ -106,6 +106,13 @@ class ClientConn:
         self.on_this_machine = False
         """Whether the client runs on this machine: a Unix socket session, or recursive Nix from a local build.
         :class:`DaemonProxy` sets it from its transport."""
+        self.transport = "unknown"
+        """As :attr:`DaemonProxy.transport`, which sets this and the next two. They are what a rule may read of the client
+        (:class:`~pynixd.routes.ClientFacts`), so each is something that pynixd checked."""
+        self.user: str | None = None
+        """The user of this machine that the kernel named. Not the user name of SSH, which the client chooses."""
+        self.ssh_key: str | None = None
+        """The fingerprint of the key that the client logged in with."""
         self.serves_build: str | None = None
         """The derivation a build pod's session builds (its grant's). A build this client asks for is nested in
         that one: the scheduler places it ahead, and frees the outer build's slot while it waits."""

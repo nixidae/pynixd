@@ -9,6 +9,9 @@ model under it, from the string after the field::
 
 One section for each model, titled with the path of its fields in the
 configuration file: ``stores.<name>``. A field with no string fails the build.
+
+``facts`` and ``answer`` do the same for what a rule gets and gives back (``docs/rules.md``). Their readers write
+Nix, so they name the types of JSON.
 """
 
 from __future__ import annotations
@@ -20,10 +23,11 @@ import inspect
 import json
 import re
 import textwrap
+import types
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Union, get_args, get_origin
 
 from docutils.parsers.rst import directives
 from sphinx.util.docutils import SphinxDirective
@@ -38,6 +42,24 @@ if TYPE_CHECKING:
 
 # The names that pick a member of a union: the section's title says them.
 DISCRIMINATORS: tuple[str, ...] = ("type", "kind")
+
+
+@dataclass(frozen=True, slots=True)
+class Words:
+    """What differs between a reference of settings and one of a rule."""
+
+    label: str
+    """Before the name of each link target."""
+    more: str
+    """Before the links to the sections of a field."""
+    json: bool = False
+    """Name the types of JSON, and not Python's."""
+    defaults: bool = True
+
+
+SETTINGS = Words("setting", "Settings")
+FACTS = Words("fact", "See", json=True, defaults=False)
+ANSWER = Words("answer", "See", json=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,8 +164,35 @@ def _plain(value: object) -> object:
     raise TypeError(f"{value!r} has no JSON form")
 
 
-def label(path: str, extra: str = "") -> str:
-    return "setting-" + re.sub(r"[^a-z0-9]+", "-", f"{path} {extra}".lower()).strip("-")
+_JSON: dict[object, tuple[str, str]] = {
+    str: ("string", "strings"),
+    bool: ("boolean", "booleans"),
+    int: ("whole number", "whole numbers"),
+    float: ("number", "numbers"),
+    type(None): ("``null``", "``null``"),
+}
+
+
+def json_kind(annotation: Any, *, many: bool = False) -> str:  # An annotation is any object.
+    """The type in the words of JSON: ``string or null``."""
+    if annotation in _JSON:
+        return _JSON[annotation][many]
+    origin, arguments = get_origin(annotation), get_args(annotation)
+    if origin is Literal:
+        return " or ".join(f"``{json.dumps(each)}``" for each in arguments)
+    if origin is list:
+        return f"list{'s' if many else ''} of {json_kind(arguments[0], many=True)}"
+    if origin is dict:
+        return f"attribute set{'s' if many else ''} of {json_kind(arguments[1], many=True)}"
+    if is_model(annotation):
+        return "attribute sets" if many else "attribute set"
+    if origin in (types.UnionType, Union):
+        return " or ".join(json_kind(each, many=many) for each in arguments)
+    raise TypeError(f"no word for the type {annotation!r}")
+
+
+def label(words: Words, path: str, extra: str = "") -> str:
+    return f"{words.label}-" + re.sub(r"[^a-z0-9]+", "-", f"{path} {extra}".lower()).strip("-")
 
 
 def link(text: str, target: str) -> str:
@@ -151,7 +200,9 @@ def link(text: str, target: str) -> str:
     return f":ref:`{text.replace('<', chr(92) + '<')} <{target}>`"
 
 
-def sections(root: type[BaseModel], internal: frozenset[str], foreign: frozenset[str]) -> Iterator[str]:
+def sections(
+    root: type[BaseModel], internal: frozenset[str], foreign: frozenset[str], words: Words = SETTINGS
+) -> Iterator[str]:
     """The Markdown of *root* and of each model under it, nearest first."""
     queue = deque([Section("", root)])
     seen: dict[type[BaseModel], str] = {root: ""}
@@ -168,16 +219,20 @@ def sections(root: type[BaseModel], internal: frozenset[str], foreign: frozenset
                 continue
             path = f"{section.path}.{name}" if section.path else name
             inner = [found for found in nested(info.annotation) if found[1].__name__ not in foreign]
-            where = _enqueue(path, inner, queue, seen)
+            where = _enqueue(path, inner, queue, seen, words)
             if written.doc is None:
                 raise ValueError(f"{section.model.__name__}.{name} has no string after it")
-            kind = f"``{written.annotation}``" if not inner else _shape(info.annotation)
+            if words.json:
+                kind = json_kind(info.annotation)
+            else:
+                kind = f"``{written.annotation}``" if not inner else _shape(info.annotation)
+            default = default_text(info) if words.defaults else ""
             experiment = any(type(mark).__name__ == "Experiment" for mark in info.metadata)
-            facts = ", ".join(filter(None, [kind, default_text(info), "*experiment*" if experiment else ""]))
-            doc = written.doc + (f"\n\nSettings: {where}." if where else "")
+            facts = ", ".join(filter(None, [kind, default, "*experiment*" if experiment else ""]))
+            doc = written.doc + (f"\n\n{words.more}: {where}." if where else "")
             lines += [f"``{name}`` ({facts})", textwrap.indent(doc, "    "), ""]
         if section.path:
-            yield f"({label(section.path, section.name)})=\n## `{section.path}`" + (
+            yield f"({label(words, section.path, section.name)})=\n## `{section.path}`" + (
                 f", `{section.name}`" if section.name else ""
             )
             about = inspect.cleandoc(section.model.__doc__ or "")
@@ -196,6 +251,7 @@ def _enqueue(
     inner: list[tuple[str, type[BaseModel]]],
     queue: deque[Section],
     seen: dict[type[BaseModel], str],
+    words: Words,
 ) -> str:
     """Queue the models of one field that have no section, and link to the section of each."""
     if not inner:
@@ -205,14 +261,14 @@ def _enqueue(
     base = shared_base(models) if len(models) > 1 else None
     links = []
     if base is not None and base not in seen:
-        seen[base] = label(at)
+        seen[base] = label(words, at)
         queue.append(Section(at, base))
     if base is not None:
         links.append(link(at, seen[base]))
     for model in models:
         name = discriminator(model) or "" if len(models) > 1 else ""
         if model not in seen:
-            seen[model] = label(at, name)
+            seen[model] = label(words, at, name)
             queue.append(Section(at, model, base, name))
         links.append(link(name or at, seen[model]))
     return ", ".join(links)
@@ -222,6 +278,7 @@ class SettingsDirective(SphinxDirective):
     """The fields of ``module:Model``, and of every model under it."""
 
     required_arguments = 1
+    words: ClassVar[Words] = SETTINGS
     option_spec: ClassVar[dict[str, object]] = {
         # Fields that the program sets, and no configuration.
         "internal": directives.unchanged,
@@ -236,10 +293,24 @@ class SettingsDirective(SphinxDirective):
             if source is not None:
                 self.env.note_dependency(source)
         internal, foreign = (frozenset(self.options.get(name, "").split()) for name in ("internal", "foreign"))
-        text = "\n\n".join(sections(getattr(module, model), internal, foreign))
+        text = "\n\n".join(sections(getattr(module, model), internal, foreign, self.words))
         return self.parse_text_to_nodes(text, allow_section_headings=True)
+
+
+class FactsDirective(SettingsDirective):
+    """What a rule gets, from its model."""
+
+    words = FACTS
+
+
+class AnswerDirective(SettingsDirective):
+    """What a rule may answer, from its model."""
+
+    words = ANSWER
 
 
 def setup(app: Sphinx) -> dict[str, object]:  # The metadata Sphinx reads: bools and strings.
     app.add_directive("settings", SettingsDirective)
+    app.add_directive("facts", FactsDirective)
+    app.add_directive("answer", AnswerDirective)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

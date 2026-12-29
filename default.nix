@@ -1296,7 +1296,17 @@ let
       in
       lib.throwIf (elsewhere.packages.pynixd-nel.drvPath != nelPackage.drvPath)
         "checks.nel: a consumer with its own nixpkgs gets another pynixd-nel than the one tested here"
-        nelPackage;
+        (
+          pkgs.linkFarm "pynixd-check-nel" {
+            package = nelPackage;
+            # Not in the package itself: an edit of the page would be a new pynixd on each host.
+            examples = nel.overridePythonAttrs (old: {
+              env = old.env // {
+                PYNIXD_RULES_PAGE = "${./docs/rules.md}";
+              };
+            });
+          }
+        );
     # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
     # pynixd-fuse's tests that need no /dev/fuse; the mount tests skip here. The
     # environment is editable from /build/src, where the build copies the tree.

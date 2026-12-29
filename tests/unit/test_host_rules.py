@@ -183,7 +183,7 @@ async def _pool(
 ) -> tuple[str | None, RouteSource | None, list[str]]:
     engine, plugin = _engine(host, role)
     async with engine.running():
-        reach = await engine.route(engine.rules_for([client]), DRV, _parsed())
+        reach = await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)
     asked = [event.removeprefix("ask ") for event in plugin.events if event.startswith("ask")]
     if reach is None:
         return None, None, asked
@@ -269,7 +269,7 @@ async def test_no_rule_is_asked_for_an_untrusted_client_or_for_pynixd_itself() -
     assert await _pool(_host("throw"), _client(), Role.USER) == (None, None, [])
     engine, plugin = _engine(_host("throw"))
     async with engine.running():
-        assert await engine.route(engine.rules_for([]), DRV, _parsed()) is None
+        assert await engine.route(engine.rules_for([]), DRV, _parsed(), BuildMode.NORMAL) is None
     assert plugin.events == []
 
 
@@ -290,8 +290,10 @@ async def test_a_rule_that_hangs_touches_no_other_rule(monkeypatch: pytest.Monke
     engine, plugin = _engine(host)
     async with engine.running():
         with pytest.raises(RuleFailure, match=r"'/1\.nix': the rule took longer than"):
-            await engine.route(engine.rules_for([_client()]), DRV, _parsed())
-        assert await engine.route(rules_of(host[:1], [{}], builders=False), DRV, _parsed()) is not None
+            await engine.route(engine.rules_for([_client()]), DRV, _parsed(), BuildMode.NORMAL)
+        assert (
+            await engine.route(rules_of(host[:1], [{}], builders=False), DRV, _parsed(), BuildMode.NORMAL) is not None
+        )
     assert sum(event.startswith("closed") for event in plugin.events) == 2
 
 

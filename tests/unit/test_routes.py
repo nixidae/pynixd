@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import anyio
 import anyio.lowlevel
@@ -32,8 +32,10 @@ from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.instance import Server
 from pynixd.reach import Reach, RouteSource
 from pynixd.routes import (
+    ClientFacts,
     DrvFacts,
     Facts,
+    MemoryFacts,
     RequestRule,
     Route,
     RouteError,
@@ -47,12 +49,13 @@ from pynixd.routes import (
     rules_of,
 )
 from pynixd.rule_plugin import rule_plugin
-from pynixd.serde import BasicDerivation, BuildMode, BuildResultStatus, LogNext, QueryMissingRequest
+from pynixd.serde import BuildMode, BuildResultStatus, LogNext, QueryMissingRequest
 from pynixd.serde.auth import Role
-from pynixd.system_features import effective_required_features
 from pynixd.wire import BytesWriter
 from pynixd_store.builder.plugin import PluginError
-from pynixd_store.drv_parser import Derivation
+from pynixd_store.drv_parser import Derivation, outline
+from pynixd_store.instance_state import BuildHistory
+from pynixd_store.memory_model import MemoryModel
 from pynixd_store.store_path import DrvOutput, StorePath
 from tests._conftest.all_of import all_of
 from tests._conftest.execution import request
@@ -76,8 +79,24 @@ RULE = Rule("pynixd-rule", "r")
 ASKED = RulesOfRequest(client=RULE)
 
 
-def _facts(path: str = str(DRV)) -> Facts:
-    return Facts(DrvFacts(path, "x-1", "x", SYSTEM, [], [], fixedOutput=False, preferLocal=False, expectedSeconds=None))
+def _facts(path: str = str(DRV), mode: Literal["build", "check"] = "build") -> Facts:
+    drv = DrvFacts(
+        path=path,
+        name="x-1",
+        pname="x",
+        system=SYSTEM,
+        builder="/bin/sh",
+        features=[],
+        outputs={},
+        inputs=[],
+        attrs=[],
+        fixedOutput=False,
+        preferLocal=False,
+        expectedSeconds=None,
+        expectedMemory=None,
+        mode=mode,
+    )
+    return Facts(drv=drv)
 
 
 class Plugin:
@@ -165,12 +184,52 @@ def test_the_facts_are_the_same_with_structured_attributes(structured: bool) -> 
     attrs = {"pname": "chromium", "iAmBig": "1", "preferLocalBuild": "1", "requiredSystemFeatures": "kvm"}
     values = {**attrs, "requiredSystemFeatures": ["kvm"], "preferLocalBuild": True}
     env = {"__json": json.dumps(values)} if structured else attrs
-    drv = BasicDerivation(platform=SYSTEM, builder="/bin/sh", env=env)
-    features = effective_required_features(drv)
-    facts = facts_of(DRV, drv, features=features, fixed_output=False, expected_seconds=7.0)
+    parsed = _parsed(env=env)
+    facts = facts_of(DRV, parsed, outline(parsed))
     assert (facts.name, facts.pname, facts.system) == ("chromium-unwrapped-143.0", "chromium", SYSTEM)
-    assert (facts.features, facts.preferLocal, facts.expectedSeconds) == (["kvm"], True, 7.0)
+    assert (facts.features, facts.preferLocal) == (["kvm"], True)
     assert facts.attrs == sorted(attrs)
+
+
+def test_the_facts_of_the_outputs_the_inputs_and_the_builds_before() -> None:
+    parsed = _parsed()
+    parsed.outputs.append(DrvOutput(hash_algo="r:sha256", hash_value="", output_name="ca", path=""))
+    zlib, clang = StorePath(f"/nix/store/{1:032}-zlib-1.3.drv"), StorePath(f"/nix/store/{2:032}-clang-21.drv")
+    parsed.input_drvs = {zlib: ["out"], clang: ["out", "dev"]}
+    history = BuildHistory(build_ms=7000, memory=MemoryModel(1e9, 0.5))
+    facts = facts_of(DRV, parsed, outline(parsed), history=history, mode=BuildMode.CHECK)
+    assert facts.outputs == {"out": "/nix/store/0-out", "ca": None}
+    assert [(each.name, each.path) for each in facts.inputs] == [("clang-21", str(clang)), ("zlib-1.3", str(zlib))]
+    assert (facts.builder, facts.expectedSeconds, facts.mode) == ("/bin/sh", 7.0, "check")
+    assert facts.expectedMemory == MemoryFacts(base=1_000_000_000, perCore=1)
+    unknown = facts_of(DRV, parsed, outline(parsed), history=BuildHistory())
+    assert (unknown.expectedSeconds, unknown.expectedMemory, unknown.mode) == (None, None, None)
+
+
+async def test_a_check_and_a_build_of_one_derivation_get_an_answer_each() -> None:
+    plugin = Plugin(lambda facts: BIG if facts.mode == "check" else {})
+    async with _open(plugin) as rule:
+        assert (await rule.route(_facts())).pool is None
+        assert (await rule.route(_facts(mode="check"))).pool is not None
+
+
+async def test_a_rule_reads_who_waits_for_the_build() -> None:
+    seen: list[Facts] = []
+
+    class Reads(Plugin):
+        async def _ask(self, facts: Facts) -> object:
+            seen.append(facts)
+            return {}
+
+    engine = _engine(World(), Reads())
+    client = ClientConn(BytesWriter("client"))
+    client.pynixd_options = {PynixdOption.RULE: "r"}
+    client.transport, client.ssh_key = "ssh", "SHA256:x"
+    async with engine.running():
+        await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.REPAIR)
+    [facts] = seen
+    assert facts.client == ClientFacts(transport="ssh", user=None, sshKey="SHA256:x")
+    assert facts.drv.mode == "repair"
 
 
 async def test_a_derivation_is_asked_about_once_for_all_its_outputs() -> None:
@@ -432,7 +491,7 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     plugin = Plugin(lambda _facts: {"pool": {"name": "big", "timeout": 300}})
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(ASKED, DRV, _parsed()) == Reach(
+        assert await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL) == Reach(
             frozenset(),
             frozenset({"big"}),
             not_here=True,
@@ -458,7 +517,7 @@ async def test_a_pool_that_cannot_take_the_build_fails_it(
     engine = _engine(World(), Plugin(lambda _facts: answer))
     async with engine.running():
         with pytest.raises(RuleFailure, match=says):
-            await engine.route(ASKED, DRV, _parsed(system, env))
+            await engine.route(ASKED, DRV, _parsed(system, env), BuildMode.NORMAL)
 
 
 async def test_a_download_is_not_asked_about() -> None:
@@ -466,7 +525,7 @@ async def test_a_download_is_not_asked_about() -> None:
     plugin = Plugin(lambda _facts: BIG)
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(ASKED, DRV, _parsed("builtin")) is None
+        assert await engine.route(ASKED, DRV, _parsed("builtin"), BuildMode.NORMAL) is None
     assert plugin.events == []
 
 
@@ -474,7 +533,7 @@ async def test_without_a_plugin_the_build_fails() -> None:
     engine = _engine(World(), None)
     async with engine.running():
         with pytest.raises(RouteError, match=r"has no plugin for them \('rules.plugin'\)"):
-            await engine.route(ASKED, DRV, _parsed())
+            await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL)
 
 
 async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
@@ -482,7 +541,7 @@ async def test_a_goal_that_outlives_its_request_opens_no_rule() -> None:
     async with engine.running():
         pass
     with pytest.raises(RouteError, match="the request has ended"):
-        await engine.route(ASKED, DRV, _parsed())
+        await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL)
 
 
 async def _plan(
@@ -513,6 +572,13 @@ async def test_the_plan_says_where_the_rule_sends_each_build() -> None:
     said, plugin = await _plan(lambda facts: BIG if facts.pname == "p1" else {})
     assert said == ["'pynixd-rule' sends 1 of 2 builds to pool 'big': p1-1\n"]
     assert plugin.events[-1] == "closed"
+
+
+async def test_a_large_plan_reads_the_facts_in_parts_and_asks_about_each_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(query_missing, "_FACTS_AT_ONCE", 3)
+    [said], plugin = await _plan(lambda _facts: BIG, 7)
+    assert said.startswith("'pynixd-rule' sends 7 of 7 builds to pool 'big': p1-1, p2-1, ")
+    assert sum(event.startswith("ask") for event in plugin.events) == 7
 
 
 async def test_the_plan_says_that_a_rule_names_nothing() -> None:
@@ -573,8 +639,8 @@ async def _ensure(
     engine = _Engine()
     engine.child_goal = _Child
 
-    async def route(rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation) -> Reach | None:
-        del drv_path, parsed
+    async def route(rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode) -> Reach | None:
+        del drv_path, parsed, mode
         assert rules.client is not None
         EVENTS.append(("route", rules.client.text))
         try:

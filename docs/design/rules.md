@@ -1,12 +1,12 @@
 # What a rule decides
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 and 2](#steps) are built: the settings, the option, the plugin's class, and the rules of the host. What exists is one kind of answer: a
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 to 3](#steps) are built: the settings, the option, the plugin's class, the rules of the host, the facts and their [reference](../rules.md). What exists is one kind of answer: a
 rule [sends a build to a pool](build-routes.md).
 
 A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
 host can have rules of its own, in files. A rule stays a function from facts to data. pynixd's core carries the data out, and the settings of
 the host say which kinds of data it accepts. Decided by the maintainer: rules in the settings, settings for each plugin,
-and all groups of answers below. Steps 1 to 3 are built first. The scheduler's weights are studied here and not built.
+and all groups of answers below. The scheduler's weights are studied here and not built.
 
 ## Problem
 
@@ -160,6 +160,9 @@ way, to go on without the rule, builds Chromium in the wrong place and says it i
 - `--option pynixd-host-rules false`, for one command. Only a client that sends pynixd's options has it, such as pynix; a stock `nix` does not send it;
 - for all: `PYNIXD_RULES='{"files": []}'` in the unit's environment, and a restart. The environment goes over the file key by key, so the plugin stays. The step that builds this tries it.
 
+**Each build comes to the host's rule, so it has to match narrowly.** Checked on 2026-12-29 against the 173,052 derivations in dynhetz' store: the first rule asked for
+names alone, and matched domicile's five derivations and three small fakes of a test with the name `chromium-unwrapped`. The rule asks for features and attributes too now.
+
 **Another client can still move the build.** When a client that no rule was asked for wants the same build, such as an untrusted one, the [route rests](build-routes.md#two-clients-want-the-same-build), and the build may run here. So a host's rule is
 a preference of the host's trusted clients. It is no guard.
 
@@ -204,11 +207,11 @@ only one has the key:
 
 | Fact | From | Step |
 | --- | --- | --- |
-| `outputs`, `builder` | the derivation | 3 |
-| `inputs`: `name` and `path` of each direct input derivation | the parsed `.drv`, which has no `pname` of an input. A true one needs a read of each input's file | 3 |
-| `expectedMemory`: `base` and `perCore`, in bytes | the memory history, a line over the cores. The cores are chosen later | 3 |
-| `mode`: `build`, `check`, `repair`; `null` in a dry run, which cannot know it | the goal. The answers are then kept by path *and* mode: one request can check a derivation and build it for another | 3 |
-| `client`: how it is connected, and the fingerprint of its SSH key | the session. The user name over SSH is what the client says, so it is no fact | 3 |
+| `outputs`, `builder` | the derivation | built |
+| `inputs`: `name` and `path` of each direct input derivation | the parsed `.drv`, which has no `pname` of an input. A true one needs a read of each input's file | built |
+| `expectedMemory`: `base` and `perCore`, in bytes | the memory history, a line over the cores. The cores are chosen later | built |
+| `mode`: `build`, `check`, `repair`; `null` in a dry run, which cannot know it | the goal. The answers are then kept by path *and* mode: one request can check a derivation and build it for another | built |
+| `client`: how it is connected, its user on the Unix socket, and the fingerprint of its SSH key | the session. The user of the socket comes from the kernel. The user name over SSH is what the client says, so it is no fact | built |
 | values of attributes, and not only names | needs a parse of `__json` that pynixd avoids today; its cost is not measured | later |
 
 A rule gets no live state, such as free slots: the answer is kept for the request, and the build can start hours later.
@@ -247,7 +250,7 @@ recorded passes with the factor, to see which builds move.
 
 1. **The plugin's class and options, and the names.** Built. Closes the gap in `check-settings`. A host changes its settings once, here.
 2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer is still `pool` only. This is what a host waits for.
-3. **Facts and the reference.**
+3. **Facts and the reference.** Built. The history of all builds of a plan is read in one go: 0.11 ms for each build, for time and memory. One read for each build and question took 0.66 ms (1,000 builds, 115,000 rows, a busy host).
 4. **Places.** In `Reach`.
 5. **Cores and times.**
 6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.

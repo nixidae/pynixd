@@ -339,7 +339,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if self.build_mode != BuildMode.NORMAL:
                 # It builds here whatever a rule says (`Scheduler.build_derivation`), so the client reads of no pool.
                 rules = dataclasses.replace(rules, host_places=False)
-            self._route = await self._timed("ask the rules", self.engine.route(rules, drv_path, parsed))
+            self._route = await self._timed(
+                "ask the rules", self.engine.route(rules, drv_path, parsed, self.build_mode)
+            )
         except RouteError as error:
             rule = error.rule if isinstance(error, RuleFailure) else None
             log.warning(

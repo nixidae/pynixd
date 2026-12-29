@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from asyncssh import SSHAcceptor
 
+    from pynixd.proxy import DaemonProxy
     from tests._conftest.ssh_keys import SSHTestKeys
 
 
@@ -41,12 +42,22 @@ async def _role_of(
     key: asyncssh.SSHKey | str | None,
     password: str | None = None,
 ) -> Role:
+    return (await _session_of(server, ctx, key=key, password=password)).role
+
+
+async def _session_of(
+    server: SSHAcceptor,
+    ctx: PynixdContext,
+    *,
+    key: asyncssh.SSHKey | str | list[asyncssh.SSHKey | str] | None,
+    password: str | None = None,
+) -> DaemonProxy:
     # `admin` names an admin, and grants nothing: the key decides.
     async with asyncssh.connect(
         "127.0.0.1",
         server.get_port(),
         username="admin",
-        client_keys=[key] if key is not None else None,
+        client_keys=[key] if isinstance(key, asyncssh.SSHKey | str) else key,
         password=password,
         known_hosts=None,
         agent_path=None,
@@ -57,9 +68,8 @@ async def _role_of(
         )
         await conn.connect()
         (proxy,) = ctx.sessions.proxies()
-        role = proxy.role
         process.stdin.write_eof()
-        return role
+        return proxy
 
 
 @pytest.fixture
@@ -97,6 +107,20 @@ async def test_a_listed_key_is_a_user_whatever_name_it_claims(
 async def test_an_admin_key_is_an_admin(listener: tuple[SSHAcceptor, PynixdContext, SSHTestKeys]) -> None:
     server, ctx, keys = listener
     assert await _role_of(server, ctx, key=str(keys.admin)) == Role.ADMIN
+
+
+async def test_a_rule_can_know_the_key_and_not_the_name(
+    listener: tuple[SSHAcceptor, PynixdContext, SSHTestKeys],
+) -> None:
+    """A client can give any user name; it logs in with the key."""
+    server, ctx, keys = listener
+    # The client offers a key that nobody listed first.
+    offered: list[asyncssh.SSHKey | str] = [asyncssh.generate_private_key("ssh-ed25519"), str(keys.admin)]
+    session = await _session_of(server, ctx, key=offered)
+    client = session.client
+    fingerprint = asyncssh.read_private_key(str(keys.admin)).get_fingerprint()
+    assert session.username == "admin"
+    assert (client.transport, client.user, client.ssh_key) == ("ssh", None, fingerprint)
 
 
 async def test_deprecated_admin_users_raises_only_a_listed_key(tmp_path: Path) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import re
@@ -32,7 +31,7 @@ SETTINGS: Final = {
 }
 """Nix's settings, for the whole process: nothing else in pynixd evaluates Nix."""
 
-ARGUMENTS: Final = frozenset({"lib", *(each.name for each in dataclasses.fields(Facts))})
+ARGUMENTS: Final = frozenset({"lib", *Facts.model_fields})
 SHAPE: Final = "A rule is a function that names its arguments, such as '{ drv, lib }: { }'"
 
 KEPT_HEAP: Final = 256 << 20
@@ -84,7 +83,7 @@ class Nel:
 
             async def ask(facts: Facts) -> object:
                 try:
-                    given = await arguments(await state.make_string(json.dumps(dataclasses.asdict(facts))))
+                    given = await arguments(await state.make_string(facts.model_dump_json()))
                     # As Nix's `--arg`: the rule gets the arguments that it names.
                     return json.loads(await (await rule.apply_auto(given)).to_json())
                 except huggorm.errors.NixError as error:

@@ -224,6 +224,7 @@ async def run_unix_session(
             transport="unix",
             hangup=lambda: wait_for_socket_hangup(fd),
             pid=pid,
+            user=user,
         )
         proxy.resumed = resumed
         if roots is not None:

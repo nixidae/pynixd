@@ -42,6 +42,7 @@ guides/upgrades
 
 options
 settings
+rules
 developer-options
 command
 api

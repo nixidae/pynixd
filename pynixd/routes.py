@@ -12,22 +12,26 @@ import math
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 import anyio
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
+from nix_daemon_protocol.build_result import BuildMode
 
 from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
 from .reach import RouteSource
+from .system_features import effective_required_features
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence, Set
+    from collections.abc import Mapping, Sequence
 
+    from pynixd_store.drv_parser import Derivation
+    from pynixd_store.instance_state import BuildHistory
     from pynixd_store.store_path import StorePath
 
     from .serde import BasicDerivation
@@ -38,29 +42,87 @@ RULE_LIMIT = 5.0
 """Seconds a rule may take to open, for each answer, and to close. A measured answer takes under a millisecond."""
 
 
-@dataclass(frozen=True, slots=True)
-class DrvFacts:
-    """What a rule sees of a derivation. The fields' names are the rule's, so they are Nix's and not Python's."""
+class _Facts(BaseModel):
+    """Facts for a rule. The fields' names are the rule's, so they are Nix's and not Python's.
 
-    path: str
+    The string after a field is its entry in ``docs/rules.md``, for the people who write rules.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class InputFacts(_Facts):
+    """A derivation that this one builds with."""
+
     name: str
+    """Such as ``clang-21.1.2``, with the version. The ``.drv`` of the derivation does not say the ``pname`` of its inputs."""
+    path: str
+    """Its ``.drv`` file."""
+
+
+class MemoryFacts(_Facts):
+    """How much memory the build needs: *base*, and *perCore* for each core that it gets."""
+
+    base: int
+    """Bytes that the build needs with any number of cores."""
+    perCore: int  # noqa: N815 -- the rule's name
+    """Bytes more for each core."""
+
+
+class DrvFacts(_Facts):
+    """The derivation. pynixd asks before its inputs are built, so nothing here depends on them."""
+
+    name: str
+    """Such as ``chromium-unwrapped-151.0``."""
     pname: str
-    """The attribute, else the name without its version."""
+    """Such as ``chromium-unwrapped``. When the derivation has no ``pname``, the name without its version."""
+    path: str
+    """The ``.drv`` file."""
     system: str
+    """Such as ``aarch64-linux``."""
+    builder: str
+    """The program that runs the build. In nixpkgs that is nearly always ``bash``."""
     features: list[str]
+    """What the derivation asks of a machine: its ``requiredSystemFeatures``, such as ``kvm``, and ``ca-derivations`` for one
+    whose output path comes from its content."""
+    outputs: dict[str, str | None]
+    """The path of each output by its name. ``null`` when nobody knows the path before the build."""
+    inputs: list[InputFacts]
+    """The derivations that it names as inputs, by name. Not the inputs of these."""
     attrs: list[str]
-    """The names of the attributes. pynixd keeps the values of few structured ones, so it gives none."""
+    """The *names* of its attributes, and not the values: pynixd does not keep them all."""
     fixedOutput: bool  # noqa: N815 -- the rule's name
+    """The derivation gives the hash of its output, as a download does."""
     preferLocal: bool  # noqa: N815 -- the rule's name
+    """Its ``preferLocalBuild``."""
     expectedSeconds: float | None  # noqa: N815 -- the rule's name
-    """From the builds before; ``None`` with no history."""
+    """How long the build runs, from the builds before. ``null`` when pynixd never saw one."""
+    expectedMemory: MemoryFacts | None  # noqa: N815 -- the rule's name
+    """How much memory the build needs, from the builds before. ``null`` when pynixd never measured one."""
+    mode: Literal["build", "check", "repair"] | None
+    """``check`` for ``--rebuild``, ``repair`` for ``--repair``. ``null`` in a dry run and in the plan before a build: the client
+    does not say there what it wants."""
 
 
-@dataclass(frozen=True, slots=True)
-class Facts:
+class ClientFacts(_Facts):
+    """Who waits for the build. pynixd checked each of these itself; what a client only says of itself is not here."""
+
+    transport: str = "unknown"
+    """How the client is connected: ``unix`` on this machine, ``ssh``, or ``reverse`` for a controller that this pynixd dialled."""
+    user: str | None = None
+    """The user on this machine, from the kernel. ``null`` over SSH: the user name there is what the client says."""
+    sshKey: str | None = None  # noqa: N815 -- the rule's name
+    """The fingerprint of the key that the client logged in with, such as ``SHA256:1mCX…``, as ``ssh-keygen -l`` prints it. ``null``
+    for a client that did not come over SSH."""
+
+
+class Facts(_Facts):
     """The arguments that a rule can name, by their names. A plugin may add its own, such as NEL's ``lib``."""
 
     drv: DrvFacts
+    """The derivation that must be built."""
+    client: ClientFacts = ClientFacts()
+    """Who waits for the build."""
 
 
 type Ask = Callable[[Facts], Awaitable[object]]
@@ -108,6 +170,8 @@ class RulesOfRequest:
     host_places: bool = True
     """Whether the rules of the host may name a pool, besides that they may refuse a build. Not when the client's options
     say where its builds run."""
+    asked_for: ClientFacts = field(default_factory=ClientFacts)
+    """The client that waits for the builds."""
 
     @property
     def in_order(self) -> tuple[Rule, ...]:
@@ -120,8 +184,7 @@ def rules_of(
 ) -> RulesOfRequest:
     """What the sessions with *options* ask: the rules of the *host*, and the first rule that one of them sent.
 
-    *builders*: whether one of them sent Nix's option ``builders``. Raises :exc:`RouteError` for options that contradict
-    each other or say nothing.
+    *builders*: whether one of them sent Nix's option ``builders``. Raises :exc:`RouteError` for options that contradict each other or say nothing.
     """
     client = next((rule for rule in map(client_rule, options) if rule is not None), None)
     said = next((one[PynixdOption.HOST_RULES] for one in options if PynixdOption.HOST_RULES in one), "true")
@@ -138,21 +201,30 @@ def rules_of(
 
 
 class PoolRoute(BaseModel):
+    """The build runs on a machine of this pool and nowhere else. pynixd rents one when none is up."""
+
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     name: str
+    """The ``name`` of a pool in ``provisioning.pools``. A pool that does not exist, or cannot build for the ``system`` and the
+    ``features`` of the derivation, fails the build."""
     share: bool = True
-    """Whether other builds may use the machine too."""
+    """Whether other builds may use the machine too. ``false`` waits for a machine with nothing else on it."""
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    """Seconds the client waits for a machine, all waits for the build together. ``None``: until it leaves."""
+    """The seconds that the client waits for a machine, all waits for this build together; then the build fails. ``null``: until
+    the client leaves. It is no limit for the build itself."""
 
 
 class Route(BaseModel):
-    """A rule's answer. An unknown key fails the build, so a spelling mistake does not build it here without a word."""
+    """A rule's answer. The string after a field is its entry in ``docs/rules.md``.
+
+    An unknown key fails the build, so a spelling mistake does not build it here without a word.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     pool: PoolRoute | None = None
+    """Where the build runs. Without it, pynixd places the build as usual."""
 
 
 NO_ROUTE = Route()
@@ -183,28 +255,47 @@ class RouteResult(enum.StrEnum):
     FAILED = "failed"
 
 
+type Mode = Literal["build", "check", "repair"]
+
+MODES: Final[dict[BuildMode, Mode]] = {BuildMode.NORMAL: "build", BuildMode.CHECK: "check", BuildMode.REPAIR: "repair"}
+
+
 def facts_of(
     drv_path: StorePath,
+    parsed: Derivation,
     derivation: BasicDerivation,
     *,
-    features: Set[str],
-    fixed_output: bool,
-    expected_seconds: float | None,
+    history: BuildHistory | None = None,
+    mode: BuildMode | None = None,
 ) -> DrvFacts:
+    """The facts of *parsed*. *derivation* is its :func:`~pynixd_store.drv_parser.outline`."""
     structured = structured_attrs(derivation.env)
-    name = drv_path.base_name().removesuffix(".drv")
+    name = name_of(drv_path)
     pname = derivation.env.get("pname") if structured is None else structured.get("pname")
+    memory = None if history is None else history.memory
+    inputs = sorted((name_of(path), str(path)) for path in {*parsed.input_drvs, *parsed.dynamic_input_drvs})
     return DrvFacts(
         path=str(drv_path),
         name=name,
         pname=pname if isinstance(pname, str) and pname else package_of(name),
         system=derivation.platform,
-        features=sorted(features),
+        builder=derivation.builder,
+        features=sorted(effective_required_features(derivation)),
+        outputs={each.output_name: each.path or None for each in parsed.outputs},
+        inputs=[InputFacts(name=each, path=path) for each, path in inputs],
         attrs=sorted(derivation.env) if structured is None else list(structured.names),
-        fixedOutput=fixed_output,
+        fixedOutput=parsed.is_fixed_output,
         preferLocal=derivation.build_local,
-        expectedSeconds=expected_seconds,
+        expectedSeconds=None if history is None or history.build_ms is None else history.build_ms / 1000,
+        expectedMemory=None
+        if memory is None
+        else MemoryFacts(base=math.ceil(memory.base_bytes), perCore=math.ceil(memory.per_core_bytes)),
+        mode=None if mode is None else MODES[mode],
     )
+
+
+def name_of(drv_path: StorePath) -> str:
+    return drv_path.base_name().removesuffix(".drv")
 
 
 def package_of(name: str) -> str:
@@ -242,7 +333,8 @@ class RequestRule:
         self._broken: str | None = None
         """Why the rule answers nothing more: it did not open, or it took too long once."""
         self._turn = anyio.Lock()
-        self._answers: dict[str, Route | RouteError] = {}
+        self._answers: dict[tuple[str, str | None], Route | RouteError] = {}
+        """By the path and the mode: one request can check a derivation, and build it for another."""
 
     async def run(self) -> None:
         """Hold the rule open until :meth:`close`. Shielded: only :meth:`close` and the limits end it."""
@@ -275,9 +367,10 @@ class RequestRule:
         """The rule's answer for one derivation, the same one for each output of it; raises :exc:`RouteError`."""
         await self._settled.wait()
         async with self._turn:
-            answer = self._answers.get(facts.drv.path)
+            key = (facts.drv.path, facts.drv.mode)
+            answer = self._answers.get(key)
             if answer is None:
-                answer = self._answers[facts.drv.path] = await self._answer(facts)
+                answer = self._answers[key] = await self._answer(facts)
         if isinstance(answer, RouteError):
             raise answer
         return answer
