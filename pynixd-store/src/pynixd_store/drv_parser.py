@@ -35,6 +35,7 @@ Compatibility with serde DerivationOutput::
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 import sys
@@ -91,6 +92,14 @@ DRV_TEXT_ERRORS = "surrogateescape"
 
 An env value with byte 0xff builds under nix-daemon; a strict decode
 failed it in pynixd. Each byte round-trips through :class:`str`. nixidae/nixidae#1010."""
+
+
+MAX_NESTED_INPUTS: Final = 256
+"""``maxDerivedPathMapDepth`` of Nix master (``derivation/aterm.cc:684``).
+
+NIX-DEFECT (#23): Nix up to 2.36 has no limit, so a derivation of 100,000 levels overflows the daemon's stack. pynixd
+refuses it as master does.
+"""
 
 
 def drv_text(raw: bytes) -> str:
@@ -848,39 +857,41 @@ class _Parser:
             raise ValueError(f"expected string '{magenta(token.decode())}'")
         self._pos += len(token)
 
-    def _list[T](self, item: Callable[[], T]) -> list[T]:
-        """``parseList`` (``aterm.cc:205``)."""
+    def _items(self) -> Iterator[None]:
+        """``parseList`` (``aterm.cc:205``): one turn for each item, and the caller reads the item in it."""
         self._expect(b"[")
-        result: list[T] = []
         if self._peek() == b"]":
             self._pos += 1
-            return result
+            return
         while True:
-            result.append(item())
+            yield
             char = self._peek()
             self._pos += 1
             if char == b"]":
-                return result
+                return
             if char != b",":
                 raise ValueError("invalid list")
+
+    def _list[T](self, item: Callable[[], T]) -> list[T]:
+        return [item() for _ in self._items()]
+
+    def _keys[K](self, parse_key: Callable[[], K], describe: Callable[[K], str]) -> Iterator[K]:
+        """``parseMap`` (``aterm.cc:273``): each key of the ``(key,value)`` pairs, and the caller reads the value in its
+        turn. Keys are sorted and unique."""
+        last: str | None = None
+        for _ in self._items():
+            self._expect(b"(")
+            key = parse_key()
+            self._expect(b",")
+            yield key
+            _check_monotonic(last, str(key), functools.partial(describe, key))
+            last = str(key)
+            self._expect(b")")
 
     def _map[K, V](
         self, parse_key: Callable[[], K], parse_value: Callable[[K], V], describe: Callable[[K], str]
     ) -> list[tuple[K, V]]:
-        """``parseMap`` (``aterm.cc:273``): ``(key,value)`` pairs, keys sorted and unique."""
-        pairs: list[tuple[K, V]] = []
-
-        def pair() -> None:
-            self._expect(b"(")
-            key = parse_key()
-            self._expect(b",")
-            value = parse_value(key)
-            _check_monotonic(str(pairs[-1][0]) if pairs else None, str(key), lambda: describe(key))
-            pairs.append((key, value))
-            self._expect(b")")
-
-        self._list(pair)
-        return pairs
+        return [(key, parse_value(key)) for key in self._keys(parse_key, describe)]
 
     def parse_string(self) -> str:
         """``parseString`` (``aterm.cc:123``): the builder, its arguments and the environment.
@@ -985,13 +996,19 @@ class _Parser:
             raise ValueError(f"store path '{magenta(path.name)}' is not a valid derivation path")
         return path
 
-    def _parse_node(self, *, dynamic: bool) -> ChildMapNode:
+    def _parse_node(self, *, dynamic: bool, depth: int = 0) -> ChildMapNode:
         """``parseDerivedPathMapNode`` (``aterm.cc:400``): ``[outs]``, or with dynamic derivations ``([outs],[(name,node)])``.
+
+        A level costs one Python frame, so :data:`MAX_NESTED_INPUTS` levels fit under the interpreter's own limit.
 
         NIX-DEFECT (#23): a child's output name goes through ``parseString`` (``aterm.cc:426``), so it takes escapes,
         while ``unparseDerivedPathMapNode`` writes it with ``printUnquotedString`` and every other output name is
         verbatim. pynixd copies it. nixidae/nixidae#1671.
         """
+        if depth >= MAX_NESTED_INPUTS:
+            raise ValueError(
+                f"inputDrvs entry in derivation is nested more than {magenta(MAX_NESTED_INPUTS)} levels deep"
+            )
         if not dynamic or self._peek() == b"[":
             return ChildMapNode(outputs=self.parse_string_set())
         if self._peek() != b"(":
@@ -999,11 +1016,12 @@ class _Parser:
         self._expect(b"(")
         outputs = self.parse_string_set()
         self._expect(b",")
-        children = self._map(
-            self.parse_string, lambda _name: self._parse_node(dynamic=True), lambda name: f"output name '{name}'"
-        )
+        children = {
+            name: self._parse_node(dynamic=True, depth=depth + 1)
+            for name in self._keys(self.parse_string, lambda name: f"output name '{name}'")
+        }
         self._expect(b")")
-        return ChildMapNode(outputs=outputs, children=dict(children))
+        return ChildMapNode(outputs=outputs, children=children)
 
     def parse_input_drvs(self, *, dynamic: bool) -> tuple[dict[StorePath, list[str]], dict[StorePath, ChildMapNode]]:
         """The input derivations (``aterm.cc:501``): those that name outputs only, and those with a child map."""

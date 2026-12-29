@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store.drv_parser import drv_bytes, drv_text, parse_drv
+from pynixd_store.drv_parser import MAX_NESTED_INPUTS, drv_bytes, drv_text, parse_drv
 from pynixd_store.store_path import DrvOutput, StorePath
 from tests._conftest.nix_golden import gtest_cases, nix_src, unit_test_data
 from tests._conftest.nix_golden_derivation import comparable, load
@@ -228,3 +228,24 @@ def test_a_fixed_output_whose_path_disagrees_is_refused() -> None:
 @ports("DynDerivationTest.BadATerm_oldVersionDynDeps")
 def test_a_dynamic_input_in_the_old_format_is_refused() -> None:
     assert refusal(data("bad-old-version-dyn-deps.drv"), "dyn-dep-derivation") == "expected '[' character"
+
+
+def nested_inputs(depth: int) -> str:
+    """`nestedDynDepsATerm` (`external-formats.cc:274`)."""
+    node = '([],[("out",' * depth + '["out"]' + ")])" * depth
+    dep = "/nix/store/g1w7hy3qg1w7hy3qg1w7hy3qg1w7hy3q-dep.drv"
+    return f'DrvWithVersion("xp-dyn-drv",[],[("{dep}",{node})],[],"x86_64-linux","foo",[],[])'
+
+
+@ports("DynDerivationTest.ATerm_nestedDynDeps")
+@pytest.mark.parametrize("depth", [16, MAX_NESTED_INPUTS - 1])
+def test_nested_dynamic_inputs_read_and_write(depth: int) -> None:
+    assert parse_drv(nested_inputs(depth)).unparse() == nested_inputs(depth)
+
+
+@ports("DynDerivationTest.BadATerm_deeplyNestedDynDeps")
+@pytest.mark.parametrize("depth", [MAX_NESTED_INPUTS, 100_000])
+def test_inputs_nested_too_deep_are_refused(depth: int) -> None:
+    """The NIX-DEFECT at `MAX_NESTED_INPUTS`: no `RecursionError`, which no caller expects."""
+    with pytest.raises(ValueError, match=r"nested more than .*256.* levels deep"):
+        parse_drv(nested_inputs(depth))
