@@ -14,6 +14,7 @@ from pynixd.goals.built import BuiltOutputs
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.goals.substitute import SubstituteAttempt
 from pynixd.routes import RulesOfRequest
+from pynixd.terms import NO_TERMS, Terms
 
 if TYPE_CHECKING:
     from pynixd.serde import BuildDerivationRequest
@@ -92,6 +93,11 @@ class FakeGoalEngine:
     def built(self) -> BuiltOutputs:
         return BuiltOutputs(self.ctx.local_store)
 
+    @cached_property
+    def early_features(self) -> list[set[str]]:
+        """The features that the goal named before there was a request."""
+        return []
+
     def __init__(self) -> None:
         self.build_goals: list[FakeBuildGoal] = []
         self.child_goals: list[FakeChildGoal] = []
@@ -99,9 +105,18 @@ class FakeGoalEngine:
     async def hold_what_it_made(self, result: Any) -> None:
         del result
 
-    async def expect(self, drv_path: str, derivation: Any, build_mode: Any, clients: Any, route: Any = None) -> bool:
+    async def expect(
+        self,
+        drv_path: str,
+        derivation: Any,
+        build_mode: Any,
+        clients: Any,
+        route: Any = None,
+        terms: Terms = NO_TERMS,
+    ) -> bool:
         """No scheduler: nothing counts a build ahead of the queue."""
         del drv_path, derivation, build_mode, clients, route
+        self.early_features.append(set(terms.features))
         return False
 
     def rules_for(self, clients: Any) -> RulesOfRequest:
@@ -116,6 +131,7 @@ class FakeGoalEngine:
         self, platform: str, features: Any, options: Any, clients: Any, *, route: Any = None
     ) -> bool:
         """No scheduler: no input waits for a builder."""
+        self.early_features.append(set(features))
         del platform, features, options, clients
         return False
 

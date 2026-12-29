@@ -21,6 +21,7 @@ from .. import wire
 from ..connection import Connection
 from ..monitor import PeerHealthMonitor
 from ..system_features import SystemFeature
+from ..terms import TERM_FEATURES
 from ..wire import SSHNixReader, SSHNixWriter
 from .probe import NO_CHROOT_ENV, PROBE_SYSTEM_SCRIPT
 from .scheduled import ProbeState
@@ -57,7 +58,9 @@ class ReverseStore(SSHStore):
         self._node = spec.node
         self._nodes = nodes
         #: The registration's labels: a pool's ticket names them, and the builder's nix.conf may not.
-        self.declared_labels = frozenset(f for f in spec.system_features if kind_of(f) is FeatureKind.LABEL)
+        self.declared_labels = (
+            frozenset(f for f in spec.system_features if kind_of(f) is FeatureKind.LABEL) - TERM_FEATURES
+        )
         self._ssh_conn: asyncssh.SSHClientConnection = ssh_conn
         self.nix_bin = spec.nix_bin
         self.build_cores = spec.build_cores

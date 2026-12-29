@@ -42,6 +42,8 @@ from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd.substitutes import Substitutes
+from pynixd.system_features import with_terms
+from pynixd.terms import Terms
 from pynixd_store.build_stats import (
     SPEED_TRANSFERS,
     BuildEstimate,
@@ -771,6 +773,24 @@ async def test_each_store_gets_the_cores_its_memory_holds() -> None:
     assert spawned.stores == [REMOTE, OTHER]
     assert [queue.by_id[b].cores_cap for b in builds] == [30, 7]
     assert [queue.by_id[b].expected_peak_bytes for b in builds] == [62 * GIB, 16 * GIB]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("limit", "store", "peak"), [(None, OTHER, 42 * GIB), (10 * GIB, REMOTE, 10 * GIB)])
+async def test_a_build_needs_no_more_room_than_its_own_limit(limit: int | None, store: StoreId, peak: int) -> None:
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(with_terms(_request(1), Terms(memory=limit)))
+    build = queue.by_id[build_id]
+    build.memory_model = MemoryModel(40.0 * GIB, 2.0 * GIB)
+    small, large = _with_memory(REMOTE, 17 * GIB), _with_memory(OTHER, 63 * GIB)
+    for candidate in (small, large):
+        candidate.store.cores = 1
+    spawned = Spawned()
+
+    await fake_placer(queue, FixedRanking(lambda _build: [small, large]), spawned).assign([build], {})
+
+    assert spawned.stores == [store]
+    assert build.expected_peak_bytes == peak
 
 
 @pytest.mark.anyio

@@ -46,6 +46,7 @@ from pynixd_store.provisioning_tables import PENDING
 from ..coming_builders import PROVISIONED_PREFIX
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
+from ..terms import TERM_FEATURES
 from .decide import (
     Decision,
     EndReason,
@@ -605,7 +606,9 @@ class Provisioner:
             acceptor_host=self._settings.acceptor_host,
             acceptor_port=self._settings.acceptor_port,
             controller_key=self._controller_key,
-            system_features=sorted(pool.features),
+            # Not the features of terms: the machine says itself which it can hold. An installer that is older than the term
+            # would declare what it cannot do.
+            system_features=sorted(pool.features - TERM_FEATURES),
             max_jobs=pool.slots,
             derivation_plugins=self._plugins[pool_name],
             deferred_optimise=self._deferred_optimise[pool_name],

@@ -27,6 +27,7 @@ from .exceptions import error_text
 from .limits import Limit, SetLimit
 from .reach import Reach, RouteSource
 from .system_features import derivation_features
+from .terms import LEAST_MEMORY
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -236,7 +237,7 @@ MOST_OF_A_LIMIT: Final = 2**31 - 1
 
 
 class Limits(BaseModel):
-    """How much the build may take. Each is Nix's setting for this build alone, and wins over what the client's options say.
+    """How much the build may take. Each counts for this build alone. All but ``memory`` are settings of Nix, and win over what the client's options say.
     When several rules set one, the last of them counts. Another client that started the same build before keeps its own."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
@@ -249,6 +250,10 @@ class Limits(BaseModel):
     does not count, and a build that pynixd starts again has all of it again."""
     maxSilent: int | None = Field(default=None, ge=0, le=MOST_OF_A_LIMIT)  # noqa: N815 -- the rule's name, as nixpkgs' `meta.maxSilent`
     """Nix's ``max-silent-time``: the seconds that the build may write nothing to its log, then it fails. ``0`` is no limit."""
+    memory: int | None = Field(default=None, ge=LEAST_MEMORY, le=2**63 - 1)
+    """The most bytes of memory that all processes of the build have together, from 64 MiB. No setting of Nix. A build that needs
+    more is ended and built again with half of the cores, down to one; then it fails. It gets no more than without the key.
+    Only pynixd's own sandbox on Linux can hold a build to it. The build runs on such a builder, or fails."""
 
     def given(self) -> dict[Limit, int]:
         return {Limit(name): value for name, value in self.model_dump(exclude_none=True).items()}
@@ -269,7 +274,7 @@ class Route(BaseModel):
     Nix's option ``--builders``, this host counts only when you name it. A builder that dials in, or that a client brought, has
     no name here. Another name fails the build, and so do builders of which none can build the derivation. One that is down is waited for, up to its ``unreachable_wait``."""
     limits: Limits | None = None
-    """How many cores and how much time the build may take."""
+    """How many cores, how much time and how much memory the build may take."""
 
     @model_validator(mode="after")
     def _one_place(self) -> Self:

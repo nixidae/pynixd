@@ -28,6 +28,7 @@ from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.builder import capabilities, hooks, local as local_builder
+from pynixd_store.builder.cgroup import limits_memory, size_words
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.env import read_builder_attrs
 from pynixd_store.builder.plugin import PluginContext, PluginError
@@ -47,6 +48,8 @@ from ..connection import KEPT_FROM_THE_DAEMON
 from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
+from ..system_features import terms_of
+from ..terms import TERM_FEATURES
 from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
@@ -269,15 +272,31 @@ class SandboxBuilder:
             return frozenset()
         return self.plugins.features
 
+    @property
+    def term_features(self) -> frozenset[str]:
+        """The features of the terms that this sandbox can hold (:mod:`pynixd.terms`). A build in a VM or a pod's container
+        has no cgroup of this machine that measures it."""
+        elsewhere = (self.runner_sandbox, self.sibling_sandbox, self.build_vm, self.darwin_build_vm)
+        if any(site is not None for site in elsewhere) or not limits_memory():
+            return frozenset()
+        return frozenset({capabilities.MEMORY_LIMIT_FEATURE})
+
     def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
-        """*settings* with what pynixd's own settings say: the features of the plugins and the registered labels, each
-        granted as nix.conf grants one, ``only_no_chroot`` and ``require_own_proc``."""
-        granted = self.plugin_features | self.registered_labels
-        if not granted and not self.require_own_proc and not self.only_no_chroot:
+        """*settings* with what pynixd's own settings say: the features of the plugins, those of the terms and the
+        registered labels, each granted as nix.conf grants one, ``only_no_chroot`` and ``require_own_proc``."""
+        granted = self.plugin_features | self.term_features | self.registered_labels
+        # Nix's settings cannot grant what this sandbox does not hold.
+        declared = settings.system_features - TERM_FEATURES
+        if (
+            not granted
+            and declared == settings.system_features
+            and not self.require_own_proc
+            and not self.only_no_chroot
+        ):
             return settings
         return dataclasses.replace(
             settings,
-            system_features=settings.system_features | granted,
+            system_features=declared | granted,
             only_no_chroot=self.only_no_chroot,
             require_own_proc=self.require_own_proc,
         )
@@ -285,7 +304,7 @@ class SandboxBuilder:
     def register_labels(self, features: Iterable[str]) -> None:
         """Accept the labels among *features*, which this machine registers with. A label says nothing of the sandbox;
         any other feature needs what the sandbox or Nix's settings give, so naming it does not grant it."""
-        labels = {f for f in features if capabilities.kind_of(f) is capabilities.FeatureKind.LABEL}
+        labels = {f for f in features if capabilities.kind_of(f) is capabilities.FeatureKind.LABEL} - TERM_FEATURES
         self.registered_labels |= labels
 
     def _plugin_unsupported(self, request: BuildDerivationRequest) -> str | None:
@@ -460,6 +479,8 @@ class SandboxBuilder:
         activity = BuildActivity(drv_path, on_log, verbosity, checking=checking, repairing=repairing)
         used: list[BuildUsage] = []
         killed: BuildUsage | None = None
+        most_memory = terms_of(request).memory
+        own_limit = False
         await activity.start()
         self.running += 1
         try:
@@ -482,21 +503,23 @@ class SandboxBuilder:
                     aws_credentials=_aws_credentials,
                     helpers=self.target.daemon_client.helpers,
                     plugin=self.plugins.for_derivation(request.derivation),
+                    most_memory=most_memory,
                 )
+                own_limit = most_memory is not None and bool(used) and used[-1].own_limit_hits > 0
                 # Under a floor the builds share one limit: again at once beside the others, it would meet the same.
-                shared = self.target.daemon_client.memory_floor is not None and self.running > 1
+                shared = self.target.daemon_client.memory_floor is not None and self.running > 1 and not own_limit
                 if shared or (cores := fewer_cores_here(built.status, used, settings.build_cores)) is None:
                     break
                 killed = used[-1]
                 log.warning("build_out_of_memory", drv=drv_path, cores=settings.build_cores, retry_cores=cores)
                 await on_log(
                     LogNext(
-                        text=f"pynixd: the OOM killer ended the build of '{drv_path}' on {settings.build_cores} "
-                        f"cores; building it again with {cores}\n"
+                        text=f"pynixd: {ender(most_memory if own_limit else None)} ended the build of '{drv_path}' on "
+                        f"{settings.build_cores} cores; building it again with {cores}\n"
                     )
                 )
                 settings = dataclasses.replace(settings, build_cores=cores)
-            if self.target.daemon_client.memory_floor is not None:
+            if self.target.daemon_client.memory_floor is not None and not own_limit:
                 built = out_of_room(built, used)
             signed: dict[str, set[Signature]] = {}
             if (
@@ -709,6 +732,10 @@ class PostBuildHook:
         if code == 0:
             return None
         return show_error(f'program "{magenta(settings.post_build_hook)}" {magenta(hooks.status_text(code))}')
+
+
+def ender(own_limit: int | None) -> str:
+    return "the OOM killer" if own_limit is None else f"its memory limit of {size_words(own_limit)}"
 
 
 def fewer_cores_here(status: BuildResultStatus, used: list[BuildUsage], cores: int) -> int | None:

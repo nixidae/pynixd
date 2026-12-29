@@ -9,10 +9,14 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
+from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.serde import BuildResultStatus, LogNext
 from pynixd.store import Store, local_store_for
+from pynixd.terms import Terms
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.builder.usage import BuildUsage, UsageSource
@@ -22,10 +26,11 @@ from tests.conftest import make_test_spec
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
     from nix_daemon_protocol.logs import LogMessage
     from pynixd_store.builder.settings import BuildSettings
+
+
+TERMS = Terms(memory=100 << 20)
 
 
 async def test_the_oom_killer_halves_the_cores_until_another_failure(
@@ -79,3 +84,49 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
     assert resp.result.resources.cores == 2
     assert resp.result.resources.killed_cores == 4
     assert sum("OOM killer" in text for text in said) == 2
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_build_at_its_own_limit_builds_again_beside_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """Under a memory floor, a kill for the limit that all builds share waits for room, and one for the build's own
+    limit does not: the limit is the same later, and on each other machine."""
+    ran_with: list[tuple[int, int | None]] = []
+
+    async def build(*args: Any, **kwargs: Any) -> LocalBuildResult:
+        settings: BuildSettings = args[3]
+        ran_with.append((settings.build_cores, kwargs["most_memory"]))
+        kwargs["on_usage"](
+            BuildUsage(
+                UsageSource.CGROUP, 0, 0, 0, 0, 0, cores=settings.build_cores, oom_kills=1, own_limit_hits=int(own)
+            )
+        )
+        return LocalBuildResult(BuildResultStatus.PERMANENT_FAILURE, "ended")
+
+    monkeypatch.setattr(local_builder, "build", build)
+    (tmp_path / "store").mkdir()
+    spec = make_test_spec(store_id="local", store_path=tmp_path / "store", no_probe=True, managed=True)
+    store = local_store_for(spec)
+    sandbox = store.sandbox_builder
+    assert sandbox is not None
+    plain = request("own")
+    asked = BuildWithTermsRequest(
+        drv_path=plain.drv_path, derivation=plain.derivation, build_mode=plain.build_mode, terms=TERMS.to_text()
+    )
+    said: list[str] = []
+
+    async def on_log(message: LogMessage) -> None:
+        if isinstance(message, LogNext):
+            said.append(message.text)
+
+    async with Server(stores={StoreId("local"): store}, ssh_port=None, http_port=None):
+        monkeypatch.setattr(type(store.daemon_client), "memory_floor", 1 << 30)
+        sandbox.running = 1
+        settings = dataclasses.replace(sandbox_settings(), build_cores=4)
+        resp = await sandbox.build_here(asked, settings, on_log, 3, None)
+        sandbox.running = 0
+
+    assert ran_with == [(cores, TERMS.memory) for cores in ((4, 2, 1) if own else (4,))]
+    assert resp.result.status == (BuildResultStatus.PERMANENT_FAILURE if own else BuildResultStatus.TRANSIENT_FAILURE)
+    assert sum("its memory limit of 100 MiB" in text for text in said) == (2 if own else 0)

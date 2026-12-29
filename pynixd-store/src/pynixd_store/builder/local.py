@@ -20,7 +20,7 @@ import time
 import tty
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.to_thread
@@ -826,6 +826,7 @@ async def build(
     aws_credentials: Callable[[str | None], AwsCredentials | None] | None = None,
     helpers: Helpers | None = None,
     plugin: DerivationPlugin | None = None,
+    most_memory: int | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
 
@@ -844,6 +845,8 @@ async def build(
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
     *plugin* is the derivation plugin whose feature *drv* requires (``plugin.py``): it may refuse the build, relax
     the sandbox, and add to it.
+    *most_memory* is the most bytes that the build has together. Only a cgroup of this machine holds a build to it, so a
+    build that runs elsewhere, or gets no cgroup, fails.
     """
     layout = engine.layout
     store_dir = str(layout.store_dir)
@@ -1259,7 +1262,14 @@ async def build(
             await site.start(stack, paths)
             if (refused := site.refusal()) is not None:
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, refused)
-            cgroup = await stack.enter_async_context(build_cgroup.build_cgroup())
+            if most_memory is not None and (external is not None or not isinstance(site, HostSite)):
+                return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(NO_MEMORY_LIMIT))
+            try:
+                cgroup = await stack.enter_async_context(build_cgroup.build_cgroup(most_memory))
+            except build_cgroup.MemoryLimitError as e:
+                return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
+            if most_memory is not None and cgroup is None:
+                return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(NO_MEMORY_LIMIT))
             spec["cgroup"] = None if cgroup is None else str(cgroup)
             if cgroup is None and (parent := build_cgroup.placed()) is not None:
                 # Elsewhere it would run with the weight of pynixd.
@@ -1324,6 +1334,15 @@ async def build(
                 await engine.add_build_log(drv_path.name, log.pieces())
         finally:
             log.close()
+        if failure is not None and most_memory is not None and usage is not None and usage.own_limit_hits > 0:
+            # No log tail, and never transient: a tail with "Killed" reads as a fault of the machine
+            # (`execution.machine_fault`), and another machine has the same limit.
+            return LocalBuildResult(
+                BuildResultStatus.PERMANENT_FAILURE,
+                memory_limit_message(drv_path, most_memory, settings.build_cores),
+                start,
+                stop,
+            )
         if isinstance(failure, BuilderFailed):
             disk_full = await anyio.to_thread.run_sync(_disk_full, layout.real_store_dir, paths.tmp)
             failure = BuildFailure(
@@ -1929,6 +1948,18 @@ def _free_bytes(path: Path) -> int:
     except OSError:
         return DISK_FULL_BYTES
     return st.f_bavail * st.f_bsize
+
+
+NO_MEMORY_LIMIT: Final = "this machine cannot hold the build to its memory limit: it gets no cgroup of its own here"
+
+
+def memory_limit_message(drv_path: StorePath, most_memory: int, cores: int) -> str:
+    """:func:`what_ended <pynixd.limits.what_ended>` of pynixd reads it."""
+    on = "1 core" if cores == 1 else f"{cores} cores"
+    return (
+        f"Cannot build '{magenta(drv_path)}'.\nReason: {ANSI_RED}ended by the memory limit of "
+        f"{build_cgroup.size_words(most_memory)}, on {on}{ANSI_NORMAL}."
+    )
 
 
 def builder_failure_message(

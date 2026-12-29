@@ -281,7 +281,42 @@ def _own_builds() -> Path | None:
     return path
 
 
-def _make() -> Path | None:
+@functools.cache
+def _own_limits_memory() -> bool:
+    try:
+        own = delegation(Path("/proc/self/cgroup").read_text())
+        return (
+            own is not None
+            and all(os.access(own / name, os.W_OK) for name in ("cgroup.procs", "cgroup.subtree_control"))
+            and "memory" in (own / "cgroup.controllers").read_text().split()
+        )
+    except OSError:
+        return False
+
+
+def limits_memory() -> bool:
+    """Whether a build here can get a memory limit of its own. Unlike :func:`builds` it moves no process.
+
+    It reads files the first time: :func:`instance.preload` calls it in a thread.
+    """
+    return _placed is not None or _own_limits_memory()
+
+
+class MemoryLimitError(Exception):
+    """A build cannot get its memory limit here, so it does not start."""
+
+
+def _limit_memory(path: Path, most_bytes: int) -> None:
+    """Hold the cgroup *path* to *most_bytes*, swap included: with swap, a build at its limit gets slow and does not end."""
+    try:
+        (path / "memory.max").write_text(str(most_bytes))
+        with contextlib.suppress(FileNotFoundError):  # a kernel without swap
+            (path / "memory.swap.max").write_text("0")
+    except OSError as e:
+        raise MemoryLimitError(f"cannot write the memory limit of the build in '{path}': {e.strerror}") from e
+
+
+def _make(most_bytes: int | None = None) -> Path | None:
     parent = builds()
     if parent is None:
         return None
@@ -297,7 +332,21 @@ def _make() -> Path | None:
     # build. To reverse this, show that no build system reads a killed child as an answer.
     with contextlib.suppress(OSError):
         (path / "memory.oom.group").write_text("1")
+    if most_bytes is not None:
+        try:
+            _limit_memory(path, most_bytes)
+        except MemoryLimitError:
+            path.rmdir()
+            raise
     return path
+
+
+def size_words(count: int) -> str:
+    """*count* bytes in the largest unit that holds it exactly, such as ``16 GiB``."""
+    for unit, size in (("GiB", 2**30), ("MiB", 2**20), ("KiB", 2**10)):
+        if count and count % size == 0:
+            return f"{count // size} {unit}"
+    return f"{count} bytes"
 
 
 def fields(text: str) -> dict[str, int]:
@@ -392,6 +441,7 @@ def read(path: Path) -> BuildUsage:
         memory_stall_us=_stall(path / "memory.pressure"),
         io_stall_us=_stall(path / "io.pressure"),
         oom_kills=fields((path / "memory.events").read_text()).get("oom_kill", 0),
+        own_limit_hits=fields((path / "memory.events.local").read_text()).get("oom", 0),
     )
 
 
@@ -412,6 +462,7 @@ def since(before: BuildUsage, after: BuildUsage) -> BuildUsage:
         memory_stall_us=grew(before.memory_stall_us, after.memory_stall_us),
         io_stall_us=grew(before.io_stall_us, after.io_stall_us),
         oom_kills=after.oom_kills - before.oom_kills,
+        own_limit_hits=after.own_limit_hits - before.own_limit_hits,
     )
 
 
@@ -441,9 +492,12 @@ async def _remove(path: Path) -> None:
 
 
 @contextlib.asynccontextmanager
-async def build_cgroup() -> AsyncIterator[Path | None]:
-    """A new cgroup for one build, or ``None``; on exit every process in it is killed and the cgroup removed."""
-    path = await anyio.to_thread.run_sync(_make)
+async def build_cgroup(most_bytes: int | None = None) -> AsyncIterator[Path | None]:
+    """A new cgroup for one build, or ``None``; on exit every process in it is killed and the cgroup removed.
+
+    *most_bytes* is the memory limit of the build. Raises :exc:`MemoryLimitError` when the cgroup cannot hold it to that.
+    """
+    path = await anyio.to_thread.run_sync(_make, most_bytes)
     try:
         yield path
     finally:

@@ -10,6 +10,7 @@ from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult, goal_failure
 from pynixd.serde import BuildMode, BuildResultStatus
+from pynixd.terms import NO_TERMS, Terms
 from tests.goal_fakes import FakeBuildGoal
 from tests.goal_group import result_of
 from tests.unit.test_ensure_impure_input import FIXED_DRV, FakeChildGoal, FakeEngine
@@ -44,9 +45,16 @@ class _Build(FakeBuildGoal):
 
 class _Engine(FakeEngine):
     async def expect(
-        self, drv_path: str, derivation: BasicDerivation, build_mode: Any, clients: Any, route: Any = None
+        self,
+        drv_path: str,
+        derivation: BasicDerivation,
+        build_mode: Any,
+        clients: Any,
+        route: Any = None,
+        terms: Terms = NO_TERMS,
     ) -> bool:
         del build_mode, clients, route
+        self.early_features.append(set(terms.features))
         EVENTS.append(("expect", f"{drv_path} {derivation.platform}"))
         return True
 

@@ -57,6 +57,7 @@ from ..serde import (
 from ..serde.auth import Role
 from ..store.engine_store import EngineStore
 from ..system_features import BUILTIN_SYSTEM, SystemFeature, terms_of
+from ..terms import NO_TERMS, Terms
 from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal, unsandboxed_refusal
 from .build_derivation import BuildDerivationGoal
@@ -275,12 +276,13 @@ class GoalEngine:
         build_mode: BuildMode,
         clients: Sequence[ClientConn],
         route: Reach | None = None,
+        terms: Terms = NO_TERMS,
     ) -> bool:
         """:meth:`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
         scheduler = self.ctx.scheduler
         if self.refusal(drv_path, derivation) is not None:
             return False
-        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route)
+        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route, terms)
 
     def rules_for(self, clients: Sequence[ClientConn]) -> RulesOfRequest:
         """The rules to ask for the builds of *clients*. The host's count for a trusted client that waits, and not for

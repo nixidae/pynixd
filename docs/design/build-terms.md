@@ -1,6 +1,6 @@
 # The terms of a build
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. Step 1 is built. This is step 6 of [what a rule decides](rules.md).
+Status (2026-12-29): reviewed twice, nixidae/nixidae#2410. Steps 1 and 2 are built: `limits.memory` works. The plugins are not built. This is step 6 of [what a rule decides](rules.md).
 
 The *terms* of a build are what it must get from its builder and what its derivation does not say: a memory limit, or a plugin that adds a path or a
 variable. A rule sets them. A builder builds with the terms, or not at all.
@@ -66,8 +66,10 @@ Each term needs one feature of the builder: `pynixd-memory-limit`, or the featur
 `effective_required_features` takes the request in place of the derivation, so all that ask it get both. The derivation itself does not change, and the build does not see them.
 `derivation_features` reads the derivation alone: for the facts of a rule, which come before the ruling.
 
-- A pool predicts the features of its plugins as today, and `pynixd-memory-limit` for Linux machines that build in the sandbox. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
+- A pool predicts the features of its plugins as today, and `pynixd-memory-limit` for Linux machines. A machine that joins without a feature corrects this: after two of them `PoolProof` drops the feature, the machine ends, and the build fails with the reason.
   A template can pin an old installer, so this is no rare case.
+- **Nobody declares such a feature.** A pool's ticket names the pool's features, and a machine repeats them as its own. An older installer would claim what it cannot do.
+  So the ticket, the registration and `system-features` in nix.conf do not count for it. Only the sandbox itself offers it.
 - A store with no feature matrix takes any feature today, except `kvm` and `apple-virt`. The features of terms join these two.
 - Two readers run before there is a request: `Scheduler.expect`, and the goal that defers its inputs. Both get the terms of the ruling.
 
@@ -89,10 +91,11 @@ Each term needs one feature of the builder: `pynixd-memory-limit`, or the featur
 - **Never more than without the key.** The floor of the machine and the limit of all builds stay above it.
 - **Cores.** `choose_cores` gets the smaller of the room and the limit, and reserves the smaller of the expected peak and the limit.
 - **At its own limit** the kernel ends the whole build. pynixd builds again here with half of the cores, down to one, and then the build fails for good. No other machine and no wait for more room helps, as the limit is the same there.
-  Today each OOM kill counts as a shortage of the machine (`out_of_room`, `killed_for_memory`), and one that is not halved here goes to another store. So the build needs to know *whose* limit it met: `memory.events.local` of its cgroup says it.
+  Today each OOM kill counts as a shortage of the machine (`out_of_room`, `killed_for_memory`), and one that is not halved here goes to another store. So the build needs to know *whose* limit it met: `oom` in `memory.events.local` of its cgroup says it. `oom_kill` does not: it counts a kill for the limit of a parent too (measured in seven cases, kernel 7.3).
+  The message of such an end has no lines of the log: pynixd in front reads faults of a machine in the words of a message, and a log can say `Killed`.
 - **A kill by the machine's floor** stays what it is today, and its error does not name the rule.
 - **The history** keeps the kill: the build needs more than this at these cores, also without the rule.
-- **No cgroup**: the machine lacks the feature. When the cgroup of one build cannot be made, or its limit not written, this build fails.
+- **No cgroup**, or builds in a VM: the machine lacks the feature. When the cgroup of one build cannot be made, or its limit not written, this build fails here, as a fault of the machine.
 - **Two clients**: the first one's limit counts, as with `cores`.
 
 ### Plugins from a rule
@@ -178,7 +181,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 ## Steps
 
 1. The lock of `impure-cache`, by itself. Built: a build that was cancelled while it waited kept the key for ever.
-2. The operation, the features, and `limits.memory`.
+2. The operation, the features, and `limits.memory`. Built.
 3. `sandbox.plugins` for the plugins of today, with the outputs. The page on [trust](../trust.md) changes in the same commit.
 4. The kind `extra`.
 

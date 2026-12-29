@@ -74,10 +74,10 @@ def _scheduler() -> Scheduler:
 
 def test_the_pool_adds_its_feature_to_both_lists() -> None:
     pool = pool_of(_pool(features=["kvm", "aws"], mandatory_features=["aws"]))
-    assert pool.features == {"kvm", "aws", "unsandboxed"}
+    assert pool.features == {"kvm", "aws", "unsandboxed", "pynixd-memory-limit"}
     assert pool.mandatory_features == {"aws", "unsandboxed"}
     off = pool_of(_pool(allow_no_chroot=False))
-    assert (off.features, off.mandatory_features) == ({"kvm"}, frozenset())
+    assert (off.features, off.mandatory_features) == ({"kvm", "pynixd-memory-limit"}, frozenset())
 
 
 @pytest.mark.parametrize(

@@ -16,13 +16,17 @@ from nix_daemon_protocol.ids import RequestId
 from pynixd import metrics
 from pynixd.command_options import PynixdOption
 from pynixd.connection import ClientConn
+from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.goals.build_derivation import BuildDerivationGoal
-from pynixd.limits import Limit, SetLimit, what_ended
+from pynixd.limits import Limit, SetLimit, terms_from, what_ended
 from pynixd.reach import RouteSource
 from pynixd.routes import RouteError, Ruling, read_route
-from pynixd.serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus
+from pynixd.serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from pynixd.session_options import DaemonHeader, limited
 from pynixd.store.sandbox_builder import build_overrides
+from pynixd.system_features import terms_of, with_terms
+from pynixd.terms import Terms
+from pynixd_store.builder.local import memory_limit_message
 from tests._conftest.client_options import set_options
 from tests._conftest.execution import request
 from tests.goal_group import goals_running, result_of
@@ -35,12 +39,14 @@ from tests.unit.test_routes import BIG, DRV, _ensure, _parsed
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from nix_daemon_protocol.logs import LogMessage
     from pynixd.goals.engine import GoalEngine
     from pynixd.routes import Rule
     from pynixd.serde import SetOptionsRequest
 
 HOST = DaemonHeader(max_build_jobs=0, max_silent_time=3600, build_cores=6)
 RULE = "pynixd-rule"
+GIB = 2**30
 
 
 def _set(**limits: int) -> dict[Limit, SetLimit]:
@@ -61,6 +67,15 @@ def test_the_largest_and_the_smallest_number_and_null() -> None:
     limits = read_route({"limits": {"cores": 0, "timeout": 2**31 - 1, "maxSilent": None}}).limits
     assert limits is not None
     assert limits.given() == {Limit.CORES: 0, Limit.TIMEOUT: 2**31 - 1}
+
+
+@pytest.mark.parametrize("wrong", [0, 2**26 - 1, 2**63, 1.5, "4", True])
+def test_a_memory_limit_is_bytes_from_64_mib(wrong: object) -> None:
+    with pytest.raises(RouteError, match=r"limits\.memory"):
+        read_route({"limits": {"memory": wrong}})
+    limits = read_route({"limits": {"memory": 16 * GIB}}).limits
+    assert limits is not None
+    assert limits.given() == {Limit.MEMORY: 16 * GIB}
 
 
 def test_an_unknown_limit_is_named() -> None:
@@ -105,6 +120,14 @@ def test_nixs_old_names_do_not_win_over_the_rule() -> None:
     kept = limited(set_options(overrides=old), _set(cores=4), HOST)
     assert kept is not None
     assert kept.overrides == {"build-timeout": "60", "build-max-silent-time": "60"}
+
+
+def test_the_memory_limit_never_travels_as_a_setting() -> None:
+    """A daemon that does not know a setting builds without it, with one warning."""
+    assert limited(None, _set(memory=GIB), HOST) is None
+    options = limited(set_options(), _set(cores=2, memory=GIB), HOST)
+    assert options is not None
+    assert (options.build_cores, options.overrides) == (2, {})
 
 
 def test_a_client_with_no_options_gets_this_hosts_for_the_rest() -> None:
@@ -200,6 +223,11 @@ async def test_the_counter_and_the_log_know_a_rule_with_limits_alone() -> None:
             None,
             ["'/0.nix' sets timeout = 60 to 90 for 2 of 2 builds: p1-1, p2-1\n"],
         ),
+        (
+            [{"by name": True, "p1": {"limits": {"memory": GIB}}, "p2": {"limits": {"memory": 16 * GIB}}}],
+            None,
+            ["'/0.nix' sets memory = 1 GiB to 16 GiB for 2 of 2 builds: p1-1, p2-1\n"],
+        ),
     ],
 )
 async def test_the_plan_says_the_limits(host: list[object], client: object, says: list[str]) -> None:
@@ -221,7 +249,7 @@ def _goal(
     engine = FakeEngine(cast("Any", scheduler))
     cast("SimpleNamespace", engine.ctx).daemon_header = HOST
     engine.request_id = RequestId(request_id)
-    goal = BuildDerivationGoal(cast("GoalEngine", engine), request(name))
+    goal = BuildDerivationGoal(cast("GoalEngine", engine), with_terms(request(name), terms_from(limits)))
     goal.limits = limits
     return goal
 
@@ -282,6 +310,55 @@ async def test_the_answer_of_the_rules_reaches_the_build() -> None:
     assert engine.build_goals[0].limits == limits  # type: ignore[attr-defined]  # what the goal sets
 
 
+@pytest.mark.parametrize(("limits", "terms"), [(_set(cores=3), Terms()), (_set(memory=GIB), Terms(memory=GIB))])
+async def test_a_memory_limit_makes_the_request_one_with_terms(limits: dict[Limit, SetLimit], terms: Terms) -> None:
+    _, _, engine = await _ensure(lambda: Ruling(limits=limits))
+    assert engine.early_features, "the goal asks before it has a request: a pool launches, and the inputs wait"
+    assert all(named >= terms.features for named in engine.early_features)
+    [goal] = engine.build_goals
+    assert terms_of(goal.request) == terms
+    assert isinstance(goal.request, BuildWithTermsRequest) is (terms != Terms())
+
+
+async def test_a_build_that_met_its_memory_limit_names_the_rule() -> None:
+    said = memory_limit_message(request("a").drv_path, GIB, 1)
+    assert what_ended(said, _set(memory=GIB, cores=1)) == "'pynixd-rule' sets memory = 1 GiB"
+    assert what_ended(said, _set(memory=2 * GIB)) is None, "the limit of another client"
+    assert what_ended(said, _set(timeout=1)) is None
+    goal = _goal(scheduler := _QueueScheduler(), "a", _set(memory=GIB))
+    read = await _times_out(goal, scheduler, said, BuildResultStatus.PERMANENT_FAILURE)
+    assert read == f"{said}\n'pynixd-rule' sets memory = 1 GiB"
+
+
+@pytest.mark.parametrize(("theirs", "reads"), [(2 * GIB, "a memory limit of 2 GiB"), (None, "no memory limit")])
+async def test_a_client_whose_memory_limit_does_not_count_reads_so(theirs: int | None, reads: str) -> None:
+    """Two derivations of one request can resolve to one build too: neither may lose its limit without a word."""
+    scheduler = _QueueScheduler()
+    first = _goal(scheduler, "a", _set(cores=1) if theirs is None else _set(memory=theirs), 1)
+    second = _goal(scheduler, "a", _set(memory=GIB), 2)
+    said: list[str] = []
+    client = _client()
+
+    async def send(message: LogMessage) -> None:
+        if isinstance(message, LogNext):
+            said.append(message.text)
+
+    cast("Any", client).send = send
+    await second.subscribe(client)
+    with anyio.fail_after(10):
+        async with goals_running(first.engine), goals_running(second.engine):
+            for goal in (first, second):
+                await goal.start()
+                await goal.wait_until_it_reached_the_queue()
+            [build] = scheduler.queue.queue
+            assert build.limits is first.limits
+            for goal in (first, second):
+                goal.cancel()
+    assert said == [
+        f"pynixd: this build started before, for another request. It has {reads}, not a memory limit of 1 GiB\n"
+    ]
+
+
 async def _no_wait(paths: object) -> None:
     del paths
 
@@ -306,12 +383,17 @@ async def test_a_rule_that_raises_a_limit_raises_the_wait_of_its_client_too() ->
     assert client.options.overrides == {"timeout": "5"}
 
 
-async def _times_out(goal: BuildDerivationGoal, scheduler: _QueueScheduler, message: str) -> str:
+async def _times_out(
+    goal: BuildDerivationGoal,
+    scheduler: _QueueScheduler,
+    message: str,
+    status: BuildResultStatus = BuildResultStatus.TIMED_OUT,
+) -> str:
     async with goals_running(goal.engine):
         await goal.start()
         await goal.wait_until_it_reached_the_queue()
         [build] = scheduler.queue.queue
-        ended = BuildResult(status=BuildResultStatus.TIMED_OUT, error_msg=message)
+        ended = BuildResult(status=status, error_msg=message)
         await scheduler.queue.complete(build.build_id, BuildDerivationResponse(result=ended))
         return str((await goal.result()).result.error_msg)
 

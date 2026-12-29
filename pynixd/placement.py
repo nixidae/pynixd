@@ -38,6 +38,7 @@ from .allocator import (
     PreferLocal,
     RankedStore,
     RankedStores,
+    at_most,
     builds_externally,
     choose_cores,
     disk_wait,
@@ -60,7 +61,7 @@ from .sharing import Sharing
 from .small_lane import holds_the_lane, in_the_lane, is_small, lane_takes
 from .staging import InputView
 from .substitutes import Substitutes
-from .system_features import effective_required_features
+from .system_features import effective_required_features, terms_of
 
 if TYPE_CHECKING:
     import random
@@ -1182,7 +1183,7 @@ class Placer[S: PlacedStore]:
                     return True
             fit = fit_memory(
                 roomy,
-                build.memory_model.peak(1) if build.memory_model else None,
+                at_most(build.memory_model.peak(1) if build.memory_model else None, terms_of(build.request).memory),
                 reserved,
                 small_bytes=self.settings.memory_headroom_bytes,
                 placed=self._placed_bytes,
@@ -1283,6 +1284,7 @@ class Placer[S: PlacedStore]:
                 rs.store.cores,
                 build.options.build_cores if build.options is not None and build.options.build_cores > 0 else None,
                 min((c for c in (build.cores_ceiling, rs.store.build_cores) if c), default=None),
+                terms_of(build.request).memory,
             )
             build.cores_cap, build.expected_peak_bytes = choice.cores, choice.peak_bytes
             build.trace.assigned(
@@ -1785,6 +1787,8 @@ class Placer[S: PlacedStore]:
                 f"\nRequired features: {{{', '.join(sorted(required))}}}"
                 f"\nAvailable features: {{{', '.join(sorted(available))}}}"
             )
+        if (terms := terms_of(build.request)).features - available:
+            reasons += f"\nA rule gives the build {terms.words()}, and no such store can hold it to that"
         if build.not_here or build.rule is not None:
             reasons += f"\nIt may only run on {build.place_words()}"
         if not here_only:

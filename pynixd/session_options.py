@@ -89,7 +89,8 @@ _NIX_NAMES: Final[dict[Limit, tuple[str, str]]] = {
     Limit.TIMEOUT: ("timeout", "build-timeout"),
     Limit.MAX_SILENT: ("max-silent-time", "build-max-silent-time"),
 }
-"""Nix's name of each limit, and the old one that Nix still reads."""
+"""Nix's name of each limit that Nix has, and the old one that it still reads. The others are terms (:mod:`pynixd.terms`): a
+builder that does not know a setting ignores it."""
 
 
 def limited(
@@ -99,6 +100,7 @@ def limited(
 
     For the build alone. What counts for the request, such as ``max-jobs``, comes from the client's *options*.
     """
+    limits = {limit: said for limit, said in limits.items() if limit in _NIX_NAMES}
     if not limits:
         return options
     # 1 job, as for a builder (`execution.builder_options`): 0 would say "not here" to a successor.

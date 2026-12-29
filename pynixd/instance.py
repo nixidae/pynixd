@@ -30,7 +30,7 @@ from pynixd_store import developer
 from pynixd_store.background import Background
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.bucket_gc import footprint
-from pynixd_store.builder.cgroup import default_cores
+from pynixd_store.builder.cgroup import default_cores, limits_memory
 from pynixd_store.database import DatabaseBusy
 from pynixd_store.db_migrations import REQUIRED_VERSION
 from pynixd_store.developer import Subsystem
@@ -351,6 +351,7 @@ def preload(modules: Iterable[str]) -> None:
     """
     _optional.preload(modules)
     default_cores()
+    limits_memory()
     for version, features in _START_PAIRS:
         wire.compile_codecs(version, features)
 

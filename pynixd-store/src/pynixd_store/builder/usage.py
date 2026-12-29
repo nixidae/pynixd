@@ -60,6 +60,9 @@ class BuildUsage:
     """``NIX_BUILD_CORES`` of the build; 0 when unknown."""
     oom_kills: int = 0
     """Processes the OOM killer ended in the build's cgroup; 0 without one."""
+    own_limit_hits: int = 0
+    """How often the build met the memory limit of its own cgroup (``oom`` of ``memory.events.local``). ``oom_kill`` counts a
+    kill for the limit of a parent too, so it does not say whose limit it was."""
 
 
 def with_host(usage: BuildUsage, host: BuildUsage) -> BuildUsage:

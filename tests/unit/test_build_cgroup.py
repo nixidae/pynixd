@@ -59,6 +59,36 @@ def test_the_oom_killer_takes_a_whole_build(base: Path) -> None:
     assert (made / "memory.oom.group").read_text() == "1"
 
 
+def test_a_memory_limit_counts_the_swap(base: Path) -> None:
+    made = cgroup._make(100 << 20)
+    assert made is not None
+    assert (made / "memory.max").read_text() == str(100 << 20)
+    assert (made / "memory.swap.max").read_text() == "0"
+    without = cgroup._make()
+    assert without is not None and not (without / "memory.max").exists()
+
+
+def test_a_build_does_not_start_when_its_limit_cannot_be_written(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_text = type(base).write_text
+
+    def refuse(path: Path, text: str) -> int:
+        if path.name == "memory.max":
+            raise PermissionError(13, "Permission denied")
+        return write_text(path, text)
+
+    monkeypatch.setattr(type(base), "write_text", refuse)
+    monkeypatch.setattr(type(base), "rmdir", lambda path: [each.unlink() for each in path.iterdir()])
+    with pytest.raises(cgroup.MemoryLimitError, match="Permission denied"):
+        cgroup._make(100 << 20)
+
+
+@pytest.mark.parametrize(
+    ("count", "words"), [(16 << 30, "16 GiB"), (1536 << 20, "1536 MiB"), (65 << 10, "65 KiB"), (1000, "1000 bytes")]
+)
+def test_a_size_keeps_its_exact_value(count: int, words: str) -> None:
+    assert cgroup.size_words(count) == words
+
+
 @pytest.fixture
 def parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A directory in the place of a unit that systemd delegates."""
@@ -172,6 +202,7 @@ def _cgroup(path: Path, *, user: int, peak: int, oom: int = 0) -> Path:
     (path / "cpu.stat").write_text(f"usage_usec {user + 1}\nuser_usec {user}\nsystem_usec 1\n")
     (path / "memory.peak").write_text(f"{peak}\n")
     (path / "memory.events").write_text(f"oom 0\noom_kill {oom}\n")
+    (path / "memory.events.local").write_text(f"oom 0\noom_kill {oom}\n")
     return path
 
 

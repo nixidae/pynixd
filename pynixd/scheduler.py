@@ -75,6 +75,7 @@ from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
 from .system_features import derivation_features, effective_required_features
+from .terms import NO_TERMS, Terms
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence, Set
@@ -753,6 +754,7 @@ class Scheduler:
         build_mode: BuildMode,
         askers: Sequence[ClientConn],
         route: Reach | None = None,
+        terms: Terms = NO_TERMS,
     ) -> bool:
         """Hold a build a goal will run once its inputs exist in :attr:`ahead`; whether it did. nixidae/nixidae#1740.
 
@@ -765,7 +767,7 @@ class Scheduler:
         seconds = await self.expected_seconds(derivation)
         kind = AheadKind(
             platform=derivation.platform,
-            features=frozenset(derivation_features(derivation)),
+            features=terms.features | derivation_features(derivation),
             build_mode=build_mode,
             build_local=derivation.build_local,
             builders=reach.builders,

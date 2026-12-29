@@ -8,8 +8,9 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE
+from pynixd_store.builder.cgroup import size_words
 
-LEAST_MEMORY: Final = 64 * 2**20
+LEAST_MEMORY: Final[int] = 64 * 2**20
 """The smallest memory limit, in bytes: below it, the shell of a build may not start."""
 
 
@@ -31,6 +32,9 @@ class Terms(BaseModel):
     @property
     def features(self) -> frozenset[str]:
         return frozenset() if self.memory is None else frozenset({MEMORY_LIMIT_FEATURE})
+
+    def words(self) -> str:
+        return "no memory limit" if self.memory is None else f"a memory limit of {size_words(self.memory)}"
 
     def to_text(self) -> str:
         """The JSON text that :func:`read_terms` reads. The same terms give the same text."""

@@ -95,7 +95,9 @@ async def test_a_machine_outside_the_sandbox_and_its_pool_name_each_other(*, poo
     for pool in ("spot", None):
         controller, joiner = _Controller(enforce=False), _Joiner(pool, mandatory)
         local = MockStore("local", feature_matrix={"x86_64-linux": set()})
-        local.sandbox_builder = cast("Any", SimpleNamespace(only_no_chroot=says, plugin_features=frozenset()))
+        local.sandbox_builder = cast(
+            "Any", SimpleNamespace(only_no_chroot=says, plugin_features=frozenset(), term_features=frozenset())
+        )
         await _register(controller, joiner, local, ReverseInitiator)
         assert controller.added == ([MACHINE] if pool_allows is says else [])
 

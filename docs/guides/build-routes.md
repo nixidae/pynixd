@@ -115,6 +115,7 @@ It answers with an attribute set:
 | `limits.cores` | the cores that the build uses |
 | `limits.timeout` | the seconds that the build may run |
 | `limits.maxSilent` | the seconds that the build may print nothing |
+| `limits.memory` | the bytes of memory that the build may use |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
@@ -223,7 +224,7 @@ A builder that is down is waited for, for its `unreachable_wait` (10 minutes); t
 
 ### Limit a build
 
-`limits` has three of Nix's settings, for one build: `cores`, `timeout` and `max-silent-time`. The name of the last one is `maxSilent`.
+`limits` has three of Nix's settings, for one build: `cores`, `timeout` and `max-silent-time`. The name of the last one is `maxSilent`. A fourth one, `memory`, is pynixd's own: [below](#limit-the-memory-of-a-build).
 
 One build that uses too much of the machine:
 
@@ -251,6 +252,28 @@ A dry run prints the limits. A build that runs into one fails, and names the rul
 error: building '/nix/store/…-webkitgtk-2.50.drv' timed out after 3600 seconds
        '/nix/store/…-limits.nix' sets timeout = 3600
 ```
+
+#### Limit the memory of a build
+
+`limits.memory` is the number of bytes that all processes of the build have together, from 64 MiB. Nix has no such setting:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (drv.pname == "webkitgtk") { limits.memory = 16 * 1024 * 1024 * 1024; }
+```
+
+- **At its limit, the build ends and starts again with half of the cores**, down to one core. Fewer compilers at once need less memory. When
+  it needs more also on one core, it fails, and no other machine tries it:
+
+  ```text
+  error: Cannot build '/nix/store/…-webkitgtk-2.50.drv'.
+         Reason: ended by the memory limit of 16 GiB, on 1 core.
+         '/nix/store/…-limits.nix' sets memory = 16 GiB
+  ```
+
+- **It is a limit, and no reservation.** The build gets no more than without the key. When the machine itself runs out of memory, the build can end before its limit.
+- **Only pynixd's own sandbox on Linux can hold a build to it**: not a Nix daemon, a build pod, a build VM or a Mac. The build runs on a builder that can, or fails. It never
+  runs without the limit. A builder that can has the feature `pynixd-memory-limit`; it needs a pynixd that knows it, and a cgroup from systemd (`Delegate=`), as
+  the NixOS module sets it.
 
 ### Refuse a build
 

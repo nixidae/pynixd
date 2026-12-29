@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, Protocol
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.build_derivation import BuildDerivationRequest
 from nix_daemon_protocol.derivation_output import OutputKind
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE
 
@@ -111,6 +112,15 @@ class Derived(Protocol):
 def terms_of(request: Derived) -> Terms:
     """What *request* asks of its builder beside the derivation. Raises :exc:`~pynixd.terms.TermsError`."""
     return read_terms(request.terms) if isinstance(request, BuildWithTermsRequest) else NO_TERMS
+
+
+def with_terms(request: BuildDerivationRequest, terms: Terms) -> BuildDerivationRequest:
+    """*request*, which asks for *terms* too. Without any it stays the operation that each daemon knows."""
+    if terms == NO_TERMS:
+        return request
+    return BuildWithTermsRequest(
+        drv_path=request.drv_path, derivation=request.derivation, build_mode=request.build_mode, terms=terms.to_text()
+    )
 
 
 def effective_required_features(request: Derived) -> set[str]:

@@ -7,8 +7,9 @@ on a busy machine every one ran into its time limit: the store then offered noth
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import pytest
@@ -18,6 +19,7 @@ from pynixd.config import LocalSocketStoreSpec
 from pynixd.store import engine_store, local_store_for, sandbox_builder
 from pynixd.store.sandbox_builder import build_settings
 from pynixd.store.sandbox_proof import Answer, Proof, SandboxProbes
+from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE
 
 if TYPE_CHECKING:
     from pynixd.store.engine_store import EngineStore
@@ -136,3 +138,23 @@ async def test_a_store_offers_what_a_later_probe_proves(monkeypatch: pytest.Monk
     assert store.proven_feature_matrix == {NATIVE: {"kvm"}}
     assert passes == [{NATIVE: {"kvm"}}], "one scheduling pass, when the matrix changed"
     assert not proofs
+
+
+@pytest.mark.parametrize(
+    ("cgroups", "in_a_vm", "offered"), [(True, False, True), (False, False, False), (True, True, False)]
+)
+async def test_only_a_sandbox_with_cgroups_offers_a_memory_limit(
+    monkeypatch: pytest.MonkeyPatch, cgroups: bool, in_a_vm: bool, offered: bool
+) -> None:
+    """Whatever ``system-features`` in nix.conf says."""
+    monkeypatch.setattr(sandbox_builder, "limits_memory", lambda: cgroups)
+    sandbox = _store().sandbox_builder
+    assert sandbox is not None
+    if in_a_vm:
+        cast("Any", sandbox).build_vm = object()
+    settings = replace(_settings([]), system_features=frozenset({"big", MEMORY_LIMIT_FEATURE}))
+
+    said = sandbox._with_own_settings(settings).system_features  # noqa: SLF001 -- what the matrix is made of
+
+    assert (MEMORY_LIMIT_FEATURE in said) is offered
+    assert "big" in said

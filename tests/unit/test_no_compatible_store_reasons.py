@@ -17,6 +17,8 @@ from pynixd.build_queue import BuildQueue
 from pynixd.builders import Builder
 from pynixd.placement import StartFailure
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus
+from pynixd.system_features import with_terms
+from pynixd.terms import NO_TERMS, Terms
 from pynixd_store.store_path import StorePath
 from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_placer
 
@@ -30,13 +32,14 @@ def _store(name: str, feature_matrix: dict[str, set[str]]) -> FakeStore:
     return store
 
 
-async def _refusal(platform: str, features: set[str], *, asked: frozenset[str] = frozenset()) -> list[str]:
+async def _refusal(
+    platform: str, features: set[str], *, asked: frozenset[str] = frozenset(), terms: Terms = NO_TERMS
+) -> list[str]:
     queue = BuildQueue()
-    build_id, answer = await queue.enqueue(
-        BuildDerivationRequest(
-            drv_path=DRV, derivation=BasicDerivation(platform=platform, builder="/bin/sh"), build_mode=BuildMode.NORMAL
-        )
+    plain = BuildDerivationRequest(
+        drv_path=DRV, derivation=BasicDerivation(platform=platform, builder="/bin/sh"), build_mode=BuildMode.NORMAL
     )
+    build_id, answer = await queue.enqueue(with_terms(plain, terms))
     a = _store("a", {"x86_64-linux": {"kvm"}})
     b = _store("b", {"aarch64-linux": {"big-parallel"}})
     b.asked_systems = asked
@@ -159,3 +162,11 @@ async def test_a_native_build_that_lacks_features_names_the_features_of_its_syst
         "Required features: {big-parallel}",
         "Available features: {kvm}",
     ]
+
+
+@pytest.mark.anyio
+async def test_a_memory_limit_that_no_store_can_hold_is_named_as_the_rules() -> None:
+    """The feature is pynixd's own name: nobody finds it in the derivation."""
+    lines = await _refusal("x86_64-linux", {"pynixd-memory-limit"}, terms=Terms(memory=16 << 30))
+
+    assert "A rule gives the build a memory limit of 16 GiB, and no such store can hold it to that" in lines

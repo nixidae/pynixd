@@ -187,7 +187,8 @@ class ReverseInitiator:
         local = self._ctx.stores.get(LOCAL_STORE_ID)
         sandbox = local.sandbox_builder if local is not None else None
         plugin_features = sandbox.plugin_features if sandbox is not None else frozenset[str]()
-        system_features = sorted({*settings.offered_features, *plugin_features})
+        term_features = sandbox.term_features if sandbox is not None else frozenset[str]()
+        system_features = sorted({*settings.offered_features, *plugin_features, *term_features})
 
         self._registration_info: dict[str, object] = {
             "store_id": store_id,

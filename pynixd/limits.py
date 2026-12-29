@@ -7,7 +7,10 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
+from pynixd_store.builder.cgroup import size_words
+
 from .reach import RouteSource
+from .terms import NO_TERMS, Terms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -19,6 +22,7 @@ class Limit(enum.StrEnum):
     CORES = "cores"
     TIMEOUT = "timeout"
     MAX_SILENT = "maxSilent"
+    MEMORY = "memory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +31,16 @@ class SetLimit:
     rule: str
     """The rule that set it: a file of the host, or a client's option."""
     owner: RouteSource
+
+
+def terms_from(limits: Mapping[Limit, SetLimit]) -> Terms:
+    """What of *limits* the builder has to know as a term: Nix has no setting for it (:mod:`pynixd.terms`)."""
+    memory = limits.get(Limit.MEMORY)
+    return NO_TERMS if memory is None else Terms(memory=memory.value)
+
+
+def _shown(key: Limit, value: int) -> str:
+    return size_words(value) if key is Limit.MEMORY else str(value)
 
 
 def limit_words(limits: Mapping[Limit, SetLimit]) -> list[str]:
@@ -51,7 +65,8 @@ def plan_words(builds: Iterable[tuple[str, Mapping[Limit, SetLimit]]]) -> list[t
     for (rule, keys), (values, names) in found.items():
         columns = zip(keys, zip(*values, strict=True), strict=True)
         parts = [
-            f"{key} = {min(column)}" + (f" to {max(column)}" if min(column) < max(column) else "")
+            f"{key} = {_shown(key, min(column))}"
+            + (f" to {_shown(key, max(column))}" if min(column) < max(column) else "")
             for key, column in columns
         ]
         said.append((f"'{rule}' sets {', '.join(parts)}", names))
@@ -61,17 +76,22 @@ def plan_words(builds: Iterable[tuple[str, Mapping[Limit, SetLimit]]]) -> list[t
 _TIMED_OUT: Final = re.compile(r"timed out after (\d+) seconds( of silence)?")
 """Nix's words (``derivation-building-goal.cc``), and those of pynixd's sandbox, which say which limit it was."""
 
+_AT_THE_MEMORY_LIMIT: Final = re.compile(r"ended by the memory limit of (.+?), on ")
+""":func:`~pynixd_store.builder.local.memory_limit_message`, of this host or of a builder."""
+
 
 def what_ended(message: str, limits: Mapping[Limit, SetLimit], *, of_another: bool = False) -> str | None:
-    """The rule among *limits* whose time ended a build that failed with *message*, or ``None`` when it was no rule.
+    """The rule among *limits* that ended a build which failed with *message*, or ``None`` when it was no rule.
 
     *of_another*: the limits are of the client that started the build, and not of the one that reads this.
     """
-    ended = _TIMED_OUT.search(message)
-    if ended is None:
+    if (ended := _TIMED_OUT.search(message)) is not None:
+        ways = [Limit.MAX_SILENT] if ended[2] else [Limit.TIMEOUT, Limit.MAX_SILENT]
+    elif (ended := _AT_THE_MEMORY_LIMIT.search(message)) is not None:
+        ways = [Limit.MEMORY]
+    else:
         return None
-    ways = [Limit.MAX_SILENT] if ended[2] else [Limit.TIMEOUT, Limit.MAX_SILENT]
-    found = {key: limits[key] for key in ways if key in limits and limits[key].value == int(ended[1])}
+    found = {key: limits[key] for key in ways if key in limits and _shown(key, limits[key].value) == ended[1]}
     if of_another:
         found = {
             key: replace(limit, rule="a rule of another client") if limit.owner is RouteSource.CLIENT else limit

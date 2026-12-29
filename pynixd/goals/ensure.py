@@ -29,6 +29,7 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..build_result import result_succeeded
+from ..limits import terms_from
 from ..reach import RouteSource
 from ..routes import RouteError, RouteResult, RuleFailure
 from ..serde import (
@@ -43,7 +44,7 @@ from ..serde import (
 from ..session import detached
 from ..staging import InputsUnavailable
 from ..store.base import unmarked
-from ..system_features import required_features, vouched_for
+from ..system_features import required_features, vouched_for, with_terms
 from .built import Under
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
@@ -329,7 +330,14 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _hold_ahead(self, drv_path: StorePath, parsed: Derivation) -> None:
         """Count the build this goal will run once its inputs exist, so a pool can launch for it early."""
-        if await self.engine.expect(str(drv_path), outline(parsed), self.build_mode, list(self._watchers), self._route):
+        if await self.engine.expect(
+            str(drv_path),
+            outline(parsed),
+            self.build_mode,
+            list(self._watchers),
+            self._route,
+            terms_from(self._limits),
+        ):
             self._ahead = str(drv_path)
 
     async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
@@ -741,10 +749,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             cut_off.result = _only_wanted_outputs(cut_off.result, selected_outputs)
             return cut_off.with_dynamic_outputs(self.derived_path.base_store_path())
 
-        request = BuildDerivationRequest(
-            drv_path=build_drv_path,
-            derivation=basic,
-            build_mode=self.build_mode,
+        request = with_terms(
+            BuildDerivationRequest(drv_path=build_drv_path, derivation=basic, build_mode=self.build_mode),
+            terms_from(self._limits),
         )
         build_goal = await self.engine.get_build_derivation_goal(request)
         if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
@@ -1782,6 +1789,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return False
         known_paths = all(path and path.base() for path in parsed.output_paths().values())
         features = required_features(parsed.required_system_features, known_paths=known_paths)
+        features |= terms_from(self._limits).features
         return await self.engine.builds_elsewhere(
             parsed.platform, features, options, list(self._watchers), route=self._route
         )

@@ -138,7 +138,9 @@ def test_the_cgroup_counts_the_oom_kills(tmp_path: Path) -> None:
     (tmp_path / "memory.peak").write_text("4096\n")
     (tmp_path / "io.stat").write_text("")
     (tmp_path / "memory.events").write_text("low 0\nhigh 0\nmax 3\noom 1\noom_kill 2\noom_group_kill 0\n")
+    (tmp_path / "memory.events.local").write_text("low 0\nhigh 0\nmax 3\noom 3\noom_kill 2\noom_group_kill 0\n")
     assert read(tmp_path).oom_kills == 2
+    assert read(tmp_path).own_limit_hits == 3
 
 
 async def test_the_cores_it_ran_with_come_from_the_smaller_of_cap_and_client_then_the_store() -> None:

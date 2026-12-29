@@ -22,10 +22,12 @@ from ..serde import (
     BuildDerivationResponse,
     BuildResult,
     BuildResultStatus,
+    LogNext,
 )
 from ..session import detached
 from ..session_options import DaemonHeader, limited
 from ..store.base import unmarked
+from ..system_features import terms_of
 from .goal import ExecutionGoal
 from .results import GoalResult, goal_failure
 
@@ -119,9 +121,9 @@ def _timed_out(seconds: int) -> BuildDerivationResponse:
 def _with_the_rule(
     response: BuildDerivationResponse, limits: Mapping[Limit, SetLimit], *, of_another: bool = False
 ) -> BuildDerivationResponse:
-    """*response*, with the rule that set the time after which the build ended."""
+    """*response*, with the rule that set the limit at which the build ended."""
     result = response.result
-    if not limits or result.status != BuildResultStatus.TIMED_OUT:
+    if not limits or result_succeeded(result):
         return response
     said = what_ended(str(result.error_msg), limits, of_another=of_another)
     if said is None:
@@ -294,8 +296,15 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         except DelegationLoopError as exc:
             return goal_failure(str(exc))
         queued = self.engine.ctx.scheduler.queue.by_id.get(build_id)
-        if queued is not None and self.limits and queued.options is runs_with:
+        if queued is not None and queued.request is self.request:
             queued.limits = self.limits
+        elif queued is not None and (mine := terms_of(self.request)) != (theirs := terms_of(queued.request)):
+            log.info("build_terms_of_another", build_id=int(build_id), terms=theirs.words(), left=mine.words())
+            text = (
+                f"pynixd: this build started before, for another request. It has {theirs.words()}, not {mine.words()}\n"
+            )
+            for client in list(self._subscribers):
+                await client.send(LogNext(text=text))
         # The build is on the queue now, so the next root goal of the request
         # may enqueue behind it and the order of the queue decides. Issue nixidae/nixidae#246.
         self._reached_the_queue.set()

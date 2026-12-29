@@ -43,6 +43,8 @@ from pynixd.provisioning.provisioner import Provisioner, store_id_of, token_sha2
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
+from pynixd.system_features import with_terms
+from pynixd.terms import TERM_FEATURES, Terms
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError
@@ -741,7 +743,7 @@ def test_a_pools_plugins_add_their_features_and_appear_once() -> None:
             "derivation_plugins": [{"kind": "impure-cache"}],
         }
     )
-    assert pool.all_features == {"big", "impure-cache"}
+    assert pool.all_features == {"big", "impure-cache"}, "only Linux has the cgroups of a memory limit"
     assert pool_of(pool).features == frozenset({"big", "impure-cache"})
     with pytest.raises(ValueError, match="more than once"):
         ProvisioningPoolSettings.model_validate(
@@ -1399,13 +1401,29 @@ async def test_a_queued_build_no_store_took_is_backlog(
 KVM_AHEAD = dataclasses.replace(ARM_AHEAD, features=frozenset({"kvm"}))
 
 
-async def _prove(world: _World, *machines: set[str]) -> None:
-    """Join machines of the pool `arm`, each launched after the last one joined, that prove these features."""
+async def _prove(world: _World, *machines: set[str], old: bool = False) -> None:
+    """Join machines of the pool `arm`, each launched after the last one joined, that prove these features, and that they can
+    hold a memory limit when they are not *old*."""
+    proves = frozenset() if old else TERM_FEATURES
     for n, features in enumerate(machines):
         world.now += 1
-        store = MockStore(f"provisioned-proves-{n}", feature_matrix={"aarch64-linux": features})
+        store = MockStore(f"provisioned-proves-{n}", feature_matrix={"aarch64-linux": features | proves})
         store.pool = "arm"
         world.scheduler.on_store_added(store)
+
+
+async def test_machines_of_an_old_installer_end_a_build_with_a_memory_limit(tmp_path: Path) -> None:
+    """A template can pin an installer that knows no memory limit: two machines say so, and no third is rented."""
+    async with _beside_pods(tmp_path, claim_weight=3.0) as (world, _):
+        limited = await world.want("limited", 600)
+        limited.request = with_terms(limited.request, Terms(memory=1 << 30))
+        plain = await world.want("plain", 600)
+        assert world.scheduler.launchable(limited)
+
+        await _prove(world, set(), set(), old=True)
+
+        assert not world.scheduler.launchable(limited)
+        assert world.scheduler.launchable(plain)
 
 
 async def test_machines_that_prove_less_narrow_their_pool_and_warn(tmp_path: Path) -> None:
@@ -1442,9 +1460,9 @@ async def test_a_ticket_declares_the_prediction_after_a_narrowing(tmp_path: Path
 async def test_a_machine_that_proves_the_feature_restores_the_prediction(tmp_path: Path) -> None:
     async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
         await _prove(world, set(), set())
-        assert world.provisioner.pools[0].features == frozenset()
+        assert world.provisioner.pools[0].features == TERM_FEATURES
         await _prove(world, {"kvm"})
-        assert world.provisioner.pools[0].features == {"kvm"}
+        assert world.provisioner.pools[0].features == {"kvm"} | TERM_FEATURES
 
 
 async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:
@@ -1462,10 +1480,10 @@ async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
     derivation = BasicDerivation(
         platform="aarch64-linux", builder="", env={"requiredSystemFeatures": "big-parallel", "preferLocalBuild": "1"}
     )
-    assert await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [])
+    assert await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [], terms=Terms(memory=1 << 30))
     kind = AheadKind(
         "aarch64-linux",
-        frozenset({"big-parallel"}),
+        frozenset({"big-parallel", "pynixd-memory-limit"}),
         BuildMode.NORMAL,
         build_local=True,
         builders=None,

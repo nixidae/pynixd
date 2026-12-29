@@ -209,6 +209,7 @@ class _Scheduler(FakeScheduler):
         self, request: BuildDerivationRequest, *, outputs_here: bool = True, **kwargs: Any
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         self.outputs_here = outputs_here
+        self.queued.request = request
         return await super().build_derivation(request, **kwargs)
 
 

@@ -57,6 +57,7 @@ class _Ctx:
 def test_the_builder_declares_its_plugins_features() -> None:
     class _Sandbox:
         plugin_features = frozenset({"impure-cache"})
+        term_features = frozenset({"pynixd-memory-limit"})
         only_no_chroot = False
 
     class _Local:
@@ -68,7 +69,7 @@ def test_the_builder_declares_its_plugins_features() -> None:
 
     settings = ReverseInitiatorSettings(system_features=["aws-spot-big"])
     initiator = reverse_client.ReverseInitiator(_WithPlugins(), settings)  # type: ignore[arg-type]
-    assert initiator._registration_info["system_features"] == ["aws-spot-big", "impure-cache"]  # noqa: SLF001
+    assert initiator._registration_info["system_features"] == ["aws-spot-big", "impure-cache", "pynixd-memory-limit"]  # noqa: SLF001
 
 
 @pytest.mark.parametrize(("configured", "sent"), [(6, 6), (None, os.process_cpu_count() or 1)])
@@ -117,3 +118,13 @@ async def test_the_declared_cores_cap_the_store_s_cores(sent: object, cores: int
     store.monitor.health = SystemHealth(cores=48.0)
 
     assert store.cores == cores
+
+
+async def test_a_builder_cannot_declare_a_memory_limit() -> None:
+    """A ticket's features are the pool's guess, and an old installer repeats them. The builder's own matrix says this one."""
+    reg = {"systems": ["x86_64-linux"], "system_features": ["aws-big", "pynixd-memory-limit"]}
+    store = ReverseStore(reverse_spec(reg, "builder1"), object())  # type: ignore[arg-type]
+    assert store.adopted({"x86_64-linux": set()}) == {"x86_64-linux": {"aws-big"}}
+    assert store.adopted({"x86_64-linux": {"pynixd-memory-limit"}}) == {
+        "x86_64-linux": {"aws-big", "pynixd-memory-limit"}
+    }
