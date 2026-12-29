@@ -71,13 +71,14 @@ needs no credentials.
    does not find the volume, and makes a new one.
 2. **Launch.** Before `RunInstances`, the provider finds the volume, or
    creates it in the AZ of the template's subnet, and launches into that
-   AZ. Without a subnet, it takes the region's first AZ. The volume id goes
+   AZ. Without a subnet, it takes the region's first AZ. While another
+   instance still has the volume, it launches nothing (`StillHeld`), and the
+   provisioner asks again each heartbeat: bare metal takes 4 to 6 minutes to
+   end, longer than a new machine waits (nixidae/nixidae#2414). The volume id goes
    into the user data and a tag of the instance. `launch` returns at
    `RunInstances`.
-3. **Attach.** `AttachVolume` needs a running instance, and the last
-   instance may still hold the volume while it ends (`reconcile` ends every
-   machine at each pynixd start). So the attach is a state each provisioner
-   step converges to, not a wait: a running machine of the pool whose
+3. **Attach.** `AttachVolume` needs a running instance. So the attach is a
+   state each provisioner step converges to, not a wait: a running machine of the pool whose
    volume is `available` gets `AttachVolume`. The bootstrap deadline and
    `launch_timeout` bound it: a machine that never gets the volume never
    registers, and the provisioner ends it.

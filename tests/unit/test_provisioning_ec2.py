@@ -39,7 +39,7 @@ from pynixd.provisioning.ec2 import (
     run_params,
     store_device,
 )
-from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError
+from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError, StillHeld
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -308,6 +308,24 @@ async def test_a_later_launch_reuses_the_volume_and_its_zone(ec2: tuple[FakeEc2,
     run = next(call for call in fake.calls if call["Action"] == "RunInstances")
     assert run["Placement.AvailabilityZone"] == "eu-north-1c"
     assert store_device("vol-old") in base64.b64decode(run["UserData"]).decode()
+
+
+async def test_no_machine_starts_while_another_one_holds_the_volume(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    """It would wait for the volume past its bootstrap deadline, power off, and hold the volume from the next one: a
+    loop of machines that never build, nixidae/nixidae#2414. No fresh store in another zone either."""
+    fake, provider = ec2
+    fake.volumes.append(
+        _Volume("vol-old", "eu-north-1c", {STORE_VOLUME_TAG: "me/big"}, state="in-use", attached_to="i-old")
+    )
+
+    with pytest.raises(StillHeld, match=r"vol-old.*i-old"):
+        await provider.launch("big", BIG_TAGS, TICKET)
+    assert "RunInstances" not in fake.actions()
+    assert "CreateVolume" not in fake.actions()
+
+    fake.volumes[0].state, fake.volumes[0].attached_to = "available", None
+    await provider.launch("big", BIG_TAGS, TICKET)
+    assert fake.actions().count("RunInstances") == 1
 
 
 async def test_another_owners_volume_is_not_taken(ec2: tuple[FakeEc2, Ec2Provider]) -> None:

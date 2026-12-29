@@ -265,6 +265,8 @@ Know this before you turn it on:
 - **It is in one availability zone.** When AWS has no capacity there, pynixd logs
   `store_volume_skipped` and starts a machine with an empty store in another zone. A
   template with a `subnet_id` has only the zone of that subnet.
+- **One machine has it at a time.** After a machine ends, the next one starts when AWS has
+  taken the volume back, which takes 4 to 6 minutes for bare metal. The client reads `the last one still holds its disk`.
 - **Its tag holds the host name of pynixd and the name of the template.** When one of
   them changes, pynixd makes a second volume, and you pay for both. Set
   `provisioning.owner` if the host name can change.

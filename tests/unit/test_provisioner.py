@@ -30,7 +30,15 @@ from pynixd.context import PynixdContext
 from pynixd.pressure import BuildLimit
 from pynixd.provisioning.decide import Backlog, EndReason, pool_of
 from pynixd.provisioning.demand import backlogs
-from pynixd.provisioning.provider import INSTANCE_TAG, OWNER_TAG, Machine, MachineState, NoCapacity, ProviderError
+from pynixd.provisioning.provider import (
+    INSTANCE_TAG,
+    OWNER_TAG,
+    Machine,
+    MachineState,
+    NoCapacity,
+    ProviderError,
+    StillHeld,
+)
 from pynixd.provisioning.provisioner import Provisioner, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
@@ -60,6 +68,7 @@ class _Provider:
         self.machines_: dict[str, Machine] = {}
         self.user_data: dict[str, str] = {}
         self.capacity = 10
+        self.refusal: ProviderError = NoCapacity("full")
         self.launches = 0
         self.terminated: list[str] = []
         self.converged: list[list[str]] = []
@@ -70,7 +79,7 @@ class _Provider:
         self.launches += 1
         live = [m for m in self.machines_.values() if m.state is not MachineState.ENDED]
         if len(live) >= self.capacity:
-            raise NoCapacity("full")
+            raise self.refusal
         provider_id = f"{template}-{len(self.machines_) + 1}"
         self.machines_[provider_id] = Machine(provider_id, MachineState.PENDING, dict(tags))
         self.user_data[provider_id] = user_data
@@ -902,6 +911,22 @@ async def test_a_long_build_whose_launch_fails_goes_to_the_pods(
     assert world.scheduler.trigger_event.is_set(), "the step that failed runs the pass that drops the claim"
     await world.scheduler.schedule()
     assert placed == {build.build_id: PODS}
+
+
+async def test_a_pool_waits_for_what_its_last_machine_holds(world: _World) -> None:
+    world.provider.capacity = 0
+    world.provider.refusal = StillHeld("ec2: vol-1 is attached to i-old")
+    build = await world.want("1", seconds=1)
+
+    await world.provisioner.step()
+
+    assert b"waits for a machine of pool 'arm': the last one still holds its disk" in build.log_bytes()
+    assert b"vol-1" not in build.log_bytes(), "the provider's own words reached a client"
+    assert await world.records.provisioned.live() == []
+    world.provider.capacity = 1
+    world.now += 31
+    await world.provisioner.step()
+    assert [m.state for m in world.provider.machines_.values()] == [MachineState.PENDING]
 
 
 @pytest.mark.parametrize("env", [{}, {"preferLocalBuild": "1"}], ids=["ordinary", "prefer-local"])

@@ -53,6 +53,10 @@ class NoCapacity(ProviderError):
     """The provider has no machine of this kind to give now."""
 
 
+class StillHeld(NoCapacity):
+    """The last machine has not let go yet of what this one needs, such as its store volume."""
+
+
 class NotFound(ProviderError):
     """The provider knows no such machine or template."""
 

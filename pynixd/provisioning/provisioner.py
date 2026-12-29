@@ -61,7 +61,7 @@ from .decide import (
 )
 from .demand import backlogs, counts, counts_without_store, launchable, reaches_pools, want_of, wants
 from .proof import PoolProof
-from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError
+from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError, StillHeld
 from .ticket import JoinTicket, Lease
 
 if TYPE_CHECKING:
@@ -546,7 +546,12 @@ class Provisioner:
         except NoCapacity as error:
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
             await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())
-            await self._tell_waiting(pool_name, f"its provider has none free now{again}")
+            why = (
+                "the last one still holds its disk"
+                if isinstance(error, StillHeld)
+                else "its provider has none free now"
+            )
+            await self._tell_waiting(pool_name, f"{why}{again}")
             return False
         except ProviderError:
             log.warning("provisioning_launch_failed", pool=pool_name, exc_info=True)

@@ -29,7 +29,7 @@ from botocore.parsers import create_parser
 from botocore.serialize import create_serializer
 from botocore.session import Session
 
-from .provider import OWNER_TAG, Machine, MachineState, NoCapacity, NotFound, ProviderError
+from .provider import OWNER_TAG, Machine, MachineState, NoCapacity, NotFound, ProviderError, StillHeld
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -404,7 +404,11 @@ class Ec2Provider:
         raise NoCapacity("; ".join(refused))
 
     async def _store_volume(self, template: str, spec: Ec2TemplateSettings, tags: Mapping[str, str]) -> tuple[str, str]:
-        """The id and zone of *template*'s store volume, made in the subnet's zone the first time."""
+        """The id and zone of *template*'s store volume, made in the subnet's zone the first time.
+
+        :exc:`StillHeld` while another machine has it. Bare metal takes 4 to 6 minutes to end, and a machine that waits
+        for the volume meanwhile is paid for, and powers off at its :attr:`bootstrap_deadline`. nixidae/nixidae#2414.
+        """
         if spec.store_volume is None:
             raise ProviderError(f"ec2: template {template!r} has no store volume")
         key = f"{tags.get(OWNER_TAG, '')}/{template}"
@@ -419,6 +423,9 @@ class Ec2Provider:
         )
         if len(live) > 1:
             log.warning("store_volume_several", key=key, volumes=[str(one["VolumeId"]) for one in live])
+        if live and live[0]["State"] == "in-use":
+            holders = ", ".join(str(one["InstanceId"]) for one in live[0].get("Attachments") or [])
+            raise StillHeld(f"ec2: store volume {live[0]['VolumeId']} is attached to {holders or 'another machine'}")
         if live:
             return str(live[0]["VolumeId"]), str(live[0]["AvailabilityZone"])
         zone = await self._zone(spec)
