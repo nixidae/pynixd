@@ -1,6 +1,6 @@
 # What a rule decides
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 to 4](#steps) are built: the settings, the option, the plugin's class, the rules of the host, the facts and their [reference](../rules.md), and the [places](#places).
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. [Steps 1 to 5](#steps) are built: the settings, the option, the plugin's class, the rules of the host, the facts and their [reference](../rules.md), the [places](#places) and the [limits](#limits).
 
 A rule becomes the way to say how pynixd treats single builds: where they run, with which limits, and in which sandbox. The
 host can have rules of its own, in files. A rule stays a function from facts to data. pynixd's core carries the data out, and the settings of
@@ -147,7 +147,7 @@ no client, asks none. Three kinds of builds never come to a rule, as today:
 - `builtin:fetchurl` and its like.
 
 **One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool` or `builders`), the
-**limits**, the **sandbox**. For each group, the last rule that gives any key of it decides the whole group. So a place never has halves of two rules. `null` is the same as no key.
+**limits**, the **sandbox**. For the place and the sandbox, the last rule that gives any key of the group decides the whole group. So a place never has halves of two rules. Each [limit](#limits) is decided for itself. `null` is the same as no key.
 pynixd checks a pool after this: one that nobody gets does not fail a build. A rule that raises fails the build, wherever it stands in the order.
 
 **Who wins about the place**: the client's rule, then the client's session (`builders`, `pynixd-pool`, `pynixd-pool-only`), then the host's rules, then pynixd. The nearer
@@ -174,7 +174,7 @@ a preference of the host's trusted clients. It is no guard.
 | | `pool.only = false` | each store that pynixd has anyway may take it too. The pool starts a machine only when all are busy. See [Places](#places) | built | yes |
 | | `pool.next = [ … ]` | the pools after `name`, for when it has no machine | built | yes |
 | | `builders = [ … ]` | these stores only; `local` is this host | built | yes |
-| limits | `limits.cores`, `timeout`, `maxSilent` | how much the build may take. `limits.timeout` is the build's; `pool.timeout` is the wait for a machine | 5 | yes |
+| limits | `limits.cores`, `timeout`, `maxSilent` | Nix's settings `cores`, `timeout` and `max-silent-time`, for this build. See [Limits](#limits) | built | yes |
 | | `limits.memory` | never more than the build gets without the key | 6 | yes |
 | sandbox | `sandbox.env` | variables of the builder | 6 | no: `rules.allow.env`, a list of names |
 | | `sandbox.hostPaths` | paths of the builder's host, read-only unless the entry says `write` | 6 | no: `rules.allow.hostPaths`, a list of directories |
@@ -197,8 +197,9 @@ only one has the key:
 | --- | --- |
 | a place | the wish that waits for nothing wins, as today |
 | `throw` | only the client whose rule throws fails; the build goes on for the other |
-| `cores`, `memory` | the larger value. A client without the key asks for the default |
-| `timeout`, `maxSilent` | each client's own, as today: it leaves, and the build ends when nobody is left |
+| `cores` | the first client's, as with its option `cores` today |
+| `timeout`, `maxSilent` | the first client's end the build, for all. A later client with a shorter one leaves alone. Both as with the options today |
+| `memory` | open, step 6 |
 | `env`, `hostPaths`, `plugins` | the same answer, or the second client gets an error that names the first build. Two results for one path must not be a matter of who came first |
 
 ### Places
@@ -271,6 +272,64 @@ Limits that stay:
 - `next` with `only = false`: a pool with a shorter `pressure_wait` starts its machine first.
 - `--max-jobs 0` with `builders = [ "local" ]` fails, as in Nix.
 
+### Limits
+
+Step 5, built.
+
+```nix
+{ limits.cores = 4; }                                # at most 4 cores
+{ limits = { timeout = 6 * 3600; maxSilent = 0; }; } # six hours, and it may be silent all the time
+```
+
+**A limit is the client's option, for one build.** A build has two sets of options:
+
+| Options | Who reads them |
+| --- | --- |
+| the **session's**, as the client sent them | where the build may run (`Scheduler.reach`), the external builders, and what counts for the whole request: `max-jobs` and `keep-going` (`BuildQueue.enqueue`) |
+| the **build's**: the same with the rule's `cores`, `timeout` and `max-silent-time` in it (`limited`) | `QueuedBuild.options`, and this client's own wait (`_wait_within_my_limits`) |
+
+`QueuedBuild.options` reaches all that needs a limit already: the choice of the cores by memory (`choose_cores`), the size of a pod (`size_pod`), pynixd's sandbox (`build_overrides`, also under `enforce_sandbox`),
+each builder with `SetOptions` (`builder_options`), and a successor in a hand-over. So no protocol, no placement and no table changes. A connection is never used again for other options (`get_or_create_conn`), so the limit of one build does not stay for the next one.
+The client's own wait must read the same set: with the session's, a client with `timeout = 3600` leaves a build after an hour for which its rule says six.
+
+**The values are Nix's.** Whole numbers from 0 to 2³¹ − 1. The wire carries two of them as 32 bits without a sign, and a larger one would break the connection to a builder after the inputs are built. `cores = 0` is all cores of the machine; `timeout = 0` and `maxSilent = 0` are no limit. A name that the rule leaves out keeps what the client's options say.
+`cores` is what the build reads as `NIX_BUILD_CORES`: a build that does not look at it takes more. Fewer than the rule says when the memory, the store's `build_cores` or an attempt that the OOM killer ended allow fewer. The memory counts only for a build that pynixd measured before: the first one gets the rule's number, also above the cores of the machine, as Nix gives the client's.
+`timeout` counts from the start of each attempt, and `pool.timeout` is the wait for a machine. `maxSilent` has its name from nixpkgs' `meta.maxSilent`.
+
+**A rule wins over the client's options, also a rule of the host.** This is another order than for a [place](#rules-of-the-host). The options of a session hold what the user's `nix.conf` says, and nothing marks what came from the command line. So pynixd cannot tell `--cores 1` from a default.
+The rule is about this build, and the options are about all of them. A user who wants another value sends a rule, or `--option pynixd-host-rules false`. A stock `nix` can do neither, so a host's rule turns its `--timeout 60` into the rule's time.
+
+| Option | | |
+| --- | --- | --- |
+| The rule replaces the option | chosen | can raise too: one build that is silent for two hours, on a host with `max-silent-time = 3600` |
+| The smaller of both | refused | a rule could never raise a limit, and a host could not lift `max-silent-time` for one build |
+| The larger value of all clients that wait | refused | needs a value for each client, and a choice again when one joins or leaves. Nobody has it for `--cores` today |
+
+**Rules together.** For each limit, the last rule that sets it wins. Limits do not contradict each other as places do, so a client's `limits.cores` leaves the host's `limits.timeout` alone. The limits of a host's rule count also when the client
+names a place, and for a check or a repair.
+
+**A client that sends no options**, such as `ssh-ng://`: the build's options start from this host's `nix.conf` (`DaemonHeader`), as Nix's build hook sends those of its host. `max-jobs` is 1 and not the host's: a successor would read the host's 0 as "not here". Without a limit, such a build has no options, as today.
+The host's `timeout` is not among them, so a builder keeps its own; Nix's hook does send it. The client's own wait gets only the times of the rules: it asked for no other.
+
+**The answer has two parts.** `GoalEngine.planned_route` gives a `Ruling`: a place or none, and the limits, each with its rule. A `Reach` must not carry limits: it replaces the session's `--builders`, and a rule with a limit alone says nothing about the place.
+
+**What a client reads.** The plan says `'FILE' sets cores = 4, timeout = 3600 for 2 of 57 builds: …`. No line before each build: a limit can be for all of them. A rule can compute a limit, so values that differ are one line with a range: `timeout = 60 to 900`. A build that ends at a limit fails with Nix's words, `timed out after 3600 seconds`, and then the rule that set *this* limit, also for a client that joined (`what_ended`).
+A client's rule that names neither a place nor a limit "says nothing about any of 57 builds", in place of "names no place".
+
+**Seen by the operator.** `route_taken` in the log has the limits too. `pynixd_routes_total` gets the result `limits`, for a rule that gives limits and no place that counts.
+
+**Two faults of today that this step repairs**, as a rule makes them common. Both are there with `--cores`:
+
+- `choose_cores` reserved memory for the cores of the store, and sent the client's larger number (64 on a machine with 16).
+- After an OOM kill on a Nix daemon, `ran_with` answered the store's cores and not the client's smaller number, so the next attempts had the same cores.
+
+Limits that stay:
+
+- The first client's options run a shared build. A second client's rule changes only that client's own wait, and only when its time is shorter. So its plan can name a limit that does not count.
+- The first client's `timeout` ends the build also for a client that joined and has none (nixidae/nixidae#2427). It ends it for a client that another Nix speaks for (`BuildDerivation`) too.
+- When the first client leaves, its limits stay with the build.
+- A build that another build starts (recursive Nix) has an untrusted client, so no rule limits it.
+
 ### What a rule can read
 
 `drv` gets as much as pynixd knows before the inputs are built. New facts, with where they come from:
@@ -322,7 +381,7 @@ recorded passes with the factor, to see which builds move.
 2. **`rules.files`**. Built. With the check, the three places that do it, the order of the rules, and `pynixd-host-rules`. The answer was `pool` only. This is what a host waits for.
 3. **Facts and the reference.** Built. The history of all builds of a plan is read in one go: 0.11 ms for each build, for time and memory. One read for each build and question took 0.66 ms (1,000 builds, 115,000 rows, a busy host).
 4. **Places.** Built. [Above](#places). In two parts, each with its tests: first `only` and `builders`, then `next`, which alone changes the provisioner.
-5. **Cores and times.**
+5. **Cores and times.** Built. [Above](#limits).
 6. **Memory and the sandbox.** Needs the grant and a design of its own. `rules.allow` comes with it: before, it would be a setting that allows nothing.
 7. **Weights**, if the case turns up.
 
@@ -373,7 +432,7 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 - The way back is the old generation, with the old key. No table changes.
 - `pynixd-route` works before and after. A hand-over back to an older pynixd drops the `pynixd-rule` of a session that is still open, and logs it: its next build runs without the rule.
 - A pool in a host's rule makes builds that wait for a machine more frequent. While one waits, an upgrade restarts pynixd, as today.
-- An older pynixd refuses a rule that uses the keys of step 4 (`builders`, `only`, `next`), with the name of the key. So the way back is with the old rule.
+- An older pynixd refuses a rule that uses the keys of step 4 (`builders`, `only`, `next`) or `limits`, with the name of the key. So the way back is with the old rule.
 - An old pynix sends no `pynixd-host-rules`. A new option to an old pynixd gets the warning of today for unknown `pynixd-` options.
 
 ## Tests
@@ -400,6 +459,12 @@ A request with N files waits N × 5 s at most, once. That is a cost of the host'
 | Two clients | the table of `test_pool_only.py`, with builders; the line of the one that rests; a `timeout` does not run while another rule's builders count |
 | A session with two pools | the order of the settings |
 | The guest `tests.provisioning` | a rule with two pools, where the first has no capacity |
+| Limits: the values | a negative number, one above 2³¹ − 1, a fraction, a text and `true` fail the build; 0 lifts a limit of the options; Nix's old names (`build-cores`, …) do not win over the rule |
+| Limits: the two sets of options | the goal gives the queue the build's options and keeps the session's for the request: a limited and an unlimited build in one request with no options, with `max-jobs` and `keep-going` read after each. A rule that raises the same client's limit: the client stays |
+| Limits: the cores | a client with more cores than the store, with a memory model: the build gets what was reserved. An OOM kill with fewer cores than the store's: the next attempt has half of the client's |
+| Limits: a client with no options | the build has the limits and this host's defaults, and `max-jobs` 1 on a host with 0 |
+| Limits: rules together | host and client, each with a place, limits, both; a session with `--builders` and a rule with limits alone; a check |
+| Limits: a real build | functional: a rule ends a silent build, and the client reads which one; a build reads `NIX_BUILD_CORES`; the next build of the same session has no limit |
 | The guest `tests.provisioning` | with a file in the settings and *no* option, one of two derivations goes to the machine, and the client reads which file sent it |
 
 `test_routes.py`, `nel.py` and `build-routes.md` change names. The guide gets the host's rule as its first way.
@@ -448,6 +513,25 @@ Two reviews of [Places](#places) on 2026-12-29, one for faults and one for a sim
 | Drop the line for a rule that another rule beats | refused | the client reads why its build is elsewhere; it is one condition |
 | The review of the code: a fault of a machine during a hand-over no longer sent the build to the successor; two pools that both refuse filled the client's log in turns; builders that cannot build it failed after the inputs; a check of a pool's rule stayed with the old process | accepted | each has a test |
 | A dead builder of one client fails the other's build; two bad machines end a build | stated | rare, and the second is there to limit the cost |
+
+Two reviews of [Limits](#limits) on 2026-12-29, one for faults and one for a simpler design:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| The page does not say who reads the session's options and who the build's. With the wrong one, a client leaves its own build at its old limit, or one build changes `max-jobs` and `keep-going` of the request | accepted | true for both; the table above |
+| Decide each limit apart, and not the group | accepted | limits do not contradict each other |
+| No line before each build | accepted | `limits.cores` can be for all of them. The plan and a build that ends at its limit name the rule |
+| Defaults with `max-jobs = 0` lose the local builds after a hand-over | accepted | 1 |
+| More cores than the store, and the wrong count after an OOM kill | accepted | true with `--cores` too; both repaired here |
+| No largest number | accepted | 2³¹ − 1 |
+| `build-cores` and `build-max-silent-time` win over the rule on a Nix daemon | accepted | the old names go when the rule sets the new one |
+| "No way to say 'not set'" is false for some clients | accepted | the reason is `nix.conf`, which looks the same |
+| Let the shorter `timeout` win when the client sent one | refused | it can come from `nix.conf` too, and then the host's rule could not raise it |
+| Tell a client that joined that its limits do not count | refused | the plan is the only place that names them, and #2427 is the real repair |
+| No event of its own | accepted | a field of `route_taken` |
+| The review of the code: the error named a limit that had not passed; a rule for the cores gave a client without options this host's `max-silent-time` for its wait; a computed limit made a line for each build; a client that joined did not read whose rule ended the build | accepted | each has a test |
+| Cap the cores of a build that was never measured too | refused | Nix gives the client's number, and nothing is reserved that it could overrun. The page and the reference say it |
+| Test each reader of the options again | refused | each has its test; the new one is at the place where the options are chosen |
 
 ## Open
 

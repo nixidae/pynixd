@@ -42,6 +42,7 @@ from pynixd.routes import (
     Rule,
     RuleFailure,
     RulesOfRequest,
+    Ruling,
     client_rule,
     facts_of,
     package_of,
@@ -495,7 +496,8 @@ async def test_a_route_is_the_pool_and_nothing_else() -> None:
     plugin = Plugin(lambda _facts: {"pool": {"name": "big", "timeout": 300}})
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL) == Reach(
+        ruling = await engine.route(ASKED, DRV, _parsed(), BuildMode.NORMAL)
+        assert ruling.place == Reach(
             frozenset(),
             ("big",),
             not_here=True,
@@ -529,7 +531,7 @@ async def test_a_download_is_not_asked_about() -> None:
     plugin = Plugin(lambda _facts: BIG)
     engine = _engine(World(), plugin)
     async with engine.running():
-        assert await engine.route(ASKED, DRV, _parsed("builtin"), BuildMode.NORMAL) is None
+        assert await engine.route(ASKED, DRV, _parsed("builtin"), BuildMode.NORMAL) == Ruling()
     assert plugin.events == []
 
 
@@ -587,7 +589,7 @@ async def test_a_large_plan_reads_the_facts_in_parts_and_asks_about_each_build(m
 
 async def test_the_plan_says_that_a_rule_names_nothing() -> None:
     said, _ = await _plan(lambda _facts: {})
-    assert said == ["'pynixd-rule' names no place for any of 2 builds\n"]
+    assert said == ["'pynixd-rule' says nothing about any of 2 builds\n"]
 
 
 async def test_the_plan_names_ten_builds_and_counts_the_rest() -> None:
@@ -616,7 +618,7 @@ async def test_a_slow_rule_does_not_hold_a_large_plan(monkeypatch: pytest.Monkey
     [said], plugin = await _plan(lambda _facts: slow(), 50)
     asked = sum(event.startswith("ask") for event in plugin.events)
     assert asked < 10
-    assert said == f"'pynixd-rule' names no place for any of the first {asked} of 50 builds\n"
+    assert said == f"'pynixd-rule' says nothing about any of the first {asked} of 50 builds\n"
 
 
 async def test_a_plan_without_a_rule_asks_nothing() -> None:
@@ -626,7 +628,7 @@ async def test_a_plan_without_a_rule_asks_nothing() -> None:
 
 async def test_the_plan_speaks_of_the_option_that_the_client_sent() -> None:
     said, _ = await _plan(lambda _facts: {}, options=(PynixdOption.ROUTE,))
-    assert said == ["'pynixd-route' names no place for any of 2 builds\n"]
+    assert said == ["'pynixd-route' says nothing about any of 2 builds\n"]
 
 
 async def test_the_plan_warns_of_a_rule_under_both_names() -> None:
@@ -636,19 +638,20 @@ async def test_the_plan_warns_of_a_rule_under_both_names() -> None:
 
 
 async def _ensure(
-    answer: Callable[[], Reach | None], options: tuple[PynixdOption, ...] = (PynixdOption.RULE,)
+    answer: Callable[[], Reach | Ruling | None], options: tuple[PynixdOption, ...] = (PynixdOption.RULE,)
 ) -> tuple[list[tuple[str, str]], Any, _Engine]:
     """What happens for a derivation with one input, under a client with a rule that gives *answer*."""
     EVENTS.clear()
     engine = _Engine()
     engine.child_goal = _Child
 
-    async def route(rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode) -> Reach | None:
+    async def route(rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode) -> Ruling:
         del drv_path, parsed, mode
         assert rules.client is not None
         EVENTS.append(("route", rules.client.text))
         try:
-            return answer()
+            said = answer()
+            return said if isinstance(said, Ruling) else Ruling(said)
         except RouteError as error:
             raise RuleFailure(rules.client, str(error)) from error
 

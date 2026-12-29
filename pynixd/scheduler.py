@@ -796,13 +796,15 @@ class Scheduler:
         absent_inputs: Mapping[StorePath, DeferredPath] | None = None,
         outputs_here: bool = True,
         route: Reach | None = None,
+        runs_with: SetOptionsRequest | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue and trigger the scheduler. *askers* go to :meth:`BuildQueue.enqueue`.
 
         *slot_of* is the derivation of a running build that waits for this one (:attr:`QueuedBuild.slot_of`). *service* is
         what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's. *absent_inputs* are the
         deferred inputs of the build (:attr:`QueuedBuild.absent_inputs`). *outputs_here*: as :meth:`BuildQueue.enqueue`'s.
-        *route* is where the client's rule sends the build (:meth:`routed`), in place of :meth:`reach`.
+        *route* is where the client's rule sends the build (:meth:`routed`), in place of :meth:`reach`. *runs_with*: as
+        :meth:`BuildQueue.enqueue`'s.
         """
         t0 = time.monotonic()
         hint = None
@@ -836,6 +838,7 @@ class Scheduler:
             askers=askers,
             reach=reach,
             outputs_here=outputs_here,
+            runs_with=runs_with,
         )
         queued = self.queue.by_id.get(res[0])
         if queued is not None and here_anyway:

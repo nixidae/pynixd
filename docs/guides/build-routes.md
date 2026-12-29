@@ -3,7 +3,7 @@
 pynixd normally picks the machine for a build. With a **rule**, you decide for single builds. A rule
 is a small function in Nix. The host has it in a file, for every command, or you send it with one command. pynixd asks it
 about each derivation that it must really build, and the answer can send that build to a [pool](cloud-builders.md) of rented machines, keep it
-on [certain builders](#choose-the-place), or [refuse it](#refuse-a-build). Every other build goes where it always goes.
+on [certain builders](#choose-the-place), [limit its cores and its time](#limit-a-build), or [refuse it](#refuse-a-build). Every other build goes where it always goes.
 
 No output path changes, because the rule is not part of any derivation. The feature is called NEL, for
 Nix Expression Language.
@@ -58,7 +58,7 @@ system, and the running pynixd stays.
 
 **Who decides.** pynixd asks each file, in the order of the list. The last rule that names a place, a pool or builders, decides where the build runs.
 What you say with a command goes before the files: first [a rule of your own](#a-rule-for-one-command), then `--builders`,
-`pynixd-pool` and `pynixd-pool-only`.
+`pynixd-pool` and `pynixd-pool-only`. [Limits](#limit-a-build) have another order.
 
 **To go on without them.** `--option pynixd-host-rules false` leaves the files out for one command. The client must send pynixd's
 options, as `pynix` does. For the whole host, start pynixd with `PYNIXD_RULES='{"files": []}'` in its environment.
@@ -112,6 +112,9 @@ It answers with an attribute set:
 | `builders` | the build runs on these builders and nowhere else. `local` is this host |
 | `pool.share` | `false` gives the build a machine with nothing else on it. Without it, [others may use the machine](#who-else-uses-the-machine) |
 | `pool.timeout` | the seconds to wait for a machine; then the build fails. Without it, the build waits until you stop it |
+| `limits.cores` | the cores that the build uses |
+| `limits.timeout` | the seconds that the build may run |
+| `limits.maxSilent` | the seconds that the build may print nothing |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
@@ -137,8 +140,8 @@ $ pynix build --dry-run --file . --attr chromium --option pynixd-rule "$(cat chr
 'pynixd-rule' sends 1 of 57 builds to pool 'arm-big': chromium-unwrapped-151.0
 ```
 
-`names no place for any of 57 builds` means that the rule matches nothing. A stock `nix` prints the line before each real build
-too; `pynix` prints it for a dry run only. A rule of the host prints its line only when it sends something.
+`says nothing about any of 57 builds` means that the rule matches nothing. A stock `nix` prints the line before each real build
+too; `pynix` prints it for a dry run only. A rule of the host prints its line only when it sends or limits something.
 
 Then leave out `--dry-run`. The client reads why the build waits, and
 `sudo pynixd state` shows the machine under `provisioning`, and under `builds` the pool, the rule that named it (`rule`) and
@@ -217,6 +220,37 @@ the pools that is up already takes the build at once.
 
 A builder that is down is waited for, for its `unreachable_wait` (10 minutes); then the build fails. A
 [reverse builder](reverse-builder.md) has no name for a rule.
+
+### Limit a build
+
+`limits` has three of Nix's settings, for one build: `cores`, `timeout` and `max-silent-time`. The name of the last one is `maxSilent`.
+
+One build that uses too much of the machine:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (drv.pname == "webkitgtk") { limits.cores = 4; }
+```
+
+One that prints nothing for hours, on a host that stops each build after an hour of silence:
+
+```nix
+{ drv, lib }: lib.optionalAttrs (lib.hasPrefix "nixos-disk-image" drv.name) { limits.maxSilent = 0; }
+```
+
+- **`0` is Nix's 0.** For `cores` it means all cores, for the two times no limit.
+- **The rule wins over your options**, also over `--cores` and `--timeout`. pynixd cannot tell what you typed from what is in your
+  `nix.conf`. For another value, send [a rule of your own](#a-rule-for-one-command), or leave the rules of the host out for
+  one command.
+- **Each limit counts apart.** A host's rule can set the time, and yours the cores. Each can stand beside a place.
+- **`cores` is a request to the build.** The build reads it as `NIX_BUILD_CORES`. Most of nixpkgs obeys; a build that starts as many jobs as it likes does not.
+- **When another client started the same build before**, the build keeps the limits of that client.
+
+A dry run prints the limits. A build that runs into one fails, and names the rule:
+
+```text
+error: building '/nix/store/…-webkitgtk-2.50.drv' timed out after 3600 seconds
+       '/nix/store/…-limits.nix' sets timeout = 3600
+```
 
 ### Refuse a build
 

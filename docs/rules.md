@@ -31,9 +31,10 @@ key.
 
 To stop the build, call `throw`: the client reads the text.
 
-When several rules answer, [the last one that names a place decides](guides/build-routes.md#the-rules-of-the-host).
+When several rules answer, [the last one that names a place decides](guides/build-routes.md#the-rules-of-the-host) where the build runs. For
+each limit, the last rule that sets it decides.
 
-The [guide](guides/build-routes.md#choose-the-place) explains the places with examples.
+The [guide](guides/build-routes.md#choose-the-place) explains the places and the [limits](guides/build-routes.md#limit-a-build) with examples.
 
 ## Examples
 
@@ -77,6 +78,13 @@ On spot machines, or on a pool that always has one:
 ```nix
 { drv, lib }:
 lib.optionalAttrs (lib.elem "big-parallel" drv.features) { pool = { name = "spot"; next = [ "on-demand" ]; }; }
+```
+
+Six hours, and no limit for silence, for a build that links for a long time without a word:
+
+```nix
+{ drv, lib }:
+lib.optionalAttrs (drv.pname == "chromium-unwrapped") { limits = { timeout = 6 * 3600; maxSilent = 0; }; }
 ```
 
 No check on this machine, as a check cannot run on a pool:

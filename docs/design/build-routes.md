@@ -344,12 +344,12 @@ A restart of pynixd ends the request, as today. The client asks again and sends 
 | A rule takes too long | the build fails: `'pynixd-rule': the rule took longer than 5 s`; log `route_failed` |
 | A rule uses up the memory | pynixd dies, and systemd starts it again. The log line `route_rule_opened`, with the client, is the last one |
 | No machine comes | the client reads `waits for a machine of pool 'big': ...`, as today; `pynixd state` shows the pool, `not_here`, and how long each request still waits (`leaves_in_s`) |
-| A rule matches nothing | the client reads `'pynixd-rule' names no place for any of 57 builds` before the build starts |
+| A rule matches nothing | the client reads `'pynixd-rule' says nothing about any of 57 builds` before the build starts |
 | `pool.timeout` is over | the build fails with the last reason; log `route_timeout` |
 | A route rests, as another client wants the build | one line to the client; log `route_rests` |
 | A build ran here although a client had a route | the placement trace has the reason. Today the same trace says only that the local store won |
 
-A counter `pynixd_routes_total` has the label `result`: `none`, `pool`, `builders`, `rests`, `timeout` and `failed`. Its label `source` says whose
+A counter `pynixd_routes_total` has the label `result`: `none`, `pool`, `builders`, `limits`, `rests`, `timeout` and `failed`. Its label `source` says whose
 rule it was: `host` or `client`, and `session` for a build that rests with `pynixd-pool-only`. When several rules are asked, `pool` counts for the one that decides, and
 `none` for the others.
 

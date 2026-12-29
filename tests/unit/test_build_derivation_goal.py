@@ -24,6 +24,7 @@ from pynixd.serde import (
     SetOptionsRequest,
     StorePath,
 )
+from pynixd.session_options import DaemonHeader
 from pynixd.wire import BytesWriter
 from tests._conftest.wire_answers import valid_path_over_execute
 from tests.goal_group import goals_running
@@ -58,8 +59,9 @@ class FakeScheduler:
         absent_inputs: object = None,
         outputs_here: bool = True,
         route: object = None,
+        runs_with: object = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        del request, options, delegated, askers, absent_inputs, outputs_here, route
+        del request, options, delegated, askers, absent_inputs, outputs_here, route, runs_with
         self.goal_request_id = goal_request_id
         if not from_goal_path:
             raise RuntimeError("BuildDerivationGoal must mark scheduler builds as goal-owned")
@@ -75,6 +77,7 @@ class FakeEngine:
             SimpleNamespace(
                 scheduler=scheduler,
                 local_store=SimpleNamespace(),
+                daemon_header=DaemonHeader(),
             ),
         )
         # The engine *is* the request, as far as the build queue is

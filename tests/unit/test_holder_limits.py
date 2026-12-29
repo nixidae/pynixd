@@ -101,6 +101,7 @@ class _QueueScheduler:
         absent_inputs: object = None,
         outputs_here: bool = True,
         route: Reach | None = None,
+        runs_with: SetOptionsRequest | None = None,
     ) -> object:
         del absent_inputs, outputs_here
         return await self.queue.enqueue(
@@ -111,6 +112,7 @@ class _QueueScheduler:
             askers=askers,
             delegated=delegated,
             reach=route or ANYWHERE,
+            runs_with=runs_with,
         )
 
 

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
     from .connection import ClientConn
     from .deferred import DeferredPath
+    from .limits import Limit, SetLimit
     from .placement_trace import PlacementDecision
     from .serde import BuildDerivationRequest, SetOptionsRequest
     from .service import StoreService
@@ -222,6 +223,8 @@ class QueuedBuild:
         """Whether the local store may never take this build."""
         self.rule: str | None = None
         """The rule that named :attr:`pools` or :attr:`builders`: a file of the host, or a client's option."""
+        self.limits: Mapping[Limit, SetLimit] = {}
+        """What rules put into :attr:`options`, to name the rule when the build ends at a limit."""
         self.share: bool | None = None
         """Whether the machine takes other builds beside this one, for a build that a client's rule sends to a pool.
         ``None`` without a rule. One request that says no is enough."""
@@ -1061,8 +1064,12 @@ class BuildQueue:
         askers: Sequence[ClientConn] = (),
         reach: Reach = ANYWHERE,
         outputs_here: bool = True,
+        runs_with: SetOptionsRequest | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue (deduplicates if already present).
+
+        *options* are the client's, and count for its whole request. *runs_with* are those of this build, when a rule set
+        limits for it (:func:`~pynixd.session_options.limited`).
 
         *outputs_here* is ``False`` for a deferrable input goal alone (:attr:`QueuedBuild.wants_here`): one asker
         that needs the outputs here makes the build pull them.
@@ -1140,7 +1147,7 @@ class BuildQueue:
                 answer=answer,
                 expected_duration=expected_duration,
                 scheduler_request_ids=scheduler_request_ids,
-                options=options,
+                options=runs_with or options,
                 building=self._building,
                 start_sender=self._start_sender,
                 spill_dir=self._spill_dir,

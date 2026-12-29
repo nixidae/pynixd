@@ -22,13 +22,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
 from .command_options import PREFIX, PynixdOption, Refusal, accept
-from .serde import SetOptionsRequest, TimeSpan
+from .limits import Limit
+from .serde import SetOptionsRequest, TimeSpan, Verbosity
 from .serde.auth import Role
 from .trust import restrict_overrides
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from .limits import SetLimit
     from .trust import TrustPolicy
 
 
@@ -63,6 +65,55 @@ class DaemonHeader:
             build_cores=int(value("cores", nix.build_cores)),
             use_substitutes=bool(value("substitute", nix.use_substitutes)),
         )
+
+    def request(self) -> SetOptionsRequest:
+        """These values as a client would send them."""
+        return SetOptionsRequest(
+            keep_failed=self.keep_failed,
+            keep_going=self.keep_going,
+            try_fallback=self.try_fallback,
+            verbosity=Verbosity.INFO,
+            max_build_jobs=self.max_build_jobs,
+            max_silent_time=TimeSpan(self.max_silent_time),
+            obsolete_use_build_hook=1,
+            build_verbosity=Verbosity.ERROR,
+            obsolete_log_type=0,
+            obsolete_print_build_trace=0,
+            build_cores=self.build_cores,
+            use_substitutes=self.use_substitutes,
+        )
+
+
+_NIX_NAMES: Final[dict[Limit, tuple[str, str]]] = {
+    Limit.CORES: ("cores", "build-cores"),
+    Limit.TIMEOUT: ("timeout", "build-timeout"),
+    Limit.MAX_SILENT: ("max-silent-time", "build-max-silent-time"),
+}
+"""Nix's name of each limit, and the old one that Nix still reads."""
+
+
+def limited(
+    options: SetOptionsRequest | None, limits: Mapping[Limit, SetLimit], daemon: DaemonHeader
+) -> SetOptionsRequest | None:
+    """The options that one build runs with: the client's *options*, with the *limits* that rules set in place of its own.
+
+    For the build alone. What counts for the request, such as ``max-jobs``, comes from the client's *options*.
+    """
+    if not limits:
+        return options
+    # 1 job, as for a builder (`execution.builder_options`): 0 would say "not here" to a successor.
+    base = options or daemon.request().model_copy(update={"max_build_jobs": 1})
+    # Nix applies the overrides after the header, so a name left there would win.
+    replaced = {name for limit in limits for name in _NIX_NAMES[limit]}
+    overrides = {name: value for name, value in base.overrides.items() if name not in replaced}
+    fields: dict[str, Any] = {}
+    if (cores := limits.get(Limit.CORES)) is not None:
+        fields["build_cores"] = cores.value
+    if (silent := limits.get(Limit.MAX_SILENT)) is not None:
+        fields["max_silent_time"] = TimeSpan(silent.value)
+    if (timeout := limits.get(Limit.TIMEOUT)) is not None:
+        overrides["timeout"] = str(timeout.value)
+    return base.model_copy(update={**fields, "overrides": overrides})
 
 
 def _flag(text: str) -> bool:
@@ -142,19 +193,11 @@ def session_options(
             warnings.append(f"ignoring the setting '{name}': {exc}")
     if not kept and not fields:
         return SessionOptions(None, pynixd, tuple(warnings), tuple(dropped))
-    options = SetOptionsRequest(
-        keep_failed=daemon.keep_failed,
-        keep_going=daemon.keep_going,
-        try_fallback=daemon.try_fallback,
-        verbosity=request.verbosity,
-        max_build_jobs=daemon.max_build_jobs,
-        max_silent_time=TimeSpan(daemon.max_silent_time),
-        obsolete_use_build_hook=request.obsolete_use_build_hook,
-        build_verbosity=request.build_verbosity,
-        obsolete_log_type=0,
-        obsolete_print_build_trace=0,
-        build_cores=daemon.build_cores,
-        use_substitutes=daemon.use_substitutes,
-        overrides=kept,
-    ).model_copy(update=fields)
+    said = {
+        "verbosity": request.verbosity,
+        "obsolete_use_build_hook": request.obsolete_use_build_hook,
+        "build_verbosity": request.build_verbosity,
+        "overrides": kept,
+    }
+    options = daemon.request().model_copy(update={**said, **fields})
     return SessionOptions(options, pynixd, tuple(warnings), tuple(dropped))

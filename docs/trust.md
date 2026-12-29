@@ -79,6 +79,7 @@ Each of these is a decision with its reason. A report about one needs something 
 - *The text of `pynixd-rule` is not checked for owner and mode.* It is no file.
 - *A rule can end pynixd with an endless list.* Trusted clients only. systemd starts pynixd again.
 - *`pynixd-host-rules` leaves the rules of the host out, or asks them although `rules.enabled` is `false`.* Trusted clients only. A rule is no lock.
+- *A rule changes the cores and the time limits of a build.* A trusted client can do that with Nix's own options, and on this machine an untrusted one too.
 - *A rule reads who the client is.* It gets the user that the kernel named, or the fingerprint of the SSH key that logged in. The user name of SSH is
   what the client says, so a rule does not get it.
 - *pynixd imports a Python module that its settings name.* Whoever writes the settings is root.

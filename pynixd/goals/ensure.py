@@ -61,6 +61,7 @@ if TYPE_CHECKING:
 
     from ..connection import ClientConn
     from ..deferred import DeferredPath
+    from ..limits import Limit, SetLimit
     from ..reach import Reach
     from ..serde import BasicDerivation
     from .build_derivation import BuildDerivationGoal
@@ -175,6 +176,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     _ahead: str | None = None
     _route: Reach | None = None
+    _limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
     """The derivation this goal holds in :attr:`Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
 
     outcome: Outcome | None = None
@@ -331,7 +333,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             self._ahead = str(drv_path)
 
     async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
-        """Take where the rules send this build; the failure of the build when a rule gives no answer."""
+        """Take where the rules send this build, and its limits; the failure of the build when a rule gives no answer."""
         try:
             rules = self.engine.rules_for(self._watchers)
             if not rules.in_order:
@@ -339,9 +341,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if self.build_mode != BuildMode.NORMAL:
                 # It builds here whatever a rule says (`Scheduler.build_derivation`), so the client reads of no pool.
                 rules = dataclasses.replace(rules, host_places=False)
-            self._route = await self._timed(
-                "ask the rules", self.engine.route(rules, drv_path, parsed, self.build_mode)
-            )
+            ruling = await self._timed("ask the rules", self.engine.route(rules, drv_path, parsed, self.build_mode))
+            self._route, self._limits = ruling.place, ruling.limits
         except RouteError as error:
             rule = error.rule if isinstance(error, RuleFailure) else None
             log.warning(
@@ -750,6 +751,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             build_goal.defer_inputs(absent_inputs)
         build_goal.wanted(here=not self.deferrable)
         build_goal.route = self._route
+        build_goal.limits = self._limits
         async with self._lock:
             self._build_goal = build_goal
             subscribers = list(self._subscribers)

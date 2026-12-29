@@ -24,7 +24,8 @@ from nix_daemon_protocol.build_result import BuildMode
 
 from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
-from .reach import RouteSource
+from .limits import Limit, SetLimit
+from .reach import Reach, RouteSource
 from .system_features import effective_required_features
 
 if TYPE_CHECKING:
@@ -230,6 +231,29 @@ class PoolRoute(BaseModel):
         return self
 
 
+MOST_OF_A_LIMIT: Final = 2**31 - 1
+"""``SetOptions`` carries ``cores`` and ``max-silent-time`` in 32 bits."""
+
+
+class Limits(BaseModel):
+    """How much the build may take. Each is Nix's setting for this build alone, and wins over what the client's options say.
+    When several rules set one, the last of them counts. Another client that started the same build before keeps its own."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    cores: int | None = Field(default=None, ge=0, le=MOST_OF_A_LIMIT)
+    """Nix's ``cores``: what the build reads as ``NIX_BUILD_CORES``. ``0`` is all cores of the machine. The build gets fewer when
+    pynixd knows from the builds before that the memory is too small for them, and no more than a store's ``build_cores``. A build that does not look at the variable takes what it wants."""
+    timeout: int | None = Field(default=None, ge=0, le=MOST_OF_A_LIMIT)
+    """Nix's ``timeout``: the seconds that the build may run, then it fails. ``0`` is no limit. The time before the build starts
+    does not count, and a build that pynixd starts again has all of it again."""
+    maxSilent: int | None = Field(default=None, ge=0, le=MOST_OF_A_LIMIT)  # noqa: N815 -- the rule's name, as nixpkgs' `meta.maxSilent`
+    """Nix's ``max-silent-time``: the seconds that the build may write nothing to its log, then it fails. ``0`` is no limit."""
+
+    def given(self) -> dict[Limit, int]:
+        return {Limit(name): value for name, value in self.model_dump(exclude_none=True).items()}
+
+
 class Route(BaseModel):
     """A rule's answer. The string after a field is its entry in ``docs/rules.md``.
 
@@ -244,6 +268,8 @@ class Route(BaseModel):
     """The build runs on these builders and nowhere else: names in the setting ``stores``, and ``local`` for this host. Unlike with
     Nix's option ``--builders``, this host counts only when you name it. A builder that dials in, or that a client brought, has
     no name here. Another name fails the build, and so do builders of which none can build the derivation. One that is down is waited for, up to its ``unreachable_wait``."""
+    limits: Limits | None = None
+    """How many cores and how much time the build may take."""
 
     @model_validator(mode="after")
     def _one_place(self) -> Self:
@@ -254,6 +280,21 @@ class Route(BaseModel):
     @property
     def names_a_place(self) -> bool:
         return self.pool is not None or self.builders is not None
+
+
+@dataclass(frozen=True, slots=True)
+class Ruling:
+    """What all rules together say about one build."""
+
+    place: Reach | None = None
+    """``None`` leaves the place to the client's options and to pynixd."""
+    limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
+
+    @property
+    def owners(self) -> set[RouteSource]:
+        """Whose rules said something that counts."""
+        place = set() if self.place is None else {self.place.source}
+        return place | {limit.owner for limit in self.limits.values()}
 
 
 NO_ROUTE = Route()
@@ -280,6 +321,7 @@ class RouteResult(enum.StrEnum):
     NONE = "none"
     POOL = "pool"
     BUILDERS = "builders"
+    LIMITS = "limits"
     RESTS = "rests"
     TIMEOUT = "timeout"
     FAILED = "failed"
@@ -342,7 +384,8 @@ def read_route(answer: object) -> Route:
         return Route.model_validate(answer)
     except ValidationError as error:
         wrong = "; ".join(
-            f"{'.'.join(str(part) for part in one['loc']) or 'the answer'}: {one['msg']}" for one in error.errors()
+            f"{'.'.join(str(part) for part in one['loc']) or 'the answer'}: {one['msg'].removeprefix('Value error, ')}"
+            for one in error.errors()
         )
         raise RouteError(f"the rule gave no route: {wrong}") from None
 

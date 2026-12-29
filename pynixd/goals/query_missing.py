@@ -20,6 +20,8 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
+from ..limits import plan_words
+from ..reach import RouteSource
 from ..routes import RULE_LIMIT, Facts, RouteError, RuleFailure, RulesOfRequest
 from ..serde import (
     LogNext,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import ChildMapNode, Derivation
 
     from ..connection import ClientConn
+    from ..limits import Limit, SetLimit
     from .engine import GoalEngine
 
 log = structlog.get_logger(__name__)
@@ -170,6 +173,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         names nothing, or any that fails, says so before a build runs in the wrong place. A rule of the host that names
         nothing says nothing, or each command would print it."""
         sent: dict[tuple[str, str], list[str]] = {}
+        limited: list[tuple[str, Mapping[Limit, SetLimit]]] = []
+        client_spoke = False
         end = time.monotonic() + (HOST_PLAN_LIMIT if rules.client is None else RULE_LIMIT)
         of = str(len(builds))
         asked_all = True
@@ -182,20 +187,23 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                     break
                 asked += 1
                 try:
-                    reach = await self.engine.planned_route(rules, facts)
+                    ruling = await self.engine.planned_route(rules, facts)
                 except RuleFailure as error:
                     log.warning("route_plan_failed", drv_path=facts.drv.path, rule=error.rule.source, error=error.said)
                     return [f"warning: '{error.rule.source}' fails for '{facts.drv.path}': {error.said}"]
-                if reach is not None and reach.rule is not None:
-                    sent.setdefault((reach.rule, reach.words()), []).append(facts.drv.name)
+                if ruling.place is not None:
+                    sent.setdefault((f"'{ruling.place.rule}'", ruling.place.words()), []).append(facts.drv.name)
+                limited.append((facts.drv.name, ruling.limits))
+                client_spoke = client_spoke or RouteSource.CLIENT in ruling.owners
         lines = [
-            f"'{rule}' sends {len(names)} of {of} builds to {place}: {_some(names)}"
+            f"{rule} sends {len(names)} of {of} builds to {place}: {_some(names)}"
             for (rule, place), names in sorted(sent.items())
         ]
+        lines += [f"{words} for {len(names)} of {of} builds: {_some(names)}" for words, names in plan_words(limited)]
         if rules.client is None and not asked_all:
             lines.append(f"the rules of the host were asked about {of} builds only")
-        if rules.client is not None and not any(rule == rules.client.source for rule, _ in sent):
-            lines.append(f"'{rules.client.source}' names no place for any of {of} builds")
+        if rules.client is not None and not client_spoke:
+            lines.append(f"'{rules.client.source}' says nothing about any of {of} builds")
         return lines
 
     async def _facts(self, rules: RulesOfRequest, builds: Mapping[StorePath, Derivation]) -> AsyncGenerator[Facts]:

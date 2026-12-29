@@ -281,8 +281,9 @@ class FakeScheduler:
         absent_inputs: object = None,
         outputs_here: bool = True,
         route: object = None,
+        runs_with: object = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        del request, from_goal_path, goal_request_id, delegated, askers, absent_inputs, outputs_here, route
+        del request, from_goal_path, goal_request_id, delegated, askers, absent_inputs, outputs_here, route, runs_with
         self.options = options
         self.answer = Answer()
         self.started.set()
@@ -292,6 +293,7 @@ class FakeScheduler:
 class FakeCtx:
     def __init__(self, scheduler: FakeScheduler) -> None:
         self.scheduler = scheduler
+        self.daemon_header = DaemonHeader()
 
 
 class FakeEngine:

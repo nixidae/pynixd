@@ -202,7 +202,7 @@ class _Scheduler(FakeScheduler):
     def __init__(self, held: dict[StorePath, DeferredPath]) -> None:
         super().__init__()
         self.outputs_here: bool | None = None
-        self.queued = SimpleNamespace(wants_here=False, held_outputs=held, options=None)
+        self.queued = SimpleNamespace(wants_here=False, held_outputs=held, options=None, limits={})
         self.queue = SimpleNamespace(by_id={BuildId(1): self.queued})
 
     async def build_derivation(  # type: ignore[override]  # records the one keyword the fake drops

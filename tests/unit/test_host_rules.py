@@ -28,10 +28,11 @@ from pynixd.connection import ClientConn
 from pynixd.goals import query_missing
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
+from pynixd.goals.results import goal_success
 from pynixd.host_rules import HostRuleError, read_host_rules
 from pynixd.instance import Server
 from pynixd.reach import Reach, RouteSource
-from pynixd.routes import RouteError, Rule, RuleFailure, rules_of
+from pynixd.routes import RouteError, Rule, RuleFailure, Ruling, rules_of
 from pynixd.rule_plugin import ChosenRulePlugin
 from pynixd.serde import BuildMode, BuildResultStatus, LogNext, QueryMissingRequest
 from pynixd.serde.auth import Role
@@ -183,7 +184,7 @@ async def _pool(
 ) -> tuple[str | None, RouteSource | None, list[str]]:
     engine, plugin = _engine(host, role)
     async with engine.running():
-        reach = await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)
+        reach = (await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)).place
     asked = [event.removeprefix("ask ") for event in plugin.events if event.startswith("ask")]
     if reach is None:
         return None, None, asked
@@ -269,7 +270,7 @@ async def test_no_rule_is_asked_for_an_untrusted_client_or_for_pynixd_itself() -
     assert await _pool(_host("throw"), _client(), Role.USER) == (None, None, [])
     engine, plugin = _engine(_host("throw"))
     async with engine.running():
-        assert await engine.route(engine.rules_for([]), DRV, _parsed(), BuildMode.NORMAL) is None
+        assert await engine.route(engine.rules_for([]), DRV, _parsed(), BuildMode.NORMAL) == Ruling()
     assert plugin.events == []
 
 
@@ -293,7 +294,7 @@ async def test_the_setting_is_the_default_and_the_option_wins(enabled: bool, opt
     engine = GoalEngine(world.ctx, Role.ADMIN)
     client = _client({} if option is None else {PynixdOption.HOST_RULES: option})
     async with engine.running():
-        reach = await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)
+        reach = (await engine.route(engine.rules_for([client]), DRV, _parsed(), BuildMode.NORMAL)).place
     assert (reach is not None) == (enabled if option is None else option == "true")
 
 
@@ -356,7 +357,7 @@ BY_NAME = {"by name": True, "p1": BIG}
             NOTHING,
             [
                 "'/0.nix' sends 1 of 2 builds to pool 'big': p1-1\n",
-                "'pynixd-rule' names no place for any of 2 builds\n",
+                "'pynixd-rule' says nothing about any of 2 builds\n",
             ],
         ),
         ([BIG], BIG, ["'pynixd-rule' sends 2 of 2 builds to pool 'big': p1-1, p2-1\n"]),
@@ -389,10 +390,16 @@ async def test_a_large_plan_waits_a_second_for_the_host_and_says_what_it_left_ou
 
 
 async def _build(host: tuple[Rule, ...], mode: BuildMode = BuildMode.NORMAL) -> tuple[Any, list[str]]:
+    _, result, said = await _built(host, mode)
+    return result, said
+
+
+async def _built(host: tuple[Rule, ...], mode: BuildMode) -> tuple[EnsureDerivedPathGoal, Any, list[str]]:
     EVENTS.clear()
     rules, _ = _engine(host)
     engine = _Engine()
     engine.child_goal = _Child
+    engine.mark_contents_good = lambda _path: None  # type: ignore[attr-defined]  # after a repair
     engine.rules_for = rules.rules_for  # type: ignore[method-assign]  # the engine's question
     engine.route = rules.route  # type: ignore[attr-defined]  # the engine's question
     goal = EnsureDerivedPathGoal(
@@ -410,8 +417,19 @@ async def _build(host: tuple[Rule, ...], mode: BuildMode = BuildMode.NORMAL) -> 
 
     client.send = send  # type: ignore[method-assign,assignment]  # what the client reads
     goal._watchers.append(client)
+
+    async def there(*_args: object) -> object:
+        return goal_success()
+
+    async def whole(*_args: object) -> None:
+        return None
+
+    if mode is not BuildMode.NORMAL:
+        # The output is valid and a repair finds nothing wrong: without these the goal ends before it asks a rule.
+        monkeypatched = cast("Any", goal)
+        monkeypatched._try_substitute_known_outputs, monkeypatched._repair_if_valid = there, whole
     async with rules.running():
-        return await result_of(goal), said
+        return goal, await result_of(goal), said
 
 
 async def test_a_build_that_the_host_moves_says_which_file_did_it() -> None:
@@ -421,9 +439,10 @@ async def test_a_build_that_the_host_moves_says_which_file_did_it() -> None:
 
 
 async def test_a_check_builds_here_and_the_client_reads_of_no_pool() -> None:
-    result, said = await _build(_host(BIG), BuildMode.CHECK)
+    goal, _, said = await _built(_host(BIG), BuildMode.CHECK)
     assert said == []
-    assert "/0.nix" not in str(result.result.error_msg)
+    assert goal._build_goal is not None, "it asked the rules and went on"
+    assert goal._route is None
 
 
 async def test_a_build_that_the_host_refuses_fails_with_the_file() -> None:

@@ -14,6 +14,7 @@ from pynixd_store.store_path import StorePath
 from .. import metrics
 from ..build_result import result_succeeded
 from ..exceptions import DelegationLoopError
+from ..limits import what_ended
 from ..reach import RouteSource
 from ..routes import RouteResult
 from ..serde import (
@@ -23,6 +24,7 @@ from ..serde import (
     BuildResultStatus,
 )
 from ..session import detached
+from ..session_options import DaemonHeader, limited
 from ..store.base import unmarked
 from .goal import ExecutionGoal
 from .results import GoalResult, goal_failure
@@ -36,7 +38,9 @@ if TYPE_CHECKING:
     from ..build_queue import QueuedBuild
     from ..connection import ClientConn
     from ..deferred import DeferredPath
+    from ..limits import Limit, SetLimit
     from ..reach import Reach
+    from ..scheduler import Scheduler
     from ..serde import SetOptionsRequest
     from .engine import GoalEngine
 
@@ -112,6 +116,21 @@ def _timed_out(seconds: int) -> BuildDerivationResponse:
     )
 
 
+def _with_the_rule(
+    response: BuildDerivationResponse, limits: Mapping[Limit, SetLimit], *, of_another: bool = False
+) -> BuildDerivationResponse:
+    """*response*, with the rule that set the time after which the build ended."""
+    result = response.result
+    if not limits or result.status != BuildResultStatus.TIMED_OUT:
+        return response
+    said = what_ended(str(result.error_msg), limits, of_another=of_another)
+    if said is None:
+        return response
+    return response.model_copy(
+        update={"result": result.model_copy(update={"error_msg": f"{result.error_msg}\n{said}"})}
+    )
+
+
 def _no_machine(build: QueuedBuild, route: Reach | None, patience: float) -> BuildDerivationResponse:
     """The end of a client's wait for a machine of its pool, with the last reason it read. The pool of its *route*: those
     of *build* are another client's now."""
@@ -148,6 +167,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     """The deferred inputs the ensure goals found for this build, for :attr:`QueuedBuild.absent_inputs`."""
     route: Reach | None = None
     """Where the client's rule sends the build, in place of what its options say."""
+    limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
+    """What rules set for this build, in place of the client's options."""
     _build_id: BuildId | None = None
     _wants_here: bool | None = None
     """:meth:`wanted`: ``None`` until an ensure goal says; a caller that says nothing needs the outputs here."""
@@ -253,6 +274,10 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         # A build runs after the request of the client returned, so the
         # connection that runs it must get the set from the queue. Issue nixidae/nixidae#231.
         options = next((c.options for c in self._subscribers if c.options is not None), None)
+        # *options* count for the request. The build and this client's own wait for it have the limits of the rules. A
+        # client that sent nothing waits without the times of this host, which only the build gets.
+        runs_with = limited(options, self.limits, self.engine.ctx.daemon_header)
+        waits_with = runs_with if options is not None else limited(None, self.limits, DaemonHeader())
         try:
             build_id, answer = await self.engine.ctx.scheduler.build_derivation(
                 self.request,
@@ -264,10 +289,13 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 absent_inputs=self.absent_inputs,
                 outputs_here=self._wants_here is not False,
                 route=self.route,
+                runs_with=runs_with,
             )
         except DelegationLoopError as exc:
             return goal_failure(str(exc))
         queued = self.engine.ctx.scheduler.queue.by_id.get(build_id)
+        if queued is not None and self.limits and queued.options is runs_with:
+            queued.limits = self.limits
         # The build is on the queue now, so the next root goal of the request
         # may enqueue behind it and the order of the queue decides. Issue nixidae/nixidae#246.
         self._reached_the_queue.set()
@@ -283,7 +311,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
             await self._subscribe_active(build_id, client)
 
         try:
-            response = await self._wait_within_my_limits(build_id, answer, options)
+            response = await self._wait_within_my_limits(build_id, answer, waits_with)
             async with self._lock:
                 active_subscribers = list(self._active_subscribers)
             for client in active_subscribers:
@@ -369,6 +397,18 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         build = None if scheduler is None else scheduler.queue.by_id.get(build_id)
         if scheduler is None or build is None:
             return await answer.wait()
+        response = await self._wait_for(scheduler, build, build_id, answer, mine)
+        # The limits of the client that started the build ended it, unless this one left it before.
+        return _with_the_rule(response, build.limits, of_another=build.limits is not self.limits)
+
+    async def _wait_for(
+        self,
+        scheduler: Scheduler,
+        build: QueuedBuild,
+        build_id: BuildId,
+        answer: Answer[BuildDerivationResponse],
+        mine: SetOptionsRequest | None,
+    ) -> BuildDerivationResponse:
         silent, timeout = limits_the_owner_leaves(mine, build.options)
         patience = None if self.route is None else self.route.timeout
         if not silent and not timeout and patience is None:
@@ -392,7 +432,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 if not await scheduler.queue.release_build(build_id, self.engine.request_id):
                     break
                 log.info("build_holder_timed_out", build_id=int(build_id), after_s=passed)
-                return _timed_out(passed)
+                return _with_the_rule(_timed_out(passed), self.limits)
             with anyio.move_on_after(wait):
                 await answer.wait()
         return answer.result()

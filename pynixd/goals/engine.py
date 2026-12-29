@@ -28,6 +28,7 @@ from pynixd_store.verify import RepairError
 from .. import metrics, session
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
+from ..limits import SetLimit, limit_words
 from ..machines import MachinesError
 from ..reach import RouteSource
 from ..routes import (
@@ -39,6 +40,7 @@ from ..routes import (
     Rule,
     RuleFailure,
     RulesOfRequest,
+    Ruling,
     facts_of,
     rules_of,
 )
@@ -76,6 +78,7 @@ if TYPE_CHECKING:
 
     from ..connection import ClientConn
     from ..context import PynixdContext
+    from ..limits import Limit
     from ..reach import Reach
     from ..routes import Route
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse, SetOptionsRequest
@@ -313,52 +316,59 @@ class GoalEngine:
             for (path, parsed, derivation), history in zip(asked, histories, strict=True)
         ]
 
-    async def route(
-        self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode
-    ) -> Reach | None:
+    async def route(self, rules: RulesOfRequest, drv_path: StorePath, parsed: Derivation, mode: BuildMode) -> Ruling:
         """:meth:`planned_route` for a build that starts now, counted and logged."""
+        ruling = Ruling()
         if not rules.in_order:
-            return None
-        reach = None
+            return ruling
         for facts in await self.facts(rules, {drv_path: parsed}, mode):
-            reach = await self.planned_route(rules, facts)
-        if reach is not None:
+            ruling = await self.planned_route(rules, facts)
+        reach = ruling.place
+        if ruling.owners:
             log.info(
                 "route_taken",
                 drv_path=str(drv_path),
-                place=reach.words(),
-                timeout=reach.timeout,
-                rule=reach.rule,
+                place=None if reach is None else reach.words(),
+                timeout=None if reach is None else reach.timeout,
+                rule=None if reach is None else reach.rule,
+                limits=limit_words(ruling.limits),
             )
-            result = RouteResult.POOL if reach.pools else RouteResult.BUILDERS
-            metrics.ROUTES.labels(result=result, source=reach.source).inc()
-        for owner in {rule.owner for rule in rules.in_order} - ({reach.source} if reach is not None else set()):
-            metrics.ROUTES.labels(result=RouteResult.NONE, source=owner).inc()
-        return reach
+        for owner in {rule.owner for rule in rules.in_order}:
+            if reach is not None and reach.source is owner:
+                result = RouteResult.POOL if reach.pools else RouteResult.BUILDERS
+            else:
+                result = RouteResult.LIMITS if owner in ruling.owners else RouteResult.NONE
+            metrics.ROUTES.labels(result=result, source=owner).inc()
+        return ruling
 
-    async def planned_route(self, rules: RulesOfRequest, facts: Facts) -> Reach | None:
-        """Where *rules* send the build that *facts* are about, or ``None`` for no route.
+    async def planned_route(self, rules: RulesOfRequest, facts: Facts) -> Ruling:
+        """What *rules* say about the build that *facts* are about: where it runs, and with which limits.
 
         Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
         rule that fails or answers nonsense, and for a place that cannot take the build.
         """
         scheduler = self.ctx.scheduler
         if scheduler is None:
-            return None
+            return Ruling()
         place: tuple[Rule, Route] | None = None
+        limits: dict[Limit, SetLimit] = {}
         for rule in rules.in_order:
             route = await self._ask(rule, facts)
+            if route.limits is not None:
+                limits |= {
+                    name: SetLimit(value, rule.source, rule.owner) for name, value in route.limits.given().items()
+                }
             if route.names_a_place and (rules.host_places or rule.owner is not RouteSource.HOST):
                 place = (rule, route)
         if place is None:
-            return None
+            return Ruling(limits=limits)
         rule, route = place
         try:
             # Only the place that counts: one that a later rule replaced can be wrong without harm.
             reach = await scheduler.routed(route, facts.drv.system, frozenset(facts.drv.features))
         except MachinesError as error:
             raise RuleFailure(rule, str(error)) from error
-        return dataclasses.replace(reach, source=rule.owner, rule=rule.source)
+        return Ruling(dataclasses.replace(reach, source=rule.owner, rule=rule.source), limits)
 
     async def _ask(self, rule: Rule, facts: Facts) -> Route:
         try:
