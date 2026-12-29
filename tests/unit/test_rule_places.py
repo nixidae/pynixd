@@ -144,7 +144,11 @@ async def test_a_name_that_is_no_builder_of_the_host_fails_before_the_inputs(pla
 async def test_this_host_must_be_able_to_build_what_only_it_may_build(places: Places) -> None:
     with pytest.raises(SessionBuilderError, match=f"this host does not build for {ARM}"):
         await places.reach({"builders": ["local"]}, ARM)
-    assert await places.reach({"builders": ["local", "near"]}, ARM) == Reach(frozenset({NEAR}))
+    with pytest.raises(SessionBuilderError, match=f"builder 'near' or this host does not build for {ARM}"):
+        await places.reach({"builders": ["local", "near"]}, ARM)
+    del places.ctx.stores[NEAR]  # type: ignore[attr-defined]  # not connected yet
+    places.scheduler.forget_store(NEAR)
+    assert await places.reach({"builders": ["local", "near"]}, ARM) == Reach(frozenset({NEAR})), "it may come"
     here = places.scheduler.local_builder
     assert here is not None
     here.store.no_schedule = True
@@ -329,6 +333,23 @@ async def test_a_process_that_is_replaced_does_not_wait_for_a_machine_that_only_
     result = build.answer.result().result
     assert result.status == BuildResultStatus.TRANSIENT_FAILURE
     assert "ask for it again" in str(result.error_msg)
+
+
+async def test_a_machine_fault_during_a_hand_over_sends_the_build_to_the_successor(places: Places) -> None:
+    """The one store here that builds it failed, and this process starts no machine."""
+    build = await places.send("a", None)
+    placer = places.scheduler.placer
+    places.scheduler.starts_no_machines = True
+    places.scheduler.handoff = FakeStore(StoreId("handover-successor"))  # type: ignore[assignment]
+    assert placer.builder_may_come(build, set())
+    build.not_here = True
+    assert not placer.builder_may_come(build, set()), "the control: the successor does not take this one"
+
+
+async def test_a_check_of_a_build_for_a_pool_goes_to_the_successor(places: Places) -> None:
+    reach = _rule(await places.reach({"pool": {"name": "big"}}), "r")
+    build = await places.send("a", reach, mode=BuildMode.CHECK)
+    assert hands_off(FakeStore(StoreId("handover-successor"), builds_here=True), build, set())
 
 
 async def test_the_state_names_the_builders(places: Places) -> None:

@@ -199,7 +199,7 @@ work. So this list can cost more than its first pool: it does not wait until a b
 the pools that is up already takes the build at once.
 
 **A pool, or any other builder.** The build goes to whichever is free. When all are busy for the pool's `pressure_wait`
-(60 seconds), pynixd rents:
+(60 seconds), pynixd rents. It does not rent for a derivation with `preferLocalBuild`, or while your own `max-jobs` holds the build:
 
 ```nix
 { drv, lib }: lib.optionalAttrs (drv.expectedSeconds != null && drv.expectedSeconds > 600) { pool = { name = "big"; only = false; }; }

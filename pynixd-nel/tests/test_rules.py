@@ -122,7 +122,7 @@ PAGE = Path(os.environ.get("PYNIXD_RULES_PAGE", Path(__file__).parents[2] / "doc
 @pytest.mark.skipif(not PAGE.exists(), reason="the package builds without the docs; `checks.nel` brings them")
 async def test_each_example_of_the_reference_answers(rules: RulePlugin) -> None:
     examples = re.findall(r"^```nix\n(.*?)^```$", PAGE.read_text(), re.MULTILINE | re.DOTALL)
-    assert len(examples) == 6
+    assert len(examples) == 8
     for text in examples:
         read_route(await answer(rules, text))
 

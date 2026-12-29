@@ -701,7 +701,7 @@ def hands_off(target: PlacedStore, build: QueuedBuild, features: set[str]) -> bo
 
     A failure falls back to the ranking of the other stores, so the target needs no fallback of its own.
     """
-    if build.not_here or (build.rule is not None and build.builders is not None):
+    if build.not_here or (build.rule is not None and build.builders is not None and not build.pools):
         return False
     if build.request.build_mode != BuildMode.NORMAL and not target.builds_here:
         return False
@@ -1609,11 +1609,14 @@ class Placer[S: PlacedStore]:
         """Whether a builder may still come for *build*: a pool may launch one, or a builder that is not connected now
         may register. A client's builders and pools register none of the second kind.
 
-        A process that is being replaced launches none. It waits for its successor all the same, which may take the build.
+        A process that is being replaced launches none. Its successor counts, and may take the build.
         """
-        launches = not self.starts_no_machines() or self.handoff() is None
-        return (launches and self.launchable(build)) or (
-            build.builders is None and self._dynamic_supports(build, build_features)
+        target = self.handoff()
+        launches = not self.starts_no_machines() or target is None
+        return (
+            (launches and self.launchable(build))
+            or (target is not None and hands_off(target, build, build_features))
+            or (build.builders is None and self._dynamic_supports(build, build_features))
         )
 
     async def _fail_for_want_of_a_machine(self, build: QueuedBuild, notes: _Notes[S]) -> None:

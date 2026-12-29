@@ -228,7 +228,7 @@ Unlike in Nix, `builders = [ "x" ]` leaves this host out. The reference says so.
 `builders is None` alone, and no longer `pools` too: `outside_the_session` (which still keeps the builders of another client out), `builder_may_come`, and who may be a guest. A session never makes this pair: `Scheduler.reach` gives an empty set of builders with a pool.
 A machine starts as for any build that every store holds back: after the pool's `pressure_wait`. A pool with a `claim_weight` claims long builds, as it does without a rule.
 
-**`builders`.** The names in the setting `stores`, and `local`. The build fails at once, before its inputs, for another name and for a store with `no_schedule`; the message lists the names that count. It also fails at once when the only name is `local` and this host cannot build the derivation.
+**`builders`.** The names in the setting `stores`, and `local`. The build fails at once, before its inputs, for another name and for a store with `no_schedule`; the message lists the names that count. It also fails at once when none of the names can build the derivation.
 A builder that dials in has no name here: most of them have a new one after each start, and a build that waits for one that left would fail. A store that is down is no error: the build waits for it up to its `unreachable_wait`, as today.
 
 **`not_here` without a pool is new.** Today it says "not on the local store" and "waits for a machine that a pool starts" at once. `QueuedBuild.only_rented`, which is `not_here` with a pool, is now the second one. It counts for the clock of `waited` and for the end of that wait,
@@ -252,7 +252,7 @@ A machine that is up and has room takes the build, whichever of the pools it bel
 3. the first pool. The build waits there, and the client reads why.
 
 One function in `decide.py` answers this for all waiting builds of a step, with the room that it gave away before. It counts as `decide` and `without_slot` do: only machines that last, not those that the build gave up on, all slots of one for `share = false`, and a guest's slot for a build
-that has waited less than `pressure_wait`. Builds with one pool go first, as they have no choice. All five places that say "the first pool that builds it" use it: `decide`, `_retire`, the lines for clients, `claiming_pool` and `backlogs`. Without `backlogs`, a pool with a `claim_weight` would start a machine for a build that waits for another pool's.
+that has waited less than `pressure_wait`. Builds with one pool go first, as they have no choice. All places that say "the first pool that builds it" use it: `decide`, `_retire`, the lines for clients and `backlogs`. `claiming_pool` asks in a scheduling pass, for one build: a free machine of any of its pools, else the first pool that may start one. Without `backlogs`, a pool with a `claim_weight` would start a machine for a build that waits for another pool's.
 Builds that are not in the queue yet count for their first pool. A build that names no pool keeps the first pool in the order of the settings.
 
 A failed launch puts the pool in its back-off and runs a pass (`_cool`), which wakes the provisioner. So the next pool is asked at once. The back-off starts when the launch *ended*. Today it starts with the step, so after a launch that ran into its time limit (30 or 60 s) it is over already.
@@ -267,6 +267,7 @@ Limits that stay:
 
 - Two clients with two rules, one for builders and one for a pool: when the older one's builders are gone, the build fails for both, though the pool could build it. The younger client asks again.
 - A build that gave up on two machines starts no third one, in whatever pool (`worth_a_launch`). So two bad machines of the first pool end it before the next one is asked. The limit is there because each machine costs money.
+- With three pools or more, a second machine can start for two builds that two machines would hold: one of the first two choices goes to the build that could also use the other. It needs two machines that boot at the same time, and it ends at its idle limit. With two pools it cannot happen.
 - `next` with `only = false`: a pool with a shorter `pressure_wait` starts its machine first.
 - `--max-jobs 0` with `builders = [ "local" ]` fails, as in Nix.
 
@@ -445,6 +446,7 @@ Two reviews of [Places](#places) on 2026-12-29, one for faults and one for a sim
 | One build that stays keeps each builder that dials in from the successor | accepted | asked for each builder |
 | A choice for each build alone is enough | refused | two builds would both count on one launch, and the second waits for a boot before it moves on |
 | Drop the line for a rule that another rule beats | refused | the client reads why its build is elsewhere; it is one condition |
+| The review of the code: a fault of a machine during a hand-over no longer sent the build to the successor; two pools that both refuse filled the client's log in turns; builders that cannot build it failed after the inputs; a check of a pool's rule stayed with the old process | accepted | each has a test |
 | A dead builder of one client fails the other's build; two bad machines end a build | stated | rare, and the second is there to limit the cost |
 
 ## Open

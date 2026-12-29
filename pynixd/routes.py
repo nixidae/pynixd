@@ -216,7 +216,7 @@ class PoolRoute(BaseModel):
     only: bool = True
     """Whether the build runs on the pool and nowhere else. With ``false`` it may also run on this host and on each builder that
     it could use without the rule. A pool then starts a machine when all of them are busy for its ``pressure_wait``, or when
-    none of them can build the derivation."""
+    none of them can build the derivation. Not for a derivation with ``preferLocal`` that one of them can build."""
     share: bool = True
     """Whether other builds may use the machine too. ``false`` waits for a machine with nothing else on it."""
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -243,7 +243,7 @@ class Route(BaseModel):
     builders: list[str] | None = Field(default=None, min_length=1)
     """The build runs on these builders and nowhere else: names in the setting ``stores``, and ``local`` for this host. Unlike with
     Nix's option ``--builders``, this host counts only when you name it. A builder that dials in, or that a client brought, has
-    no name here. Another name fails the build. One that is down is waited for, up to its ``unreachable_wait``."""
+    no name here. Another name fails the build, and so do builders of which none can build the derivation. One that is down is waited for, up to its ``unreachable_wait``."""
 
     @model_validator(mode="after")
     def _one_place(self) -> Self:

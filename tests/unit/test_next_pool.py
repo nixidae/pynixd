@@ -129,6 +129,9 @@ def test_a_free_machine_of_any_choice_claims_before_a_boot_of_the_first() -> Non
     weighted = [dataclasses.replace(pool, claim_weight=1.0, boot_seconds=60) for pool in (A, B)]
     assert claiming_pool(weighted, A_THEN_B, 600, {}, {}, set(), {"b"}) == "b"
     assert claiming_pool(weighted, A_THEN_B, 600, {}, {}, set(), set()) == "a", "the control"
+    assert claiming_pool(weighted, A_THEN_B, 600, {}, {}, {"a"}, set()) == "b", "the first is in its back-off"
+    assert claiming_pool(weighted, A_THEN_B, 600, {}, {"a": 1}, set(), set()) == "b", "the first is full"
+    assert claiming_pool(weighted, Want(ARM), 600, {}, {}, {"a"}, set()) is None, "a build that names no pool"
 
 
 def _matched(builds: Sequence[Want], machines: Sequence[str]) -> int:
@@ -263,10 +266,11 @@ class World:
     async def _remove(self, store_id: StoreId) -> None:
         del store_id
 
-    async def want(self, name: str = "x", seconds: float = 6000) -> QueuedBuild:
-        reach = await self.scheduler.routed(
-            Route.model_validate({"pool": {"name": "b", "next": ["a"]}}), ARM, frozenset()
-        )
+    async def want(
+        self, name: str = "x", seconds: float = 6000, pool: Mapping[str, object] | None = None
+    ) -> QueuedBuild:
+        answer = {"pool": pool or {"name": "b", "next": ["a"]}}
+        reach = await self.scheduler.routed(Route.model_validate(answer), ARM, frozenset())
         request = BuildDerivationRequest(
             drv_path=StorePath(f"/nix/store/{name:0>32}-{name}.drv"),
             derivation=BasicDerivation(platform=ARM, builder="", env={}),
@@ -296,7 +300,8 @@ async def test_the_next_pool_starts_one_machine_and_the_first_none_later(
 ) -> None:
     """The first choice is `b`, which is the second in the settings."""
     clouds = world.clouds
-    clouds.none_in, clouds.refusal = {"b"}, error
+    clouds.none_in = {"b"}
+    clouds.refusal = error
 
     def takes_long() -> None:
         world.now += slow
@@ -321,14 +326,31 @@ async def test_the_next_pool_starts_one_machine_and_the_first_none_later(
 
 async def test_when_neither_has_one_both_are_asked_again_after_a_pause(world: World) -> None:
     world.clouds.none_in = {"a", "b"}
-    await world.want()
+    build = await world.want()
     for _ in range(10):
         await world.provisioner.step()
     assert world.clouds.asked == ["b", "a"]
+    said = build.log_bytes()
+    assert said.count(b"has none free now") == 2, "one line for each pool"
     world.now += 31
     for _ in range(10):
         await world.provisioner.step()
     assert world.clouds.asked == ["b", "a", "b", "a"]
+    assert build.log_bytes() == said, "the client reads the same two lines in turns"
+
+
+async def test_rather_the_pool_rents_after_the_wait_and_not_before(world: World) -> None:
+    """`only = false`, and the one other store that can build it is full."""
+    local = world.ctx.stores[LOCAL_STORE_ID]
+    local.feature_matrix[ARM] = set()
+    world.scheduler.stores[LOCAL_STORE_ID].build_limit.limit = 0
+    build = await world.want("y", 1, {"name": "a", "only": False})
+    build.expected_duration = 1000  # a pool with a weight starts a machine for a long backlog at once
+    await world.provisioner.step()
+    assert world.clouds.asked == []
+    build.enqueued_at -= 61
+    await world.provisioner.step()
+    assert world.clouds.asked == ["a"]
 
 
 async def test_a_failed_launch_wakes_the_provisioner(world: World) -> None:

@@ -720,8 +720,13 @@ class Scheduler:
                     f"pynixd has no builder '{name}' in its settings. A rule can name: {', '.join(sorted(known)) or 'none'}"
                 )
         builders = frozenset(StoreId(name) for name in names if name != LOCAL_STORE_ID)
-        if not builders and not await self.can_build_here(platform, set(features), None):
-            raise SessionBuilderError(f"this host does not build for {_needs(platform, features)}")
+        # One that is not up yet, or lost its link, may name another system when it comes.
+        up = [store for store_id, store in self.stores.items() if store_id in builders and store.is_healthy]
+        remote = len(up) < len(builders) or any(store.supports_derivation(platform, set(features)) for store in up)
+        here_too = LOCAL_STORE_ID in names and await self.can_build_here(platform, set(features), None)
+        if not remote and not here_too:
+            where = Reach(builders, not_here=LOCAL_STORE_ID not in names).words()
+            raise SessionBuilderError(f"{where} does not build for {_needs(platform, features)}")
         return Reach(builders, not_here=LOCAL_STORE_ID not in names)
 
     def _on_pool(self, route: PoolRoute, platform: str, features: Set[str]) -> Reach:

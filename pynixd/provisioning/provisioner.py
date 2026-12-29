@@ -703,22 +703,32 @@ class Provisioner:
             if not free and build.build_id not in self._scheduler.held_by_pressure:
                 continue
             others = not free and not build.not_here
+            if build.told_machine is None:
+                build.told_refusals.clear()
             # A build with a reason of its own keeps it: two reasons in turn would print a line at each pass.
             if (
                 (others and not pressed)
                 or (build.told_wait is not None and (only_first or build.told_machine is None))
                 or build.told_machine in told
+                # Two pools that both have none take turns.
+                or (pool_name, why) in build.told_refusals
             ):
                 continue
             want = demand_of(build, not free, time.monotonic())
             if want is not None and self._pool_of(build, want) == pool_name:
                 subject = WAITS_FOR_ANY if others else WAITS
                 await build.tell_wait(f"{subject}'{pool_name}': {why}", (pool_name, why))
+                if holds:
+                    build.told_refusals.clear()
+                else:
+                    build.told_refusals.add((pool_name, why))
 
     def _pool_of(self, build: QueuedBuild, want: Want) -> str | None:
-        """The pool that *build* counts against: that of the last step, or the first choice of one that came since."""
+        """The pool that *build* counts against: that of the last step, or its first choice when it came since or has
+        other pools now."""
+        names = [pool.name for pool in choices(self.pools, want)]
         counted = self._counts_for.get(build.build_id)
-        return counted if counted is not None else next((pool.name for pool in choices(self.pools, want)), None)
+        return counted if counted in names else next(iter(names), None)
 
     async def _end(self, row: InstanceRow, reason: EndReason) -> None:
         if row.id in self._ending:

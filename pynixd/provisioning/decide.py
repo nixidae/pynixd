@@ -223,6 +223,7 @@ def assigned(
     machines = {pool.name: [one for one in held if one.pool == pool.name and _lasts(pool, one, now)] for pool in pools}
     slots = {one.id: free_slots(pool, one) for pool in pools for one in machines[pool.name]}
     lent = {one.id: one.guests for ones in machines.values() for one in ones}
+    with_room = {name: [one for one in ones if slots[one.id] or lent[one.id]] for name, ones in machines.items()}
     startable = {
         pool.name: 0 if pool.name in cooling else pool.max_instances - len(machines[pool.name]) for pool in pools
     }
@@ -232,7 +233,7 @@ def assigned(
     def takes_room(pool: Pool, want: Want) -> bool:
         least = pool.slots if want.alone else 1
         patient = want.waited is not None and want.waited < pool.pressure_wait
-        for one in machines[pool.name]:
+        for one in with_room[pool.name]:
             if one.store_id in want.gave_up and one.store_id is not None:
                 continue
             if slots[one.id] + (lent[one.id] if patient else 0) >= least:
@@ -326,17 +327,21 @@ def claiming_pool(
 
     A pool in *free* claims any build, short or not: one of its registered machines ranks for the build and has
     a free slot, so a machine the pool pays for takes work before the stores outside it, and the build waits
-    for no boot. nixidae/nixidae#1740. Of several choices the first in *free* counts.
+    for no boot. nixidae/nixidae#1740. Of several choices the first in *free* counts,
+    else the first that has a machine to give.
     """
     some = choices(pools, want)
-    pool = next((pool for pool in some if pool.name in free), some[0] if some else None)
-    if pool is None or pool.claim_weight is None:
-        return None
-    if pool.name in free:
-        return pool.name
-    if expected_seconds is None or pool.name in cooling:
-        return None
-    if taken.get(pool.name, 0) >= pool.max_instances * pool.slots:
+    if (up := next((pool for pool in some if pool.name in free), None)) is not None:
+        return None if up.claim_weight is None else up.name
+    pool = next(
+        (
+            pool
+            for pool in some
+            if pool.name not in cooling and taken.get(pool.name, 0) < pool.max_instances * pool.slots
+        ),
+        None,
+    )
+    if pool is None or pool.claim_weight is None or expected_seconds is None:
         return None
     boot = boots.get(pool.name, pool.boot_seconds)
     return pool.name if expected_seconds >= pool.claim_weight * boot else None

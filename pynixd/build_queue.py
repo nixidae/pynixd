@@ -248,6 +248,8 @@ class QueuedBuild:
         """What the clients last read of why this build waits; :meth:`tell_wait` repeats nothing."""
         self.told_machine: tuple[str, str] | None = None
         """The pool, and what of its machines, when :attr:`told_wait` is about a machine that a pool starts."""
+        self.told_refusals: set[tuple[str, str]] = set()
+        """Each :attr:`told_machine` since the clients last read of a machine that boots, or of something else."""
         self.last_traced: tuple[tuple[object, ...], float] | None = None
         """The key of the last decision traced for this build, and when."""
         self.last_output_at: float | None = None
