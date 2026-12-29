@@ -1,6 +1,6 @@
 # The terms of a build
 
-Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. No code yet. This is step 6 of [what a rule decides](rules.md).
+Status (2026-12-29): proposed and reviewed twice, nixidae/nixidae#2410. Step 1 is built. This is step 6 of [what a rule decides](rules.md).
 
 The *terms* of a build are what it must get from its builder and what its derivation does not say: a memory limit, or a plugin that adds a path or a
 variable. A rule sets them. A builder builds with the terms, or not at all.
@@ -134,7 +134,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 | Who waits, for what | What ends it | The other side is cancelled | It raises or dies | It never answers | The one who waits is cancelled |
 | --- | --- | --- | --- | --- | --- |
 | A build with terms, for a builder with the features | one has room | no builder and no pool has them: the build fails and names the term | tried on another one | `unreachable_wait`, `pool.timeout`; two machines without the feature | leaves the queue |
-| A build, for the lock of its cache key | the other build of the key ends | the lock is free when its holder's process ends | the same | the other build's `timeout`. Without one, no end, as today | **a fault of today**: the thread that waits gets the lock later and never frees it, so each later build of the key hangs. Repaired first, by itself |
+| A build, for the lock of its cache key | the other build of the key ends | the lock is free when its holder's process ends | the same | the other build's `timeout`. Without one, no end, as today | the thread that waits stays, gets the lock later and frees it (step 1) |
 | The builder, for the mount of a path | the kernel | – | the build fails | a dead network mount: 10 s for the walk, then the build fails | the clone is taken away in a shielded end |
 
 ## Harm to others
@@ -175,7 +175,7 @@ The first request runs, and the others join, as for a place. A client whose own 
 
 ## Steps
 
-1. The lock of `impure-cache`, by itself.
+1. The lock of `impure-cache`, by itself. Built: a build that was cancelled while it waited kept the key for ever.
 2. The operation, the features, and `limits.memory`.
 3. `sandbox.plugins` for the plugins of today, with the outputs. The page on [trust](../trust.md) changes in the same commit.
 4. The kind `extra`.

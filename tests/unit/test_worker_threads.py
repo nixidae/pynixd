@@ -67,7 +67,7 @@ def test_the_function_names_the_use(function: Callable[..., object], caller: str
 def test_each_name_is_a_function() -> None:
     """A function that is renamed would count for its module, and nobody would see it."""
     modules = (add, collect, containerfile, gc, impure_cache, local, os, verify)
-    known = {"PathLock.acquire", BackgroundSync._syncfs.__qualname__} | {
+    known = {"PathLock.acquire", impure_cache.KeyLock.open_key.__qualname__, BackgroundSync._syncfs.__qualname__} | {
         name for module in modules for name in vars(module)
     }
     assert set(_BY_NAME) | _SHARED <= known | {"scan_for_references"}

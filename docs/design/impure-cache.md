@@ -58,7 +58,8 @@ digit.
 For a build that requires the feature, the plugin:
 
 1. Takes `<cache_root>/<key>.lock` with `flock`, in a thread. A second build
-   of the key waits here; builds of other keys run side by side.
+   of the key waits here; builds of other keys run side by side. When its
+   client leaves, the thread stays until it gets the lock, and frees it.
 2. Clones `<cache_root>/<key>/tree` with `open_tree`, makes the clone an
    idmapped mount that shows disk ids `0..` as the build's ids, sets it
    `nosuid,nodev`, and moves it under `<cache_root>/.mounts/`.

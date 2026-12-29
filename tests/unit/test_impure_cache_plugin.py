@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
+import anyio
+import anyio.to_thread
 import pytest
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.store_path import StorePath
 from pynixd.config import ImpureCachePluginSpec, LocalSocketStoreSpec
 from pynixd.plugins import derivation_plugins
+from pynixd_store.builder import impure_cache
 from pynixd_store.builder.env import SANDBOX_BUILD_DIR
 from pynixd_store.builder.impure_cache import (
     FEATURE,
@@ -20,7 +25,7 @@ from pynixd_store.builder.impure_cache import (
     key_refusal,
     open_key,
 )
-from pynixd_store.builder.plugin import PluginContext
+from pynixd_store.builder.plugin import PluginBuild, PluginContext
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -87,3 +92,39 @@ def test_a_cache_in_use_is_not_deleted(tmp_path: Path) -> None:
     assert delete_cache(tmp_path, "k") is not None
     assert not (tmp_path / "k").exists()
     assert [piece.name for piece in caches(tmp_path)] == []
+
+
+async def test_a_build_that_leaves_while_it_waits_does_not_keep_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait is a thread that a cancel leaves behind. It gets the lock when the other build ends, and each later
+    build of the key would wait for it until pynixd ends."""
+    waits, done = threading.Event(), threading.Event()
+
+    def watched(cache_root: Path, key: str) -> int:
+        waits.set()
+        try:
+            return open_key(cache_root, key)
+        finally:
+            done.set()
+
+    first = open_key(tmp_path, "k")
+    monkeypatch.setattr(impure_cache, "open_key", watched)
+    build = PluginBuild(StorePath(f"/nix/store/{'0' * 32}-x.drv"), _drv({"impureCacheKey": "k"}), None, on_host=True)
+    try:
+        async with anyio.create_task_group() as tg:
+
+            async def wait() -> None:
+                async with ImpureCachePlugin(tmp_path).prepare(build):
+                    pytest.fail("two builds have one key")
+
+            tg.start_soon(wait)
+            assert await anyio.to_thread.run_sync(waits.wait, 10)
+            tg.cancel_scope.cancel()
+    finally:
+        close_key(first)
+
+    assert await anyio.to_thread.run_sync(done.wait, 10)
+    # The lock of the next build. It blocks for ever when the thread kept it.
+    with anyio.fail_after(10):
+        close_key(await anyio.to_thread.run_sync(open_key, tmp_path, "k", abandon_on_cancel=True))

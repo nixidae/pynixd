@@ -51,7 +51,7 @@ _BY_NAME: Final[dict[str, Use]] = {
     "PathLock.acquire": "lock",
     "wait_gc_lock_exclusive": "lock",
     "wait_gc_lock_shared": "lock",
-    "open_key": "lock",
+    "KeyLock.open_key": "lock",
     "open_slot": "lock",
     "scan_store_dir": "collection",
     "list_links": "collection",

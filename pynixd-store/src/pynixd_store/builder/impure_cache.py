@@ -22,7 +22,8 @@ import os
 import re
 import secrets
 import shutil
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -112,10 +113,12 @@ class ImpureCachePlugin:
     @contextlib.asynccontextmanager
     async def prepare(self, build: PluginBuild) -> AsyncIterator[SandboxAdditions]:
         key = build.drv.env[KEY_ATTRIBUTE]
-        # A thread, so a build waiting on another of its key blocks no event loop.
-        lock = await anyio.to_thread.run_sync(open_key, self.cache_root, key, abandon_on_cancel=True)
+        lock = KeyLock(self.cache_root, key)
         mount: Path | None = None
         try:
+            # A thread, so a build waiting on another of its key blocks no event loop. The other one can take hours, so
+            # a cancel leaves the thread behind, and `KeyLock` frees what it gets then.
+            await anyio.to_thread.run_sync(lock.open_key, abandon_on_cancel=True)
             tree = self.cache_root / key / "tree"
             mount = await anyio.to_thread.run_sync(mount_for, self.cache_root, tree, build.user, build.drv_path.name)
             yield SandboxAdditions(binds=(SandboxBind(IN_SANDBOX, mount),), env={VARIABLE: IN_SANDBOX})
@@ -123,7 +126,7 @@ class ImpureCachePlugin:
             with anyio.CancelScope(shield=True), anyio.move_on_after(_TEARDOWN_SECONDS):
                 if mount is not None:
                     await anyio.to_thread.run_sync(unmount, mount)
-                await anyio.to_thread.run_sync(close_key, lock)
+                await anyio.to_thread.run_sync(lock.close)
 
     async def reclaimable(self) -> list[Reclaimable]:
         return await anyio.to_thread.run_sync(caches, self.cache_root)
@@ -131,6 +134,33 @@ class ImpureCachePlugin:
     async def reclaim(self, piece: Reclaimable, need: int | None) -> int | None:
         del need  # A build tree goes whole: half of one is a tree ninja cannot trust.
         return await anyio.to_thread.run_sync(delete_cache, self.cache_root, piece.name)
+
+
+@dataclass(slots=True)
+class KeyLock:
+    """The lock of one build on its cache. :meth:`close` also ends a wait that nobody waits for any more."""
+
+    cache_root: Path
+    key: str
+    _gate: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _held: int | None = field(default=None, init=False)
+    _closed: bool = field(default=False, init=False)
+
+    def open_key(self) -> None:
+        """Blocks until no other build of the key runs. Call it from a worker thread."""
+        lock = open_key(self.cache_root, self.key)
+        with self._gate:
+            if not self._closed:
+                self._held = lock
+                return
+        os.close(lock)
+
+    def close(self) -> None:
+        with self._gate:
+            self._closed = True
+            held, self._held = self._held, None
+        if held is not None:
+            close_key(held)
 
 
 def open_key(cache_root: Path, key: str) -> int:
