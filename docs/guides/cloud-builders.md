@@ -250,7 +250,7 @@ network and the devices of the machine. So:
 pynixd does not start with such a pool when its own store has
 [`enforce_sandbox`](../architecture/sandbox.md#only-in-the-sandbox), or when the pool
 has `derivation_plugins`, `fetch_fixed_inputs_from`, the feature `uid-range`, or a
-template with a `store_volume`. The same holds for a store in a bucket, which signs
+template with a kept `store_volume`. The same holds for a store in a bucket, which signs
 every path.
 
 A [cold tier](s3.md#a-cold-tier) keeps such an output without a signature, so no client
@@ -295,6 +295,44 @@ Know this before you turn it on:
 
 The volume also keeps [build caches](../design/impure-cache.md). The
 [design](../design/remembered-store.md) has the measurements and an example of the cost.
+
+### A new disk for each machine
+
+A volume that is not kept has a size and a speed of its own, but nothing outlives the
+machine:
+
+```nix
+services.pynixd.settings.provisioning.ec2.templates.graviton.store_volume = {
+  size_gib = 300;
+  throughput = 500;
+  keep = false;
+};
+```
+
+AWS makes the disk with the machine and deletes it with the machine. So the pool may
+have several machines, each in any zone, and you pay for the disk only while a machine
+runs. The rules above for a kept volume do not count, and the credentials need none of
+the four rights. pynixd turns `fsync-metadata` off there, because a store that ends with
+its machine gains nothing from a flush.
+
+## Give a machine AWS credentials
+
+`instance_profile` names an IAM instance profile, and pynixd on the machine then has the
+credentials of its role. Give the role as little as possible, for example one prefix of
+one bucket.
+
+- **A build cannot ask AWS for the credentials.** The machine closes the metadata
+  service, 169.254.169.254, for every user but root, before it installs pynixd. When it
+  cannot, it powers off. The image needs `nft`; Ubuntu's has it.
+- **A client can read what the role can read.** pynixd itself downloads an `s3://`
+  address of `builtin:fetchurl`, with these credentials.
+- pynixd's own credentials need `iam:PassRole` for this role.
+- pynixd does not start when a pool with `allow_no_chroot` uses such a template.
+
+A machine without a role closes the metadata service too, because it also serves the
+machine's join ticket. Without `nft` it starts, and says so on its console. A program of
+the image that asks the service as its own user, such as EC2 Instance Connect, gets no
+answer either.
 
 ## When no machine comes
 

@@ -2220,7 +2220,7 @@ class ProvisioningPoolSettings(BaseModel):
 
 
 class Ec2StoreVolumeSettings(BaseModel):
-    """A gp3 volume that holds a template's whole ``/nix`` and outlives its instances.
+    """A gp3 volume that holds a template's whole ``/nix``. It outlives its instances, unless :attr:`keep` is off.
 
     pynixd makes the volume at the template's first launch, and finds it again by its tag ``pynixd-store-volume``,
     which holds :attr:`ProvisioningSettings.owner` and the template's name. pynixd never changes or deletes it: it
@@ -2239,6 +2239,10 @@ class Ec2StoreVolumeSettings(BaseModel):
     """The volume's provisioned IOPS, set when pynixd creates it."""
     throughput: int = Field(default=125, ge=125, le=2000)
     """The volume's provisioned throughput, in MiB/s, set when pynixd creates it."""
+    keep: bool = True
+    """``False``: each builder gets a new, empty volume, which EC2 deletes with it. So the pool may have several
+    builders, each in any zone, and no volume costs money between them. The store then has ``fsync-metadata = false``,
+    collects no garbage, and takes none of the ``gc_`` settings here. ``docs/design/cache-in-a-bucket.md``."""
     gc_max_age: int = Field(default=14 * 24 * 3600, gt=0)
     """The builder's :attr:`StoreSpecBase.gc_max_age`: a store that outlives its instances needs the age rule."""
     gc_target_usage: float = Field(default=0.8, gt=0, lt=1)
@@ -2250,6 +2254,15 @@ class Ec2StoreVolumeSettings(BaseModel):
     def _watermark_over_target(self) -> Ec2StoreVolumeSettings:
         if self.gc_high_watermark <= self.gc_target_usage:
             raise ValueError("gc_high_watermark must be over gc_target_usage: the gap between them is the hysteresis")
+        return self
+
+    @model_validator(mode="after")
+    def _a_new_volume_collects_nothing(self) -> Ec2StoreVolumeSettings:
+        unused = sorted(name for name in self.model_fields_set if name.startswith("gc_"))
+        if unused and not self.keep:
+            raise ValueError(
+                f"store_volume with keep = false takes no {', '.join(unused)}: the volume ends with its machine"
+            )
         return self
 
 
@@ -2301,8 +2314,15 @@ class Ec2TemplateSettings(InstallerCheckSettings):
     idle guard cannot. A build still running then fails on it, and goes to another store."""
     store_volume: Ec2StoreVolumeSettings | None = None
     """A volume that holds the builder's ``/nix`` from one launch to the next. ``None``: each builder starts with
-    an empty store on its root disk. One builder at a time: the pool that uses the template has ``max_instances``
-    1, and no other pool uses it. A template's installer must know ``--spot-notice`` and the ``--gc-*`` flags."""
+    an empty store on its root disk. One builder at a time, unless :attr:`Ec2StoreVolumeSettings.keep` is off: the
+    pool that uses the template has ``max_instances`` 1, and no other pool uses it. The installer of a template with a
+    kept volume must know ``--spot-notice`` and the ``--gc-*`` flags."""
+    instance_profile: str | None = Field(default=None, pattern=r"^[\w+=,.@-]{1,128}$")
+    """The name of an IAM instance profile. ``None``: the builder has no AWS credentials. With one, pynixd on the
+    builder has the credentials of its role. No build can ask for them: the builder closes the metadata service for
+    every user but root, and powers off when it cannot. But pynixd itself fetches an ``s3://`` address of
+    ``builtin:fetchurl`` with them, so a client can read whatever the role can read. The controller's own credentials
+    need ``iam:PassRole`` for the role."""
     instance_store: bool = False
     """The builder's ``/nix`` is on the instance's own NVMe disk, build directories included. Each of
     :attr:`instance_types` must have one (``c8id``, not ``c8i``): a builder without one powers off at
@@ -2574,9 +2594,14 @@ class ProvisioningSettings(SettingsNotes):
             if (pool.provider or self.provider) == "ec2":
                 users.setdefault(pool.template, []).append(pool)
         for name, template in self.ec2.templates.items():
-            if template.store_volume is None:
-                continue
             pools = users.get(name, [])
+            if template.instance_profile is not None and (outside := [p.name for p in pools if p.allow_no_chroot]):
+                raise ValueError(
+                    f"pools {outside} have allow_no_chroot and a template with an instance_profile: a build outside the"
+                    " sandbox may not run on a machine with AWS credentials"
+                )
+            if template.store_volume is None or not template.store_volume.keep:
+                continue
             if len(pools) > 1:
                 raise ValueError(
                     f"ec2 template {name!r} has a store volume, and pools {[p.name for p in pools]} use it"

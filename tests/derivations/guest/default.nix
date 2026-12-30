@@ -316,7 +316,8 @@ vivariumLib.mkTest (
         nix
         pkgs.coreutils
         pkgs.util-linux
-      ];
+      ]
+      ++ lib.optional (name == "root") pkgs.nftables;
       # A lane's `nix daemon` is `NIX_BIN`, off the PATH: it would collide with the guest's own `nix`.
       system.extraDependencies =
         lib.optional (suite ? lane) (laneOf suite).nix

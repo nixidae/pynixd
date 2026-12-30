@@ -8,7 +8,7 @@ tarball and registers it as a builder through the join ticket.
 Every resource a launch makes (instance, volume, network interface, spot
 request) carries the launch's tags plus :attr:`resource_tags`, so one tag finds
 everything to remove. A launch makes nothing that outlives its instance, except
-a template's store volume, which carries :data:`STORE_VOLUME_TAG` instead and
+a template's kept store volume, which carries :data:`STORE_VOLUME_TAG` instead and
 lives until someone deletes it (``docs/design/remembered-store.md``).
 """
 
@@ -126,8 +126,24 @@ INSTANCE_STORE = "/dev/disk/by-id/nvme-Amazon_EC2_NVMe_Instance_Storage_*"
 """The instance's own NVMe disks, as udev names them. They are empty at each launch."""
 
 
+NEW_VOLUME: Final = "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol*"
+"""Every EBS disk of the instance, the root disk too: the bootstrap takes the one that is empty."""
+
+CLOSE_METADATA: Final = """\
+table inet pynixd_metadata {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    ip daddr 169.254.169.254 meta skuid != 0 reject
+  }
+}
+"""
+"""Only root reaches the metadata service: it serves the role's credentials and the user data with the join ticket. A
+build runs under its own user, and one with network shares the machine's network. The address has no IPv6 twin here: an
+instance gets that one only when its launch asks for it."""
+
+
 def store_install_flags(volume: Ec2StoreVolumeSettings) -> list[str]:
-    """The installer's flags for a builder on a store volume: it collects garbage and stops cleanly at the notice."""
+    """The installer's flags for a builder on a kept store volume: it collects garbage and stops cleanly at the notice."""
     return [
         "--gc-max-age", str(volume.gc_max_age),
         "--gc-target-usage", str(volume.gc_target_usage),
@@ -145,9 +161,19 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
 
     With *volume_id*, it waits for the controller to attach the store volume, makes a file system on it if it has
     none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``). With
-    :attr:`instance_store`, the same with the instance's own disk.
+    :attr:`instance_store`, the same with the instance's own disk, and with a store volume that is not kept, with the
+    one EBS disk that is empty.
+
+    It closes the metadata service for all but root. Where it cannot, a machine with a role powers off.
     """
-    device = store_device(volume_id) if volume_id is not None else INSTANCE_STORE if template.instance_store else None
+    new_volume = template.store_volume is not None and not template.store_volume.keep
+    device: str | None
+    if volume_id is not None:
+        device = store_device(volume_id)
+    elif new_volume:
+        device = NEW_VOLUME
+    else:
+        device = INSTANCE_STORE if template.instance_store else None
     store_flags = (
         [] if volume_id is None or template.store_volume is None else store_install_flags(template.store_volume)
     )
@@ -163,6 +189,9 @@ LIFETIME = {template.max_lifetime!r}
 STORE_DEVICE = {device!r}
 STORE_FLAGS = {store_flags!r}
 KVM = {template.nested_virtualization!r}
+NEW_VOLUME = {new_volume!r}
+ROLE = {template.instance_profile!r}
+CLOSE_METADATA = {CLOSE_METADATA!r}
 
 
 class InstallerMismatch(Exception):
@@ -173,13 +202,34 @@ def poweroff():
     subprocess.run(["systemctl", "poweroff"], check=False)
 
 
+def close_metadata():
+    try:
+        subprocess.run(["nft", "-f", "-"], input=CLOSE_METADATA, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        if ROLE is not None:
+            raise
+        print(f"pynixd-bootstrap: builds can read the metadata service: {{type(error).__name__}}", file=sys.stderr)
+
+
+def is_empty(device):
+    # blkid exits 2 when it finds neither a file system nor a partition table.
+    return subprocess.run(["blkid", "-p", device], stdout=subprocess.DEVNULL).returncode == 2
+
+
+def store_disks(pattern):
+    # udev gives a disk several names, and each partition one: Ubuntu's root disk has a partition with no file system.
+    disks = sorted({{os.path.realpath(name) for name in glob.glob(pattern) if "-part" not in name}})
+    return [disk for disk in disks if is_empty(disk)] if NEW_VOLUME else disks
+
+
 def mount_store(pattern):
     # The controller attaches the volume once this machine runs; the bootstrap deadline bounds the wait.
-    while not (found := sorted(glob.glob(pattern))):
+    while not (found := store_disks(pattern)):
         time.sleep(1)
+    if NEW_VOLUME and len(found) > 1:
+        raise RuntimeError(f"several empty disks: {{found}}")
     device = found[0]
-    # blkid exits 2 when the device holds no file system it knows: a new volume.
-    if subprocess.run(["blkid", device], stdout=subprocess.DEVNULL).returncode == 2:
+    if is_empty(device):
         subprocess.run(["mkfs.xfs", "-L", "nix", device], check=True)
     os.makedirs("/nix", exist_ok=True)
     subprocess.run(["mount", "-o", "noatime", device, "/nix"], check=True)
@@ -195,6 +245,7 @@ try:
         ["systemd-run", "--unit=pynixd-bootstrap-deadline", f"--on-active={{DEADLINE:.0f}}s", "systemctl", "poweroff"],
         check=True,
     )
+    close_metadata()
     ticket = json.loads(TICKET)
     os.makedirs("/etc/pynixd", exist_ok=True)
     fd = os.open({TICKET_PATH!r}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -208,6 +259,9 @@ try:
     with open("/etc/pynixd/extra-nix.conf", "w") as out:
         if ticket["system_features"]:
             out.write("extra-system-features = " + " ".join(ticket["system_features"]) + "\\n")
+        if NEW_VOLUME:
+            # The store ends with this machine, so a flush protects nothing, and each path would wait for the disk.
+            out.write("fsync-metadata = false\\n")
     # Only with plugins: an installer older than `--derivation-plugins` still sets up a pool without them.
     plugins = []
     if ticket.get("derivation_plugins"):
@@ -294,6 +348,21 @@ def run_params(
             for kind in ("instance", "volume", "network-interface", "spot-instances-request")
         ],
     }
+    if (volume := template.store_volume) is not None and not volume.keep:
+        params["BlockDeviceMappings"].append(
+            {
+                "DeviceName": STORE_VOLUME_DEVICE,
+                "Ebs": {
+                    "VolumeSize": volume.size_gib,
+                    "VolumeType": "gp3",
+                    "Iops": volume.iops,
+                    "Throughput": volume.throughput,
+                    "DeleteOnTermination": True,
+                },
+            }
+        )
+    if template.instance_profile is not None:
+        params["IamInstanceProfile"] = {"Name": template.instance_profile}
     if template.nested_virtualization:
         params["CpuOptions"] = {"NestedVirtualization": "enabled"}
     if template.subnet_id is not None:
@@ -367,7 +436,7 @@ class Ec2Provider:
 
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
         spec = self._template(template)
-        if spec.store_volume is None:
+        if spec.store_volume is None or not spec.store_volume.keep:
             return await self._run(spec, tags, user_data)
         volume_id, zone = await self._store_volume(template, spec, tags)
         try:

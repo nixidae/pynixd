@@ -1,9 +1,9 @@
 # Keep a pool's caches in a bucket
 
-Status (2026-12-30): proposed, nixidae/nixidae#2072. Nothing is built. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
+Status (2026-12-30): nixidae/nixidae#2072. Step 1 and the question of step 3 are built ([Steps](#steps)). The rest is proposed. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
 zone, and pays for it while no machine runs. This page keeps the same content in an S3 bucket. The plugin [`impure-cache`](impure-cache.md) restores its
 tree before a build and saves it after. A machine puts each large result that it built into a binary cache in the same bucket, and a later machine takes it
-from there in place of a build. Each machine then has a new disk, in any zone. The maintainer has to allow the machines to use a bucket ([Open](#open)).
+from there in place of a build. Each machine then has a new disk, in any zone. The bucket and the role exist ([Open](#open)).
 
 *Tree*: the directory that one `impureCacheKey` names. *Pack*: one object with a part of a tree, a tar compressed with zstd. *Prepared source*: the store
 path `chromium-prepared`, 1.1 million files, which each engine build reads.
@@ -128,7 +128,9 @@ sends the build of it to the new machine. Two small changes make that build a do
 
 1. **A machine publishes.** When a build passes and an output has at least `publish_from` bytes (1 GB), the builder writes it to its binary cache in the
    bucket, before it answers. References below that size are not written, and come from where they come today. For the prepared source this is once for each Chromium version, about a minute.
-2. **The controller asks for the result first.** At the start of `prepare_build`, before any input moves, it asks the builder whether it has the outputs or can substitute them.
+2. **The controller asks for the result first.** At the start of `prepare_build`, before any input moves, it asks a machine of a pool whether it has the outputs. No other builder is asked: a
+   pynixd that gives its builds to other machines would lack the inputs for them. Later, for a pool with a
+   bucket, also whether it can substitute them. Not for every builder: it would look in its caches for each build that comes, and the controller's own search found nothing.
    All there: the answer is `ALREADY_VALID`, and nothing is sent or built. This also saves the inputs of a build whose result a kept volume has.
 
 Only the pool's machines use this cache, not the controller. So the controller believes what it believes today: that a builder's answer for a build is right.
@@ -139,8 +141,8 @@ It is slower than packs. For the prepared source, one frame of zstd takes 25 s a
 
 ### The disk
 
-`store_volume.keep = false`: EC2 makes the volume with the instance and deletes it with it. It has no tag and no zone, and the checks that allow one machine and one pool count only for a kept volume.
-The bootstrap takes the one EBS disk that has no partition and no file system. The machine does not power off at the spot notice, as nothing has to be unmounted. 300 GiB at 500 MiB/s cost about $0.06 an hour, and `root_gib` shrinks by as much.
+`store_volume.keep = false`: EC2 makes the volume with the instance and deletes it with it. It has no tag of a store volume and no zone, and the checks that allow one machine and one pool count only for a kept volume.
+The bootstrap takes the one EBS disk that has no partition and no file system. It takes none of the `gc_` settings, as the store ends within a day. The machine does not power off at the spot notice, as nothing has to be unmounted. 300 GiB at 500 MiB/s cost about $0.06 an hour, and `root_gib` shrinks by as much.
 
 The installer sets `fsync-metadata = false` there. A store that dies with its machine gains nothing from a flush, and with one each path waits for the disk:
 38 GB of inputs take 5 min at 125 MB/s. Linux's own limits for unwritten data stay as they are.
@@ -148,9 +150,9 @@ The installer sets `fsync-metadata = false` there. A store that dies with its ma
 ### The role
 
 Each process that reaches the metadata service at 169.254.169.254 can read a role's credentials. A build with network reaches it today. So the bootstrap
-closes that address for every user but root, before the installer runs. With it goes the user data, which such a build can read now. The role may read, write,
+closes that address for every user but root, before the installer runs. A machine with a role that cannot close it powers off. A pool with `allow_no_chroot` may not have a role. With it goes the user data, which such a build can read now. The role may read, write,
 list and delete under this one prefix, and nothing else. pynixd itself signs a `builtin:fetchurl` of an `s3://` address with the machine's credentials, so a
-client who may build there could read the prefix. The builder refuses that for this bucket.
+client who may build there can read the prefix. With `bucket` (step 2), the builder refuses that for this bucket; until then [Trust](../trust.md) says it.
 
 ### Ownership
 
@@ -185,7 +187,7 @@ most of the 3 min away.
 | A build, for its save | `tree.json` is written | as above | the outputs are registered already: the build passes, and the log says that nothing was saved | the same limits. No limit of the build counts, as its builder has ended | the build stays built; the old head counts |
 | A build, for the lock of its key | the other build ends, with its save | as today | as today | at most 240 s longer than today | as today |
 | A build, for the publication of its output | it is written | as above | the build passes, and the log says so | 15 s without a byte, 300 s in all | the path stays on the machine |
-| A build, for the question about its result | the builder's answer, with the download | connection lost: tried elsewhere, as today | the build goes on with its inputs | the limits of a substitution today | nothing is held |
+| A build, for the question about its result | the builder's answer, later with the download | connection lost: tried elsewhere, as today | the build goes on with its inputs | the limits of a substitution today | nothing is held |
 | The end of a restore or save, for the workers and the clean-up | they are gone | – | – | 10 s for the workers, which get `SIGKILL`. The lock has its own shield, so it is free in each case. A big directory only gets another name | – |
 
 ## Harm to others
@@ -238,9 +240,9 @@ Today a launch without the volume says `store_volume_skipped`, and the client re
 
 ## Steps
 
-1. `keep = false`, `fsync-metadata`, the role and the closed address.
+1. Built: `keep = false`, `fsync-metadata`, the role and the closed address.
 2. The packer, and `bucket` in the plugin.
-3. The question for the result first, by itself: it helps the volume too. Then the publication.
+3. Built: the question whether the builder has the result, by itself: it helps the volume too. Then the publication, and the download that goes with it.
 4. Live runs in a second pool beside the volume. The research page gets the numbers.
 5. If the inputs take more than a minute longer than on the volume: packs for the few large paths, as a substituter of the builder.
 6. The maintainer decides about the volume. It can go only after step 3: a tree without the prepared source saves little.
@@ -292,12 +294,21 @@ A third review, of the second draft, on the same day:
 
 The changes from the third review were not reviewed by a fourth one. The review of the code compares it with this page.
 
+The review of the code of step 1 and the first question of step 3, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A builder that gives builds to machines of its own has the result, gets no inputs, and its machine fails without them | accepted | true. Only a pool's machine is asked |
+| No test proves the rule for the metadata address, the order of root and question, or a real builder without the inputs | accepted | three tests |
+| `keep = false` with a `gc_` setting at its default is refused | kept | such a setting would do nothing, and the message names it |
+| EC2 Instance Connect cannot read its keys any more | accepted | the guide says so. The machines have no login of ours |
+
 ## Open
 
 For the maintainer:
 
-- **A bucket and a role**: a new private bucket in the region of the machines, not the one with the installers; the bucket's rule; a role for the machines on
-  it; and for the controller's key the right to pass this one role. Without them nothing here runs live. Recommended.
+- **A bucket and a role**: done on 2026-12-30. A private bucket with its rule, a role for the machines of `aws-arm-big`, and the right of the controller's
+  key to pass this one role to EC2.
 - **Or first the snapshot**: the right to make and delete snapshots with our tag, and one live edit. If it is as fast as the volume, it replaces steps 2, 3
   and 5 for EC2. Not recommended as the first way: it serves only EC2, and gives no project a choice.
 

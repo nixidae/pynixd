@@ -12,7 +12,7 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from aiohttp import web
@@ -28,7 +28,9 @@ from pynixd.config import (
 )
 from pynixd.provisioning.ec2 import (
     ATTACH_POLL_SECONDS,
+    CLOSE_METADATA,
     INSTANCE_STORE,
+    NEW_VOLUME,
     STORE_VOLUME_ID_TAG,
     STORE_VOLUME_TAG,
     Ec2Provider,
@@ -202,6 +204,11 @@ async def ec2(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> AsyncIterato
                 instance_types=["c8g.metal-48xl"],
                 arch="aarch64",
                 store_volume=Ec2StoreVolumeSettings(size_gib=300, iops=6000, throughput=500),
+            ),
+            "new": Ec2TemplateSettings(
+                instance_types=["c8g.metal-48xl", "c7g.metal"],
+                arch="aarch64",
+                store_volume=Ec2StoreVolumeSettings(size_gib=300, iops=6000, throughput=500, keep=False),
             ),
         },
     )
@@ -399,19 +406,121 @@ async def test_a_deleted_volume_is_logged_not_raised(ec2: tuple[FakeEc2, Ec2Prov
     assert await provider.converge([_wanting(MachineState.RUNNING, "vol-gone")]) is None
 
 
-def _settings(*pools: ProvisioningPoolSettings) -> ProvisioningSettings:
+def _settings(*pools: ProvisioningPoolSettings, keep: bool = True) -> ProvisioningSettings:
     return ProvisioningSettings(
         provider="ec2",
         ec2=Ec2Settings(
             region="eu-north-1",
             templates={
                 "big": Ec2TemplateSettings(
-                    instance_types=["c8g.metal-48xl"], store_volume=Ec2StoreVolumeSettings(size_gib=300)
+                    instance_types=["c8g.metal-48xl"], store_volume=Ec2StoreVolumeSettings(size_gib=300, keep=keep)
                 )
             },
         ),
         pools=list(pools),
     )
+
+
+def _instance_disks(call: dict[str, str]) -> dict[str, dict[str, str]]:
+    """The block devices of a RunInstances call, by device name."""
+    disks: dict[str, dict[str, str]] = {}
+    for key, name in call.items():
+        if key.startswith("BlockDeviceMapping.") and key.endswith(".DeviceName"):
+            prefix = key.removesuffix("DeviceName") + "Ebs."
+            disks[name] = {k.removeprefix(prefix): v for k, v in call.items() if k.startswith(prefix)}
+    return disks
+
+
+async def test_a_volume_that_is_not_kept_comes_and_goes_with_its_instance(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    await provider.launch("new", {"pynixd-owner": "me", "pynixd-instance": "new-1"}, TICKET)
+    assert [call["Action"] for call in fake.calls] == ["RunInstances"], "no volume is looked for, made or attached"
+    call = fake.calls[0]
+    assert _instance_disks(call)["/dev/sdf"] == {
+        "VolumeSize": "300",
+        "VolumeType": "gp3",
+        "Iops": "6000",
+        "Throughput": "500",
+        "DeleteOnTermination": "true",
+    }
+    assert not any(key.startswith("Placement") for key in call), "any zone"
+    assert STORE_VOLUME_TAG not in call.values()
+    assert STORE_VOLUME_ID_TAG not in call.values()
+    script = base64.b64decode(call["UserData"]).decode()
+    assert f"STORE_DEVICE = {NEW_VOLUME!r}" in script
+    assert "STORE_FLAGS = []" in script, "no collection, and no power-off at the notice"
+
+
+def test_a_volume_that_is_not_kept_takes_no_collection_settings() -> None:
+    with pytest.raises(ValueError, match="takes no gc_max_age"):
+        Ec2StoreVolumeSettings(size_gib=300, keep=False, gc_max_age=3600)
+
+
+def _bootstrap_names(template: Ec2TemplateSettings) -> dict[str, Any]:
+    """The constants and functions of a bootstrap, without the steps that it runs."""
+    tree = ast.parse(bootstrap(TICKET, template))
+    tree.body = [node for node in tree.body if not isinstance(node, ast.Try)]
+    names: dict[str, Any] = {}
+    exec(compile(tree, "bootstrap", "exec"), names)  # noqa: S102 -- pynixd's own script
+    return names
+
+
+NEW = Ec2TemplateSettings(instance_types=["c7i.xlarge"], store_volume=Ec2StoreVolumeSettings(size_gib=300, keep=False))
+
+
+def _disks(tmp_path: Path, *names: str) -> str:
+    """Names as udev makes them for one disk each; each points at a device file of its own."""
+    for name in names:
+        device = (
+            tmp_path
+            / f"dev-{name.partition('-')[0].partition('_')[0]}{name[name.find('-part') :] if '-part' in name else ''}"
+        )
+        device.touch()
+        (tmp_path / name).symlink_to(device)
+    return str(tmp_path / "vol*")
+
+
+def test_the_new_volume_is_the_disk_with_nothing_on_it(tmp_path: Path) -> None:
+    """Ubuntu's root disk has a partition with no file system, and udev gives each disk two names."""
+    names = _bootstrap_names(NEW)
+    pattern = _disks(tmp_path, "vol0", "vol0_1", "vol0-part1", "vol0-part14", "vol1", "vol1_1")
+    in_use = {str(tmp_path / "dev-vol0"), str(tmp_path / "dev-vol0-part1")}
+    names["is_empty"] = lambda device: device not in in_use
+    assert names["store_disks"](pattern) == [str(tmp_path / "dev-vol1")]
+
+
+def test_two_empty_disks_are_no_choice(tmp_path: Path) -> None:
+    names = _bootstrap_names(NEW)
+    names["is_empty"] = lambda _device: True
+    with pytest.raises(RuntimeError, match="several empty disks"):
+        names["mount_store"](_disks(tmp_path, "vol1", "vol2"))
+
+
+def test_only_a_store_that_ends_with_its_machine_skips_the_flush() -> None:
+    assert _bootstrap_names(NEW)["NEW_VOLUME"] is True
+    kept = Ec2TemplateSettings(instance_types=["x"], store_volume=Ec2StoreVolumeSettings(size_gib=300))
+    assert _bootstrap_names(kept)["NEW_VOLUME"] is False
+    script = bootstrap(TICKET, kept)
+    assert script.index("if NEW_VOLUME:\n            # The store ends") < script.index("fsync-metadata = false")
+
+
+def test_the_metadata_service_closes_before_anything_else_is_set_up() -> None:
+    script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7i.xlarge"]))
+    assert "169.254.169.254 meta skuid != 0 reject" in CLOSE_METADATA
+    assert script.index("    close_metadata()\n") < script.index("    ticket = json.loads(TICKET)")
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("nft"), subprocess.CalledProcessError(1, "nft")])
+def test_a_machine_with_a_role_does_not_start_open(error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fails(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    plain = _bootstrap_names(Ec2TemplateSettings(instance_types=["x"]))
+    with_role = _bootstrap_names(Ec2TemplateSettings(instance_types=["x"], instance_profile="cache"))
+    monkeypatch.setattr(subprocess, "run", fails)
+    plain["close_metadata"]()
+    with pytest.raises(type(error)):
+        with_role["close_metadata"]()
 
 
 def _pool(name: str, max_instances: int = 1) -> ProvisioningPoolSettings:
@@ -425,6 +534,11 @@ def test_a_store_volume_serves_one_builder() -> None:
         _settings(_pool("two", max_instances=2))
     with pytest.raises(ValueError, match="pools"):
         _settings(_pool("a"), _pool("b"))
+
+
+def test_a_volume_that_is_not_kept_serves_any_number_of_builders() -> None:
+    settings = _settings(_pool("two", max_instances=2), _pool("b"), keep=False)
+    assert len(settings.pools) == 2
 
 
 async def test_terminating_an_unknown_instance_is_no_error(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
@@ -560,8 +674,22 @@ def test_nested_virtualization_is_asked_for_and_opened_to_the_build_users() -> N
     assert "KVM = False" in bootstrap(TICKET, plain)
 
 
-def test_no_machine_gets_an_instance_role() -> None:
-    """Any build can ask the metadata service for the role's keys, one outside the sandbox most of all."""
+def test_a_machine_has_the_role_that_its_template_names() -> None:
+    asked = run_params(Ec2TemplateSettings(instance_types=["x"], instance_profile="cache"), "x", {}, "", "token")
+    assert asked["IamInstanceProfile"] == {"Name": "cache"}
+
+
+def test_no_build_outside_the_sandbox_runs_beside_a_role() -> None:
+    template = Ec2TemplateSettings(instance_types=["x"], instance_profile="cache")
+    pool = ProvisioningPoolSettings(
+        name="tests", template="t", systems=["x86_64-linux"], single_use=True, slots=1, allow_no_chroot=True
+    )
+    with pytest.raises(ValueError, match="AWS credentials"):
+        ProvisioningSettings(ec2=Ec2Settings(region="r", templates={"t": template}), pools=[pool], provider="ec2")
+
+
+def test_no_machine_gets_a_role_that_its_template_does_not_name() -> None:
+    """A role is the template's own word: the machine then closes the metadata service, or does not start."""
     every = Ec2TemplateSettings(
         instance_types=["c8id.2xlarge"], subnet_id="subnet-1", security_group_ids=["sg-1"], nested_virtualization=True
     )

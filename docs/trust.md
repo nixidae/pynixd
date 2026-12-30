@@ -95,6 +95,9 @@ Each of these is a decision with its reason. A report about one needs something 
 - *`check-settings` does not check owners.* It runs in a build, where every file has another owner. The start and the hand-over check them.
 - *In the store, the owner of pynixd's own code counts as an owner of a rule.* In a container that has the store of its host, root's files show as `nobody`'s.
   pynixd's code comes from the same store, so that owner controls pynixd already.
+- *A client can read what the role of a rented machine can read* (`instance_profile`). pynixd there signs a `builtin:fetchurl` of an `s3://`
+  address with the credentials of the role. A build itself cannot ask for them: only root reaches the metadata service. So such a role gets one prefix
+  of one bucket, and nothing that a client may not read.
 - *The binary cache over HTTP needs no login to read, by default.* The contents of a store are no secret. An upload needs a login.
 
 ## What is a finding
