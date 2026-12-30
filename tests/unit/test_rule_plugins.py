@@ -36,6 +36,7 @@ from pynixd.store import local_store_for, sandbox_builder
 from pynixd.store.probe import advertised_matrix
 from pynixd.system_features import answers_for, effective_required_features, terms_of, vouched_for, with_terms
 from pynixd.terms import LEAST_MEMORY, NO_TERMS, Terms, read_terms
+from pynixd.unvouched import UnvouchedPaths
 from pynixd_store.builder.capabilities import RULE_PLUGINS_FEATURE
 from pynixd_store.drv_parser import outline
 from pynixd_store.signing import SecretKey
@@ -397,7 +398,7 @@ def test_the_builder_checks_what_its_front_should_not_send(
 # ── The outputs ───────────────────────────────────────────────────
 
 
-class Rows:
+class Rows(UnvouchedPaths):
     """The rows of the local store."""
 
     def __init__(self, *held: str) -> None:

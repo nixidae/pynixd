@@ -44,6 +44,7 @@ from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
+from ..build_result import failure
 from ..connection import KEPT_FROM_THE_DAEMON
 from ..plugins import closed_buckets, derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
@@ -178,12 +179,18 @@ class SandboxBuilder:
     async def build_derivation(self, request: BuildDerivationRequest) -> BuildDerivationResponse | None:
         """pynixd's sandbox builds it (``docs/design/builder.md``), or refuses it.
 
-        ``None`` when the sandbox builds nothing into this store: the route of op 36 is the daemon's.
+        ``None`` when the sandbox builds nothing into this store: the route of op 36 is the daemon's. The daemon knows no
+        terms (:mod:`pynixd.terms`), so a request with some never goes there.
         """
         client = current().client
         service = current().service
         options = client.options if client is not None else None
         session = await self.session_build_settings(request, options)
+        terms = terms_of(request)
+        if missing := terms.features - (frozenset[str]() if session is None else session.system_features):
+            # Not `INPUT_REJECTED`, which is final: another store can have them.
+            reason = f"a rule gives the build {terms.words()}, and this store lacks {', '.join(sorted(missing))}"
+            return BuildDerivationResponse(result=failure(reason))
         if session is None:
             return None
         refusal = local_builder.rejection(request.drv_path, request.derivation, session)
@@ -197,6 +204,8 @@ class SandboxBuilder:
             if client is not None:
                 await client.send(message)
 
+        if not answers_for(request):
+            await UnvouchedPaths(self.target).add_what_it_makes(request, self.target)
         verbosity = options.verbosity if options is not None else Verbosity.INFO
         resp = await self.build_here(request, settings, send, verbosity, service)
         if resp.result.status != BuildResultStatus.RAISED:

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import ExternalUnixStoreSpec
+from pynixd.config import ExternalUnixStoreSpec, ScheduleMode
 from pynixd.store import ExternalUnixStore, local_store_for
 from pynixd.store.engine_store import EngineStore
 from pynixd_store.nar_fs import dump_path
@@ -73,7 +73,7 @@ async def copy(base: Path, sending: Path, receiving: Path, path: str) -> None:
 
 @contextlib.asynccontextmanager
 async def pynixd(
-    base: Path, name: str, *, optimise: bool, trusted: bool = True
+    base: Path, name: str, *, optimise: bool, trusted: bool = True, mode: ScheduleMode = ScheduleMode.auto
 ) -> AsyncIterator[tuple[EngineStore, Path]]:
     """A pynixd serving a store at ``base/name``, and its socket."""
     root = base / name
@@ -84,7 +84,9 @@ async def pynixd(
     if not isinstance(store, EngineStore):
         raise TypeError(f"a test store is an engine store, not {type(store).__name__}")
     socket = base / f"{name}.sock"
-    async with Server(stores={StoreId("local"): store}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): store}, unix_path=socket, ssh_port=None, http_port=None, schedule_mode=mode
+    ):
         yield store, socket
 
 

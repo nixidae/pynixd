@@ -11,7 +11,7 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import ExtraPluginSpec, PythonPluginSpec
+from pynixd.config import ExtraPluginSpec, PythonPluginSpec, ScheduleMode
 from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.reach import RouteSource
 from pynixd.routes import Rule
@@ -43,7 +43,13 @@ EXPR = """{ name, extra ? "{}" }: derivation ({
 
 @contextlib.asynccontextmanager
 async def _pynixd(
-    tmp_path: Path, rule: object, *, sandbox: str = "true", signs: bool | None = None, **places: Any
+    tmp_path: Path,
+    rule: object,
+    *,
+    sandbox: str = "true",
+    signs: bool | None = None,
+    mode: ScheduleMode = ScheduleMode.auto,
+    **places: Any,
 ) -> AsyncIterator[Server]:
     key = tmp_path / "key"
     if not key.exists():
@@ -71,7 +77,11 @@ async def _pynixd(
         **places,
     )
     server = Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=tmp_path / "s", ssh_port=None, http_port=None
+        stores={StoreId("local"): local_store_for(spec)},
+        unix_path=tmp_path / "s",
+        ssh_port=None,
+        http_port=None,
+        schedule_mode=mode,
     )
     async with server:
         if signs is not None:
@@ -214,8 +224,12 @@ async def test_a_build_outside_the_sandbox_gets_no_plugin(tmp_path: Path) -> Non
     assert "a rule cannot give it the plugin 'marking'" in said["marked"][2]
 
 
+# A machine of a pool serves the instance in front in the mode `proxy` (`JoinSettings.schedule_mode`).
+@pytest.mark.parametrize("mode", [ScheduleMode.auto, ScheduleMode.proxy])
 @pytest.mark.parametrize("unsigned", [False, True])
-async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(tmp_path: Path, unsigned: bool) -> None:
+async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(
+    tmp_path: Path, unsigned: bool, mode: ScheduleMode
+) -> None:
     """Its own settings do not decide who signs: the instance in front does."""
     plain = probe_request("wired", get_current_system(), "", ["-c", f"echo ${{{VARIABLE}:-unset}} > $out"])
     asked = BuildWithTermsRequest(
@@ -224,7 +238,7 @@ async def test_a_builder_takes_the_plugin_from_the_terms_on_the_wire(tmp_path: P
         build_mode=plain.build_mode,
         terms=Terms(plugins=("marking",), unsigned=unsigned).to_text(),
     )
-    async with _pynixd(tmp_path, {}) as server, client(tmp_path / "s", tmp_path / "local") as peer:
+    async with _pynixd(tmp_path, {}, mode=mode) as server, client(tmp_path / "s", tmp_path / "local") as peer:
         assert any(name.endswith(":pynixd-rule-plugins") for name in peer.features)
         async with peer.build_conn() as conn:
             answer = await conn.call(asked)

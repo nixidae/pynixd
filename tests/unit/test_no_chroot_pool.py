@@ -34,6 +34,7 @@ from pynixd.serde import (
 )
 from pynixd.serde.auth import Role
 from pynixd.system_features import effective_required_features
+from pynixd.unvouched import UnvouchedPaths
 from pynixd_store.builder.local import _enforcement_refusal, uses_sandbox
 from pynixd_store.create_store import open_local_store
 from pynixd_store.local_store_db import LocalStoreDB
@@ -263,7 +264,7 @@ async def _built(env: dict[str, str], output: DerivationOutput | None = None) ->
     executor = fake_executor(queue, {MACHINE: store}, here=here, stream=stream)
     noted: list[str] = []
 
-    class Rows:
+    class Rows(UnvouchedPaths):
         async def add(self, paths: Any) -> None:
             assert stream.calls == [], "the cold tier uploads a path as soon as it is valid"
             noted.extend(map(str, paths))
@@ -272,7 +273,7 @@ async def _built(env: dict[str, str], output: DerivationOutput | None = None) ->
             del paths
             return set()
 
-    executor._unvouched_paths = Rows()  # type: ignore[assignment]  # what a run asks
+    executor._unvouched_paths = Rows(here)  # type: ignore[arg-type]  # it reads no row
     await executor.run(build, store)
     assert noted == ([str(OUT if output is None else output.path)] if "unsandboxed" in str(env) else [])
     assert build.answer.result().result.status == BuildResultStatus.BUILT

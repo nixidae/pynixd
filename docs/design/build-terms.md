@@ -81,6 +81,8 @@ A term needs features of the builder: `pynixd-memory-limit`, or the feature of t
 
 - `EnsureDerivedPathGoal` makes it once. Queue, placement, execution and wire handle one object.
 - **Administrators only.** The handler refuses each other client before it does anything, as the delta operations do. A name that is missing in a handshake stops nobody. The operation is named to administrators only.
+- A machine of a pool serves the instance in front with no scheduler of its own (`schedule_mode = proxy`). Its sandbox reads the terms itself, and refuses a build when it lacks one.
+  A store whose builds go to a Nix daemon refuses each build with terms.
 - Each pynixd that knows the operation names it, also one that builds nothing itself: it passes the terms on. The *features* say who can hold a term.
   An older instance in front of a builder repeats the builder's features and does not know the operation. So without the name, the sender drops the features of terms from what that instance offers (`advertised_matrix`).
 - The terms are part of the key of a build goal. Two derivations of one request can resolve to the same build, and today the limits of the last one win there. With the key, both reach the queue, and it decides.

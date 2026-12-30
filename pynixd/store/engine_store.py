@@ -45,6 +45,7 @@ from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
+from ..daemon_extensions import BuildWithTermsRequest
 from ..serde import DrvOutput, StorePath
 from ..session import detached
 from ..write_router import (
@@ -560,6 +561,7 @@ class EngineStore(Store):
         43: "own_query_realisation",
         # The scheduler calls the sandbox builder's `local_build_settings` and `build_here` itself.
         36: "own_build_derivation",
+        BuildWithTermsRequest.op: "own_build_derivation",
     }
 
     #: Batch operations that the engine answers. Upstream Nix has no such operation.

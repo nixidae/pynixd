@@ -50,7 +50,6 @@ from .serde import (
     AddTempRootRequest,
     AddTempRootsRequest,
     BuildDerivationResponse,
-    BuildMode,
     BuildResultStatus,
     DrvOutput,
     LogNext,
@@ -63,6 +62,7 @@ from .store.build_pod_parts import NoNodeNow, PodDisrupted, PodOutOfMemory, PodU
 from .system_features import answers_for, effective_required_features, terms_of
 from .tracing import Phase
 from .trust import warning_text
+from .unvouched import named_outputs
 from .wire import FEATURE_ADD_TEMP_ROOTS
 
 if TYPE_CHECKING:
@@ -895,15 +895,13 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def _note_who_answers(self, build: QueuedBuild) -> None:
         """Record the outputs that *build* will make as unvouched, or find those that an older build left so."""
         build.left_unvouched = frozenset()
-        rows, mode = self._unvouched_paths, build.request.build_mode
+        rows = self._unvouched_paths
         if rows is None:
             return
-        paths = {path for path in build.request.derivation.output_paths().values() if path != StorePath("")}
-        if not unvouched(build):
-            build.left_unvouched = frozenset(await rows.among(paths))
-            return
-        # One that is there stays as it is, also in a check. Only a repair makes it again.
-        await rows.add(paths if mode == BuildMode.REPAIR else paths - await self.local.query_valid_paths(paths))
+        if unvouched(build):
+            await rows.add_what_it_makes(build.request, self.local)
+        else:
+            build.left_unvouched = frozenset(await rows.among(named_outputs(build.request)))
 
     async def _to_make_again(self, build: QueuedBuild, target: Reads) -> set[StorePath]:
         """The outputs in :attr:`QueuedBuild.left_unvouched` that *build* on *target* has to make: neither this store nor

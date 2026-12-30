@@ -18,6 +18,7 @@ from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basi
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode
 from ..serde.auth import Role
 from ..serde.context import ReadContext
+from ..store.engine_store import EngineStore
 from ..store.sandbox_builder import input_rejected
 from ..system_features import terms_of
 from ..terms import TermsError
@@ -109,8 +110,8 @@ class BuildDerivationHandler(Handler):
             return BuildDerivationResponse(result=answer_here.for_the_wire(ctx.proxy.standard_features))
 
         if not ctx.proxy.use_scheduler_for_builds:
-            if isinstance(self_req, BuildWithTermsRequest):
-                refused = "pynixd: a build with terms needs a scheduler, and this instance has none"
+            if isinstance(self_req, BuildWithTermsRequest) and not isinstance(ctx.proxy.local_store, EngineStore):
+                refused = "pynixd: this instance gives each build to a Nix daemon, which knows no terms of a build"
                 return BuildDerivationResponse(result=failure(refused).for_the_wire(ctx.proxy.standard_features))
             logger.debug("handle_local_mode_fallback")
             result: BuildDerivationResponse = await ctx.proxy.local_store.execute(self_req)
