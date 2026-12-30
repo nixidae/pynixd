@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, Self,
 
 import anyio
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 from nix_daemon_protocol.build_result import BuildMode
@@ -125,6 +125,9 @@ class Facts(_Facts):
     """The derivation that must be built."""
     client: ClientFacts = ClientFacts()
     """Who waits for the build."""
+    labels: dict[str, JsonValue] = Field(default_factory=dict)
+    """What the rules before this one said about the derivation, in their answer's ``labels``. The rules of the host come before the one of the client.
+    Ask with ``labels ? NAME``, as a derivation that no rule marked has none."""
 
 
 type Ask = Callable[[Facts], Awaitable[object]]
@@ -290,6 +293,9 @@ class Route(BaseModel):
     """How many cores, how much time and how much memory the build may take."""
     sandbox: SandboxRoute | None = None
     """What the build finds in its sandbox."""
+    labels: dict[str, JsonValue] | None = None
+    """Names with any value, for the rules that come after this one: they get them as the argument ``labels``. pynixd does nothing else with them, and the build does not see them. Of two
+    rules that give the same name, the later one counts. The rule of each trusted client can read them, so they are no place for a secret."""
 
     @model_validator(mode="after")
     def _one_place(self) -> Self:

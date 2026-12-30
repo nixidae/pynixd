@@ -362,6 +362,8 @@ class GoalEngine:
         wanted: tuple[Rule, list[str]] | None = None
         for rule in rules.in_order:
             route = await self._ask(rule, facts)
+            if route.labels:
+                facts = facts.model_copy(update={"labels": facts.labels | route.labels})
             if route.limits is not None:
                 limits |= {
                     name: SetLimit(value, rule.source, rule.owner) for name, value in route.limits.given().items()

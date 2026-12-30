@@ -31,6 +31,8 @@ key.
 
 To stop the build, call `throw`: the client reads the text.
 
+[Labels](guides/build-routes.md#build-on-the-rules-of-the-host) are for the rules that come after this one.
+
 When several rules answer, [the last one that names a place decides](guides/build-routes.md#the-rules-of-the-host) where the build runs. For
 each limit, the last rule that sets it decides.
 
@@ -78,6 +80,12 @@ On spot machines, or on a pool that always has one:
 ```nix
 { drv, lib }:
 lib.optionalAttrs (lib.elem "big-parallel" drv.features) { pool = { name = "spot"; next = [ "on-demand" ]; }; }
+```
+
+For each build that a rule of the host marked with `labels.engine`:
+
+```nix
+{ labels, ... }: if labels ? engine then { limits.cores = 64; } else { }
 ```
 
 Six hours, and no limit for silence, for a build that links for a long time without a word:

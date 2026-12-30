@@ -30,6 +30,7 @@ from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Union, get_args, get_origin
 
 from docutils.parsers.rst import directives
+from pydantic import JsonValue
 from sphinx.util.docutils import SphinxDirective
 
 if TYPE_CHECKING:
@@ -170,6 +171,7 @@ _JSON: dict[object, tuple[str, str]] = {
     int: ("whole number", "whole numbers"),
     float: ("number", "numbers"),
     type(None): ("``null``", "``null``"),
+    JsonValue: ("any value", "any values"),
 }
 
 

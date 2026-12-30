@@ -338,6 +338,7 @@ Limits that stay:
 | `expectedMemory`: `base` and `perCore`, in bytes | the memory history, a line over the cores. The cores are chosen later | built |
 | `mode`: `build`, `check`, `repair`; `null` in a dry run, which cannot know it | the goal. The answers are then kept by path *and* mode: one request can check a derivation and build it for another | built |
 | `client`: how it is connected, its user on the Unix socket, and the fingerprint of its SSH key | the session. The user of the socket comes from the kernel. The user name over SSH is what the client says, so it is no fact | built |
+| `labels`: what the rules before this one said about the derivation, for a rule of a command that builds on those of the host ([why](named-trees.md#labels)) | the answers, in the order of the rules | built |
 | values of attributes, and not only names | needs a parse of `__json` that pynixd avoids today; its cost is not measured | later |
 
 A rule gets no live state, such as free slots: the answer is kept for the request, and the build can start hours later.

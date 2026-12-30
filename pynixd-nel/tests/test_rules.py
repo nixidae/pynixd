@@ -76,6 +76,14 @@ async def answer(rules: RulePlugin, text: str, facts: Facts | None = None) -> ob
         return await ask(facts or drv())
 
 
+async def test_a_rule_uses_the_labels_of_the_rules_before_it(rules: RulePlugin) -> None:
+    text = "{ labels, ... }: if labels ? engine then { limits.cores = labels.engine.cores; } else { }"
+    marked = drv().model_copy(update={"labels": {"engine": {"cores": 64}}})
+    async with rules.open(text) as ask:
+        assert await ask(marked) == {"limits": {"cores": 64}}
+        assert await ask(drv()) == {}
+
+
 async def test_the_rule_of_the_guide(rules: RulePlugin) -> None:
     text = """
       { drv, lib }:
@@ -89,7 +97,7 @@ async def test_the_rule_of_the_guide(rules: RulePlugin) -> None:
 
 
 async def test_a_rule_sees_every_fact(rules: RulePlugin) -> None:
-    seen = await answer(rules, "{ drv, client }: { inherit drv client; }")
+    seen = await answer(rules, "{ drv, client, labels }: { inherit drv client labels; }")
     assert seen == json.loads(drv().model_dump_json())
     assert await answer(rules, "{ drv, ... }: drv.expectedMemory.base / drv.expectedMemory.perCore") == 8
     assert await answer(rules, "{ client, ... }: [ client.user client.sshKey ]") == ["carl", None]
@@ -101,7 +109,7 @@ async def test_a_rule_sees_every_fact(rules: RulePlugin) -> None:
         ("{ drv, lib }: drv.nme", ["attribute 'nme' missing", "«string»:1:15", "Did you mean one of name or pname?"]),
         ('{ ... }: throw "not on a Sunday"', ["not on a Sunday"]),
         ("{ drv", ["syntax error", "«string»:1:6"]),
-        ("{ drv, lbi }: { }", ["the rule asks for 'lbi', and a rule gets 'client' and 'drv' and 'lib'"]),
+        ("{ drv, lbi }: { }", ["the rule asks for 'lbi', and a rule gets 'client' and 'drv' and 'labels' and 'lib'"]),
         ('{ pool.name = "big"; }', ["this is a value of the type attrs", "{ drv, lib }: { }"]),
         ("drv: { }", ["does not name its arguments"]),
         ("builtins.head", ["does not name its arguments"]),
@@ -122,7 +130,7 @@ PAGE = Path(os.environ.get("PYNIXD_RULES_PAGE", Path(__file__).parents[2] / "doc
 @pytest.mark.skipif(not PAGE.exists(), reason="the package builds without the docs; `checks.nel` brings them")
 async def test_each_example_of_the_reference_answers(rules: RulePlugin) -> None:
     examples = re.findall(r"^```nix\n(.*?)^```$", PAGE.read_text(), re.MULTILINE | re.DOTALL)
-    assert len(examples) == 9
+    assert len(examples) == 10
     for text in examples:
         read_route(await answer(rules, text))
 

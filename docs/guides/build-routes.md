@@ -92,6 +92,32 @@ $ pynix build --option pynixd-rule "$(cat chromium-pool.nix)" --file . --attr ph
 Only a [trusted client](../trust.md) can send one. Your shell reads the file and sends its text, so pynixd does not ask who
 can change that file.
 
+### Build on the rules of the host
+
+A rule of the host can mark a derivation with **labels**. The rules that come after it get them as the argument `labels`, and the rule of your command is the last one. So the file on the host says
+once how to find the engine:
+
+```nix
+{ drv, lib }:
+lib.optionalAttrs (drv.pname == "chromium-unwrapped" && lib.elem "big-parallel" drv.features) {
+  pool.name = "arm-big";
+  labels.engine = true;
+}
+```
+
+and a command adds only what it wants for the engine:
+
+```console
+$ pynix build --file . --attr phone --option pynixd-rule '{ labels, ... }: if labels ? engine then { limits.cores = 64; } else { }'
+```
+
+- A label is a name with any value. pynixd does nothing with it, and the build does not see it, so no output path changes.
+- Write `labels ? engine`. Each derivation without the label comes to your rule too, and there `labels.engine` alone is an error.
+- With `--option pynixd-host-rules false` there are no labels.
+- Your rule can print them, so a file of the host puts no secret there.
+
+### Which clients can send one
+
 The client must send pynixd's options, as `pynix` does. A stock `nix` drops
 options that it does not know. It can send the rule over SSH, see [below](#from-a-stock-nix).
 
@@ -116,13 +142,14 @@ It answers with an attribute set:
 | `limits.timeout` | the seconds that the build may run |
 | `limits.maxSilent` | the seconds that the build may print nothing |
 | `limits.memory` | the bytes of memory that the build may use |
+| `labels` | marks for the rules that come after, such as [the one of a command](#build-on-the-rules-of-the-host) |
 | `sandbox.plugins` | plugins that the build gets in its sandbox, such as a cache directory. `rules.sign_plugin_outputs` says whether pynixd signs what it makes |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
 nixidae/nixidae#2410 collects ideas for more.
 
-It decides from facts about the derivation (`drv`) and about who waits for it (`client`): the name, the system, the inputs, the time
+It decides from facts about the derivation (`drv`) and about who waits for it (`client`), and from the marks of the rules before it (`labels`): the name, the system, the inputs, the time
 and memory of the builds before, and more. [What a rule gets and answers](../rules.md) lists them all.
 
 **Look up the right name.** In nixpkgs, `chromium` is a small wrapper that builds in seconds. The

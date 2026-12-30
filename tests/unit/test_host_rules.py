@@ -219,6 +219,65 @@ async def test_the_last_rule_that_names_a_pool_decides(
     assert (await _pool(_host(*host), _client(options)))[:2] == (pool, source)
 
 
+class Labelled(Texts):
+    """Each rule's text is its answer. Keeps what labels each one got."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.got: list[tuple[str, str, dict[str, object]]] = []
+
+    @contextlib.asynccontextmanager
+    async def open(self, text: str) -> AsyncIterator[Ask]:
+        async with super().open(text) as ask:
+
+            async def noted(facts: Facts) -> object:
+                self.got.append((facts.drv.path, text, dict(facts.labels)))
+                return await ask(facts)
+
+            yield noted
+
+
+async def _labels(host: Sequence[object], options: Mapping[PynixdOption, str], *paths: StorePath) -> list[object]:
+    """What labels each rule got, in the order of the questions."""
+    world, plugin = World(), Labelled()
+    world.ctx.rule_plugin, world.ctx.host_rules = plugin, _host(*host)
+    engine = GoalEngine(world.ctx, Role.ADMIN)
+    async with engine.running():
+        for path in paths or (DRV,):
+            await engine.route(engine.rules_for([_client(options)]), path, _parsed(), BuildMode.NORMAL)
+    return [labels for _, _, labels in plugin.got]
+
+
+async def test_a_rule_gets_the_labels_of_those_before_it() -> None:
+    one, two = {"labels": {"engine": True, "size": 1}}, {"labels": {"size": {"cores": [96, None]}}}
+    client = {PynixdOption.RULE: json.dumps({"labels": {"late": 1}})}
+    merged = {"engine": True, "size": {"cores": [96, None]}}
+    assert await _labels([one, two], client) == [{}, one["labels"], merged]
+    assert await _labels([one, NOTHING, {"labels": None}], client) == [{}, one["labels"], one["labels"], one["labels"]]
+    assert await _labels([one], {**client, PynixdOption.HOST_RULES: "false"}) == [{}]
+
+
+async def test_the_labels_of_one_derivation_are_not_those_of_the_next() -> None:
+    other = StorePath("/nix/store/11111111111111111111111111111111-other.drv")
+    got = await _labels([{"by name": 1, "chromium-unwrapped": {"labels": {"engine": 1}}}, NOTHING], {}, DRV, other, DRV)
+    # The third question has its answer already.
+    assert len(got) == 4
+    assert got[0] == got[2] == {}
+
+
+async def test_a_label_alone_decides_nothing() -> None:
+    engine, _ = _engine(_host({"labels": {"engine": True}}))
+    async with engine.running():
+        ruling = await engine.route(engine.rules_for([_client()]), DRV, _parsed(), BuildMode.NORMAL)
+    assert ruling == Ruling()
+
+
+@pytest.mark.parametrize("labels", [["engine"], "engine", {1: 2}])
+async def test_labels_are_names_with_values(labels: object) -> None:
+    with pytest.raises(RouteError, match="labels"):
+        routes.read_route({"labels": labels})
+
+
 @pytest.mark.parametrize("where", [0, 1, 2])
 async def test_a_rule_that_raises_fails_the_build_wherever_it_stands(where: int) -> None:
     host: list[object] = [BIG, BIG, BIG]
