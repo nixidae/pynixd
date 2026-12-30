@@ -197,6 +197,8 @@ advisory lock; a cold-tier cursor in commit order; `recover()` limited to the wr
 
 ## Experiments before a decision
 
+Experiment 1 ran on 2026-12-30, into RAM: `impure-cache.md`, "The tree and the store from S3".
+
 1. Restore `chromium-prepared` from a multi-frame pack in S3 onto i8g NVMe and onto c8g with an 80k-IOPS root;
    time fetch, unpack and the output steps after it.
 2. Replay run 29 on i8g with the store on NVMe.

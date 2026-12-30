@@ -982,6 +982,47 @@ not measured: pynixd runs as root there, so canonicalise also changes
 the owner of each file, and the read-ahead threads may run beside the
 scan. A profile of the real path is filed (nixidae/nixidae#2186).
 
+## The tree and the store from S3 (2026-12-30)
+
+Can S3 replace the store volume? One m8g.metal-48xl (192 cores, 768 GB, 50 Gbit/s) in eu-north-1a took the live
+Domicile tree and the engine build's inputs from the volume, and restored them from S3 into tmpfs. A script did
+this, not pynixd. Each number is one run.
+
+| | build tree (`src/` with `out/`) | the engine build's inputs, `prepared` included |
+| --- | --- | --- |
+| content | 1,302,307 files, 25.1 GB | 755 store paths, 38 GB in tmpfs |
+| of it `out/` | 161,385 files, 7.6 GB | |
+| packed, zstd -3 | 5.8 GB, 251 packs | 10.3 GB, 364 packs |
+| pack, from RAM | 6.1 s | 9.5 s |
+| upload | 1.7 s | 12.3 s |
+| **download and unpack into tmpfs** | **4.3 s** | **17.7 s** |
+| the same onto a gp3 root at its default 125 MB/s | 96 s, and 16 GB not yet on disk | |
+| read whole from the store volume | 272 s, at its 6,000 IOPS | 217 s, two copies at once |
+
+Both restores have the same bytes, modes and mtimes (to the nanosecond) as the original.
+
+The same one-line edit of `delay_based_time_source.cc`, with the derivation's own builder in a chroot:
+
+| tree | ninja steps | whole build |
+| --- | --- | --- |
+| copied from the volume (control) | 8 | 27.9 s |
+| restored from S3 | 8 | 28.0 s |
+| base and the first edit's layer from S3, then a second edit | 8 | 27.8 s |
+
+- An edit's layer is 37 files, 1.3 GB, 0.31 GB packed: 6.1 s to scan and pack, 1.7 s to upload. The build does not
+  have to wait for it. A restore of base and layer takes 8.8 s; about 2 s of each part is one JSON index, read by
+  one thread.
+- Earlier packs were slow because one thread read the files (364 s) and unpacked on NVMe with 16 cores (48 s). Here
+  192 workers each take a pack of at most 128 MiB or 8,000 files. A file over 128 MiB has a pack of its own.
+- pynixd's last two warm builds on the volume took 133 s and 197 s. Those times hold pynixd's own output handling,
+  and their edits differ, so the 28 s does not say how much the volume costs.
+- The volume held 236 GB, and 17 of its 18 trees belong to keys older than the current one.
+- Packs for one pin are about 16 GB: $0.37 a month in S3 Standard, against about $55 for the volume.
+- c8g.metal-48xl, c8g.48xlarge and m8g.48xlarge had no spot capacity in the volume's zone at this launch.
+
+Not measured: tmpfs under pynixd's idmapped mount, a cold build with everything in RAM, a machine with 192 GB, and
+a spot interruption before the layer is uploaded.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
