@@ -2982,6 +2982,9 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     """How an uploaded NAR is compressed."""
     multipart_chunk_size: int = 5 * 1024 * 1024
     """Nix's ``multipart-chunk-size``: the smallest part; a large NAR takes larger parts."""
+    compression_threads: int = Field(default=0, ge=0)
+    """The threads that ``zstd`` gets for a NAR of 32 MiB or more, at most one for each core. ``0``: one core, with nothing beside
+    it. 8 take about 200 MiB for each upload that runs, and are 3 to 4.5 times as fast."""
     parts_in_flight: int = Field(default=8, ge=1)
     """Upload parts in flight at once, over every NAR the store sends. Each holds one part in memory."""
     ranges_in_flight: int = Field(default=32, ge=1)
@@ -3089,6 +3092,8 @@ class PoolResultsSpec(S3BinaryCacheSpec):
     trusted: bool = True
     key_write_interval: float = 0
     multipart_chunk_size: int = 16 * 1024 * 1024
+    parts_in_flight: int = Field(default=32, ge=1)
+    compression_threads: int = Field(default=8, ge=0)
 
     @property
     def writable(self) -> bool:

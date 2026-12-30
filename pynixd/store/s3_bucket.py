@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
@@ -24,11 +25,23 @@ from botocore.exceptions import BotoCoreError, ClientError
 from botocore.session import Session
 from yarl import URL
 
-from pynixd_store.source import CHUNK
+from pynixd_store.source import CHUNK, Prefixed, read_up_to
 from pynixd_store.url import display_url
 
 from ..exceptions import CacheFault
-from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, list_page, part_size, upload_id
+from .s3_upload import (
+    FAST_LEVEL,
+    NAR_TYPE,
+    FileDigest,
+    Parts,
+    complete_body,
+    compressor,
+    error_of,
+    list_page,
+    part_size,
+    shrinks,
+    upload_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -57,6 +70,12 @@ AGAIN_AFTER: Final = (0.5, 1.0)
 
 READ_AHEAD: Final = 2
 """The pieces that wait between the reader of a NAR and its compression."""
+
+SAMPLE_BYTES: Final = 8 * CHUNK
+"""What the level of the compression follows. A NAR of this size or less has no sample."""
+
+THREADS_FROM: Final = 32 * CHUNK
+"""The size of a NAR from which :attr:`S3BinaryCacheSpec.compression_threads` counts. Threads cost their start."""
 
 _WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
 """Methods that write the object they name; :meth:`expect` gates them by key."""
@@ -111,6 +130,7 @@ class S3Bucket:
         chunk_size: int,
         parts_in_flight: int,
         key_write_interval: float,
+        compression_threads: int = 0,
     ) -> None:
         self.url = url
         prefix = key.strip("/")
@@ -125,6 +145,7 @@ class S3Bucket:
         self._session = session
         self.chunk_size = chunk_size
         self.parts_in_flight = parts_in_flight
+        self.compression_threads = min(compression_threads, os.process_cpu_count() or 1)
         self._part_slots: anyio.CapacityLimiter | None = None
         self.key_write_interval = key_write_interval
         self._gates: dict[str, _KeyGate] = {}
@@ -334,7 +355,15 @@ class S3Bucket:
         The next piece is read while one compresses.
         """
         digest = FileDigest()
-        squeeze = compressor(compression)
+        if compression == "zstd" and size > SAMPLE_BYTES:
+            sample, _ended = await read_up_to(source, SAMPLE_BYTES)
+            source = Prefixed(sample, source)
+            if not await anyio.to_thread.run_sync(shrinks, sample):
+                squeeze = compressor(compression, level=FAST_LEVEL)
+            else:
+                squeeze = compressor(compression, threads=self.compression_threads if size >= THREADS_FROM else 0)
+        else:
+            squeeze = compressor(compression)
         parts = Parts(part_size(size, self.chunk_size))
         etags: dict[int, str] = {}
         multipart: str | None = None

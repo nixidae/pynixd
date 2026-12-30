@@ -87,6 +87,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             session=self._require_session,
             chunk_size=spec.multipart_chunk_size,
             parts_in_flight=spec.parts_in_flight,
+            compression_threads=spec.compression_threads,
             key_write_interval=spec.key_write_interval,
         )
         self.ranges_in_flight = spec.ranges_in_flight

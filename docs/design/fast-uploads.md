@@ -82,13 +82,15 @@ right for every S3 cache, and cost next to no memory.
 5. **The level follows the data.** `S3Bucket.upload` reads the first 8 MiB from
    its source, which checks them, and compresses them at level 3. When they do
    not shrink by 5 %, the NAR goes at level 1, without threads. The sample goes
-   first (`Prefixed`), so nothing is read twice. For a NAR of 8 MiB or less the
-   result of the sample, at level 3, is the object, in one PUT. Only for `zstd`, not
-   for `xz` or `none`. The object is still zstd, so its name, its narinfo and
+   first (`Prefixed`), so nothing is read twice. A NAR of 8 MiB or less has no
+   sample and goes at level 3. Only for `zstd`, not for `xz` or `none`. The object is still zstd, so its name, its narinfo and
    the collector do not change.
 6. **More parts at once for a pool.** `parts_in_flight` of `PoolResultsSpec` is
    32, as for downloads. Other caches keep 8, and R2 its limit for one key.
-7. **A request that failed goes again**, three times at most, with 0.5 s and then
+7. **A part is joined once.** Found while this was built: `Parts` grew one
+   buffer to a part and cut it, at 436 MB/s for parts of 16 MiB. It keeps the
+   pieces and joins them.
+8. **A request that failed goes again**, three times at most, with 0.5 s and then
    1 s between: a part, the one PUT of a small NAR, the narinfo, and the start
    of an upload in parts. Only for `CacheFault.transient`, which has 429 too,
    the answer of R2. Today one such answer ends the publication, and the
@@ -102,8 +104,8 @@ right for every S3 cache, and cost next to no memory.
 
 Measured, zstd at level 3 with 8 threads: 178 to 223 MiB for one stream. Data
 that does not shrink comes out in one block of up to 138 MiB at the end, which
-is one more reason for step 5. The compressed bytes are cut and handed on in slices of
-one part, so that no copy of a whole block waits outside `parts_in_flight`.
+is one more reason for step 5. A NAR that shrinks at its start and not after
+still does that: its last block waits outside `parts_in_flight`, once for each upload.
 
 A pool's machine uploads 4 paths at once: 0.9 GiB for zstd and 0.5 GiB for
 32 parts of 16 MiB. It has hundreds of GiB. With `compression_threads = 0`

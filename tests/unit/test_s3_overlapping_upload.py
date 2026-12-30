@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import threading
 from typing import TYPE_CHECKING, Any, cast
@@ -13,11 +14,14 @@ import pytest
 import zstandard
 from aiohttp import web
 
+from pynixd.config import ImpureCacheBucketSpec, S3BinaryCacheSpec
 from pynixd.exceptions import CacheFault
 from pynixd.store import s3_bucket
 from pynixd.store.s3_bucket import S3Bucket
+from pynixd.store.s3_upload import compressor
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.source import CHUNK, Pieces, gathered
+from pynixd_store.utils import nix32_encode
 from tests._conftest.signed_bucket import signed_bucket
 
 if TYPE_CHECKING:
@@ -43,7 +47,7 @@ async def _open(monkeypatch: pytest.MonkeyPatch, home: Path) -> AsyncIterator[tu
     async with signed_bucket(monkeypatch, home) as there, aiohttp.ClientSession() as session:
         bucket = S3Bucket(
             f"{there.endpoint}/cache/", key="", region="us-east-1", profile=None, label="b", session=lambda: session,
-            chunk_size=PART, parts_in_flight=4, key_write_interval=0,
+            chunk_size=PART, parts_in_flight=4, key_write_interval=0, compression_threads=2,
         )  # fmt: skip
         await bucket.start()
         yield there, bucket
@@ -140,6 +144,41 @@ async def test_the_next_piece_is_read_while_one_compresses(tmp_path: Path, monke
     async with _open(monkeypatch, tmp_path) as (there, bucket):
         await bucket.upload("one", Pieces(pieces()), size=6, compression="none")
         assert there.objects["one"] == b"onetwo"
+
+
+@pytest.mark.parametrize(
+    ("data", "want"),
+    [
+        (os.urandom(9 * CHUNK), {"level": 1}),
+        (b"text" * (9 * CHUNK // 4), {"threads": 0}),
+        (b"text" * (32 * CHUNK // 4), {"threads": 2}),
+        (os.urandom(8 * CHUNK), {}),
+    ],
+    ids=["does not shrink", "medium", "large", "small"],
+)
+async def test_the_compression_follows_the_nar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: bytes, want: dict[str, int]
+) -> None:
+    asked: list[dict[str, int]] = []
+
+    def noted(compression: Any, **how: int) -> Any:
+        asked.append(how)
+        return compressor(compression, **how)
+
+    monkeypatch.setattr(s3_bucket, "compressor", noted)
+    async with _open(monkeypatch, tmp_path) as (there, bucket):
+        digest = await bucket.upload("one", Pieces(_pieces(data)), size=len(data), compression="zstd")
+        assert asked == [want]
+        packed = there.objects["one"]
+        assert (digest.size, digest.nix32) == (len(packed), nix32_encode(hashlib.sha256(packed).digest()))
+        assert zstandard.ZstdDecompressor().decompressobj().decompress(packed) == data, "one frame has it all"
+
+
+def test_only_a_pool_compresses_with_threads() -> None:
+    url = "s3://name/prefix?region=eu-north-1"
+    pool = ImpureCacheBucketSpec(url=url, publish_from=1).results()
+    assert (pool.compression_threads, pool.parts_in_flight) == (8, 32)
+    assert S3BinaryCacheSpec(bucket="name").compression_threads == 0, "the cold tier uploads 16 paths at once"
 
 
 @pytest.mark.parametrize("after", [1, 8], ids=["before the first part", "after it"])
