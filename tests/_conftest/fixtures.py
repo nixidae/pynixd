@@ -103,7 +103,8 @@ def process_experimental_features() -> Generator[None]:
 @pytest.fixture(autouse=True)
 def _fixed_test_ts() -> Generator[None]:
     """Pin PYNIXD_TEST_TS for each test so build+eval get consistent .drv paths."""
-    ts = str(int(time.time()))
+    # Not whole seconds: two tests that start in one second would build one derivation in the store they share.
+    ts = str(time.time_ns())
     original = os.environ.get("PYNIXD_TEST_TS")
     os.environ["PYNIXD_TEST_TS"] = ts
     yield
