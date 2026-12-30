@@ -8,6 +8,7 @@ client's read failed with "cannot operate on output 'out' of the unbuilt derivat
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import pytest
@@ -36,7 +37,8 @@ async def _build_then_read(uri: str, attr: str, builder: str) -> None:
     _, _, built, _ = await run_subproc(
         [str(CLIENT_BIN), "build", *store, *by_attr, "--no-link", "-L"], nix_config=CA_NIX_CONFIG, expected_retcode=0
     )
-    assert f"building on {builder}" in built, f"{builder} did not build it, so this proves nothing:\n{built}"
+    built_there = re.search(rf"pynixd: building \S+ on {re.escape(builder)}\n", built)
+    assert built_there, f"{builder} did not build it, so this proves nothing:\n{built}"
     rc, read, _, stdboth = await run_subproc(
         [str(CLIENT_BIN), "eval", *store, *by_attr, "--apply", "builtins.readFile", "--raw"],
         nix_config=CA_NIX_CONFIG,

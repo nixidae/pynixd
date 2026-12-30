@@ -662,7 +662,7 @@ def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
 
 
 async def say_where_it_builds(build: QueuedBuild, store: Placed) -> None:
-    """Name the backend, but only when the backend is not the local one.
+    """Name the derivation and the backend, but only when the backend is not the local one.
 
     Nix writes ``building '<drv>'...`` for a local build, and ``building
     '<drv>' on '<machine>'...`` for a remote one. The location is news only
@@ -674,10 +674,13 @@ async def say_where_it_builds(build: QueuedBuild, store: Placed) -> None:
     ``main:cli-characterisation``, which compares the output of a command
     against a recorded ``.exp`` file. The timestamp also made the output
     different on each run, so no two recordings of one build could agree.
+
+    The name alone, not Nix's whole path: the backend's own line has the path,
+    and the two lines stay apart.
     """
     if store.builds_here:
         return
-    await build.post_log_and_fanout(LogNext(text=f"pynixd: building on {store.store_id}\n"))
+    await build.post_log_and_fanout(LogNext(text=f"pynixd: building {build.description} on {store.store_id}\n"))
 
 
 async def add_temp_roots(conn: BuildConn, paths: StorePathSet) -> None:
@@ -843,7 +846,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 log.warning("build_failed_retryable", build_id=build.build_id, error=reason)
                 self.note_disk_full(store, reason)
                 await build.post_log_and_fanout(
-                    LogNext(text=f"pynixd: build failed on {store.store_id}, retrying: {reason}\n")
+                    LogNext(text=f"pynixd: {build.description} failed on {store.store_id}, retrying: {reason}\n")
                 )
                 gone = any(isinstance(leaf, (BuilderGone, StoreRefuses)) for leaf in leaves(e))
                 build.reset_for_retry(store.store_id, reason, elsewhere=gone)
@@ -875,11 +878,14 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         waited = build.wait_for_unreachable(store.store_id, reason, store.unreachable_wait)
         if waited is None:
             log.warning("build_gave_up_on_store", build_id=build.build_id, store_id=store.store_id, error=reason)
-            text = f"pynixd: {store.store_id} was unreachable for {store.unreachable_wait:.0f} s: {reason}\n"
+            text = (
+                f"pynixd: {store.store_id} was unreachable for {store.unreachable_wait:.0f} s"
+                f" for {build.description}: {reason}\n"
+            )
         else:
             log.warning("build_waits_for_store", build_id=build.build_id, store_id=store.store_id, error=reason)
             text = (
-                f"pynixd: cannot reach {store.store_id}, waiting for it"
+                f"pynixd: cannot reach {store.store_id} for {build.description}, waiting for it"
                 f" ({waited:.0f} of {store.unreachable_wait:.0f} s): {reason}\n"
             )
         await build.post_log_and_fanout(LogNext(text=text))

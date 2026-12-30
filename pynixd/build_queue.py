@@ -607,9 +607,10 @@ class QueuedBuild:
     def description(self) -> str:
         """The derivation's name, the one field every derivation has; ``pname`` and ``version`` are a nixpkgs convention.
 
-        nixidae/nixidae#759 saw most builds logged as ``unknown-unknown``.
+        nixidae/nixidae#759 saw most builds logged as ``unknown-unknown``. A derivation with structured attributes
+        has no ``name`` in its environment, so its store path gives it.
         """
-        return self.request.derivation.env.get("name") or str(self.request.drv_path).rsplit("/", 1)[-1]
+        return self.request.derivation.env.get("name") or self.request.drv_path.base_name().removesuffix(".drv")
 
     # ── Log pub/sub methods ───────────────────────────────────────────
 

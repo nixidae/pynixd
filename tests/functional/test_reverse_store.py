@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -268,7 +269,7 @@ async def test_delegated_build_runs_on_the_builder(tmp_path: Path) -> None:
                 # The controller-local store supports no system, so no local
                 # build was possible: the builder is the only store that could
                 # have answered, and it says so on the client log.
-                assert f"building on {builder_store_id}" in stderr
+                assert re.search(rf"pynixd: building \S+ on {re.escape(builder_store_id)}\n", stderr), stderr
 
                 # The builder's own pynixd streams its host's samples, disk
                 # included, with nothing else deployed. nixidae/nixidae#1016.
@@ -312,7 +313,7 @@ async def test_a_builder_builds_what_requires_a_label_it_registered_with(tmp_pat
                     [*command, "--print-out-paths", "--print-build-logs"], expected_retcode=None
                 )
                 assert rc == 0, stderr
-                assert f"building on {builder_store_id}" in stderr
+                assert re.search(rf"pynixd: building \S+ on {re.escape(builder_store_id)}\n", stderr), stderr
                 assert builder_local.sandbox_builder.registered_labels == {_LABEL}, "kvm is not a label"
         finally:
             rmtree_robust(STORE_PREFIX / builder_store_id)

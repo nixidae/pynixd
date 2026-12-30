@@ -9,7 +9,7 @@ Nix itself writes the location for a remote build only: `building '<drv>' on
 '<machine>'...`. The backend daemon writes the plain `building '<drv>'...`
 line, and pynixd forwards it.
 
-Refs nixidae/nixidae#214.
+Refs nixidae/nixidae#214, nixidae/nixidae#1943.
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ async def test_a_local_build_gets_no_note() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_remote_build_names_the_backend() -> None:
-    assert b"pynixd: building on builder1\n" in await _note(StoreId("builder1"))
+async def test_a_remote_build_names_the_derivation_and_the_backend() -> None:
+    """With several builds in flight, the store alone does not say which one went there. nixidae/nixidae#1943."""
+    assert b"pynixd: building x on builder1\n" in await _note(StoreId("builder1"))
 
 
 @pytest.mark.anyio
