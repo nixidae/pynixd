@@ -106,6 +106,10 @@ class StagedNar:
     digest: FileDigest
 
 
+HASH_ON_A_THREAD: Final = 128 * 1024
+"""From how many bytes a hash leaves the event loop. The hop takes about 45 µs, and SHA-256 of 64 KiB 26 µs."""
+
+
 class _NarCheck:
     """The NAR of *info* from *source*: the read that would give its last byte raises when its hash does not match.
 
@@ -130,7 +134,10 @@ class _NarCheck:
         data = await self._source.read(min(n, self._left))
         if not data:
             self._refuse(f"the NAR ended {self._left} bytes before its size {self._info.info.nar_size}")
-        self._sha256.update(data)
+        if len(data) < HASH_ON_A_THREAD:
+            self._sha256.update(data)
+        else:
+            await anyio.to_thread.run_sync(self._sha256.update, data)
         self._left -= len(data)
         if not self._left:
             self._refuse_if_wrong()

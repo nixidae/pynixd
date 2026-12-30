@@ -31,8 +31,9 @@ from ..exceptions import CacheFault
 from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, list_page, part_size, upload_id
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
+    from anyio.streams.memory import MemoryObjectSendStream
     from botocore.credentials import Credentials
 
     from pynixd_store.bucket_content import Listed
@@ -50,6 +51,12 @@ _ABORT_TIMEOUT_S: Final = 30
 _SIGNERS: Final = 16
 """Threads that make signatures, apart from the common pool. Each NAR on its way into the store holds two threads of that pool
 while it waits for bytes, and in ranges the request for these bytes waits for its signature: 20 NARs would wait for ever."""
+
+AGAIN_AFTER: Final = (0.5, 1.0)
+"""The seconds before each further try of a write that failed for now."""
+
+READ_AHEAD: Final = 2
+"""The pieces that wait between the reader of a NAR and its compression."""
 
 _WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
 """Methods that write the object they name; :meth:`expect` gates them by key."""
@@ -239,10 +246,29 @@ class S3Bucket:
     async def expect(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
     ) -> bytes:
-        """The body of a request that must answer 2xx with no S3 ``<Error>``; :exc:`CacheFault` otherwise."""
-        async with self.writing(name) if method in _WRITES else contextlib.nullcontext():
-            status, answer = await self.send(method, name, body, query=query, content_type=content_type)
-        return self._checked(method, name, status, answer)
+        """The body of a request that must answer 2xx with no S3 ``<Error>``; :exc:`CacheFault` otherwise.
+
+        A ``PUT`` goes again after a failure that can pass: it writes the same object.
+        """
+
+        async def ask() -> bytes:
+            async with self.writing(name) if method in _WRITES else contextlib.nullcontext():
+                status, answer = await self.send(method, name, body, query=query, content_type=content_type)
+            return self._checked(method, name, status, answer)
+
+        return await self._again(ask) if method == "PUT" else await ask()
+
+    async def _again[T](self, ask: Callable[[], Awaitable[T]], *, unanswered: bool = True) -> T:
+        """*ask*, and again after a :attr:`~CacheFault.transient` fault. Without *unanswered* only when the bucket did answer."""
+        for seconds in AGAIN_AFTER:
+            try:
+                return await ask()
+            except CacheFault as e:
+                if not e.transient or (e.status is None and not unanswered):
+                    raise
+                log.info("s3_write_again", store_id=self.label, error=str(e)[:300], after_seconds=seconds)
+            await anyio.sleep(seconds)
+        return await ask()
 
     def _checked(self, method: str, name: str, status: int, answer: bytes) -> bytes:
         error = error_of(answer)
@@ -305,6 +331,7 @@ class S3Bucket:
 
         Parts of different objects go up at once, up to :attr:`parts_in_flight` over the whole bucket; reading waits for a
         free slot. The parts of one object are writes to one object, so :meth:`writing` decides whether they overlap.
+        The next piece is read while one compresses.
         """
         digest = FileDigest()
         squeeze = compressor(compression)
@@ -325,9 +352,12 @@ class S3Bucket:
                 # A failure is kept, not raised: the group would wrap it, and callers match `CacheFault` and
                 # `PathGone` by class.
                 async def put(upload: str, number: int, part: bytes, slot: object) -> None:
-                    try:
+                    async def ask() -> str:
                         async with self.writing(name):
-                            etags[number] = await self.put_part(name, upload, number, part)
+                            return await self.put_part(name, upload, number, part)
+
+                    try:
+                        etags[number] = await self._again(ask)
                     except Exception as e:
                         failed.append(e)
                         tg.cancel_scope.cancel()
@@ -338,18 +368,37 @@ class S3Bucket:
                     nonlocal multipart, sent
                     upload = multipart
                     if upload is None:
-                        created = await self.expect("POST", name, query="uploads", content_type=NAR_TYPE)
+                        # A lost answer may name an upload that nobody would end.
+                        created = await self._again(
+                            lambda: self.expect("POST", name, query="uploads", content_type=NAR_TYPE), unanswered=False
+                        )
                         upload = multipart = quote(upload_id(created), safe="")
                     sent += 1
                     slot = object()
                     await slots.acquire_on_behalf_of(slot)
                     tg.start_soon(put, upload, sent, part, slot)
 
+                async def read(ahead: MemoryObjectSendStream[bytes]) -> None:
+                    async with ahead:
+                        try:
+                            while chunk := await source.read(CHUNK):
+                                try:
+                                    await ahead.send(chunk)
+                                except anyio.BrokenResourceError:
+                                    return  # the loop below failed, and says why
+                        except Exception as e:
+                            # Before the stream ends: its end says that the NAR is whole.
+                            failed.append(e)
+                            tg.cancel_scope.cancel()
+
                 sent = 0
                 try:
-                    while chunk := await source.read(CHUNK):
-                        for part in await anyio.to_thread.run_sync(take, chunk):
-                            await send(part)
+                    ahead, chunks = anyio.create_memory_object_stream[bytes](READ_AHEAD)
+                    tg.start_soon(read, ahead)
+                    async with chunks:
+                        async for chunk in chunks:
+                            for part in await anyio.to_thread.run_sync(take, chunk):
+                                await send(part)
                     for part in await anyio.to_thread.run_sync(take, None):
                         await send(part)
                     rest = parts.rest()

@@ -53,7 +53,8 @@ def signed_well(request: web.Request, body: bytes) -> bool:
         [
             request.method,
             quote(unquote(request.rel_url.raw_path), safe="/-_.~"),
-            "&".join(sorted(pairs)),
+            # A name without a value is signed with its `=`.
+            "&".join(sorted(pair if "=" in pair else f"{pair}=" for pair in pairs if pair)),
             *(f"{name}:{request.headers[name].strip()}" for name in names.split(";")),
             "",
             names,
@@ -72,6 +73,8 @@ class SignedBucket:
     asked: list[tuple[str, str]] = field(default_factory=list)
     instead: Callable[[str, str], web.StreamResponse | Awaitable[None] | None] = lambda _method, _key: None
     endpoint: str = ""
+    parts: dict[str, dict[int, bytes]] = field(default_factory=dict)
+    """The uploads in parts that nobody ended, by key."""
 
     async def answer(self, request: web.Request) -> web.StreamResponse:
         body = await request.read()
@@ -84,6 +87,18 @@ class SignedBucket:
                 return other
             await other
         match request.method:
+            case "POST" if "uploads" in request.query:
+                self.parts[key] = {}
+                return web.Response(text="<R><UploadId>one</UploadId></R>")
+            case "PUT" if "partNumber" in request.query:
+                self.parts[key][int(request.query["partNumber"])] = body
+                return web.Response(headers={"ETag": '"etag"'})
+            case "POST" if "uploadId" in request.query:
+                self.objects[key] = b"".join(part for _number, part in sorted(self.parts.pop(key).items()))
+                return web.Response(text="<R></R>")
+            case "DELETE" if "uploadId" in request.query:
+                self.parts.pop(key, None)
+                return web.Response(status=204)
             case "PUT":
                 self.objects[key] = body
                 return web.Response()

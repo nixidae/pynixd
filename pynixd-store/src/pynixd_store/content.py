@@ -21,7 +21,7 @@ from nix_daemon_protocol.protocol import Verbosity
 
 from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
-from .source import on_a_thread
+from .source import CHUNK, gathered, on_a_thread
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
@@ -164,8 +164,11 @@ class Content(Protocol):
 
 
 def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
-    """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``), in pieces of about 64 KiB."""
-    return on_a_thread(nar_fs.dump_path(tree))
+    """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``), in pieces of about 1 MiB.
+
+    Gathered on the thread: the walk starts a piece at each file, and a hop for each one of 45 µs costs more than its read.
+    """
+    return on_a_thread(gathered(nar_fs.dump_path(tree), CHUNK))
 
 
 class Attached:

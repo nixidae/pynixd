@@ -194,6 +194,21 @@ class BlockingReader:
         return (await read_up_to(self._source, CHUNK))[0]
 
 
+def gathered(pieces: Generator[bytes], size: int) -> Generator[bytes]:
+    """*pieces* joined into pieces of at least *size* bytes, but the last."""
+    held = bytearray()
+    try:
+        for piece in pieces:
+            held += piece
+            if len(held) >= size:
+                yield bytes(held)
+                held.clear()
+        if held:
+            yield bytes(held)
+    finally:
+        pieces.close()
+
+
 async def on_a_thread(pieces: Generator[bytes]) -> AsyncGenerator[bytes]:
     """Each piece of *pieces*, a generator that blocks, read on a worker thread: one hop per piece.
 
