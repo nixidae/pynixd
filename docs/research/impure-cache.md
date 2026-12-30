@@ -1020,8 +1020,21 @@ The same one-line edit of `delay_based_time_source.cc`, with the derivation's ow
 - Packs for one pin are about 16 GB: $0.37 a month in S3 Standard, against about $55 for the volume.
 - c8g.metal-48xl, c8g.48xlarge and m8g.48xlarge had no spot capacity in the volume's zone at this launch.
 
-Not measured: tmpfs under pynixd's idmapped mount, a cold build with everything in RAM, a machine with 192 GB, and
-a spot interruption before the layer is uploaded.
+A second machine, c8g.metal-24xl (96 cores, 192 GB), took a synthetic tree: the names, sizes and modes of the prepared
+source (1,086,750 files, 16.8 GB) with made-up content, 3.7 GB packed. Pack 4.6 s, upload 0.9 s. From S3 to a ready tree:
+
+| target | time |
+| --- | --- |
+| tmpfs | 2.7 s |
+| XFS on a default gp3 disk | 5.8 s |
+| the same, write-back put off (`vm.dirty_ratio` 80, `vm.dirty_background_ratio` 70, no periodic write-back) | 4.5 s |
+| ext4 on the root disk, the same settings | 68.6 s |
+
+- An idmapped mount of a tree on tmpfs works (kernel 7.0): a build user creates files in it, and root owns them on disk.
+- S3 honours `If-Match` and `If-None-Match` on a presigned PUT whose signature does not name them: the second of two
+  writers gets 412. A link for one name fails with 403 on another.
+
+Not measured: a cold build on such a disk, tree and inputs together on it, and an interruption before the save.
 
 ## Suggested order
 

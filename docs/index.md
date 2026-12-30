@@ -106,6 +106,7 @@ design/liveness
 design/plugins
 design/rules
 design/build-terms
+design/cache-in-a-bucket
 design/slow-operations
 design/unsynced-paths
 design/waits
