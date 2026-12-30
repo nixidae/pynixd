@@ -89,6 +89,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             parts_in_flight=spec.parts_in_flight,
             key_write_interval=spec.key_write_interval,
         )
+        self.ranges_in_flight = spec.ranges_in_flight
         self.secret_key_file = spec.secret_key
         self._writes = spec.writable
         self.compression = spec.compression
@@ -120,10 +121,10 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     def _sent(self, url: str) -> URL:
         return sent_url(url)
 
-    async def _headers(self, url: str) -> Mapping[str, str]:
+    async def _headers(self, url: str, asked: Mapping[str, str] | None = None) -> Mapping[str, str]:
         if self.bucket.credentials is None:
-            return {}
-        return await self.bucket.signed("GET", url, b"")
+            return asked or {}
+        return await self.bucket.signed("GET", url, b"", asked)
 
     async def _load_cache_info(self) -> dict[str, str]:
         """A writable cache without ``nix-cache-info`` gets one, as ``BinaryCacheStore::init`` writes it."""

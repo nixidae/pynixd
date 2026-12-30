@@ -5,7 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import random
-from typing import TYPE_CHECKING, Any, Final
+import re
+import time
+from collections import deque
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import urljoin
 
 import aiohttp
@@ -21,9 +24,10 @@ from ..config import HTTPBinaryCacheSpec
 from ..cooldown import Cooldown
 from ..exceptions import CacheFault, CacheUnopened, NarGone, StoreDirMismatch
 from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull, read_ahead
+from .ranges import RANGE_BYTES, RangedObject
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Buffer, Callable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Buffer, Callable, Mapping
 
     from ..config import S3BinaryCacheSpec
     from .binary_cache import NarInfo
@@ -65,6 +69,7 @@ async def _retrying[T](url: str, attempt: Callable[[], Awaitable[T]]) -> T:
 
     NIX-DEVIATION (#27): Nix resumes a NAR with a ``Range`` request once bytes reached the sink. pynixd asks
     again only before the first byte: the decompressor and the reader hold what came. nixidae/nixidae#1700.
+    A NAR in ranges (:mod:`.ranges`) gets each range again, as the reader sees only a whole one.
     """
     tries = 0
     while True:
@@ -102,9 +107,62 @@ With 8 clients keeping the loop busy, the zstd toolchain came at 29.0 MB/s with 
 # A total turns a slow narinfo read into "no substitute". nixidae/nixidae#1265.
 _TRANSFER_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
 
+_SLOW_SECONDS: Final = 15
+_SLOW_BYTES: Final = 15_000
+"""A range that brings fewer bytes than this in :data:`_SLOW_SECONDS` is asked again. The packs of a build tree have the same limit."""
+_STOP_SECONDS: Final = 30
+"""How long a reader waits for the requests of its ranges to end."""
+
+_CONTENT_RANGE: Final = re.compile(r"bytes (?P<first>[0-9]+)-(?P<last>[0-9]+)/(?P<total>[0-9]+)")
+"""``Content-Range`` of a ``206``: the first and the last byte of the answer, and the size of the object.
+
+Matches ``bytes 0-8388607/4300000000``; not ``bytes 0-8388607/*``, which tells no size."""
+
+
+class _Body(Protocol):
+    async def read(self, n: int, /) -> bytes: ...
+
+
+def _checked_range(url: str, response: aiohttp.ClientResponse, at: int, size: int) -> tuple[int, str | None]:
+    """The size and the ``ETag`` of the object, from a ``206`` that must hold *size* bytes at *at*, or all from there."""
+    said = response.headers.get("Content-Range", "")
+    found = _CONTENT_RANGE.fullmatch(said)
+    if found is None or "Content-Encoding" in response.headers:
+        raise CacheFault(f"{display_url(url)}: a range with no use: {said!r}", response.status)
+    total = int(found["total"])
+    if int(found["first"]) != at or int(found["last"]) != min(at + size, total) - 1:
+        raise CacheFault(f"{display_url(url)}: {said!r} is not the range at {at}", response.status)
+    return total, response.headers.get("ETag")
+
+
+def _range_headers(at: int, size: int) -> dict[str, str]:
+    # Without the second one aiohttp asks for gzip, and no one can decode the middle of that.
+    return {"Range": f"bytes={at}-{at + size - 1}", "Accept-Encoding": "identity"}
+
+
+async def _whole_range(content: aiohttp.StreamReader, size: int) -> deque[bytes]:
+    """The *size* bytes of a range, in the pieces they came in: a join would hold the event loop."""
+    pieces: deque[bytes] = deque()
+    left = size
+    while left > 0:
+        due = left - min(left, _SLOW_BYTES)
+        with anyio.fail_after(_SLOW_SECONDS):
+            while left > due:
+                piece = await content.readany()
+                if not piece:
+                    raise aiohttp.ClientPayloadError(f"a range ended {left} bytes early")
+                pieces.append(piece)
+                left -= len(piece)
+    if left < 0:
+        raise CacheFault(f"a range had {-left} bytes too many")
+    return pieces
+
 
 class HTTPBinaryCacheStore(BinaryCacheStore):
     """Read-only Store backed by the Nix HTTP binary cache protocol."""
+
+    ranges_in_flight: int = 1
+    """Ranges at once over the large NARs that the store reads. 1: each NAR is one request."""
 
     def __init__(self, spec: HTTPBinaryCacheSpec | S3BinaryCacheSpec, url: str | None = None) -> None:
         """*url* is the cache's base URL, and an :class:`HTTPBinaryCacheSpec` gives its own."""
@@ -122,6 +180,8 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         self._opened = True
         self._session: aiohttp.ClientSession | None = None
         self._semaphore: Any = None
+        self._ranged = 0
+        """The NARs that come in ranges now."""
 
     async def start(self, sync_paths: bool = True) -> None:
         """Initialise HTTP session, load nix-cache-info, and configure concurrency."""
@@ -213,20 +273,26 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         return f"{self.url.rstrip('/')}/{name.lstrip('/')}"
 
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
-        return self.stream_object(narinfo.url, narinfo.compression)
+        in_ranges = self.ranges_in_flight > 1 and narinfo.file_size > RANGE_BYTES and self._background.open
+        return self._stream(narinfo.url, narinfo.compression, in_ranges=in_ranges)
 
-    async def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
-        session = self._require_session()
+    def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
+        return self._stream(url, compression, in_ranges=False)
+
+    async def _get(self, url: str, asked: Mapping[str, str]) -> aiohttp.ClientResponse:
+        return await self._require_session().get(
+            self._sent(url),
+            headers=await self._headers(url, asked),
+            raise_for_status=False,
+            timeout=_TRANSFER_TIMEOUT,
+        )
+
+    async def _stream(self, url: str, compression: str, *, in_ranges: bool) -> AsyncGenerator[bytes]:
         nar_url = self.object_url(url)
 
         async def opened() -> aiohttp.ClientResponse:
-            response = await session.get(
-                self._sent(nar_url),
-                headers=await self._headers(nar_url),
-                raise_for_status=False,
-                timeout=_TRANSFER_TIMEOUT,
-            )
-            if response.status == 200:
+            response = await self._get(nar_url, _range_headers(0, RANGE_BYTES) if in_ranges else {})
+            if response.status == 200 or (in_ranges and response.status == 206):
                 return response
             try:
                 if response.status in (403, 404):
@@ -238,15 +304,75 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                 response.release()
 
         response = await _retrying(nar_url, opened)
-        async with response:
+        async with response, self._body(url, nar_url, response) as body:
             if compression == "none":
-                async for chunk in response.content.iter_chunked(_HTTP_CHUNK_SIZE):
+                while chunk := await body.read(_HTTP_CHUNK_SIZE):
                     yield chunk
                 return
-            codec = open_codec(compression, io.BufferedReader(_SocketReader(response.content), _HTTP_CHUNK_SIZE))
+            codec = open_codec(compression, io.BufferedReader(_SocketReader(body), _HTTP_CHUNK_SIZE))
             async with contextlib.aclosing(read_ahead(pull(codec), self._background)) as pieces:
                 async for piece in pieces:
                     yield piece
+
+    @contextlib.asynccontextmanager
+    async def _body(self, url: str, nar_url: str, first: aiohttp.ClientResponse) -> AsyncIterator[_Body]:
+        """The body of the object that *first* is the answer for: *first*'s own, or all ranges when it has the first one."""
+        if first.status != 206:
+            yield first.content
+            return
+        total, etag = _checked_range(nar_url, first, 0, RANGE_BYTES)
+        opened: aiohttp.ClientResponse | None = first
+
+        async def fetch(at: int, size: int) -> deque[bytes]:
+            async def once() -> deque[bytes]:
+                nonlocal opened
+                if at == 0 and opened is not None:
+                    response, opened = opened, None
+                else:
+                    response = await self._later_range(url, nar_url, at, size)
+                async with response:
+                    if _checked_range(nar_url, response, at, size) != (total, etag):
+                        raise CacheFault(f"{display_url(nar_url)} changed while it was read")
+                    return await _whole_range(response.content, size)
+
+            return await _retrying(nar_url, once)
+
+        self._ranged += 1
+        ranges = RangedObject(fetch, total, lambda: self.ranges_in_flight // self._ranged, self._background.owner)
+        started = time.monotonic()
+        scope = self._background.spawn(ranges.run, name="nar_ranges")
+        try:
+            yield ranges
+            log.info(
+                "nar_read_in_ranges",
+                url=display_url(nar_url),
+                bytes=total,
+                seconds=round(time.monotonic() - started, 2),
+                slowest_range=round(ranges.slowest, 2),
+            )
+        finally:
+            self._ranged -= 1
+            scope.cancel()
+            with anyio.move_on_after(_STOP_SECONDS, shield=True):
+                await ranges.ended.wait()
+
+    async def _later_range(self, url: str, nar_url: str, at: int, size: int) -> aiohttp.ClientResponse:
+        """The open ``206`` for *size* bytes at *at* of an object that has already answered once."""
+        try:
+            response = await self._get(nar_url, _range_headers(at, size))
+        except CacheFault as e:
+            # The signature failed: credentials that could not be refreshed now.
+            raise _Refused(str(e), 0, None, None) from e
+        if response.status == 206:
+            return response
+        try:
+            if response.status == 200:
+                raise CacheFault(f"{display_url(nar_url)}: the cache stopped to answer in ranges", 200)
+            if response.status == 404:
+                raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'", 404)
+            raise await _refusal(nar_url, response)
+        finally:
+            response.release()
 
     async def _load_cache_info(self) -> dict[str, str]:
         """``nix-cache-info``, or :exc:`CacheUnopened` where ``BinaryCacheStore::init`` throws.
@@ -297,9 +423,10 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         """*url* as the request line carries it."""
         return url
 
-    async def _headers(self, url: str) -> Mapping[str, str]:
-        """The headers of a GET of *url*; a cache that signs its requests adds them here."""
-        return {}
+    async def _headers(self, url: str, asked: Mapping[str, str] | None = None) -> Mapping[str, str]:
+        """The headers of a GET of *url*, *asked* among them; a cache that signs its requests adds its own here."""
+        del url
+        return asked or {}
 
     def _require_session(self) -> aiohttp.ClientSession:
         if self._session is None:
@@ -310,7 +437,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
 class _SocketReader(io.RawIOBase):
     """A response body as a blocking file, for a codec on a worker thread."""
 
-    def __init__(self, content: aiohttp.StreamReader) -> None:
+    def __init__(self, content: _Body) -> None:
         self._content = content
 
     def readable(self) -> bool:

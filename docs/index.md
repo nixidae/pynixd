@@ -88,6 +88,7 @@ design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs
 design/fixed-input-fetch
+design/ranged-downloads
 design/impure-cache
 design/remembered-store
 ```

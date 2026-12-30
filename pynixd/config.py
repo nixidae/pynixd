@@ -2974,6 +2974,9 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     """Nix's ``multipart-chunk-size``: the smallest part; a large NAR takes larger parts."""
     parts_in_flight: int = Field(default=8, ge=1)
     """Upload parts in flight at once, over every NAR the store sends. Each holds one part in memory."""
+    ranges_in_flight: int = Field(default=32, ge=1)
+    """Ranges of 8 MiB at once, shared by the NARs over 8 MiB that the store reads: S3 gives one request about 85 MB/s. Each holds its
+    bytes in memory, and each NAR has at least two. ``1``: a NAR is one request."""
     key_write_interval: float = Field(default=1.0, ge=0)
     """Seconds from the start of one write to an object to the start of the next; writes to one object never overlap.
 

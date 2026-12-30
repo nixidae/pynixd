@@ -47,6 +47,10 @@ _UPLOAD_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=30, sock
 
 _ABORT_TIMEOUT_S: Final = 30
 
+_SIGNERS: Final = 16
+"""Threads that make signatures, apart from the common pool. Each NAR on its way into the store holds two threads of that pool
+while it waits for bytes, and in ranges the request for these bytes waits for its signature: 20 NARs would wait for ever."""
+
 _WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
 """Methods that write the object they name; :meth:`expect` gates them by key."""
 
@@ -118,6 +122,7 @@ class S3Bucket:
         self.key_write_interval = key_write_interval
         self._gates: dict[str, _KeyGate] = {}
         self.credentials: Credentials | None = None
+        self._signers: anyio.CapacityLimiter | None = None
 
     async def start(self) -> None:
         # The chain may ask the instance metadata service, which blocks.
@@ -159,8 +164,10 @@ class S3Bucket:
             S3SigV4Auth(credentials.get_frozen_credentials(), "s3", self.region).add_auth(request)
             return dict(request.headers.items())
 
+        if self._signers is None:
+            self._signers = anyio.CapacityLimiter(_SIGNERS)
         try:
-            return await anyio.to_thread.run_sync(sign, abandon_on_cancel=True)
+            return await anyio.to_thread.run_sync(sign, abandon_on_cancel=True, limiter=self._signers)
         except (BotoCoreError, ClientError) as e:
             raise CacheFault(f"{self.label} cannot refresh its AWS credentials: {e}") from e
 

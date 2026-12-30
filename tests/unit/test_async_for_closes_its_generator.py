@@ -22,9 +22,6 @@ import pynixd_store
 ROOTS = tuple(Path(module.__file__ or "").resolve().parent for module in (pynixd, pynixd_store, nix_daemon_protocol))
 
 ALLOWED: dict[tuple[str, str], str] = {
-    ("pynixd/store/http_binary_cache.py", "HTTPBinaryCacheStore.stream_object: response.content.iter_chunked"): (
-        "aiohttp's `AsyncStreamIterator`, not a generator: it holds no `finally` and has no `aclose`"
-    ),
     ("pynixd/http_server.py", "PynixdHttpServer.handle_put_nar: request.content.iter_any"): (
         "aiohttp's `AsyncStreamIterator`, not a generator: it holds no `finally` and has no `aclose`"
     ),
