@@ -501,7 +501,10 @@ def test_only_a_store_that_ends_with_its_machine_skips_the_flush() -> None:
     kept = Ec2TemplateSettings(instance_types=["x"], store_volume=Ec2StoreVolumeSettings(size_gib=300))
     assert _bootstrap_names(kept)["NEW_VOLUME"] is False
     script = bootstrap(TICKET, kept)
-    assert script.index("if NEW_VOLUME:\n            # The store ends") < script.index("fsync-metadata = false")
+    assert script.index("if STORE_ENDS:\n            # The store ends") < script.index("fsync-metadata = false")
+    own = Ec2TemplateSettings(instance_types=["c8gd.metal-48xl"], instance_store=True)
+    ends = [_bootstrap_names(template)["STORE_ENDS"] for template in (NEW, kept, own)]
+    assert ends == [True, False, True]
 
 
 def test_the_metadata_service_closes_before_anything_else_is_set_up() -> None:

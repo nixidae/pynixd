@@ -163,7 +163,7 @@ read 4.5 s, compress 3.5 s, hash 0.5 s, unpack 6.6 s. The upload reads, then com
 `store_volume.keep = false`: EC2 makes the volume with the instance and deletes it with it. It has no tag of a store volume and no zone, and the checks that allow one machine and one pool count only for a kept volume.
 The bootstrap takes the one EBS disk that has no partition and no file system. It takes none of the `gc_` settings, as the store ends within a day. The machine does not power off at the spot notice, as nothing has to be unmounted. 300 GiB at 500 MiB/s cost about $0.06 an hour, and `root_gib` shrinks by as much.
 
-The installer sets `fsync-metadata = false` there. A store that dies with its machine gains nothing from a flush, and with one each path waits for the disk:
+The installer sets `fsync-metadata = false` there, and on a machine whose store is on its own disk (`instance_store`). A store that dies with its machine gains nothing from a flush, and with one each path waits for the disk:
 38 GB of inputs take 5 min at 125 MB/s. Linux's own limits for unwritten data stay as they are.
 
 ### The role

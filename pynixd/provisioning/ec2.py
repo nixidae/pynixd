@@ -167,6 +167,7 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
     It closes the metadata service for all but root. Where it cannot, a machine with a role powers off.
     """
     new_volume = template.store_volume is not None and not template.store_volume.keep
+    store_ends = new_volume or template.instance_store
     device: str | None
     if volume_id is not None:
         device = store_device(volume_id)
@@ -190,6 +191,7 @@ STORE_DEVICE = {device!r}
 STORE_FLAGS = {store_flags!r}
 KVM = {template.nested_virtualization!r}
 NEW_VOLUME = {new_volume!r}
+STORE_ENDS = {store_ends!r}
 ROLE = {template.instance_profile!r}
 CLOSE_METADATA = {CLOSE_METADATA!r}
 
@@ -259,7 +261,7 @@ try:
     with open("/etc/pynixd/extra-nix.conf", "w") as out:
         if ticket["system_features"]:
             out.write("extra-system-features = " + " ".join(ticket["system_features"]) + "\\n")
-        if NEW_VOLUME:
+        if STORE_ENDS:
             # The store ends with this machine, so a flush protects nothing, and each path would wait for the disk.
             out.write("fsync-metadata = false\\n")
     # Only with plugins: an installer older than `--derivation-plugins` still sets up a pool without them.
