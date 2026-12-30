@@ -9,9 +9,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from contextlib import AbstractAsyncContextManager
 
-    from .database import Params, Row, Session
+    from .database import Params, Row, Session, Write
     from .db_migrations import SchemaState
     from .sql import Statements
 
@@ -32,5 +33,9 @@ class RecordsDB(Protocol):
     def connection(self) -> AbstractAsyncContextManager[Session]: ...
 
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]: ...
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T: ...
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]: ...

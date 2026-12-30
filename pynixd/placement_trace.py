@@ -7,7 +7,7 @@ what each phase of the build was expected to cost there. After the build,
 nixidae/nixidae#1070.
 
 A scheduling pass never waits on SQLite: it adds to a buffer, and :meth:`run`
-writes the buffer in one transaction per flush. :meth:`run` also deletes the rows
+writes the buffer in small transactions. :meth:`run` also deletes the rows
 older than :attr:`max_age`, the oldest first, in chunks of one transaction each: a
 long delete would hold the write lock of the store database that nix-daemon
 shares.
@@ -250,7 +250,7 @@ class PlacementTrace:
             self._buffer.append(_Observed(decision, observation_id))
 
     async def flush(self) -> int:
-        """Write the buffer in one transaction; answer the decisions written."""
+        """Write the buffer; answer the decisions written, or 0 when the database refused one of its transactions."""
         records = self.records
         if not self._buffer or records is None or not self.stored:
             return 0
@@ -272,9 +272,6 @@ class PlacementTrace:
                 decisions=sum(isinstance(w, DecisionWrite) for w in writes),
                 exc_info=True,
             )
-            for item in pending:
-                if isinstance(item, PlacementDecision):
-                    item.row_id = None
             return 0
 
     async def sweep(self, now_ms: int | None = None) -> int:

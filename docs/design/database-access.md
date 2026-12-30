@@ -162,7 +162,12 @@ up to three. A registration goes from 13 calls to 8.
 
 Built: `LocalStoreDB.run_write(name, write, until, committed)`. It takes the slot and a connection, and gives the thread of that connection
 one call: BEGIN, the function, COMMIT, or ROLLBACK after any error. The writes that a client or a build waits for (`NixTables._write`:
-registration, signatures, the build trace, invalidation, hashes) and the `.links` rows use it. All others stay as after step 2.
+registration, signatures, the build trace, invalidation, hashes) and the `.links` rows use it. So do the writers of statistics: the build
+history, the placement trace, the last-used times, and what a bucket or a cache holds. All others stay as after step 2.
+
+Measured on dynhetz over 21 hours, before the statistics moved: a row of the build history held the write lock for 26.2 ms in 11 calls, and
+SQLite worked for 1.8 ms of it. The writers of statistics held it for 1,001 s of 2,290 s in all. The placement trace also writes at most
+50 rows in a transaction.
 
 - **The function stays `async`, and pynixd steps through it in the thread**, where the session answers at once. So one function serves both
   databases. A wait for something else raises at once and rolls back, and a check over the syntax tree finds it before that. Refused:

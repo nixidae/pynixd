@@ -18,11 +18,11 @@ from .sqlite_db import SqliteBackend, create_wal_database
 from .write_lock import caller
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
-    from .database import Params, Row, Session
+    from .database import Params, Row, Session, Write
     from .db_migrations import SchemaState
     from .sql import Statements
 
@@ -76,6 +76,12 @@ class InstanceDB:
 
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
         return self._backend.transaction(name or caller())
+
+    async def run_write[T](
+        self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
+    ) -> T:
+        """:meth:`Backend.run_write`."""
+        return await self._backend.run_write(name, write, until, committed)
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
         async with self.connection() as session:

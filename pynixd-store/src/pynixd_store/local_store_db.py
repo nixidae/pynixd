@@ -31,6 +31,7 @@ import os
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 from itertools import batched
 from typing import TYPE_CHECKING, Final, Literal, Self
 
@@ -141,6 +142,10 @@ class RootsReport:
 
 
 _DEFAULT_REFERENCE_FLUSH_INTERVAL = 5.0
+
+
+async def _touch(session: Session, *, paths: object) -> None:
+    await session.execute(session.sql.path_access.touch, (paths,))
 
 
 class LocalStoreDB:
@@ -785,8 +790,7 @@ class LocalStoreDB:
                 for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
                     paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
                     try:
-                        async with self.transaction() as db:
-                            await db.execute(self.sql.path_access.touch, (paths,))
+                        await self.run_write("LocalStoreDB.flush_references", partial(_touch, paths=paths))
                     except DatabaseError:
                         log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
                         raise

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from .build_stats import BuildObservation, DerivationIdentity
-    from .database import Row
+    from .database import Row, Session
     from .memory_model import MemoryModel
     from .records_db import RecordsDB
 
@@ -93,59 +93,62 @@ class InstanceState:
         if not self.writable:
             return None
         key = (identity.name, identity.system, identity.shape, observation.store_id)
+
+        async def write(db: Session) -> int:
+            await db.execute(
+                db.sql.observations.insert_derivation_shape,
+                (
+                    identity.shape,
+                    db.sql.codec.string_list(identity.keys),
+                    db.sql.codec.string_list(identity.features),
+                ),
+            )
+            row_id = await db.insert(
+                db.sql.observations.insert_build_observation,
+                (
+                    *key,
+                    observation.status,
+                    observation.queued_ms,
+                    observation.inputs_ms,
+                    observation.inputs_bytes,
+                    observation.build_ms,
+                    observation.cpu_user_us,
+                    observation.cpu_system_us,
+                    observation.pull_ms,
+                    observation.pull_bytes,
+                    observation.resource_source,
+                    observation.peak_memory_bytes,
+                    observation.io_read_bytes,
+                    observation.io_write_bytes,
+                    observation.cpu_stall_us,
+                    observation.memory_stall_us,
+                    observation.io_stall_us,
+                    observation.host_resource_source,
+                    observation.host_cpu_user_us,
+                    observation.host_cpu_system_us,
+                    observation.host_peak_memory_bytes,
+                    observation.cores,
+                    observation.oom_kills,
+                ),
+            )
+            await db.executemany(
+                db.sql.observations.insert_build_observation_sample,
+                [
+                    (row_id, s.at_ms, s.cpu_us, s.memory_bytes, s.io_read_bytes, s.io_write_bytes)
+                    for s in observation.samples
+                ],
+            )
+            # The samples first: the subquery finds the rows the next statement removes.
+            pruned = dict(zip(("name", "system", "shape", "store"), key, strict=True), kept=OBSERVATIONS_KEPT)
+            await db.execute(db.sql.observations.prune_build_observation_samples, pruned)
+            await db.execute(db.sql.observations.prune_build_observations, pruned)
+            return row_id
+
         try:
-            async with self._db.transaction() as db:
-                await db.execute(
-                    self._db.sql.observations.insert_derivation_shape,
-                    (
-                        identity.shape,
-                        self._db.sql.codec.string_list(identity.keys),
-                        self._db.sql.codec.string_list(identity.features),
-                    ),
-                )
-                row_id = await db.insert(
-                    self._db.sql.observations.insert_build_observation,
-                    (
-                        *key,
-                        observation.status,
-                        observation.queued_ms,
-                        observation.inputs_ms,
-                        observation.inputs_bytes,
-                        observation.build_ms,
-                        observation.cpu_user_us,
-                        observation.cpu_system_us,
-                        observation.pull_ms,
-                        observation.pull_bytes,
-                        observation.resource_source,
-                        observation.peak_memory_bytes,
-                        observation.io_read_bytes,
-                        observation.io_write_bytes,
-                        observation.cpu_stall_us,
-                        observation.memory_stall_us,
-                        observation.io_stall_us,
-                        observation.host_resource_source,
-                        observation.host_cpu_user_us,
-                        observation.host_cpu_system_us,
-                        observation.host_peak_memory_bytes,
-                        observation.cores,
-                        observation.oom_kills,
-                    ),
-                )
-                await db.executemany(
-                    self._db.sql.observations.insert_build_observation_sample,
-                    [
-                        (row_id, s.at_ms, s.cpu_us, s.memory_bytes, s.io_read_bytes, s.io_write_bytes)
-                        for s in observation.samples
-                    ],
-                )
-                # The samples first: the subquery finds the rows the next statement removes.
-                pruned = dict(zip(("name", "system", "shape", "store"), key, strict=True), kept=OBSERVATIONS_KEPT)
-                await db.execute(self._db.sql.observations.prune_build_observation_samples, pruned)
-                await db.execute(self._db.sql.observations.prune_build_observations, pruned)
+            return await self._db.run_write("InstanceState.record_build_observation", write)
         except DatabaseError:
             log.warning("record_build_observation_failed", name=identity.name, exc_info=True)
             return None
-        return row_id
 
     async def _newest(self, of_shape: str, of_name: str, identities: Sequence[DerivationIdentity]) -> list[list[Row]]:
         """The newest rows of each of *identities* by its shape, else by its name and system under any shape: a derivation

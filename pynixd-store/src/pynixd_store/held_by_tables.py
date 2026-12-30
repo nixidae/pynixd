@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from .database import Session
     from .local_store_db import LocalStoreDB
 
 
@@ -30,18 +31,22 @@ class HeldByTables:
     async def record(self, store: str, paths: Collection[str], at: int) -> None:
         if not paths:
             return
-        async with self._db.transaction() as session:
-            codec = session.sql.codec
-            await session.execute(
-                session.sql.held_by.record, {"store": store, "paths": codec.path_set(sorted(paths)), "at": at}
-            )
+
+        async def write(session: Session) -> None:
+            bound = session.sql.codec.path_set(sorted(paths))
+            await session.execute(session.sql.held_by.record, {"store": store, "paths": bound, "at": at})
+
+        await self._db.run_write("HeldByTables.record", write)
 
     async def forget(self, store: str, paths: Collection[str]) -> None:
         if not paths:
             return
-        async with self._db.transaction() as session:
-            codec = session.sql.codec
-            await session.execute(session.sql.held_by.forget, {"store": store, "paths": codec.path_set(sorted(paths))})
+
+        async def write(session: Session) -> None:
+            bound = session.sql.codec.path_set(sorted(paths))
+            await session.execute(session.sql.held_by.forget, {"store": store, "paths": bound})
+
+        await self._db.run_write("HeldByTables.forget", write)
 
     async def recorded_of_hashes(self, store: str, bases: Collection[str], before: int) -> set[str]:
         """The paths *store* holds by the record whose store path starts with one of *bases*, recorded before *before*.

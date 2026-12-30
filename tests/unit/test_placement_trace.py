@@ -6,7 +6,7 @@ nixidae/nixidae#1070.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -20,6 +20,7 @@ from pynixd_store.database import Row
 from pynixd_store.db_migrations import PLACEMENT_CANDIDATE_TABLE, PLACEMENT_DECISION_TABLE
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.placement_tables import WRITES_AT_ONCE
 from tests._conftest.placement import FakeBuild, FakeMonitor, FakeStore, cpu
 from tests.unit.test_store_choice import REMOTE
 
@@ -232,6 +233,37 @@ class TestTheTables:
         assert [tuple(r) for r in await _rows(db, f"SELECT observationId FROM {PLACEMENT_DECISION_TABLE}")] == [
             (observation_id,)
         ]
+
+    async def test_a_link_finds_a_decision_of_an_earlier_transaction(self, db: LocalStoreDB) -> None:
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True))
+        decisions = [_decision(f"b{index}") for index in range(WRITES_AT_ONCE + 5)]
+        for decision in decisions:
+            trace.record(decision)
+        trace.observed(decisions[0], 41)
+        trace.observed(decisions[-1], 42)
+
+        assert await trace.flush() == len(decisions)
+
+        linked = await _rows(
+            db,
+            f"SELECT buildId, observationId FROM {PLACEMENT_DECISION_TABLE} WHERE observationId IS NOT NULL ORDER BY id",
+        )
+        assert [tuple(r) for r in linked] == [("b0", 41), (f"b{WRITES_AT_ONCE + 4}", 42)]
+
+    async def test_a_refused_transaction_leaves_no_row_ids_and_keeps_the_ones_before_it(self, db: LocalStoreDB) -> None:
+        """A later link would else point an observation at a row that another decision gets."""
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True))
+        decisions = [_decision(f"b{index}") for index in range(WRITES_AT_ONCE + 2)]
+        # The database refuses a decision with no name, after it took the one before.
+        decisions[-1].name = cast("str", None)
+        for decision in decisions:
+            trace.record(decision)
+
+        assert await trace.flush() == 0
+
+        assert (await _rows(db, f"SELECT count(*) FROM {PLACEMENT_DECISION_TABLE}"))[0][0] == WRITES_AT_ONCE
+        assert all(decision.row_id is not None for decision in decisions[:WRITES_AT_ONCE])
+        assert [decision.row_id for decision in decisions[WRITES_AT_ONCE:]] == [None, None]
 
     async def test_the_sweep_takes_old_rows_in_chunks_and_keeps_young_ones(self, db: LocalStoreDB) -> None:
         settings = PlacementTraceSettings(enabled=True, max_age=3600.0, sweep_chunk=3)
