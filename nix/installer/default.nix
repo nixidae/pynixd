@@ -103,7 +103,7 @@ let
     Type=notify
     ExecStart=${lib.getExe package} daemon
     Environment=PYNIXD_CONFIG=/etc/pynixd/pynixd.json
-    Environment=PATH=${nix}/bin:${pkgs.coreutils}/bin
+    Environment=PATH=${nix}/bin:${pkgs.coreutils}/bin:${treePrograms}
     RuntimeDirectory=pynixd
     Restart=on-failure
     RestartSec=5s
@@ -119,6 +119,13 @@ let
     WantedBy=multi-user.target
     EOF
   '';
+
+  # What packs a tree of `impure-cache` for a bucket (`pynixd_store/builder/tree_bucket.py`).
+  treePrograms = lib.makeBinPath [
+    pkgs.curl
+    pkgs.gnutar
+    pkgs.zstd
+  ];
 
   units = if pkgs.stdenv.hostPlatform.isDarwin then launchdJob else systemdUnits;
 

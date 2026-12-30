@@ -1,6 +1,6 @@
 # Keep a pool's caches in a bucket
 
-Status (2026-12-30): nixidae/nixidae#2072. Step 1 and the question of step 3 are built ([Steps](#steps)). The rest is proposed. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
+Status (2026-12-30): nixidae/nixidae#2072. Steps 1 and 2 and the question of step 3 are built ([Steps](#steps)), and no pool uses a bucket yet. The rest is proposed. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
 zone, and pays for it while no machine runs. This page keeps the same content in an S3 bucket. The plugin [`impure-cache`](impure-cache.md) restores its
 tree before a build and saves it after. A machine puts each large result that it built into a binary cache in the same bucket, and a later machine takes it
 from there in place of a build. Each machine then has a new disk, in any zone. The bucket and the role exist ([Open](#open)).
@@ -71,31 +71,37 @@ ec2.templates.spot-arm-big = {
 };
 ```
 
+`publish_from` belongs to step 3. Until then pynixd refuses it, as it would do nothing.
+
 `bucket` is an option of the plugin. So a pool, or a host with a key of its own, chooses for itself: a bucket, a volume, or nothing. That is the choice for
 each project.
 
 ### Trees
 
 ```text
-trees/<key>/head.json                 the generation that counts, and the one before it
-trees/<key>/<generation>/0000 ...     its packs; the name is random, and each object is written once
-results/                              the binary cache for large results
+trees/<system>/<key>/head.json                 the generation that counts, and the one before it
+trees/<system>/<key>/<generation>/0000         each directory of the tree, with its mode and time
+trees/<system>/<key>/<generation>/0001 ...     the packs with the files; the generation is random, and each object is written once
+results/                                       the binary cache for large results
 ```
 
 Beside each tree, `tree.json` says which generation it is, that it is `complete`, and whether a build passed in it that is not saved yet.
 
 **Restore**, in `prepare`, after the plugin has the lock and before it makes an empty tree:
 
+The code is `builder/tree_bucket.py` (what to do), `builder/tree_worker.py` (the process that moves the content) and `pynixd/tree_objects.py` (S3).
+
 1. Read `head.json`. None, or older than 12 days: use the tree that is here, or start empty.
 2. The tree here is `complete`, and it is this generation or has an unsaved pass: use it. A tree without the mark counts as none, so one failed restore does
    not keep the machine cold.
 3. Else unpack into `.filling-<key>-<random>`, with one worker for each core. Compare the number of files and bytes with the head. On a disk that is kept,
-   sync it. Then move the old tree away, rename the new one into place, and write `tree.json` last.
+   sync it. Then write `tree.json` beside it, move the old tree away, and rename the new one with its `tree.json` into place. So no tree has the mark of another one.
+   A process deletes the old tree while the build runs.
 4. Anything fails: use the tree that is here, or start empty, and say so in the build's log. When an object is gone, read the head again and try once more.
 
 **Save**, only after a build that passed, once its outputs are registered, and with the lock still held:
 
-1. Write into `tree.json` that a pass is unsaved.
+1. Write into `tree.json` that a pass is unsaved, also when the bucket is left alone after a failure: no restore may replace this tree.
 2. Pack the tree whole, upload, write `head.json`, then `tree.json`. Then delete the generation before the previous one.
 
 A build that failed, ran out of time or memory, or was cancelled saves nothing. Its tree stays on the machine for the next try. So the bucket holds only trees
@@ -112,11 +118,14 @@ stays. A head of more than 12 days counts as none, so no restore meets a tree th
 **Packs** hold up to 8,000 files or 128 MiB, or a thousandth of the tree when that is more. A larger file has its own. A tree with a file over 5 GB is not
 saved, and the log says so. Sockets and pipes are left out. Two names of one file can become two files.
 
-**The workers** are `curl`, `zstd` and `tar`, as measured. `curl` reads its link from standard input. They run in a mount namespace that has the store
-read-only, and the tree, and nothing else: a pack from a bad machine cannot write outside. A cgroup of their own has the lowest weight.
+**The workers** are `curl`, `zstd` and `tar`, as measured, under one process that starts them and ends with them. `curl` reads its link from standard input. They run in
+namespaces that have the store read-only, the tree, a scratch directory, and nothing else: a pack from a bad machine cannot write outside. They keep only the rights to set
+owners and modes, so a pack makes no device. A cgroup of their own has the weight of a build. `0000` is unpacked first and again at the end, as each new file changes the time of its directory.
+A pack that fails is sent again as a whole, twice at most. `curl` does not repeat it: it would write the first part twice.
 
-The plugin interface needs three things: a step after the outputs are registered, which learns how the builder ended and also when it never ran; a way to write
-to the build's log; and the three programs, which the installer brings. The namespace also gets `resolv.conf` and the certificates.
+The plugin interface has two new parts. `PluginBuild.lasting` takes a context that ends after the outputs are registered and learns there whether the build passed, also when
+the builder never ran. `PluginBuild.say` writes to the build's log: the client reads each line, and the stored log has those from before the builder ended. The three programs come from
+`PATH`; the installer and the NixOS module bring them, and pynixd does not start without them. The namespace also gets `resolv.conf` and the certificates.
 
 ### Large results
 
@@ -152,14 +161,15 @@ The installer sets `fsync-metadata = false` there. A store that dies with its ma
 Each process that reaches the metadata service at 169.254.169.254 can read a role's credentials. A build with network reaches it today. So the bootstrap
 closes that address for every user but root, before the installer runs. A machine with a role that cannot close it powers off. A pool with `allow_no_chroot` may not have a role. With it goes the user data, which such a build can read now. The role may read, write,
 list and delete under this one prefix, and nothing else. pynixd itself signs a `builtin:fetchurl` of an `s3://` address with the machine's credentials, so a
-client who may build there can read the prefix. With `bucket` (step 2), the builder refuses that for this bucket; until then [Trust](../trust.md) says it.
+client who may build there could read the prefix. With `bucket`, the builder refuses such a download from this bucket. The name counts anywhere in the address that the request goes to,
+as an `endpoint` in the URL can move it.
 
 ### Ownership
 
 | State | Owner |
 | --- | --- |
-| `trees/<key>/` in the bucket | who saves last |
-| the tree, `.filling-<key>`, the mark `complete` | the plugin, under the key's lock. What is no longer needed gets the name `.deleting-`, which the collector takes today. At its start, the plugin renames each `.filling-` that is left |
+| `trees/<system>/<key>/` in the bucket | who saves last |
+| the tree, `.filling-<key>`, `tree.json` | the plugin, under the key's lock. What is no longer needed gets the name `.deleting-`, which the collector takes. So does a `.filling-` that a killed pynixd left: the next build of the key renames it, and the collector takes it when nobody has the key's lock |
 | the workers | the plugin: they end before the lock is free |
 | large results in the bucket | the builder that wrote them; the bucket's rule deletes them after 30 days |
 
@@ -183,7 +193,7 @@ most of the 3 min away.
 
 | Who waits, for what | What ends it | The other side is cancelled | It raises or dies | It never answers | The one who waits is cancelled |
 | --- | --- | --- | --- | --- | --- |
-| A build, for the restore | the tree is in place | another machine: as for a lost connection | starts empty | a worker ends after 15 s under 1 MB/s, with 2 retries; all of it after 120 s. Then empty | the workers are killed, `.filling-` goes, the lock is free |
+| A build, for the restore | the tree is in place | another machine: as for a lost connection | starts empty | a worker ends after 15 s under 1 kB/s, with 2 retries; all of it after 120 s. Then empty | the workers are killed, `.filling-` goes, the lock is free |
 | A build, for its save | `tree.json` is written | as above | the outputs are registered already: the build passes, and the log says that nothing was saved | the same limits. No limit of the build counts, as its builder has ended | the build stays built; the old head counts |
 | A build, for the lock of its key | the other build ends, with its save | as today | as today | at most 240 s longer than today | as today |
 | A build, for the publication of its output | it is written | as above | the build passes, and the log says so | 15 s without a byte, 300 s in all | the path stays on the machine |
@@ -192,10 +202,10 @@ most of the 3 min away.
 
 ## Harm to others
 
-- **A dead bucket** costs a build with a tree at most 120 s before and 120 s after. After a failure the plugin leaves the bucket alone for 10 min on that
-  machine.
+- **A dead bucket** costs a build with a tree at most 120 s before and 120 s after. After a failure the plugin leaves that step out for 10 min
+  for that tree on that machine. A failed restore does not stop the save: the first request can come before the machine has its role.
 - **A save when the tree is not in memory.** It reads 1.3 million files, and a gp3 disk does 3,000 reads a second: the save meets its limit and keeps
-  nothing. Right after a build the tree is in memory. Step 2 measures it on the smallest machine of the pool.
+  nothing. Right after a build the tree is in memory. Step 4 measures it on the smallest machine of the pool.
 - **A second build on the machine** gets less disk and processor during a save. The cgroup's weight bounds the processor.
 - **Trust.** A machine that was taken over can put a bad tree or a bad path in the bucket, and later machines of the pool use it. That is so with the volume
   too, which holds all of `/nix`. No other pool and not the controller reads the bucket. Only trusted clients have trees. [Trust](../trust.md) says this in the same commit.
@@ -205,8 +215,8 @@ most of the 3 min away.
 | What goes wrong | What says it |
 | --- | --- |
 | restored, empty, or failed | a line in the build's log: `restored the tree KEY from 14:03 (1.3M files, 5.8 GB) in 6 s`, or why not |
-| nothing saved | the same, with the reason; `tree_save_failed` in the builder's log |
-| how long and how much | `pynixd_tree_seconds{what,result}`, `pynixd_tree_bytes{what}` |
+| nothing saved | the same, with the reason; `tree_save_failed` in the builder's log. The stored log lacks this line, as it ends with the builder |
+| how long and how much | `pynixd_tree_seconds{what,result}`, `pynixd_tree_bytes_total{what}` |
 | a result taken from the bucket, or published | a line in the build's log, with bytes and seconds |
 
 Today a launch without the volume says `store_volume_skipped`, and the client reads nothing.
@@ -241,7 +251,7 @@ Today a launch without the volume says `store_volume_skipped`, and the client re
 ## Steps
 
 1. Built: `keep = false`, `fsync-metadata`, the role and the closed address.
-2. The packer, and `bucket` in the plugin.
+2. Built: the packer, and `bucket` in the plugin. Checked with S3 itself, from dynhetz: 100,000 files of 2 kB, save 1.1 s, restore 1.8 s.
 3. Built: the question whether the builder has the result, by itself: it helps the volume too. Then the publication, and the download that goes with it.
 4. Live runs in a second pool beside the volume. The research page gets the numbers.
 5. If the inputs take more than a minute longer than on the volume: packs for the few large paths, as a substituter of the builder.
@@ -303,7 +313,39 @@ The review of the code of step 1 and the first question of step 3, on the same d
 | `keep = false` with a `gc_` setting at its default is refused | kept | such a setting would do nothing, and the message names it |
 | EC2 Instance Connect cannot read its keys any more | accepted | the guide says so. The machines have no login of ours |
 
+What the code does in another way than the reviewed design, with the reason:
+
+| Design | Code | Reason |
+| --- | --- | --- |
+| a worker ends below 1 MB/s | below 1 kB/s | 192 workers share one network card and one disk. A healthy one can be far below 1 MB/s, and the limit of 120 s bounds the whole |
+| the mark is written after the rename | before it, into the new directory | the rename then gives the tree and its mark at once |
+| the start of the plugin renames each `.filling-` | the next build of the key, or the collector | the plugin has no start, and a predecessor that still runs could be filling it. The key's lock tells |
+| `trees/<key>/` | `trees/<system>/<key>/` | a key need not name the system. Two systems would take turns in one tree. On one machine they still share it, so a key should name the system |
+| workers with the lowest weight | the weight of a build | it is the lowest that pynixd has |
+
+The review of the code of step 2, on the same day. It ran the workers itself.
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A full disk at the mark `unsaved` fails a build whose outputs are registered. So does a program that cannot start for the deletion | accepted | both only log now |
+| A head with a negative size raises in a metric and fails each build of the key | accepted | the numbers are checked |
+| The guide's example has the root disk, where the sync of a Chromium tree does not end in 120 s | accepted | the example has a disk of its own, and says why |
+| One tree with a fault of its own closes the bucket for all, and a failed restore stops the save | accepted | a pause for each key and step |
+| With `ca-derivations`, the save runs before the realisation is registered | accepted | it comes after |
+| The limit does not hold while the credentials are fetched | accepted | the thread is left behind |
+| A `.deleting-` tree stays where no collector runs | accepted | the next build deletes it |
+| A bad object can fill the memory or the disk | in part | a tree larger than the free disk is refused. The rest is in [Trust](../trust.md) |
+| A slow deletion makes a good save look failed | accepted | it has 15 s of its own |
+| Without the option for a while, the mark says too little later | accepted | a build without a bucket removes it |
+| The collector meets a directory that another process deletes | accepted | skipped |
+| The worker can outlive a parent that dies between two system calls | accepted | it looks at a pipe that the parent held |
+| Seven kinds of tests are missing | accepted | added; a kill of pynixd too |
+
 ## Open
+
+**The large results of step 3 are not what the maintainer chose on 2025-12-25** for results that builders share: a store that pynixd manages, with PostgreSQL
+(`../research/builder-storage.md`). A plain cache in the bucket has no database and deletes by age. It is enough for one pool with a few large paths, and simpler to run. The managed store
+is nixidae/nixidae#2444, and `results/` can move into it.
 
 For the maintainer:
 

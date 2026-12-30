@@ -8,6 +8,9 @@ Files in the tree belong to root on disk. The bind is an idmapped mount that sho
 any build user may set their mtimes, as git, ninja, siso and cargo do. Without it each build user sees the last
 one's files unmapped, and a chown of a Chromium tree takes minutes. The mount is `nosuid,nodev`.
 
+With a :class:`~pynixd_store.builder.tree_bucket.TreeBucket`, the plugin fills the tree from a bucket before the build and saves it there after one that
+passed (``docs/design/cache-in-a-bucket.md``). The lock then lasts until the save ends.
+
 The output's path names the derivation, not the cache: what a build writes depends on what the last build left.
 The tree needs a file system with idmapped mounts: ext4, xfs, btrfs, tmpfs. NFS (EFS, FSx) has none.
 """
@@ -30,14 +33,16 @@ import anyio.to_thread
 
 from .clone_mount import MOUNTS, Held, Owner, mount_clone, own_thread, unmount
 from .env import SANDBOX_BUILD_DIR
-from .plugin import IMPURE_CACHE_FEATURE, Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
+from .plugin import IMPURE_CACHE_FEATURE, PluginError, Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
+from .tree_bucket import DELETING, filling_key, forget_mark
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
 
-    from .plugin import PluginBuild
+    from .plugin import Lasting, PluginBuild
+    from .tree_bucket import TreeBucket
 
 FEATURE: Final = IMPURE_CACHE_FEATURE
 KEY_ATTRIBUTE: Final = "impureCacheKey"
@@ -47,7 +52,6 @@ store, `/tmp` and `$NIX_BUILD_TOP` (`NIX_ENFORCE_PURITY`), and a build in the tr
 rustc does. The bind mounts after the build directory's own, so it lands on top of it."""
 VARIABLE: Final = "PYNIXD_IMPURE_CACHE"
 _KEY: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_DELETING: Final = ".deleting-"
 _TEARDOWN_SECONDS: Final = 30
 
 
@@ -64,6 +68,8 @@ def key_refusal(drv: BasicDerivation) -> str | None:
 @dataclass(frozen=True, slots=True)
 class ImpureCachePlugin:
     cache_root: Path
+    trees: TreeBucket | None = None
+    """Where the trees are kept when no machine runs. ``None``: only on this machine."""
 
     @property
     def name(self) -> str:
@@ -85,19 +91,34 @@ class ImpureCachePlugin:
     @contextlib.asynccontextmanager
     async def prepare(self, build: PluginBuild) -> AsyncIterator[SandboxAdditions]:
         key = build.drv.env[KEY_ATTRIBUTE]
+        async with contextlib.AsyncExitStack() as own:
+            if self.trees is None:
+                await own.enter_async_context(self._locked(key))
+                # A build without the bucket changes the tree, so the mark says too little when the bucket comes back.
+                await anyio.to_thread.run_sync(forget_mark, self.cache_root / key, limiter=own_thread())
+            elif build.lasting is None:
+                raise PluginError("a tree in a bucket needs a build that says how it ended")
+            else:
+                await build.lasting.enter_async_context(self._locked(key))
+                await build.lasting.enter_async_context(_kept(self.trees, self.cache_root, key, build, build.lasting))
+            tree = self.cache_root / key / "tree"
+            mount = await anyio.to_thread.run_sync(_mount_tree, self.cache_root, tree, build, limiter=own_thread())
+            try:
+                yield SandboxAdditions(binds=(SandboxBind(IN_SANDBOX, mount),), env={VARIABLE: IN_SANDBOX})
+            finally:
+                with anyio.CancelScope(shield=True), anyio.move_on_after(_TEARDOWN_SECONDS):
+                    await anyio.to_thread.run_sync(unmount, mount, limiter=own_thread())
+
+    @contextlib.asynccontextmanager
+    async def _locked(self, key: str) -> AsyncIterator[None]:
         lock = KeyLock(self.cache_root, key)
-        mount: Path | None = None
         try:
             # A thread, so a build waiting on another of its key blocks no event loop. The other one can take hours, so
             # a cancel leaves the thread behind, and `KeyLock` frees what it gets then.
             await anyio.to_thread.run_sync(lock.open_key, abandon_on_cancel=True, limiter=own_thread())
-            tree = self.cache_root / key / "tree"
-            mount = await anyio.to_thread.run_sync(_mount_tree, self.cache_root, tree, build, limiter=own_thread())
-            yield SandboxAdditions(binds=(SandboxBind(IN_SANDBOX, mount),), env={VARIABLE: IN_SANDBOX})
+            yield
         finally:
             with anyio.CancelScope(shield=True), anyio.move_on_after(_TEARDOWN_SECONDS):
-                if mount is not None:
-                    await anyio.to_thread.run_sync(unmount, mount, limiter=own_thread())
                 await anyio.to_thread.run_sync(lock.close, limiter=own_thread())
 
     async def reclaimable(self) -> list[Reclaimable]:
@@ -106,6 +127,16 @@ class ImpureCachePlugin:
     async def reclaim(self, piece: Reclaimable, need: int | None) -> int | None:
         del need  # A build tree goes whole: half of one is a tree ninja cannot trust.
         return await anyio.to_thread.run_sync(delete_cache, self.cache_root, piece.name)
+
+
+@contextlib.asynccontextmanager
+async def _kept(
+    trees: TreeBucket, cache_root: Path, key: str, build: PluginBuild, lasting: Lasting
+) -> AsyncIterator[None]:
+    async with trees.restored(cache_root, key, build):
+        yield
+    if lasting.passed:
+        await trees.save(cache_root, key, build)
 
 
 class KeyLock(Held[int]):
@@ -159,8 +190,11 @@ def caches(cache_root: Path) -> list[Reclaimable]:
     for entry in entries:
         if not entry.is_dir(follow_symlinks=False) or entry.name == MOUNTS:
             continue
-        st = entry.stat(follow_symlinks=False)
-        if entry.name.startswith(_DELETING):
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:  # a build of another key deletes what is left over
+            continue
+        if entry.name.startswith(DELETING) or filling_key(entry.name) is not None:
             pieces.append(Reclaimable(entry.name, st.st_mtime, st.st_dev, garbage=True))
         elif _KEY.fullmatch(entry.name):
             try:
@@ -173,11 +207,13 @@ def caches(cache_root: Path) -> list[Reclaimable]:
 
 def delete_cache(cache_root: Path, name: str) -> int | None:
     """Delete the cache *name*; `None` while a build holds it."""
-    if name.startswith(_DELETING):
+    if name.startswith(DELETING):
         return _remove(cache_root / name)
-    if not _KEY.fullmatch(name):
+    # A tree that nobody finished goes too, unless the build that fills it runs.
+    key = filling_key(name) or name
+    if not _KEY.fullmatch(key):
         raise ValueError(f"{name!r} names no cache")
-    lock = os.open(cache_root / f"{name}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    lock = os.open(cache_root / f"{key}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -185,7 +221,7 @@ def delete_cache(cache_root: Path, name: str) -> int | None:
             if e.errno != errno.EWOULDBLOCK:
                 raise
             return None
-        doomed = cache_root / f"{_DELETING}{name}-{secrets.token_hex(4)}"
+        doomed = cache_root / f"{DELETING}{key}-{secrets.token_hex(4)}"
         try:
             (cache_root / name).rename(doomed)
         except FileNotFoundError:

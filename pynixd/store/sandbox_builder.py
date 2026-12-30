@@ -31,7 +31,7 @@ from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.cgroup import limits_memory, size_words
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.env import read_builder_attrs
-from pynixd_store.builder.plugin import PluginContext, PluginError
+from pynixd_store.builder.plugin import Lasting, PluginContext, PluginError
 from pynixd_store.builder.runner import RunnerSandbox
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere, SandboxPath
 from pynixd_store.builder.sibling import SiblingSandbox
@@ -45,7 +45,7 @@ from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
-from ..plugins import derivation_plugins
+from ..plugins import closed_buckets, derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
 from ..system_features import UNKNOWN_PATH_KINDS, answers_for, terms_of
@@ -295,8 +295,10 @@ class SandboxBuilder:
             granted -= {capabilities.RULE_PLUGINS_FEATURE}
         # Nix's settings cannot grant what this sandbox does not hold.
         declared = settings.system_features - TERM_FEATURES
+        closed = closed_buckets(self.plugins)
         if (
             not granted
+            and not closed
             and declared == settings.system_features
             and not self.require_own_proc
             and not self.only_no_chroot
@@ -305,6 +307,7 @@ class SandboxBuilder:
         return dataclasses.replace(
             settings,
             system_features=declared | granted,
+            closed_buckets=closed,
             only_no_chroot=self.only_no_chroot,
             require_own_proc=self.require_own_proc,
         )
@@ -507,6 +510,7 @@ class SandboxBuilder:
         repairing = request.build_mode == BuildMode.REPAIR
         activity = BuildActivity(drv_path, on_log, verbosity, checking=checking, repairing=repairing)
         used: list[BuildUsage] = []
+        signed: dict[str, set[Signature]] = {}
         killed: BuildUsage | None = None
         terms = terms_of(request)
         most_memory = terms.memory
@@ -520,26 +524,37 @@ class SandboxBuilder:
         try:
             while True:
                 used.clear()
-                built = await local_builder.build(
-                    self.target.engine,
-                    request.drv_path,
-                    request.derivation,
-                    settings,
-                    on_lines=activity.emit,
-                    realised=partial(self._realised, request),
-                    check=checking,
-                    repair=repairing,
-                    recursive=recursive,
-                    actions=self.action_server,
-                    vm=self._vm_for(request.derivation, settings),
-                    on_usage=used.append,
-                    sample_seconds=self.usage_sample_seconds,
-                    aws_credentials=_aws_credentials,
-                    helpers=self.target.daemon_client.helpers,
-                    plugins=self.plugins.for_build(request.derivation, terms.plugins),
-                    plugins_by_rule=terms.plugins,
-                    most_memory=most_memory,
-                )
+                async with Lasting() as lasting:
+                    built = await local_builder.build(
+                        self.target.engine,
+                        request.drv_path,
+                        request.derivation,
+                        settings,
+                        on_lines=activity.emit,
+                        realised=partial(self._realised, request),
+                        check=checking,
+                        repair=repairing,
+                        recursive=recursive,
+                        actions=self.action_server,
+                        vm=self._vm_for(request.derivation, settings),
+                        on_usage=used.append,
+                        sample_seconds=self.usage_sample_seconds,
+                        aws_credentials=_aws_credentials,
+                        helpers=self.target.daemon_client.helpers,
+                        plugins=self.plugins.for_build(request.derivation, terms.plugins),
+                        plugins_by_rule=terms.plugins,
+                        lasting=lasting,
+                        most_memory=most_memory,
+                    )
+                    if (
+                        built.status is BuildResultStatus.BUILT
+                        and not request.derivation.has_impure
+                        and await self._ca_derivations()
+                    ):
+                        signed = await self._register_realisations(
+                            request, ((name, info.path) for name, info in built.outputs.items()), settings
+                        )
+                    lasting.passed = built.status is BuildResultStatus.BUILT
                 own_limit = most_memory is not None and bool(used) and used[-1].own_limit_hits > 0
                 # Under a floor the builds share one limit: again at once beside the others, it would meet the same.
                 shared = self.target.daemon_client.memory_floor is not None and self.running > 1 and not own_limit
@@ -556,15 +571,6 @@ class SandboxBuilder:
                 settings = dataclasses.replace(settings, build_cores=cores)
             if self.target.daemon_client.memory_floor is not None and not own_limit:
                 built = out_of_room(built, used)
-            signed: dict[str, set[Signature]] = {}
-            if (
-                built.status is BuildResultStatus.BUILT
-                and not request.derivation.has_impure
-                and await self._ca_derivations()
-            ):
-                signed = await self._register_realisations(
-                    request, ((name, info.path) for name, info in built.outputs.items()), settings
-                )
             # Inside `actBuild`, which the goal keeps until it ends (`derivation-building-goal.cc:1079`).
             if (
                 settings.post_build_hook

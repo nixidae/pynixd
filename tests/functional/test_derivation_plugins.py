@@ -102,6 +102,21 @@ async def test_the_plugin_prepares_the_sandbox_and_outlives_the_builder(tmp_path
     assert await (mark / "finished").exists(), "the context did not end"
 
 
+@pytest.mark.parametrize(
+    ("script", "ended"),
+    [("echo > $out", "finished=True passed=True there=1"), ("exit 1", "finished=True passed=False there=0")],
+    ids=["passes", "fails"],
+)
+async def test_a_plugin_holds_something_until_the_outputs_are_registered(
+    tmp_path: Path, script: str, ended: str
+) -> None:
+    request = probe_request("lasting", get_current_system(), "marking", ["-c", script])
+    _response, root = await _build(tmp_path, request, [{"kind": "python", "factory": FACTORY}])
+
+    mark = anyio.Path(root, "nix/var/nix/marking", request.drv_path.name)
+    assert await (mark / "ended").read_text() == ended
+
+
 async def test_the_collector_reclaims_the_state_a_plugin_kept(tmp_path: Path) -> None:
     """A real store's pass reaches the plugins its sandbox builder loaded (nixidae/nixidae#1946)."""
     request = probe_request("kept", get_current_system(), "marking", ["-c", "echo > $out"])
@@ -252,6 +267,17 @@ async def test_a_trusted_client_builds_with_a_plugin(tmp_path: Path) -> None:
 
     assert rc == 0, err
     assert await anyio.Path(tmp_path, "local/nix/var/nix/marking").is_dir(), "the plugin did not prepare the sandbox"
+
+
+async def test_a_plugin_writes_to_the_log_of_the_build(tmp_path: Path) -> None:
+    async with _over_the_socket(tmp_path, ["*"]) as (url, _socket):
+        rc, err = await _realise(url, MARKED)
+
+    assert rc == 0, err
+    assert [line for line in err.splitlines() if line.startswith("said ")] == [
+        "said before the builder",
+        "said after the builder",
+    ]
 
 
 async def test_a_derivation_that_needs_two_plugins_is_rejected(tmp_path: Path) -> None:

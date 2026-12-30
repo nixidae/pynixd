@@ -18,7 +18,7 @@ import aiohttp
 import anyio
 import anyio.to_thread
 import structlog
-from botocore.auth import S3SigV4Auth
+from botocore.auth import S3SigV4Auth, S3SigV4QueryAuth
 from botocore.awsrequest import AWSRequest
 from botocore.exceptions import BotoCoreError, ClientError
 from botocore.session import Session
@@ -31,7 +31,7 @@ from ..exceptions import CacheFault
 from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, list_page, part_size, upload_id
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 
     from botocore.credentials import Credentials
 
@@ -121,7 +121,7 @@ class S3Bucket:
 
     async def start(self) -> None:
         # The chain may ask the instance metadata service, which blocks.
-        self.credentials = await anyio.to_thread.run_sync(self.resolve_credentials)
+        self.credentials = await anyio.to_thread.run_sync(self.resolve_credentials, abandon_on_cancel=True)
 
     def resolve_credentials(self) -> Credentials | None:
         """botocore's chain for *profile*: environment, profile files, SSO, web identity, ECS, IMDS.
@@ -160,7 +160,25 @@ class S3Bucket:
             return dict(request.headers.items())
 
         try:
-            return await anyio.to_thread.run_sync(sign)
+            return await anyio.to_thread.run_sync(sign, abandon_on_cancel=True)
+        except (BotoCoreError, ClientError) as e:
+            raise CacheFault(f"{self.label} cannot refresh its AWS credentials: {e}") from e
+
+    async def links(self, method: str, names: Sequence[str], seconds: int) -> list[str]:
+        """An address for *method* on each of *names* that needs no credentials, for *seconds* or until those of the bucket end."""
+        credentials = self.credentials
+        if credentials is None:
+            raise CacheFault(f"{self.label} has no AWS credentials")
+
+        def sign() -> list[str]:
+            signer = S3SigV4QueryAuth(credentials.get_frozen_credentials(), "s3", self.region, expires=seconds)
+            requests = [AWSRequest(method=method, url=_canonical(urljoin(self.url, name))) for name in names]
+            for request in requests:
+                signer.add_auth(request)
+            return [request.url for request in requests]
+
+        try:
+            return await anyio.to_thread.run_sync(sign, abandon_on_cancel=True)
         except (BotoCoreError, ClientError) as e:
             raise CacheFault(f"{self.label} cannot refresh its AWS credentials: {e}") from e
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pycurl
 import pytest
@@ -178,3 +179,27 @@ def test_the_retry_delay_doubles_up_to_its_ceiling() -> None:
     assert retry_delay_ms(1, 100, 500, 3000, jitter=False, rng=rng) == 3000
     jittered = retry_delay_ms(3, 100, 500, 1000, jitter=True, rng=rng)
     assert 1000 <= jittered <= 1400
+
+
+@pytest.mark.parametrize(
+    ("url", "closed"),
+    [
+        ("s3://pool-cache/arm/results/x", True),
+        ("s3://Pool-Cache/arm/results/x", True),
+        ("s3://pool%2Dcache/x", True),
+        ("s3://arm/results/x?endpoint=https://pool-cache.s3.eu-north-1.amazonaws.com", True),
+        ("s3://other/x?endpoint=s3.eu-north-1.amazonaws.com/pool-cache", True),
+        ("s3://public-sources/x", False),
+        ("https://pool-cache.s3.eu-north-1.amazonaws.com/x", False),
+    ],
+)
+def test_no_build_reads_the_bucket_that_pynixd_uses_itself(url: str, closed: bool) -> None:
+    """pynixd signs an `s3://` download with its own credentials. An `https://` one goes without them, and needs no refusal."""
+    refused = _reason(_drv(url), replace(_settings(), closed_buckets=frozenset({"pool-cache"})))
+    assert (refused is not None and "which pynixd uses itself" in refused) == closed, refused
+    assert _reason(_drv(url)) is None, "the control"
+
+
+def test_nor_does_a_mirror_that_the_settings_name() -> None:
+    settings = replace(_settings(**{"hashed-mirrors": "s3://pool-cache/m"}), closed_buckets=frozenset({"pool-cache"}))
+    assert "which pynixd uses itself" in (_reason(_drv(), settings) or "")

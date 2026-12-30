@@ -9,7 +9,8 @@ A plugin answers three questions, in this order:
 - :meth:`~DerivationPlugin.refusal`: why it does not build this derivation in this sandbox. Pure.
 - :meth:`~DerivationPlugin.shape`: what it relaxes in the sandbox, decided before the sandbox is made. Pure.
 - :meth:`~DerivationPlugin.prepare`: an async context around the builder, which gives what it adds to the sandbox. Its effects (a
-  directory, a lock, a server) last as long as the builder runs.
+  directory, a lock, a server) last as long as the builder runs. What has to last until the outputs are registered goes on
+  :attr:`PluginBuild.lasting`.
 
 A plugin is deployment code that the administrator configures, as nix.conf is. A client never loads one, and a
 plugin that raises fails the build. Only a trusted client builds a derivation that requires a plugin's feature:
@@ -23,6 +24,7 @@ collector deletes that state by the rules it deletes store paths by (nixidae/nix
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
@@ -41,7 +43,7 @@ def is_extra(feature: str) -> bool:
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -103,6 +105,20 @@ class SandboxAdditions:
         return next((f"'{a.target}'" for a in self.binds for b in other.binds if overlap(a.target, b.target)), None)
 
 
+class Lasting(contextlib.AsyncExitStack[bool | None]):
+    """Contexts of plugins that end after the outputs are registered, and before the client has its answer.
+
+    They end too when the build fails, is cancelled, or never starts its builder.
+    """
+
+    passed: bool = False
+    """The builder ran, and its outputs are registered. A context reads it when it ends."""
+
+
+async def _say_nothing(text: str) -> None:
+    del text
+
+
 @dataclass(frozen=True, slots=True)
 class PluginBuild:
     """One build, as a plugin sees it."""
@@ -117,6 +133,13 @@ class PluginBuild:
     """The builder's environment, without what the plugins add."""
     targets: Collection[str] = ()
     """The paths that the sandbox binds, without those of the plugins."""
+    lasting: Lasting | None = None
+    say: Callable[[str], Awaitable[None]] = _say_nothing
+    """Writes a line to the log that the client reads. The stored log has the lines from before the builder ended."""
+    synced: bool = False
+    """The store flushes each path before it registers it: what the plugin keeps has to survive a crash too."""
+    ca_file: str | None = None
+    """The certificates that the machine trusts, from ``ssl-cert-file``."""
 
 
 @dataclass(frozen=True, slots=True)

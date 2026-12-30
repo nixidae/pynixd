@@ -97,7 +97,10 @@ Each of these is a decision with its reason. A report about one needs something 
   pynixd's code comes from the same store, so that owner controls pynixd already.
 - *A client can read what the role of a rented machine can read* (`instance_profile`). pynixd there signs a `builtin:fetchurl` of an `s3://`
   address with the credentials of the role. A build itself cannot ask for them: only root reaches the metadata service. So such a role gets one prefix
-  of one bucket, and nothing that a client may not read.
+  of one bucket, and nothing that a client may not read. A bucket that the plugin `impure-cache` keeps its trees in is closed to such a download.
+- *Each machine with the bucket of a pool can write each tree in it* (`bucket` of `impure-cache`). A machine that somebody took over can leave a bad tree, and later builds of the pool
+  use it. That is so with a store volume too. The trees are for trusted clients, and only the machines of the pool read them. A pack is unpacked in a namespace
+  that has nothing but the tree, so it changes no other file. It can fill the disk or the memory of a machine of the pool, whose builds then fail ([the design](design/cache-in-a-bucket.md)).
 - *The binary cache over HTTP needs no login to read, by default.* The contents of a store are no secret. An upload needs a login.
 
 ## What is a finding

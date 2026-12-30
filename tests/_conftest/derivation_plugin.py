@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import shutil
+import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -15,6 +16,7 @@ import anyio
 import anyio.to_thread
 
 from pynixd_store.builder.plugin import (
+    Lasting,
     PluginBuild,
     PluginContext,
     Reclaimable,
@@ -59,8 +61,25 @@ class MarkingPlugin:
         await mark.mkdir(parents=True)
         await mark.chmod(0o777)
         await (mark / "prepared").touch()
+        if build.lasting is not None:
+            await build.lasting.enter_async_context(self._until_registered(build, build.lasting))
+            await build.say("said before the builder")
         yield SandboxAdditions(binds=(SandboxBind(MOUNT, self.directory(build.drv_path.name)),), env={VARIABLE: "set"})
         await (mark / "finished").touch()
+
+    @contextlib.asynccontextmanager
+    async def _until_registered(self, build: PluginBuild, lasting: Lasting) -> AsyncIterator[None]:
+        """At its end, notes how the build ended and whether the outputs are registered then."""
+        try:
+            yield
+        finally:
+            mark = self.directory(build.drv_path.name)
+            with contextlib.closing(sqlite3.connect(self.state_dir / "db/db.sqlite")) as db:
+                ((there,),) = db.execute("select count(*) from ValidPaths where path = ?", (build.drv.env["out"],))
+            (mark / "ended").write_text(
+                f"finished={(mark / 'finished').exists()} passed={lasting.passed} there={there}"
+            )
+            await build.say("said after the builder")
 
     def directory(self, drv_name: str) -> Path:
         return self.state_dir / "marking" / drv_name

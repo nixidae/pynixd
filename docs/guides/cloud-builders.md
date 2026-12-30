@@ -325,7 +325,8 @@ one bucket.
   service, 169.254.169.254, for every user but root, before it installs pynixd. When it
   cannot, it powers off. The image needs `nft`; Ubuntu's has it.
 - **A client can read what the role can read.** pynixd itself downloads an `s3://`
-  address of `builtin:fetchurl`, with these credentials.
+  address of `builtin:fetchurl`, with these credentials. It refuses one from the bucket
+  of `impure-cache`, below.
 - pynixd's own credentials need `iam:PassRole` for this role.
 - pynixd does not start when a pool with `allow_no_chroot` uses such a template.
 
@@ -333,6 +334,44 @@ A machine without a role closes the metadata service too, because it also serves
 machine's join ticket. Without `nft` it starts, and says so on its console. A program of
 the image that asks the service as its own user, such as EC2 Instance Connect, gets no
 answer either.
+
+## Keep build caches in a bucket
+
+A [build cache](../design/impure-cache.md) ends with the disk of its machine. With a
+`bucket`, the machine gets each cache from S3 before a build, and saves it after a build
+that passed. So a new machine in any zone starts warm, without a volume that you pay for
+all the time.
+
+```nix
+services.pynixd.settings.provisioning.pools = [
+  {
+    name = "graviton";
+    derivation_plugins = [
+      {
+        kind = "impure-cache";
+        bucket.url = "s3://my-pool-cache/graviton?region=eu-north-1";
+      }
+    ];
+  }
+];
+services.pynixd.settings.provisioning.ec2.templates.graviton = {
+  instance_profile = "graviton-cache";
+  store_volume = { size_gib = 300; throughput = 500; keep = false; };
+};
+```
+
+- **The machine needs a role** (`instance_profile`, above) that may read, write, list and
+  delete below that prefix.
+- **A large cache needs a fast disk of its own** (`keep = false`, above). The root disk of AWS
+  writes 125 MB/s, and pynixd waits there until a restored cache is on the disk. More than about
+  15 GB then does not fit into the two minutes.
+- **The bucket needs a rule that deletes each object after 14 days.** pynixd deletes only
+  the trees that a newer one replaces, and takes no tree that is older than 12 days.
+- **A bucket that fails costs time, and no build.** The build starts with the cache of the
+  machine, or with an empty one, and its log says why. A restore or a save ends after two minutes.
+- **The pool needs an installer that knows the setting.** An older one does not start with it.
+- **To throw a bad cache away**, end the pool's machines, and then delete
+  `trees/SYSTEM/KEY/head.json`.
 
 ## When no machine comes
 

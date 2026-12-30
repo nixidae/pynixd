@@ -24,8 +24,10 @@ from pynixd_store.builder.containerfile import ContainerfilePlugin
 from pynixd_store.builder.extra import ExtraPath, ExtraPlugin
 from pynixd_store.builder.impure_cache import ImpureCachePlugin
 from pynixd_store.builder.plugin import DerivationPlugin, DerivationPlugins, PluginContext, PluginError
+from pynixd_store.builder.tree_bucket import Programs, TreeBucket
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
+from . import metrics
 from .config import ContainerfilePluginSpec, ExtraPluginSpec, ImpureCachePluginSpec, PythonPluginSpec
 from .trusted_file import Owners, UntrustedFileError, open_trusted_directory, read_trusted
 
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from types import ModuleType
 
-    from .config import DerivationPluginSpec
+    from .config import DerivationPluginSpec, ImpureCacheBucketSpec
 
 log = structlog.get_logger(__name__)
 
@@ -52,7 +54,8 @@ def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> De
                 spec.cache_dir or context.state_dir / "plugins" / containerfile.FEATURE, spec.cache_max_bytes
             )
         case ImpureCachePluginSpec():
-            return ImpureCachePlugin(spec.cache_root or context.state_dir / "plugins" / impure_cache.FEATURE)
+            trees = None if spec.bucket is None else tree_bucket(spec.bucket)
+            return ImpureCachePlugin(spec.cache_root or context.state_dir / "plugins" / impure_cache.FEATURE, trees)
         case ExtraPluginSpec():
             paths = tuple(ExtraPath(path.source, path.target, path.write) for path in spec.paths)
             return ExtraPlugin(
@@ -64,6 +67,22 @@ def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> De
             )
         case PythonPluginSpec():
             return load_derivation_plugin(spec.factory, spec.options, context)
+
+
+def tree_bucket(spec: ImpureCacheBucketSpec) -> TreeBucket:
+    # botocore takes ~90 ms to import: only a store with such a bucket pays it.
+    from .tree_objects import S3Trees  # noqa: PLC0415 -- as above
+
+    return TreeBucket(S3Trees(spec.url), Programs.found(), metrics.observe_tree)
+
+
+def closed_buckets(plugins: DerivationPlugins) -> frozenset[str]:
+    """The names of the buckets that *plugins* keep their trees in."""
+    return frozenset(
+        plugin.trees.bucket.name.lower()
+        for plugin in plugins.by_feature.values()
+        if isinstance(plugin, ImpureCachePlugin) and plugin.trees is not None
+    )
 
 
 def _open_source(path: Path, make: bool) -> int:

@@ -285,7 +285,13 @@ in
       reloadIfChanged = true;
       # pynixd reads `trusted-users` and `allowed-users` with `nix config
       # show`, from the same Nix as nix-daemon.
-      path = [ config.nix.package ];
+      # The others pack the trees of `impure-cache` for its `bucket`.
+      path = [
+        config.nix.package
+        pkgs.curl
+        pkgs.gnutar
+        pkgs.zstd
+      ];
 
       serviceConfig = {
         # pynixd says READY=1 once its listeners are bound. `simple` called

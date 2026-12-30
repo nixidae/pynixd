@@ -21,6 +21,7 @@ import tty
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
+from urllib.parse import unquote, urlsplit
 
 import anyio
 import anyio.to_thread
@@ -52,7 +53,7 @@ from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
 from ..limits import STACK_AT_START
 from ..live_log import LiveLog
-from ..s3_url import S3URLError, parse as parse_s3_url
+from ..s3_url import S3URLError, object_url, parse as parse_s3_url
 from ..signing import fingerprint, read_secret_keys
 from . import buildenv, cgroup as build_cgroup, darwin, hooks, users as build_users
 from .buildlog import BuildLog
@@ -100,7 +101,7 @@ from .usage import USAGE_NAME
 from .vm import BuildVm
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence, Set
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -109,7 +110,7 @@ if TYPE_CHECKING:
     from .buildlog import Output
     from .darwin_vm import DarwinBuildVm
     from .outputs import Collected
-    from .plugin import DerivationPlugin, SandboxAdditions
+    from .plugin import DerivationPlugin, Lasting, SandboxAdditions
     from .restriction import ActionServer, RecursiveServer
     from .settings import BuildSettings, ExternalBuilder
     from .usage import BuildUsage, UsageSample
@@ -443,9 +444,26 @@ def _fetchurl_unsupported(drv: BasicDerivation, settings: BuildSettings) -> str 
     """Why pynixd refuses this builtin. The helper refuses the rest in Nix's words (``builtins/fetchurl.cc:24``)."""
     main = _builtin_env(drv).get("url")
     for url in ((main,) if main is not None else ()) + tuple(_mirror_urls(drv, settings)):
-        if (reason := _url_unsupported(url)) is not None:
+        if (reason := _url_unsupported(url) or _closed(url, settings.closed_buckets)) is not None:
             return reason
     return None
+
+
+def _closed(url: str, buckets: Set[str]) -> str | None:
+    """Why no build reads *url*: pynixd would sign it, and *buckets* are its own.
+
+    The name counts anywhere in the host and the path that the request goes to: an ``endpoint`` in *url* can move it.
+    """
+    if not buckets or not _is_s3(url):
+        return None
+    try:
+        asked = urlsplit(object_url(parse_s3_url(url)))
+    except S3URLError:
+        return None  # the helper refuses it in Nix's words
+    where = unquote(f"{asked.netloc}{asked.path}").lower()
+    return next(
+        (f"a download from the bucket '{name}', which pynixd uses itself" for name in buckets if name in where), None
+    )
 
 
 def _mirror_urls(drv: BasicDerivation, settings: BuildSettings) -> list[str]:
@@ -828,6 +846,7 @@ async def build(
     helpers: Helpers | None = None,
     plugins: tuple[DerivationPlugin, ...] = (),
     plugins_by_rule: tuple[str, ...] = (),
+    lasting: Lasting | None = None,
     most_memory: int | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
@@ -846,7 +865,8 @@ async def build(
     *aws_credentials* resolves the credentials of an AWS profile for a ``builtin:fetchurl`` of ``s3://``; it may block.
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
     *plugins* are the derivation plugins of the build (``plugin.py``): each may refuse the build, relax the sandbox, and add
-    to it. *plugins_by_rule*: the features of those that *drv* does not require itself.
+    to it. *plugins_by_rule*: the features of those that *drv* does not require itself. *lasting* gets what a plugin holds until the
+    outputs are registered; the caller ends it, and says there whether the build passed.
     *most_memory* is the most bytes that the build has together. Only a cgroup of this machine holds a build to it, so a
     build that runs elsewhere, or gets no cgroup, fails.
     """
@@ -1196,6 +1216,12 @@ async def build(
             log.append(piece)
             await on_lines(lines.feed(piece))
 
+        async def say(text: str) -> None:
+            if ended is None:
+                await keep(f"{text}\n".encode())
+            else:
+                await on_lines([text])
+
         control: socket.socket | None = None
         restriction: RestrictionContext | None = None
         submitting = BUILDER_RPC in drv.required_system_features
@@ -1220,6 +1246,10 @@ async def build(
             on_host=chroot and isinstance(site, HostSite),
             env=dict(spec["env"]),
             targets=[target for target, _, _ in spec["binds"]],
+            lasting=lasting,
+            say=say,
+            synced=settings.fsync_store_paths or syncs_each_path(engine, await engine.settings()),
+            ca_file=settings.transfer.ssl_cert_file,
         )
         # What a rule asks for is wrong on each machine: a `MiscFailure` would try the next one, and rent it.
         refused_status = BuildResultStatus.PERMANENT_FAILURE if plugins_by_rule else BuildResultStatus.MISC_FAILURE

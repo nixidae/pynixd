@@ -174,6 +174,8 @@ class BuildSettings:
     impure_env: Mapping[str, str]
     """``impure-env``, which a fixed-output build reads before the process environment."""
     fsync_store_paths: bool = False
+    closed_buckets: frozenset[str] = frozenset()
+    """Buckets that pynixd uses itself, by name: no ``builtin:fetchurl`` reads one with pynixd's credentials. pynixd's own."""
     keep_failed: bool = False
     post_build_hook: str = ""
     diff_hook: str = ""

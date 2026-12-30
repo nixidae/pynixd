@@ -13,7 +13,8 @@ what it costs.
 | the plugin: one tree per key, the lock, the idmapped mount, the collector | built, an experiment |
 | a pool gives the plugin to its builders | built |
 | an EC2 builder keeps its trees for the next one, with a [store volume](remembered-store.md) | built |
-| a volume or snapshot for each key, trees on EFS or in S3 | research only |
+| a tree [in a bucket](cache-in-a-bucket.md) while no machine runs | built, no pool uses it yet |
+| a volume or snapshot for each key, trees on EFS | research only |
 | the scheduler knows which machine holds a key's tree | research only |
 | keys with a name, a system and a variant; a source manifest; a lease in the database | research only |
 
@@ -32,6 +33,9 @@ The store loads the plugin:
 store's state directory. The tree's file system needs idmapped mounts: ext4,
 xfs, btrfs or tmpfs. NFS (EFS, FSx) has none.
 
+`bucket = { url = "s3://NAME/PREFIX?region=REGION"; }` restores each tree from S3 before
+a build and saves it after one that passed ([Keep a pool's caches in a bucket](cache-in-a-bucket.md)).
+
 The derivation requires the feature and names its cache:
 
 ```nix
@@ -46,7 +50,8 @@ A derivation that does not require the feature gets the tree too when [a rule](.
 says `sandbox.plugins = [ "impure-cache" ]`. It names its cache in the same way, its path stays as it is, and pynixd signs its outputs unless `rules.sign_plugin_outputs` is false.
 
 A key is 1 to 64 characters of `[A-Za-z0-9._-]`, starting with a letter or a
-digit.
+digit. Put the system into it when a machine builds for more than one: they share the
+tree of a key there. In a bucket each system has its own.
 
 ## How it works
 
@@ -73,7 +78,8 @@ For a build that requires the feature, the plugin:
    link`. The bind mounts after the build directory's own, so it lands on
    top of it.
 4. After the build, unmounts it and frees the lock. The lock's mtime is the
-   last use; the build cannot touch it.
+   last use; the build cannot touch it. With a `bucket`, the lock stays until the
+   tree is saved.
 
 Files belong to root on disk. The idmap is why: pynixd gives each build
 whichever build user is free, and without the map each build user sees the

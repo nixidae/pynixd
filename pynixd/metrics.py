@@ -688,6 +688,25 @@ GC_CYCLE_DURATION = Histogram(
     buckets=(1, 5, 15, 30, 60, 120, 300, 600),
 )
 
+TREE_SECONDS = Histogram(
+    "pynixd_tree_seconds",
+    "Time to restore a tree of impure-cache from its bucket, or to save it there (docs/design/cache-in-a-bucket.md)",
+    ["what", "result"],
+    buckets=(0.5, 1, 2, 5, 10, 20, 40, 80, 120),
+)
+
+TREE_BYTES = Counter(
+    "pynixd_tree_bytes_total",
+    "Compressed bytes of trees of impure-cache that came from their bucket or went to it",
+    ["what"],
+)
+
+
+def observe_tree(what: str, result: str, seconds: float, moved: int) -> None:
+    TREE_SECONDS.labels(what=what, result=result).observe(seconds)
+    TREE_BYTES.labels(what=what).inc(moved)
+
+
 GC_PATHS_DELETED = Counter(
     "pynixd_gc_paths_deleted_total",
     "Store paths the collector has deleted",

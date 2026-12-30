@@ -38,7 +38,7 @@ from pynixd_store.builder.extra import SET_BY_PYNIXD, target_refusal
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, EXTRA_PREFIX, IMPURE_CACHE_FEATURE, overlap
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
 from pynixd_store.developer import Subsystem
-from pynixd_store.s3_url import https_url
+from pynixd_store.s3_url import S3URLError, https_url, object_url, parse as parse_s3_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
 from .constants import (
@@ -1023,6 +1023,31 @@ class ContainerfilePluginSpec(BaseModel):
     most 100 GB (nixidae/nixidae#1946)."""
 
 
+class ImpureCacheBucketSpec(BaseModel):
+    """A bucket that keeps the trees of ``impure-cache`` while no machine runs (``docs/design/cache-in-a-bucket.md``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    """``s3://NAME/PREFIX?region=REGION``. The machine may read, write, list and delete below the prefix, by a role or a ``profile``. A
+    rule of the bucket has to delete each object 14 days after its write: pynixd takes no tree that is older than 12, and
+    deletes only the trees that a new one replaces."""
+
+    @field_validator("url")
+    @classmethod
+    def _is_an_address(cls, value: str) -> str:
+        if not value.startswith("s3://"):
+            raise ValueError(f"'{value}' is no s3:// address")
+        try:
+            address = parse_s3_url(value)
+            object_url(address)
+        except S3URLError as e:
+            raise ValueError(str(e)) from e
+        if not address.key.strip("/"):
+            raise ValueError(f"'{value}' names no prefix in the bucket")
+        return value
+
+
 class ImpureCachePluginSpec(BaseModel):
     """The ``impure-cache`` plugin: a named, writable tree that outlives the build, one build of a name at a time.
 
@@ -1036,6 +1061,8 @@ class ImpureCachePluginSpec(BaseModel):
     feature: ClassVar[str] = IMPURE_CACHE_FEATURE
     cache_root: Path | None = None
     """Where the trees and their locks live. ``None``: ``plugins/impure-cache`` in the store's state directory."""
+    bucket: ImpureCacheBucketSpec | None = None
+    """Restore each tree from here before a build, and save it after one that passed. ``None``: a tree ends with the disk of its machine."""
 
 
 class ExtraPathSpec(BaseModel):
