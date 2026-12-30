@@ -347,9 +347,11 @@ class Tools:
             *(job["tar"], "--create", "--file=-", "--format=posix", "--pax-option=delete=atime,delete=ctime"),
             *("--numeric-owner", "--no-recursion", f"--directory={TREE}", "--null", "--files-from=-"),
         ]
+        # Not with `--delay-directory-restore`: GNU tar 1.35 then looks through all earlier directories for each one. 80,000 of them
+        # take 16 s in place of 0.7 s. The second unpack of the directories sets their times and modes for good.
         self.unpack = [
             *(job["tar"], "--extract", "--file=-", "--preserve-permissions", "--same-owner", "--numeric-owner"),
-            *("--delay-directory-restore", f"--directory={TREE}"),
+            f"--directory={TREE}",
         ]
 
     def send(self, link: str, names: Sequence[bytes], scratch: Path) -> int:
