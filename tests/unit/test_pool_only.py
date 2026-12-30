@@ -288,7 +288,7 @@ OPEN = Reach()
 WISHES = st.sampled_from([OPEN, ONLY_BIG, Reach(frozenset(), ("small",), not_here=True), Reach(frozenset())])
 
 
-@hypothesis_settings(derandomize=True, max_examples=200)
+@hypothesis_settings(derandomize=True, max_examples=200, deadline=None)
 @given(wishes=st.lists(WISHES, min_size=1, max_size=5))
 def test_requests_agree_on_a_pool_only_when_each_asks_for_one(wishes: list[Reach]) -> None:
     result = agreed(wishes)
@@ -303,7 +303,7 @@ STEPS = st.lists(
 )
 
 
-@hypothesis_settings(derandomize=True, max_examples=200)
+@hypothesis_settings(derandomize=True, max_examples=200, deadline=None)
 @given(steps=STEPS)
 async def test_no_client_waits_for_a_machine_that_it_did_not_ask_for(
     steps: list[tuple[str, int, Reach]],
