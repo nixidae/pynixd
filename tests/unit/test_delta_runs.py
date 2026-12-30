@@ -1,6 +1,6 @@
 """A copy splits its paths into runs for AddMultipleToStore and single paths for a delta, in the order it got them.
 
-The order is references first (:func:`pynixd.store.transfer._referenced_first`), and a split that reorders would send
+The order is references first (:func:`pynixd.store.transfer.referenced_first`), and a split that reorders would send
 a referrer before its reference, which nix-daemon refuses. ``docs/design/delta-transfer.md``, step 4.
 """
 

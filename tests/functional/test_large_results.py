@@ -23,7 +23,7 @@ from tests._conftest.s3_bucket import s3_bucket
 from tests.conftest import CLIENT_BIN, NIX_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path
 
     from tests._conftest.s3_bucket import S3Server
@@ -43,7 +43,7 @@ let
 in
 derivation {
   name = "large"; system = builtins.currentSystem; builder = "/bin/sh";
-  args = [ "-c" "read -r line < ${source}; x=0123456789abcdef; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do x=$x$x; done; echo ${tool} $x > $out" ];
+  args = [ "-c" ": %(edit)s; read -r line < ${source}; x=0123456789abcdef; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do x=$x$x; done; echo ${tool} $x > $out" ];
 }
 """
 
@@ -90,11 +90,16 @@ class _Pool:
         self.tmp_path = tmp_path
         self.bucket = bucket
         self.here = _store("here")
+        self.now = time.time_ns()
         self.expression = tmp_path / "t.nix"
-        self.expression.write_text(EXPRESSION % {"now": time.time_ns()})
+        self.expression.write_text(EXPRESSION % {"now": self.now, "edit": "one"})
         self.key = asyncssh.generate_private_key("ssh-ed25519")
         self.admins = tmp_path / "admins"
         self.admins.write_bytes(self.key.export_public_key())
+
+    def edit(self) -> None:
+        """Change the large derivation, and none of its inputs."""
+        self.expression.write_text(EXPRESSION % {"now": self.now, "edit": "two"})
 
     async def build(
         self, name: str, *, forget: str | None = None, then: Callable[[LocalEngineStore], Awaitable[None]]
@@ -102,6 +107,13 @@ class _Pool:
         """Build on the new machine *name*, after the controller lost *forget*: the output and the client's log."""
         machine_store = _store(name, bucket=self.bucket)
         self.here = LocalEngineStore(self.here.spec)  # type: ignore[arg-type]  # the spec of `_store`
+        read_nar, self.read = self.here.read_nar, list[str]()
+
+        def noted(path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
+            self.read.append(str(path)[44:])
+            return read_nar(path, nar_size)
+
+        self.here.read_nar = noted  # type: ignore[method-assign]  # what the controller sends to the machine
         sock = self.tmp_path / f"{name}.sock"
         async with Server(
             stores={StoreId("local"): machine_store}, ssh_port=0, http_port=None, ssh_admin_keys=[self.admins]
@@ -167,3 +179,25 @@ async def test_a_new_machine_downloads_what_an_earlier_one_built(
         assert again == out
         assert ("downloaded the result" in said) is keeps, said
         assert (_root("two") / out.lstrip("/")).read_text() == content
+
+
+async def test_a_new_machine_downloads_the_inputs_that_an_earlier_one_got_from_the_controller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docs/design/inputs-in-the-bucket.md``: a content address vouches for the source, and nothing for the tool."""
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as server:
+        url = f"s3://cache/pool?region=us-east-1&addressing-style=path&endpoint={quote(server.endpoint, safe='')}"
+        pool = _Pool(tmp_path, {"url": url, "publish_from": 1000 * LARGE, "inputs_from": 1})
+
+        async def built(machine: LocalEngineStore) -> None:
+            assert {"large", "large-tool", "large-source"} <= await _named(machine)
+
+        _, said = await pool.build("one", then=built)
+        assert "large-source" in pool.read, "no cache has it"
+        assert "put 1 inputs" in said, said
+        assert len([name for name in _objects(server) if name.endswith(".narinfo")]) == 1
+
+        pool.edit()
+        _, said = await pool.build("two", then=built)
+        assert "large-source" not in pool.read, "the machine has it from the bucket"
+        assert "inputs" not in said, said

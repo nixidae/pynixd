@@ -98,7 +98,7 @@ def _refused_as_invalid(e: BaseException) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def _referenced_first(infos: list[ValidPathInfo]) -> list[ValidPathInfo]:
+def referenced_first(infos: list[ValidPathInfo]) -> list[ValidPathInfo]:
     """*infos*, each after every path of *infos* that it references.
 
     nix-daemon registers the paths of ``AddMultipleToStore`` in the order they
@@ -199,7 +199,7 @@ async def stream_paths_store_to_store(
         return 0
 
     # 2. Filter out paths already in destination
-    closure = _referenced_first(infos)
+    closure = referenced_first(infos)
     closure_paths = {info.path for info in closure}
     check_paths_set = await dst.query_valid_paths(closure_paths, substitute=substitute)
     to_transfer: list[ValidPathInfo] = [info for info in closure if info.path not in check_paths_set]
@@ -302,7 +302,7 @@ def runs(
 ) -> Iterator[tuple[bool, list[ValidPathInfo]]]:
     """*infos* in their order, as runs for one AddMultipleToStore each and single paths that go *by_delta*.
 
-    The order holds: a path's references stay before it, as :func:`_referenced_first` placed them.
+    The order holds: a path's references stay before it, as :func:`referenced_first` placed them.
     """
     run: list[ValidPathInfo] = []
     for info in infos:

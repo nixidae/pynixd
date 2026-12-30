@@ -1821,7 +1821,7 @@ class Server:
             # Before the start: its probe advertises a recursive feature only with the server.
             sandbox.recursive = RecursiveNix(self.ctx)
             if (bucket := bucket_of_results(local_store)) is not None and bucket.publish_from is not None:
-                sandbox.large_results = LargeResults(self.ctx, bucket.publish_from)
+                sandbox.large_results = LargeResults(self.ctx, bucket.publish_from, bucket.inputs_from)
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)
         if isinstance(local_store, EngineStore):

@@ -105,6 +105,9 @@ Each of these is a decision with its reason. A report about one needs something 
   signature, for any client's build: a key on each machine would prove nothing about a machine that somebody took over. The controller takes such a path from a
   machine of the pool as the result of a build, as it does today, and does not read the bucket. What a plugin of a rule made without a signature does not go there from
   the machine that made it. A machine that got such a path as an input does not know that.
+- *With `bucket.inputs_from`, an input of one client's build can go to any client of the pool.* It stays in the bucket for as long as the rule of the bucket says, and each
+  later machine of the pool can take it for any client. So the option is for a pool whose clients may see each other's inputs. A machine writes only an input that has
+  a signature or a content address. It does not have the key of the controller, so it sees that a signature is there, and not that it is right.
 - *The binary cache over HTTP needs no login to read, by default.* The contents of a store are no secret. An upload needs a login.
 
 ## What is a finding

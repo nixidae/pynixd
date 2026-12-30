@@ -1053,6 +1053,16 @@ class ImpureCacheBucketSpec(BaseModel):
     of the pool downloads it in place of the build. With it go the other outputs of the build, and each path of their closure that no
     other cache of the machine has. The machines take these paths without a signature. pynixd deletes none: a rule of the bucket has to.
     ``None``: never."""
+    inputs_from: PositiveInt | None = None
+    """NAR bytes from which a machine also puts an input of a build there, with what the input refers to, when no cache of the machine has it.
+    It does so before it answers, for a minute at most. Only paths with a signature or a content address go. Each later machine of the pool
+    can take them, for any client. ``None``: never. It needs :attr:`publish_from`."""
+
+    @model_validator(mode="after")
+    def _inputs_go_beside_results(self) -> ImpureCacheBucketSpec:
+        if self.inputs_from is not None and self.publish_from is None:
+            raise ValueError("inputs_from needs publish_from, which makes the machines read the bucket")
+        return self
 
     def results(self) -> PoolResultsSpec:
         """The binary cache of the large results."""

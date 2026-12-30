@@ -614,6 +614,18 @@ class SubstitutionQueue:
 
         Raises :exc:`UpstreamsUnanswered` when none has it and one did not answer, a cache that is not open included.
         """
+        found, unanswered = await self.ask_every_cache(hash_part)
+        if found:
+            _, store, narinfo = min(found, key=lambda each: each[0].priority)
+            return store, narinfo
+        if unanswered:
+            raise UpstreamsUnanswered("; ".join(f"{store_id}: {why}" for store_id, why in sorted(unanswered.items())))
+        return None
+
+    async def ask_every_cache(
+        self, hash_part: str
+    ) -> tuple[list[tuple[Substituter, BinaryCacheStore, NarInfo]], dict[StoreId, str]]:
+        """Each binary cache that holds *hash_part*, and why each other one gave no answer; one that lacks it is in neither."""
         found: list[tuple[Substituter, BinaryCacheStore, NarInfo]] = []
         unanswered: dict[StoreId, str] = {}
 
@@ -638,12 +650,7 @@ class SubstitutionQueue:
                     tg.start_soon(ask, substituter, store)
                 else:
                     unanswered[store.store_id] = "not open"
-        if found:
-            _, store, narinfo = min(found, key=lambda each: each[0].priority)
-            return store, narinfo
-        if unanswered:
-            raise UpstreamsUnanswered("; ".join(f"{store_id}: {why}" for store_id, why in sorted(unanswered.items())))
-        return None
+        return found, unanswered
 
     async def _cached_http_narinfo(self, hash_part: str, stores: list[Substituter]) -> UpstreamNarinfo | None:
         path = self._http_hash_paths.get(hash_part)

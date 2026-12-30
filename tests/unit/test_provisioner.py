@@ -727,6 +727,7 @@ async def test_only_machines_of_a_pool_that_keeps_results_download_them(
     assert joined.downloads_results is (publish_from is not None)
     [sent] = ticket.derivation_plugins
     assert ("publish_from" in sent["bucket"]) is (publish_from is not None), "an older installer refuses the field"
+    assert "inputs_from" not in sent["bucket"], "as above"
 
 
 @pytest.mark.parametrize("field", ["deferred_optimise", "enforce_sandbox", "only_no_chroot"])

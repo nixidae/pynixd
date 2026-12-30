@@ -1,6 +1,6 @@
 # A pool keeps its inputs in the bucket
 
-Status: design, not built. Reviewed twice, 2026-12-30. nixidae/nixidae#2465, nixidae/nixidae#2457.
+Status: built 2026-12-30, after two reviews of this page; not measured yet. nixidae/nixidae#2465, nixidae/nixidae#2457.
 
 A new machine of a pool gets the inputs of its first build. What no cache
 has comes from the controller, over the internet. This page says how a
@@ -40,20 +40,19 @@ looks at the inputs of the build:
    one. `inputs_from` is a new option beside `publish_from`. Default: none,
    off. The trial pool gets 16 MB.
 2. **Only what somebody vouches for.** A path is written when it has a
-   content address or a signature. This test comes first, as it needs no
-   cache. The controller signs what it built when it may vouch for it, and a
+   content address or a signature. The controller signs what it built when it may vouch for it, and a
    push keeps the signatures. A path with neither is left out, and so is each
    path that refers to it, unless a cache has the unsigned one already. A
    controller without `secret-key-files` signs nothing: then only paths with
    a content address go.
 3. **Ask, and tell "no" from "no answer".** The question for the rest is one
-   that fails when a cache does not answer, as `_ask_every_cache` of the
+   that fails when a cache does not answer, as `ask_every_cache` of the
    substitution queue does. The usual question takes a cache that failed for
    one that lacks the path. When one cache gives no answer, the machine
    writes no inputs for this build. A large path that is there does not end
    the search: a rule of the bucket can delete a small reference before it.
 4. **One path at a time counts.** Each path goes after all that it refers to
-   (`_referenced_first`), and is visible at once. A limit of time that ends
+   (`referenced_first`), and is visible at once. A limit of time that ends
    the work keeps what is done, and the next build goes on from there.
 5. **Asked once.** The process remembers each path that a cache has, that it
    wrote, or that it left out. A second build on the machine costs one query

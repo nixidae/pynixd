@@ -1,6 +1,7 @@
 """Large results of this machine in the bucket of its pool, so that the next machine downloads them in place of a build.
 
 The option ``bucket.publish_from`` of the plugin ``impure-cache`` turns it on. ``docs/design/cache-in-a-bucket.md``, "Large results".
+``bucket.inputs_from`` adds the large inputs that no cache has. ``docs/design/inputs-in-the-bucket.md``.
 """
 
 from __future__ import annotations
@@ -15,13 +16,15 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd_store.source import Pieces
 
 from .config import ImpureCachePluginSpec, LocalSocketStoreSpec
+from .exceptions import UpstreamsUnanswered, leaves
 from .store.binary_cache import BinaryCacheStore
 from .store.engine_store import write_router
+from .store.transfer import referenced_first
 from .unvouched import UnvouchedPaths
 from .write_router import Signatures
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
@@ -40,6 +43,8 @@ LIMIT_SECONDS: Final = 300.0
 """What a publication may take. The build waits for it."""
 STALL_SECONDS: Final = 60.0
 """How long nothing may be read from the store. The last parts and the join in the bucket fall into it."""
+INPUTS_LIMIT_SECONDS: Final = 60.0
+"""What the inputs of one build may take, after its results. What is done by then stays."""
 PAUSE_SECONDS: Final = 600.0
 UPLOADS_AT_ONCE: Final = 4
 
@@ -76,10 +81,18 @@ class LargeResults:
     No failure fails a build: its outputs are registered already.
     """
 
-    def __init__(self, ctx: PynixdContext, publish_from: int) -> None:
+    def __init__(self, ctx: PynixdContext, publish_from: int, inputs_from: int | None = None) -> None:
         self._ctx = ctx
         self._publish_from = publish_from
+        self._inputs_from = inputs_from
         self._closed_until = 0.0
+        self._inputs_closed_until = 0.0
+        # Two builds that end together often have the same inputs.
+        self._inputs_lock = anyio.Lock()
+        self._settled: set[StorePath] = set()
+        """The inputs that need no question: a cache has them, or they are in :attr:`_left_out`."""
+        self._left_out: set[StorePath] = set()
+        """The inputs that nobody vouches for, and those that refer to one."""
 
     async def publish(self, outputs: set[StorePath], say: Callable[[str], Awaitable[None]]) -> None:
         """Write *outputs*, all of one build, when one of them is large; *say* takes a line for the log of the build.
@@ -117,6 +130,119 @@ class LargeResults:
         await say(
             f"pynixd: put {names} into the bucket of the pool ({len(sent)} paths, {size / 1e9:.1f} GB) in {seconds:.0f} s\n"
         )
+
+    async def publish_inputs(self, inputs: Collection[StorePath], say: Callable[[str], Awaitable[None]]) -> None:
+        """Write what no cache has of the large ones among *inputs*, all that a build could read, and of what those refer to."""
+        if self._inputs_from is None or time.monotonic() < self._inputs_closed_until:
+            return
+        started = time.monotonic()
+        sent: list[ValidPathInfo] = []
+        reason: str | None = "it took too long"
+        try:
+            with anyio.move_on_after(INPUTS_LIMIT_SECONDS):
+                async with self._inputs_lock:
+                    wanted = await self._large_inputs(inputs, self._inputs_from)
+                    if not wanted:
+                        return
+                    if (cache := self._cache()) is None:
+                        # No pause: the cache opens by itself.
+                        await say("pynixd: no input went into the bucket of the pool: this machine could not open it\n")
+                        return
+                    await self._write_inputs(cache, wanted, sent, say)
+                reason = None
+        except Exception as e:
+            first = next(iter(leaves(e)), e)
+            reason = str(first) or type(first).__name__
+            log.warning("inputs_to_bucket_failed", exc_info=True)
+        size = sum(info.info.nar_size for info in sent)
+        seconds = time.monotonic() - started
+        if sent:
+            log.info("inputs_to_bucket", count=len(sent), nar_bytes=size, seconds=round(seconds, 1))
+            await say(
+                f"pynixd: put {len(sent)} inputs, {size / 1e9:.2f} GB, into the bucket of the pool in {seconds:.0f} s\n"
+            )
+        if reason is not None:
+            self._inputs_closed_until = time.monotonic() + PAUSE_SECONDS
+            log.warning("inputs_to_bucket_left_out", reason=reason, pause_seconds=PAUSE_SECONDS)
+            await say(f"pynixd: not every input went into the bucket of the pool: {reason}\n")
+
+    async def _large_inputs(self, inputs: Collection[StorePath], least: int) -> list[ValidPathInfo]:
+        """The inputs to ask for: each large one and all that it refers to, references first, without the settled ones."""
+        closure = {info.path: info for info in await self._ctx.local_store.query_closure_with_info(inputs)}
+        # A settled one too: a time limit can settle a path, and not one that refers to it.
+        todo = [info.path for info in closure.values() if info.info.nar_size >= least]
+        wanted = set(todo)
+        while todo:
+            new = closure[todo.pop()].info.references & closure.keys() - wanted
+            wanted |= new
+            todo.extend(new)
+        return referenced_first([info for path, info in closure.items() if path in wanted - self._settled])
+
+    async def _write_inputs(
+        self,
+        cache: BinaryCacheStore,
+        wanted: list[ValidPathInfo],
+        sent: list[ValidPathInfo],
+        say: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Write those of *wanted*, references first, that somebody vouches for and no cache has; *sent* gets each one."""
+        there = await self._in_a_cache(wanted)
+        unvouched = await UnvouchedPaths(self._ctx.local_store).among({info.path for info in wanted})
+        missing: list[ValidPathInfo] = []
+        for info in wanted:
+            path = info.path
+            if path in there:
+                self._settled.add(path)
+            elif (
+                path in unvouched or not (info.info.sigs or str(info.info.ca)) or info.info.references & self._left_out
+            ):
+                # Other machines take a path of the bucket without a signature, so this would vouch for it.
+                self._left_out.add(path)
+                self._settled.add(path)
+            else:
+                missing.append(info)
+        if not missing:
+            return
+        size = sum(info.info.nar_size for info in missing)
+        await say(
+            f"pynixd: putting {len(missing)} inputs, {size / 1e9:.2f} GB, into the bucket of the pool for the next machine\n"
+        )
+        for info in missing:
+            async with Pieces(self._ctx.local_store.read_nar(info.path, info.info.nar_size)) as nar:
+                staged = await cache.stage_nar(info, nar)
+            await cache.publish(staged)
+            sent.append(info)
+            self._settled.add(info.path)
+
+    async def _in_a_cache(self, infos: list[ValidPathInfo]) -> set[StorePath]:
+        """Those of *infos* that this machine can substitute. :exc:`UpstreamsUnanswered` when a cache did not say so of one that no other has.
+
+        Not :meth:`_missing`: its question takes a cache that failed for one that lacks the path.
+        """
+        if (scheduler := self._ctx.scheduler) is None:
+            return set()
+        queue = scheduler.substitution_queue
+        router = write_router(self._ctx.local_store)
+        there: set[StorePath] = set()
+        silent: dict[StoreId, str] = {}
+
+        async def ask(path: StorePath) -> None:
+            found, unanswered = await queue.ask_every_cache(path.hash_part())
+            for substituter, _, narinfo in found:
+                if narinfo.path == path and (
+                    substituter.trusted
+                    or await router.signatures(narinfo.valid_path_info, {}) is not Signatures.UNTRUSTED
+                ):
+                    there.add(path)
+                    return
+            silent.update(unanswered)
+
+        async with anyio.create_task_group() as tg:
+            for info in infos:
+                tg.start_soon(ask, info.path)
+        if silent:
+            raise UpstreamsUnanswered("; ".join(f"{store_id}: {why}" for store_id, why in sorted(silent.items())))
+        return there
 
     async def _any_is_large(self, outputs: set[StorePath]) -> bool:
         infos = [await self._ctx.local_store.query_path_info(path) for path in outputs]

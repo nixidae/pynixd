@@ -604,6 +604,9 @@ class SandboxBuilder:
                     await on_log(LogNext(text=text))
 
                 await self.large_results.publish(set(built.paths.values()), say)
+                # The inputs of a fetch are its tools: the build that waits for the source would wait for them too.
+                if not all(output.is_fixed_ca for output in request.derivation.outputs.values()):
+                    await self.large_results.publish_inputs(request.derivation.input_srcs, say)
         finally:
             self.running -= 1
             with anyio.CancelScope(shield=True):

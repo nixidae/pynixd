@@ -841,6 +841,8 @@ def test_a_pool_whose_machines_keep_large_results() -> None:
     assert pool({"url": url, "publish_from": 5}).keeps_results
     with pytest.raises(ValueError, match="publish_from"):
         pool({"url": url, "publish_from": 0})
+    with pytest.raises(ValueError, match="inputs_from needs publish_from"):
+        pool({"url": url, "inputs_from": 5})
     results = ImpureCacheBucketSpec(url=url, publish_from=5).results()
     assert (results.key, results.region, results.profile) == ("a/prefix/results", "eu-north-1", "mine")
     assert (results.trusted, results.writable, results.secret_key) == (True, True, None)

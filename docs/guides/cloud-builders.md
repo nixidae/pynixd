@@ -397,6 +397,22 @@ large result that other builds of the pool need, such as a prepared source tree.
 - **The machines take these paths without a signature.** Only the machines of the pool may
   write there. Your own pynixd does not read the bucket.
 
+### Keep large inputs there too
+
+A new machine gets an input that no cache has from your pynixd, over your own connection.
+With `inputs_from` beside `publish_from`, a machine puts such an input into the bucket, and
+the next machine reads it there:
+
+```nix
+inputs_from = 16000000; # 16 MB
+```
+
+- **Only an input that somebody vouches for goes there**: one with a signature or a content
+  address. For what you built yourself, set `secret-key-files` in your own pynixd.
+- **The first build with a new input takes up to a minute longer.** The log of the build says so.
+- **Each later machine of the pool can take the input, for any client.** Do not set it in a pool
+  whose clients may not see each other's inputs.
+
 ## When no machine comes
 
 The default log level hides most of these events. Set `log_level = "INFO"`, then:
