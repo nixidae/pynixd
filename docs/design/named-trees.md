@@ -1,10 +1,10 @@
 # Name the saved tree of a build
 
-Status (2026-12-30): a proposal, no code. Reviewed once. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
+Status (2026-12-30): a proposal, no code. Reviewed twice. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
 
 The plugin [`impure-cache`](impure-cache.md) gives a build the tree that the last build left, and
 [a bucket](cache-in-a-bucket.md) keeps it between machines. Today all builds of one `impureCacheKey` share one tree.
-This page lets a client or a rule say, for one command, from which tree a build starts and where its tree goes.
+This page lets a rule say from which tree a build starts and where its tree goes. And it lets the rule of one command build on what the host's rules found out, so that it stays short.
 
 ## Wanted
 
@@ -12,8 +12,9 @@ By the maintainer, 2026-12-30:
 
 - Start from the tree of `main` and save as the tree of a branch.
 - Build without the saved tree.
-- Rules can read the options that the client sent.
-- Without an option, all stays as it is: the build starts from the shared tree and saves to it.
+- The large match is in the settings, and a command adds only what is special about its branch. The host's rules run first and mark a derivation, and the rule of the
+  command uses the marks.
+- Without anything on the command, all stays as it is: the build starts from the shared tree and saves to it.
 - Old trees go away.
 
 ## What exists
@@ -23,36 +24,56 @@ By the maintainer, 2026-12-30:
 | One tree and one lock for each key | `impure_cache.py`: `<cache_root>/<key>/tree`, `<key>.lock` | becomes one for each key and name |
 | Restore and save, the head, the generations | `tree_bucket.py` | the same, at a place that has the name in it |
 | What a build must get from its builder | `Terms`, `BuildWithTerms` ([terms](build-terms.md)) | carries the names to the machine |
-| pynixd's own options, for trusted clients only | `PynixdOption`, `command_options.accept` | one more option. It works through the local daemon, `ssh-ng` with huggorm's Nix, and the SSH command of a stock Nix |
+| The rules of the host, then the rule of the client, one after the other for each derivation | `GoalEngine.planned_route`, `pynixd-rule` | each one also gets the labels of those before it |
 | Deletion by age | a rule of the bucket: 14 days after the write of each object | stays |
 
 There is no way today to skip the tree, except to repeat the host's rule without the plugin.
 
 ## Design
 
-```console
-$ pynix build --file . --attr engine --option pynixd-tree '{ "to": "phone" }'
-```
-
 ```nix
-# a rule
-{ sandbox = { plugins = [ "impure-cache" ]; tree.to = "phone"; }; }
+# a rule of the host: the large match, once
+{ drv, lib }:
+lib.optionalAttrs (drv.pname == "domicile-engine-build" && lib.elem "impureCacheKey" drv.attrs) {
+  pool.name = "aws-arm-big";
+  sandbox.plugins = [ "impure-cache" ];
+  labels.engine = true;
+}
 ```
 
-Two fields, and both can be left out:
+```console
+$ pynix build --file . --attr engine --option pynixd-rule '{ labels, ... }: if labels ? engine then { sandbox.tree.to = "phone"; } else { }'
+```
 
-- **`to`**: the name to save as. Without it, `main`, the shared tree.
-- **`from`**: the name to start from. `null` is an empty start. Without it, the build starts from the tree of `to`, and when there is none, from `main`.
+### Labels
 
-| Option | Starts from | Saves as |
+`labels` is a new key of a rule's answer, and a new argument of a rule.
+
+- **A label is a name with any JSON value.** pynixd reads none of them. They are for the rules that come after, and they go nowhere else: not to the builder, and not into the derivation, so no path changes.
+- **A rule gets the labels of all rules before it**, for the same derivation: the files of the host in their order, then the client's rule. Two that set the same name: the later one counts.
+- **It is an argument of its own**, and not a part of `drv`. `drv` stays what the derivation says.
+- **`labels ? engine`** asks whether a label is there. A plain `labels.engine` fails for each other derivation, as in all of Nix.
+- With `--option pynixd-host-rules false` there are none.
+- A misspelled label matches nothing. The client then reads `'pynixd-rule' says nothing about any of 57 builds`, as today.
+
+This serves each answer of a rule, not trees alone. A command can say `if labels ? engine then { limits.cores = 64; }`, and it does not repeat how to find the engine.
+
+### The tree
+
+Three fields, and each can be left out:
+
+- **`to`**: the name of the tree. The build starts from it and saves to it. Without it, `main`, the shared tree.
+- **`seed`**: the name to start from while `to` has no tree yet. Without it, `main`. When the seed has none either, it is `main` too.
+- **`empty`**: `true` starts from nothing.
+
+| `sandbox.tree` | Starts from | Saves as |
 | --- | --- | --- |
 | none | `main` | `main` |
-| `{ "to": "phone" }` | `phone`. When there is none, `main` | `phone` |
-| `{ "to": "phone", "from": "main" }` | `main`, each time | `phone` |
-| `{ "to": "clean", "from": null }` | empty | `clean`: a clean build, and `main` stays as it is |
-| `{ "from": null }` | empty | `main`: replaces a tree that is suspect |
+| `{ seed = "main"; to = "phone"; }`, or `{ to = "phone"; }` | `phone`. The first time, `main` | `phone` |
+| `{ to = "clean"; empty = true; }` | empty | `clean`: a clean build, and `main` stays as it is |
+| `{ empty = true; }` | empty | `main`: replaces a tree that is suspect |
 
-Nothing says "save nothing": a spare name does the same for about $0.07, and needs no code.
+To start a branch from `main` again, use a new name. To save nothing, use a spare name: it costs about $0.07.
 
 **A name goes beside the key, and not in its place.** The key is a hash of the prepared source and the tools. A name picks one of several trees with that
 key. So a tree never meets other tools than those that made it. A new Chromium version has a new key, and all names start empty there.
@@ -63,29 +84,25 @@ builder checks the name again.
 
 ### The first full build is kept for all
 
-When neither `to` nor `main` has a tree, the build starts empty: about 15 minutes more on 192 cores. If each client names its own tree, nobody saves `main`, and each
+When no name has a tree, the build starts empty: about 15 minutes more on 192 cores. If each client names its own tree, nobody saves `main`, and each
 name pays that once for each Chromium version. So such a build saves its tree as `main`, *in place of* `to`. The next build of `phone` finds no `phone` and starts from
-`main`, which is the same tree. From then on it saves `phone`.
+`main`. From then on it saves `phone`.
 
-- Only when the bucket said that both are not there. A bucket that failed to answer is no such answer.
-- The build looks at `main` again right before it saves. When another build has saved one in the meantime, this one saves as `to`.
-- Not for a build with `from`: it says itself what it wants.
+- Only when the bucket said that no tree is there. A bucket that failed to answer is no such answer. Not with `empty`.
+- The build looks at `main` again before it packs. When one is there now, or the bucket does not answer, it saves as `to`.
+- Two first builds that end at the same time can both save as `main`. The last one counts. Both trees are whole, so nothing is wrong, and one of them compiles its own changes again.
 
 The same rule repairs a `main` that died of age because builds only read it.
 
 ### Who says it
 
-The rules of the host, then the rule of the client, then the option. For each of the two fields the last one that names it counts, and the defaults come after all of
-them. So `{ "from": null }` typed under a rule with `to = "phone"` renews `phone`, and not `main`.
+The rules of the host, then the rule of the client. For each of the three fields the last one that names it counts, and the defaults come after all of them. So a client's
+`{ sandbox.tree.empty = true; }` after a host's `to = "phone"` renews `phone`, and not `main`.
 
-This is another order than for [limits](rules.md#limits), where a rule wins over the options, as pynixd cannot tell a typed option from a line in `nix.conf`. A `pynixd-tree`
-in `nix.conf` counts too, but nobody has one by accident.
-
-- The option needs no rule. It counts for each build of the command that gets `impure-cache`, by a rule or by its derivation. When no build does, the client reads that. So it is
-  applied after the ruling, also for a request without any rule (`_ask_for_a_route` returns early there today).
-- Trusted clients only, as for each `pynixd-` option.
-- Text that is no such JSON, and a name that is refused, fail the build before its inputs.
-- **Nix's own `--builders ssh-ng://`** sends single builds (`BuildDerivation`), for which pynixd asks no rule and reads no option. The client gets a warning there.
+- Trusted clients only, as for each rule.
+- A tree for a build that gets no `impure-cache`, by a rule or by its derivation, fails the build before its inputs. So does a name that is refused.
+- What comes out as `main`, `main` and not empty is the same as nothing, and nothing goes on the wire.
+- The plan and the dry run name the tree: `'pynixd-rule' uses the tree 'phone' for 1 of 57 builds`.
 
 ### On the machine
 
@@ -97,22 +114,29 @@ in `nix.conf` counts too, but nobody has one by accident.
 - **A start from another name reads the bucket**, and not the directory of that name here: another build can be changing it. This costs a restore of about 6 seconds, also
   on a machine that has the tree.
 - **In the bucket**: `trees/<system>/<key>/named/<name>/`, with a head and generations like those of `main`, which keeps its place. The rule for the age is about `trees/`, so it counts there too.
-- **The pause after a failure** is for a key and a name.
+- **The pause after a failure** is for the place that failed, for a restore and a save each.
 
-**Where a build starts**, in this order. "Here" is the directory of `to` on this machine.
+**Which tree a build gets.** "Here" is the directory of `to` on this machine. The mark beside a tree gets one more fact, `over`: the generation of `to` that the bucket had when
+this tree was put here, or none. In this order:
 
-1. This build ran out of memory and starts again with fewer cores: the tree that is here, whatever `from` says. The loop in `sandbox_builder.py` tells the plugin so.
-2. `from = null`: empty. The mark names the generation of `to` that the bucket has now. So after a failure the next build of the name goes on with this tree, and does not get the suspect one back.
-3. `from` names a tree: that one, from the bucket.
-4. No `from`: the bucket's head of `to`. The tree here counts when its mark says so, as today: the same generation, or a pass that is not saved.
-5. No head of `to`: the head of `main`. The tree here counts when its mark has the generation of `main`: a failed first build of a name goes on.
-6. No head at all: the tree here, whole or not, or an empty one. That is today's rule.
+1. `empty`: nothing. It needs no bucket, so no pause and no fault changes it.
+2. The tree here, when a build passed in it that is not saved, or when `over` is still what the bucket has for `to`. So a failed build goes on with its own tree, also when `main` moved.
+3. The tree of `to` from the bucket, then that of `seed`, then `main`.
+4. The tree here without a mark. It was started from nothing and never finished, and is better than nothing.
+5. Nothing.
 
-**When the bucket fails**, nothing that is here goes away: a tree is put aside only when its replacement is complete. The build takes the tree here when it has a mark, then `main`,
-then an empty one. With `from`, it takes no other tree than the named one: it starts empty, and the log says so.
+*After an empty start.* When the builder ran and failed, the tree gets its mark with `over`. So the next build of the name goes on with it, and does not get the suspect one back.
+After a cancel it gets none: a tree of a few seconds must not stand before a whole one. The same rule again starts from nothing again.
 
-**The disk.** A name takes 17 GB or more, and a rented machine has no collector. When a restore lacks room, it first deletes trees of other names whose lock is free and that
-the bucket has. `caches()` and `delete_cache()` learn the new names, for the machines that have a collector.
+*When the bucket fails*, a head or a pack that cannot be read is left out, and the order goes on. A mark cannot be compared then: the tree here counts, with a mark or without. A tree is put aside only when its replacement
+is complete.
+
+*Out of memory.* pynixd builds again in the same call with fewer cores. The lock, the tree and the place to save stay the same over all attempts, so `Lasting` goes around the loop in
+`sandbox_builder.py`. Today each attempt takes the lock again, and another build can come between. A build that goes back to the queue for lack of memory (`retry_with_room`, only
+with `memory_floor_mb`) is a new build: with `empty`, it starts from nothing again.
+
+**The disk.** A tree is 17 to 25 GB. The rented machines have terabytes of their own and end after minutes without work, so nothing makes room there. A restore that lacks room is
+left out, as today. `caches()` and `delete_cache()` learn the names, for a machine that has a collector.
 
 **Only with a bucket.** A store that keeps its trees on its own disk does not offer the feature. The build then fails before its inputs, and says that the pool has no bucket. No
 machine starts. An empty start would be possible there, and a copy from another name costs 17 GB in a million files. The pools with a volume are the ones that go away, so
@@ -134,23 +158,10 @@ and the next build fills it again. One key had 110 packs and no head, 2.9 GB: a 
 | An end by last read | refused | S3 has no such rule. Each restore would write all packs again |
 | A small layer for each branch | on the bench | saves the same few dollars, and each restore has two parts |
 
-### What a rule can read
-
-`client.options`: the `pynixd-` options that the client sent on this connection, by name, as text. The text of a rule (`pynixd-rule`, `pynixd-route`) is not among them. A host's
-rule can use them to choose a place or a plugin, or to refuse. It cannot overrule `pynixd-tree`, which comes last.
-
-| | | |
-| --- | --- | --- |
-| **`pynixd-` options only** | recommended | each has a known name, and a wrong one gets a warning. The client sent it on purpose |
-| All options, those of Nix too | possible | a client sends its whole `nix.conf`, access tokens too, and nothing marks what was typed. A rule that fails can print them |
-| Free names, `pynixd-x-…` | later | a rule could define its own option. pynixd could not warn about a wrong name |
-
-`ClientFacts` says today that pynixd checked each fact itself. This one is what the client says. Its text will say so.
-
 ## What does not change
 
-- **The path of the output.** Neither the option nor the name is in it. What a build writes can depend on the tree, as today.
-- **A valid output is not built.** When the store or a cache has it, no tree is read or saved, whatever the option says. `--rebuild` does not help: a check runs on this host only,
+- **The path of the output.** No name is in it. What a build writes can depend on the tree, as today.
+- **A valid output is not built.** When the store or a cache has it, no tree is read or saved, whatever a rule says. `--rebuild` does not help: a check runs on this host only,
   and not on a pool. So a clean build of an output that is there needs a change of the derivation, or a store without the output. This page does not solve that.
 - **Two builds that save as one name.** On one machine the lock makes them take turns. On two machines the last save counts. ninja compares the tree with the sources each time.
 - **A second client that joins a running build.** The first one's names count. The other one reads that its own do not, and nothing is saved under its name.
@@ -165,14 +176,13 @@ can start from and save as each name. [Trust](../trust.md) says so in the same c
 | Who waits, for what | What ends it | It raises or dies | It never answers | The one who waits is cancelled |
 | --- | --- | --- | --- | --- |
 | A build, for the lock of its name | the other build of this name ends | the lock is free | as today for a key | as today |
-| A build, for the heads of `to` and `main` | the answers | [as above](#on-the-machine), "when the bucket fails" | 120 s for the whole restore, as today | the workers end |
-| A build, for room on the disk | the other trees are deleted | the restore fails for lack of room, as today | inside the same 120 s | the rest waits for the next build |
+| A build, for the heads of `to`, `seed` and `main` | the answers | [as above](#on-the-machine), "when the bucket fails" | 120 s for the whole restore, as today | the workers end |
 
 ## Upgrade
 
-- Without the option, nothing new is on the wire, and no place of a tree moves.
-- An older pynixd in front warns about the unknown setting `pynixd-tree` and builds with the shared tree. It then saves there too.
-- A hand-over to an older pynixd: it drops the option, and tells only its log. Later builds of that session use `main`.
+- Without a name, nothing new is on the wire, and no place of a tree moves.
+- An older pynixd in front refuses the keys `labels` and `sandbox.tree`, and fails the build with their names. So a host gets its new rules after its new pynixd. A client's rule that asks for `labels` fails there too.
+- `tree.json` gets one more field. An older pynixd ignores it, and a mark without it counts as today.
 - A pool whose machines have an older installer: pynixd expects the feature from the settings, and the machine does not have it. After two machines the build fails with the reason. So update the installer first.
 - The way back: an older pynixd ignores the named trees, and the bucket's rule deletes them. On a machine with a kept disk they stay: delete `<key>@*` by hand.
 
@@ -180,26 +190,29 @@ can start from and save as each name. [Trust](../trust.md) says so in the same c
 
 | What | How it fails without the change |
 | --- | --- |
-| Each row of the table of options, with and without the trees that it names | another start, or another place |
-| Each of the six places to start, and each with a bucket that gives 503 | a full build beside a good tree |
-| Out of memory at the last step, for each option | the half tree is gone |
+| Each row of the table of trees, with and without the trees that it names | another start, or another place |
+| Each of the five trees that a build can get, each with a bucket that gives 503, and in the pause after it | a full build beside a good tree |
+| Out of memory at the last step, for each row | the half tree is gone |
 | Two names on one machine, one after the other and at the same time | one tree with the content of the other, or a build that waits |
 | `main` before and after a build with `to = "phone"` | its head changed |
 | The first build of a name; another build saves `main` while it runs | `main` is missing; `main` is overwritten |
-| A failed build with a name, then a second one; both also with `from = null` | the work is lost; the bad tree comes back |
-| A rule that names `to` and an option that names `from` | `main` is replaced |
-| A request without any rule, for a derivation that requires the plugin | the option does nothing |
-| A disk with room for one tree, and three names | an empty start |
-| No bucket; an old installer; an older pynixd in front; Nix's `--builders` | a build with the wrong tree and no word |
+| A build whose save failed, then another build saves `main`, then the first one again | finished work is lost |
+| A failed build with a name, then a second one without `empty`; the first one also with `empty` | the work is lost; the bad tree comes back |
+| `empty`, cancelled after a second; then a plain build | an empty tree stands before a whole one |
+| Out of memory while another build waits for the same name | the other build changes the tree in between |
+| A host's rule that names `to` and a client's with `empty` | `main` is replaced |
+| Labels: two files of the host and a client's rule; the same name twice; none; `pynixd-host-rules false`; a plan, a check and a build | a rule sees too few, too many, or those of another derivation |
+| A tree for a build without the plugin | it says nothing |
+| No bucket; an old installer; an older pynixd in front | a build with the wrong tree and no word |
 | Two clients with two names for one derivation | a client that believes its tree is saved |
 | Names: empty, 65 characters, `..`, `/`, `@`, not a string | a path outside the tree |
-| An untrusted client | the option counts |
+| An untrusted client | the rule counts |
 
 ## Steps
 
-1. `Terms.tree`, the feature, and names on the machine and in the bucket.
-2. The option `pynixd-tree`, and `sandbox.tree` in a rule's answer.
-3. `client.options` for rules.
+1. `labels`. It is useful alone, and Domicile's rule gets one.
+2. `Terms.tree`, the feature, and names on the machine and in the bucket.
+3. `sandbox.tree` in a rule's answer.
 4. Live on the trial pool: two names that take turns, against the same two edits on one tree.
 
 **The gain is not measured.** Two agents that take turns on one tree compile their difference again at each turn. For two small edits that is seconds. For an edit of a central
@@ -207,27 +220,29 @@ header it can be most of the build. Step 4 says how much names are worth, and wh
 
 ## Findings
 
-The first review, for faults and for a simpler design, on 2026-12-30. Its evidence is from the code.
+Two reviews on 2026-12-30, with evidence from the code. The first draft had a list `from` and could save nothing; the second had one name `from`, or `null`.
 
 | Finding | Answer | Reason |
 | --- | --- | --- |
-| A build that runs out of memory starts again in the same call, and would lose its tree each time | accepted | place 1 |
-| An option that replaces a rule's answer as a whole falls back to `main` and overwrites it | accepted | each field by itself |
+| A build that runs out of memory starts again in the same call, and would lose its tree each time | accepted | one lock and one tree for all attempts |
+| `from = "main"`, each time, is a full build each time when `main` is not there, and beside a good tree when the bucket fails | accepted | dropped. `seed` counts only while `to` has no tree |
+| `null` and "not named" are the same on the wire | accepted | `empty` is a boolean |
+| A finished build whose save failed is thrown away when `main` moves | accepted | `over` in the mark |
+| A clean build that failed gets the suspect tree back | accepted | the same |
+| A clean build that was cancelled leaves an empty tree that counts as whole | accepted | no mark after a cancel |
+| An answer that replaces the one before as a whole falls back to `main` and overwrites it | accepted | each field by itself |
 | A first tree saved twice can overwrite a newer `main`, and breaks the mark | accepted | one save, and a second look at `main` |
-| "The tree that is here" was not defined: a first build of a name would start empty, and a renewed tree would lose to the suspect one | accepted | the six places |
-| A failed answer of the bucket gave an empty start beside a good tree | accepted | true: today such a build keeps its tree |
-| Nothing deletes a named tree on a rented machine | accepted | a restore makes room |
-| `--builders` of Nix and a request without rules never read the option | accepted | a warning, and a place after the ruling |
+| Two first builds at once can still both write `main` | documented | both trees are whole |
+| Nothing deletes a named tree on a rented machine | documented | the machine ends before its disk is full. The second draft made room, and its rule could delete work that the bucket lacks |
 | `--rebuild` uses no pool | accepted | the page claimed the opposite |
 | An empty start would work without a bucket | not built | above |
-| "Save nothing" needs a directory of its own, a rule for the collector, and leaves a lock file each time | accepted | dropped; a spare name does it |
-| A list for `from` | accepted | one name is enough |
-| The typed option lost to the client's rule | accepted | the option is last |
+| "Save nothing" needs a directory of its own, a rule for the collector, and leaves a lock file each time | accepted | dropped |
+
+After the second review, the maintainer asked for the labels. They took the place of an option `pynixd-tree` with JSON in it, and of `client.options`, with which a rule could read what
+the client sent. A client's rule carries all of that by itself. With the option went two findings about it, and the danger that a rule prints an access token from the client's `nix.conf`.
+
+The changes after the second review were not reviewed by a third one. The review of the code compares it with this page.
 
 ## Open
 
-For the maintainer:
-
-- The option's name. The wish said `cache-key`. A client only sends names with `pynixd-`, and the value is no key, so this page says `pynixd-tree`.
-- `{ "seed": "main", "to": "phone" }` in the wish. That is `{ "from": "main", "to": "phone" }` here, and it starts from `main` each time. `{ "to": "phone" }` starts from `main` once and then goes on with `phone`.
-- What a rule can read: [above](#what-a-rule-can-read).
+Whether agents name a tree by default. Step 4 answers it.
