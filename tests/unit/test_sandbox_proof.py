@@ -158,3 +158,21 @@ async def test_only_a_sandbox_with_cgroups_offers_a_memory_limit(
 
     assert (MEMORY_LIMIT_FEATURE in said) is offered
     assert "big" in said
+
+
+@pytest.mark.parametrize("cgroups", [True, False])
+async def test_a_store_whose_settings_name_its_features_still_offers_a_memory_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cgroups: bool
+) -> None:
+    """Such a store proves nothing at its start, and settings cannot say whether it holds a term."""
+    monkeypatch.setattr(sandbox_builder, "limits_memory", lambda: cgroups)
+    store = local_store_for(
+        LocalSocketStoreSpec(
+            store_id=StoreId("local"),
+            store_path=tmp_path / "s",
+            systems={NATIVE},
+            system_features={"big"} if cgroups else {"big", MEMORY_LIMIT_FEATURE},
+        )
+    )
+    async with store:
+        assert store.feature_matrix == {NATIVE: {"big", MEMORY_LIMIT_FEATURE} if cgroups else {"big"}}

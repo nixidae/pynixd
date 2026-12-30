@@ -285,6 +285,12 @@ A review of the code of step 4, on the same day:
 | A target below another `sandbox-build-dir` than `/build` | documented | below |
 | A source that never answers holds its thread, also at a stop | documented | below |
 
+Found live, on 2026-12-30:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A host whose settings name `system_features` refuses `limits.memory` and `sandbox.plugins` | repaired | such a store proves nothing at its start, so nobody asked its sandbox which terms it holds. The same fault was repaired for remote stores in step 2, and the tests used a host without the setting |
+
 ## Open
 
 Nothing. The maintainer decided on 2026-12-29 that pynixd signs and pushes an output of a build that a rule gave a plugin, with a setting to turn it off ([Outputs](#outputs)).

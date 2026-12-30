@@ -55,7 +55,7 @@ from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Set
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
@@ -308,6 +308,14 @@ class SandboxBuilder:
             only_no_chroot=self.only_no_chroot,
             require_own_proc=self.require_own_proc,
         )
+
+    async def with_own_terms(self, matrix: Mapping[str, Set[str]]) -> dict[str, set[str]]:
+        """*matrix*, which the settings name, with the features of the terms that this sandbox holds, and no other of them."""
+        settings = self._with_own_settings(
+            build_settings(await self.target.engine.nix_config(), None, enforce_sandbox=self.enforce_sandbox)
+        )
+        terms = settings.system_features & TERM_FEATURES
+        return {system: {*(features - TERM_FEATURES), *terms} for system, features in matrix.items()}
 
     def register_labels(self, features: Iterable[str]) -> None:
         """Accept the labels among *features*, which this machine registers with. A label says nothing of the sandbox;

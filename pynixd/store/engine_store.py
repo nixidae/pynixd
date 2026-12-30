@@ -1233,6 +1233,8 @@ class EngineStore(Store):
             await self._prove(sandbox)
             if not self._proof_complete:
                 self._background.spawn(self._prove_later, sandbox)
+        elif sandbox is not None and (named := self.host.feature_matrix):
+            self.host.feature_matrix = await sandbox.with_own_terms(named)
 
     async def _prove(self, sandbox: SandboxBuilder) -> None:
         proof = await sandbox.probe()

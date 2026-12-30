@@ -16,6 +16,7 @@ from pynixd import Server
 from pynixd.store import local_store_for
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd.store.probe import BUILT_FEATURES
+from pynixd.terms import TERM_FEATURES
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import make_test_spec
 
@@ -95,4 +96,5 @@ async def test_a_configured_feature_matrix_builds_no_probe(tmp_path: Path) -> No
     configured = {"x86_64-linux": {"big-parallel"}}
     daemon, logs = await _started(tmp_path, _sandboxed(), feature_matrix=configured)
     assert not _events(logs, "store_probing")
-    assert daemon.feature_matrix == configured
+    # The terms of a build are no setting: the store asks its own sandbox for them.
+    assert {system: features - TERM_FEATURES for system, features in daemon.feature_matrix.items()} == configured
