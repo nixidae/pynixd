@@ -365,13 +365,37 @@ services.pynixd.settings.provisioning.ec2.templates.graviton = {
 - **A large cache needs a fast disk of its own** (`keep = false`, above). The root disk of AWS
   writes 125 MB/s, and pynixd waits there until a restored cache is on the disk. More than about
   15 GB then does not fit into the two minutes.
-- **The bucket needs a rule that deletes each object after 14 days.** pynixd deletes only
+- **The bucket needs a rule that deletes each object below `trees/` after 14 days.** pynixd deletes only
   the trees that a newer one replaces, and takes no tree that is older than 12 days.
 - **A bucket that fails costs time, and no build.** The build starts with the cache of the
   machine, or with an empty one, and its log says why. A restore or a save ends after two minutes.
 - **The pool needs an installer that knows the setting.** An older one does not start with it.
 - **To throw a bad cache away**, end the pool's machines, and then delete
   `trees/SYSTEM/KEY/head.json`.
+
+### Keep large results there too
+
+A machine can also keep what it built, for the machines after it:
+
+```nix
+bucket = {
+  url = "s3://my-pool-cache/graviton?region=eu-north-1";
+  publish_from = 1000000000; # 1 GB
+};
+```
+
+A result of at least that size goes below `results/` in the bucket before the build ends. The
+other outputs of the build go with it, and the paths that they refer to, if no other cache of
+the machine has them. A new machine
+downloads the result in place of a build, and the log of the build says so. This is for a
+large result that other builds of the pool need, such as a prepared source tree.
+
+- **Each large result takes longer to build**, an estimated 1.5 minutes for 17 GB. Five minutes is the most.
+- **A bucket that fails costs that result, and no build.** The next machine builds it again.
+- **pynixd deletes nothing here.** Give the bucket a rule that deletes objects below `results/`
+  after a time, such as 30 days. A result that is gone is built again.
+- **The machines take these paths without a signature.** Only the machines of the pool may
+  write there. Your own pynixd does not read the bucket.
 
 ## When no machine comes
 

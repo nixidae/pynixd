@@ -21,6 +21,7 @@ from pynixd.config import (
     BuiltinPluginSpec,
     GhaSettings,
     GhaTemplateSettings,
+    ImpureCacheBucketSpec,
     ImpureCachePluginSpec,
     ProvisioningPoolSettings,
     ProvisioningSettings,
@@ -698,6 +699,34 @@ async def test_a_builder_fetches_fixed_inputs_as_its_pool_says(tmp_path: Path) -
 
     assert joined is not None
     assert joined.fetch_fixed_inputs_from == 1 << 20
+
+
+@pytest.mark.parametrize("publish_from", [None, 5])
+async def test_only_machines_of_a_pool_that_keeps_results_download_them(
+    tmp_path: Path, publish_from: int | None
+) -> None:
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    ctx = PynixdContext(
+        settings=PynixdSettings(),
+        _stores={LOCAL_STORE_ID: MockStore("local", feature_matrix={"x86_64-linux": set()})},
+    )
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    bucket = ImpureCacheBucketSpec(url="s3://name/prefix", publish_from=publish_from)
+    plugins: list[BuiltinPluginSpec] = [ImpureCachePluginSpec(kind="impure-cache", bucket=bucket)]
+    async with db:
+        world = _World(db, scheduler, _Provider(), derivation_plugins=plugins)
+        scheduler.add_dynamic_feature("aarch64-linux")
+        await world.wait_for("1")
+        await world.provisioner.step()
+        [launched] = world.provider.machines_.values()
+        ticket = world.ticket(launched.provider_id)
+        joined = await world.provisioner.join(ticket.token)
+    assert joined is not None
+    assert joined.downloads_results is (publish_from is not None)
+    [sent] = ticket.derivation_plugins
+    assert ("publish_from" in sent["bucket"]) is (publish_from is not None), "an older installer refuses the field"
 
 
 @pytest.mark.parametrize("field", ["deferred_optimise", "enforce_sandbox", "only_no_chroot"])

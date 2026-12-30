@@ -56,6 +56,7 @@ class ReverseStore(SSHStore):
         """
         super().__init__(spec)
         self._node = spec.node
+        self.downloads_results = spec.downloads_results
         self._nodes = nodes
         #: The registration's labels: a pool's ticket names them, and the builder's nix.conf may not.
         self.declared_labels = (

@@ -1,6 +1,6 @@
 # Keep a pool's caches in a bucket
 
-Status (2026-12-30): nixidae/nixidae#2072. Steps 1 and 2 and the question of step 3 are built ([Steps](#steps)), and no pool uses a bucket yet. The rest is proposed. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
+Status (2026-12-30): nixidae/nixidae#2072. Steps 1 to 3 are built ([Steps](#steps)), and no pool uses a bucket yet. A pool with a [store volume](remembered-store.md) keeps `/nix` on one disk in one
 zone, and pays for it while no machine runs. This page keeps the same content in an S3 bucket. The plugin [`impure-cache`](impure-cache.md) restores its
 tree before a build and saves it after. A machine puts each large result that it built into a binary cache in the same bucket, and a later machine takes it
 from there in place of a build. Each machine then has a new disk, in any zone. The bucket and the role exist ([Open](#open)).
@@ -71,7 +71,7 @@ ec2.templates.spot-arm-big = {
 };
 ```
 
-`publish_from` belongs to step 3. Until then pynixd refuses it, as it would do nothing.
+Without `publish_from`, a machine keeps trees there and no results.
 
 `bucket` is an option of the plugin. So a pool, or a host with a key of its own, chooses for itself: a bucket, a volume, or nothing. That is the choice for
 each project.
@@ -136,17 +136,27 @@ The prepared source is a result of the pool itself. The controller often does no
 sends the build of it to the new machine. Two small changes make that build a download:
 
 1. **A machine publishes.** When a build passes and an output has at least `publish_from` bytes (1 GB), the builder writes it to its binary cache in the
-   bucket, before it answers. References below that size are not written, and come from where they come today. For the prepared source this is once for each Chromium version, about a minute.
+   bucket, before it answers. The other outputs of the same build go too, as a machine that lacks one of them has to build. So does each path of their closure that no other cache of the machine has: a machine takes a path only with all its
+   references. The prepared source has 15 such references, 3.3 GB, compilers among them (2026-12-30). For the prepared source this is once for each Chromium version, about a minute.
+   An engine build has an output of 0.3 GB, so an edit writes nothing here.
 2. **The controller asks for the result first.** At the start of `prepare_build`, before any input moves, it asks a machine of a pool whether it has the outputs. No other builder is asked: a
-   pynixd that gives its builds to other machines would lack the inputs for them. Later, for a pool with a
-   bucket, also whether it can substitute them. Not for every builder: it would look in its caches for each build that comes, and the controller's own search found nothing.
+   pynixd that gives its builds to other machines would lack the inputs for them. For a pool with a
+   bucket for results, it asks also whether it can substitute them. Not for every builder: it would look in its caches for each build that comes, and the controller's own search found nothing.
    All there: the answer is `ALREADY_VALID`, and nothing is sent or built. This also saves the inputs of a build whose result a kept volume has.
 
 Only the pool's machines use this cache, not the controller. So the controller believes what it believes today: that a builder's answer for a build is right.
 The cache is in `trusted` mode, without a signing key, as a key on each machine would prove nothing about a bad one.
 
-It is slower than packs. For the prepared source, one frame of zstd takes 25 s and the hash 20 s. The import of its files was not measured; the guess is
-1 to 2 min for all of it.
+The code is `pynixd/large_results.py`. It runs for each build of the machine, not for those of the plugin alone: the build of the prepared source has no tree. It
+starts after the lock of a tree is free. When a path is one that a plugin of a rule made without a signature, nothing is written: the other machines would take it.
+An output whose path is not known before the build is not written, as nobody could ask for it.
+
+On the machine the cache is one more substituter, and each question for a path waits for each of them. So this one has 10 s for an answer, and one failure closes it for a
+minute, then for longer (`PoolResultsStore`). A machine that has just booted waits up to 20 s for its role.
+
+It is slower than packs. pynixd's own code, one thread for each step, on a part of the prepared source in memory (221,000 files, 1.26 GB, 2026-12-30, on a busy dynhetz):
+read 4.5 s, compress 3.5 s, hash 0.5 s, unpack 6.6 s. The upload reads, then compresses, one after the other; only its parts go at the same time. For the whole path that makes about
+1.5 min up and 1 min down. These are sums, not runs.
 
 ### The disk
 
@@ -196,8 +206,9 @@ most of the 3 min away.
 | A build, for the restore | the tree is in place | another machine: as for a lost connection | starts empty | a worker ends after 15 s under 1 kB/s, with 2 retries; all of it after 120 s. Then empty | the workers are killed, `.filling-` goes, the lock is free |
 | A build, for its save | `tree.json` is written | as above | the outputs are registered already: the build passes, and the log says that nothing was saved | the same limits. No limit of the build counts, as its builder has ended | the build stays built; the old head counts |
 | A build, for the lock of its key | the other build ends, with its save | as today | as today | at most 240 s longer than today | as today |
-| A build, for the publication of its output | it is written | as above | the build passes, and the log says so | 15 s without a byte, 300 s in all | the path stays on the machine |
-| A build, for the question about its result | the builder's answer, later with the download | connection lost: tried elsewhere, as today | the build goes on with its inputs | the limits of a substitution today | nothing is held |
+| A build, for the publication of its output | it is written | as above | the build passes, and the log says so | 60 s without a byte read, 300 s in all. Then none for 10 min | the path stays on the machine |
+| A build, for the question about its result | the builder's answer, with the download | connection lost: tried elsewhere, as today | the build goes on with its inputs | 300 s without a message. A download sends none until it ends, so a longer one counts as no answer; it goes on there | nothing is held |
+| Each question for a path on a machine, for the bucket | its answer | – | the path counts as absent there | 10 s, then the bucket is closed for a minute or more | – |
 | The end of a restore or save, for the workers and the clean-up | they are gone | – | – | 10 s for the workers, which get `SIGKILL`. The lock has its own shield, so it is free in each case. A big directory only gets another name | – |
 
 ## Harm to others
@@ -322,6 +333,8 @@ What the code does in another way than the reviewed design, with the reason:
 | the start of the plugin renames each `.filling-` | the next build of the key, or the collector | the plugin has no start, and a predecessor that still runs could be filling it. The key's lock tells |
 | `trees/<key>/` | `trees/<system>/<key>/` | a key need not name the system. Two systems would take turns in one tree. On one machine they still share it, so a key should name the system |
 | workers with the lowest weight | the weight of a build | it is the lowest that pynixd has |
+| references of a large result are not written | those that no other cache of the machine has are | without them no machine can take the result. Found before the code, from the closure of the prepared source |
+| a publication ends after 15 s without a byte | 60 s | the last parts and the join in the bucket read nothing |
 
 The review of the code of step 2, on the same day. It ran the workers itself.
 
@@ -340,6 +353,21 @@ The review of the code of step 2, on the same day. It ran the workers itself.
 | The collector meets a directory that another process deletes | accepted | skipped |
 | The worker can outlive a parent that dies between two system calls | accepted | it looks at a pipe that the parent held |
 | Seven kinds of tests are missing | accepted | added; a kill of pynixd too |
+
+The review of the code for large results, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A read that ends after the time ran out hides that, and a build that passed fails | accepted | no result of the write now counts as a time that ran out. A test with such a read |
+| A small output beside the large one is not written, so no machine takes the large one | accepted | all outputs of the build go |
+| A bucket that stops answering costs 5 min for each question, for each build | accepted | a store of its own, with 10 s and a pause |
+| A path that nobody may sign can go as a reference | accepted | nothing goes then |
+| A role that comes late closes the cache for a minute, and the first question misses it | accepted | the start waits up to 20 s. No pause of 10 min for a closed cache |
+| An error of the database there fails the build | accepted | inside the same guard |
+| A download of more than 300 s is given up while it runs | open | the live run measures it. A message from the copy would repair it for each substitution |
+| A cache with a signing key behaves differently without credentials | accepted | taken back |
+| The rule of 14 days would delete the results too early | accepted | the guide names the prefix for each rule |
+| `joins_every_client` does nothing here | accepted | removed. The machine asks its own caches, whatever the client named |
 
 ## Open
 

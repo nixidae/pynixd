@@ -611,24 +611,40 @@ class RemoteBuild[T: Talks, L: Answers]:
         of earlier machines, and the source tree of one of them is 1.1 million files. The outputs are asked for again
         after the roots: a collection between the first answer and the root can delete one, and the build then needs
         its inputs. ``docs/design/cache-in-a-bucket.md``.
+
+        A pool that keeps large results in a bucket (:attr:`Talks.downloads_results`) lets the machine download them. The roots
+        come first there: no collection may take a path between its download and its root.
         """
         if store.pool is None:
             return False
         outputs = set(build.request.derivation.output_paths().values())
         if build.request.build_mode != BuildMode.NORMAL or not outputs or StorePath("") in outputs:
             return False
+        started = time.monotonic()
+        words = "has the result already"
         try:
-            if not outputs <= await store.query_valid_paths(outputs):
+            there = outputs <= await store.query_valid_paths(outputs)
+            if not there and not store.downloads_results:
                 return False
             await add_temp_roots(conn, outputs)
-            held = outputs <= await store.query_valid_paths(outputs)
+            held = outputs <= await store.query_valid_paths(outputs, substitute=not there)
+            if held and not there:
+                infos = await store.query_closure_with_info(outputs)
+                size = sum(info.info.nar_size for info in infos if info.path in outputs)
+                words = f"downloaded the result ({size / 1e9:.1f} GB) in {time.monotonic() - started:.0f} s"
         except (BackendError, OSError, ConnectionError) as e:
             # The question only saves a copy. A builder that is gone fails the next step, which knows what to do.
             log.warning("builder_result_unknown", store_id=store.store_id, error=error_text(e))
             return False
         if held:
-            log.info("builder_has_the_result", build_id=build.build_id, store_id=store.store_id, count=len(outputs))
-            await build.post_log_and_fanout(LogNext(text=f"pynixd: {store.store_id} has the result already\n"))
+            log.info(
+                "builder_has_the_result",
+                build_id=build.build_id,
+                store_id=store.store_id,
+                count=len(outputs),
+                downloaded=not there,
+            )
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {store.store_id} {words}\n"))
         return held
 
     async def hold_inputs_on(

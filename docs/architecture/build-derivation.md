@@ -51,7 +51,8 @@ disk, and red is a failure. A dashed arrow is data that moves.
    the program that built them signs them, if it has a key. For a builder, there are four more steps.
 4. **pynixd protects the inputs there, then sends what is missing.** First it asks a
    machine of a [pool](../guides/cloud-builders.md) whether it has the outputs already,
-   from an earlier build. If so, pynixd sends nothing, and the machine answers step 5 at
+   from an earlier build, or can download them from
+   [the bucket of its pool](../guides/cloud-builders.md#keep-large-results-there-too). If so, pynixd sends nothing, and the machine answers step 5 at
    once. Else, and for every other builder, it tells the
    builder to keep the closure of the inputs, so that no garbage collection there
    deletes a part of it. It asks which inputs the builder has, and lets it

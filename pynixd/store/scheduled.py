@@ -71,6 +71,9 @@ class ScheduledStore(Store):
     """Whether a build sent here may wait behind limits of the store's own before it starts, so it starts at the
     store's first build activity: a successor of a hand-over runs a scheduler of its own."""
 
+    downloads_results: bool = False
+    """Whether the machine may find a large result in the bucket of its pool (:attr:`ReverseStoreSpec.downloads_results`)."""
+
     places_builds: bool = False
     """Whether the store places each build on stores of its own, so ``InputRejected`` from it says that none of them
     takes the build, not that the derivation is wrong: a successor of a hand-over."""

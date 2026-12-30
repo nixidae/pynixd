@@ -125,3 +125,9 @@ def test_a_provisioned_store_fetches_fixed_inputs_as_its_pool_says() -> None:
     store = ReverseStore(reverse_spec(reg, "provisioned-p1", fetch_fixed_inputs_from=1 << 20), cast("Any", object()))
     assert store.fetch_fixed_inputs_from == 1 << 20
     assert reverse_spec(reg, "b").fetch_fixed_inputs_from is None
+
+
+@pytest.mark.parametrize("downloads", [True, False])
+def test_a_provisioned_store_downloads_results_as_its_pool_says(downloads: bool) -> None:
+    spec = reverse_spec({"systems": ["aarch64-linux"]}, "provisioned-p1", downloads_results=downloads)
+    assert ReverseStore(spec, cast("Any", object())).downloads_results is downloads

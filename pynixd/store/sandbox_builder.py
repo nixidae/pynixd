@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from pynixd_store.builder.usage import BuildUsage
 
     from ..config import LocalSocketStoreSpec
+    from ..large_results import LargeResults
     from ..recursive import RecursiveNix
     from ..serde import SetOptionsRequest, StorePath
     from ..service import StoreService
@@ -138,6 +139,7 @@ class SandboxBuilder:
         #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
         #: it the sandbox refuses those. It holds the instance's context, which each server's session needs.
         self.recursive: RecursiveNix | None = None
+        self.large_results: LargeResults | None = None
         #: What a ``reapi`` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
@@ -580,6 +582,19 @@ class SandboxBuilder:
                 failure = await self.hook.run(settings, request.drv_path, vouched, on_log)
                 if failure is not None:
                     built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
+            if (
+                self.large_results is not None
+                and built.status is BuildResultStatus.BUILT
+                and request.build_mode == BuildMode.NORMAL
+                and answers_for(request)
+                # The question for a result needs the path of each output.
+                and all(request.derivation.output_paths().values())
+            ):
+
+                async def say(text: str) -> None:
+                    await on_log(LogNext(text=text))
+
+                await self.large_results.publish(set(built.paths.values()), say)
         finally:
             self.running -= 1
             with anyio.CancelScope(shield=True):

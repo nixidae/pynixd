@@ -21,7 +21,7 @@ from aiohttp import web
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.store_path import StorePath
-from pynixd.config import ImpureCachePluginSpec
+from pynixd.config import ImpureCacheBucketSpec, ImpureCachePluginSpec, ProvisioningPoolSettings
 from pynixd.plugins import closed_buckets, derivation_plugins
 from pynixd.tree_objects import S3Objects, S3Trees
 from pynixd_store.builder import impure_cache, tree_bucket, tree_worker
@@ -825,3 +825,20 @@ async def test_a_file_that_one_upload_cannot_take_is_said(tmp_path: Path, endpoi
 
 def test_a_fault_says_whether_an_object_went() -> None:
     assert (TreeFault("x").gone, TreeFault("x", gone=True).gone) == (False, True)
+
+
+def test_a_pool_whose_machines_keep_large_results() -> None:
+    def pool(bucket: dict[str, object] | None) -> ProvisioningPoolSettings:
+        plugin = {"kind": "impure-cache"} | ({} if bucket is None else {"bucket": bucket})
+        return ProvisioningPoolSettings.model_validate(
+            {"name": "p", "template": "t", "systems": ["x"], "derivation_plugins": [plugin]}
+        )
+
+    url = "s3://name/a/prefix/?region=eu-north-1&profile=mine"
+    assert [pool(None).keeps_results, pool({"url": url}).keeps_results] == [False, False]
+    assert pool({"url": url, "publish_from": 5}).keeps_results
+    with pytest.raises(ValueError, match="publish_from"):
+        pool({"url": url, "publish_from": 0})
+    results = ImpureCacheBucketSpec(url=url, publish_from=5).results()
+    assert (results.key, results.region, results.profile) == ("a/prefix/results", "eu-north-1", "mine")
+    assert (results.trusted, results.writable, results.secret_key) == (True, True, None)

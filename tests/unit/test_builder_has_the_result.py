@@ -9,7 +9,15 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue
 from pynixd.exceptions import BackendError
-from pynixd.serde import AddTempRootRequest, BuildMode, QueryValidPathsRequest, QueryValidPathsResponse, StorePath
+from pynixd.serde import (
+    AddTempRootRequest,
+    BuildMode,
+    QueryClosureWithInfoRequest,
+    QueryClosureWithInfoResponse,
+    QueryValidPathsRequest,
+    QueryValidPathsResponse,
+    StorePath,
+)
 from tests._conftest.execution import FakeConn, FakeLocal, Streamed, fake_executor, log_bytes, queued
 from tests._conftest.placement import FakeStore
 from tests.unit.test_builder_holds_inputs import INPUT, _info
@@ -33,7 +41,9 @@ class _Asked:
         """Each question and each root, in their order."""
         self.held = held
 
-    async def __call__(self, request: WireRequest) -> QueryValidPathsResponse:
+    async def __call__(self, request: WireRequest) -> QueryValidPathsResponse | QueryClosureWithInfoResponse:
+        if isinstance(request, QueryClosureWithInfoRequest):
+            return QueryClosureWithInfoResponse(infos=[_info(str(path)) for path in request.paths])
         assert isinstance(request, QueryValidPathsRequest)
         asked = {str(path) for path in request.paths}
         self.events.append("ask")
@@ -42,13 +52,19 @@ class _Asked:
 
 
 async def _prepare(
-    asked: _Asked, outputs: dict[str, str], mode: BuildMode = BuildMode.NORMAL, *, pool: str | None = "aws-arm-big"
+    asked: _Asked,
+    outputs: dict[str, str],
+    mode: BuildMode = BuildMode.NORMAL,
+    *,
+    pool: str | None = "aws-arm-big",
+    downloads: bool = False,
 ) -> tuple[Streamed, FakeConn, bytes]:
     queue = BuildQueue()
     streamed = Streamed()
     conn = FakeConn(events=asked.events)
     store = FakeStore(BUILDER, pool=pool)
     store.answer = asked
+    store.downloads_results = downloads
     build = await queued(queue, input_srcs=[INPUT], outputs=outputs)
     build.request = build.request.model_copy(update={"build_mode": mode})
     executor = fake_executor(queue, {BUILDER: store}, local=FakeLocal([_info(INPUT)]), stream=streamed)
@@ -126,3 +142,29 @@ async def test_a_builder_that_cannot_say_gets_the_inputs() -> None:
 
     streamed, _, _ = await _prepare(_Asked(held), {"out": OUT})
     assert len(streamed.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_a_machine_of_a_pool_with_a_bucket_downloads_the_result() -> None:
+    asked = _Asked(lambda n: {OUT, DEV} if n > 1 else set())
+    streamed, conn, text = await _prepare(asked, {"out": OUT, "dev": DEV}, downloads=True)
+    assert streamed.calls == []
+    assert asked.questions == [({OUT, DEV}, 0), ({OUT, DEV}, 1)]
+    assert asked.events == ["ask", "hold", "hold", "ask"], "a collection must not take a path right after its download"
+    assert _roots(conn) == {OUT, DEV}
+    assert b"downloaded the result" in text
+
+
+@pytest.mark.anyio
+async def test_a_result_that_the_bucket_lacks_is_built() -> None:
+    asked = _Asked(lambda _n: {DEV})
+    streamed, _, text = await _prepare(asked, {"out": OUT, "dev": DEV}, downloads=True)
+    assert [sent.paths for sent in streamed.calls] == [{StorePath(INPUT)}]
+    assert b"the result" not in text
+
+
+@pytest.mark.anyio
+async def test_a_machine_that_has_the_result_downloads_nothing() -> None:
+    asked = _Asked(lambda _n: {OUT})
+    await _prepare(asked, {"out": OUT}, downloads=True)
+    assert asked.questions == [({OUT}, 0), ({OUT}, 0)]

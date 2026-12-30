@@ -212,7 +212,11 @@ class S3Bucket:
     @contextlib.asynccontextmanager
     async def writing(self, name: str) -> AsyncIterator[None]:
         """Hold object *name* for one write: no other write to it until this one ends, and none starting within
-        :attr:`key_write_interval` of this one's start (:attr:`S3BinaryCacheSpec.key_write_interval`)."""
+        :attr:`key_write_interval` of this one's start (:attr:`S3BinaryCacheSpec.key_write_interval`). With an interval of 0
+        writes overlap: S3 has no such limit, and one connection to it is slower than the disk."""
+        if not self.key_write_interval:
+            yield
+            return
         if len(self._gates) > _GATES_KEPT:
             now = time.monotonic()
             for key, idle in list(self._gates.items()):
@@ -293,7 +297,7 @@ class S3Bucket:
         """*source*, *size* bytes, compressed into object *name*: one PUT when it fits a part, else a multipart upload.
 
         Parts of different objects go up at once, up to :attr:`parts_in_flight` over the whole bucket; reading waits for a
-        free slot. The parts of one object are writes to one object, so :meth:`writing` sends them one at a time.
+        free slot. The parts of one object are writes to one object, so :meth:`writing` decides whether they overlap.
         """
         digest = FileDigest()
         squeeze = compressor(compression)

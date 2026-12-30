@@ -160,6 +160,7 @@ class FakeStore:
         self.cores: int | None = None
         self.build_cores: int | None = None
         self.fetch_fixed_inputs_from: int | None = None
+        self.downloads_results = False
         self.events: list[str] | None = None
         """Each connection taken and given back, when a test watches the order."""
         self.conn = FakeConn()

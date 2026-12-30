@@ -197,6 +197,8 @@ class Talks(Reads, Protocol):
 
     fetch_fixed_inputs_from: int | None
     """`StoreSpecBase.fetch_fixed_inputs_from`: from which NAR size this builder fetches a fixed-output input itself."""
+    downloads_results: bool
+    """Whether this machine may find a large result in the bucket of its pool."""
     systems: set[str] | None
     """The systems this store builds; `None`: any."""
     pool: str | None

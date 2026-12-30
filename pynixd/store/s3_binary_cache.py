@@ -4,15 +4,16 @@ Nix 2.35 reads S3 as plain HTTP through curl (``CURLOPT_AWS_SIGV4``, ``filetrans
 credentials through aws-crt (``aws-creds.cc``). Here an :class:`S3Bucket` resolves them, signs and sends.
 
 With a ``secret_key`` the store also takes writes (:meth:`BinaryCacheStore.stage`, :meth:`publish`): the cold tier of
-nixidae/nixidae#1417.
+nixidae/nixidae#1417. So does :class:`PoolResultsStore`, without a key.
 """
 
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING, final
+from typing import TYPE_CHECKING, Final, final
 from urllib.parse import urljoin
 
+import anyio
 import structlog
 from botocore.exceptions import BotoCoreError
 from botocore.session import Session
@@ -41,6 +42,12 @@ if TYPE_CHECKING:
     from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
+
+RESULTS_QUESTION_SECONDS: Final = 10.0
+"""How long :class:`PoolResultsStore` may take for a small file."""
+ROLE_SECONDS: Final = 20.0
+"""How long a start waits for the credentials of a machine that has just booted."""
+ROLE_INTERVAL: Final = 2.0
 
 
 def resolve_aws_credentials(profile: str | None) -> AwsCredentials | None:
@@ -83,6 +90,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             key_write_interval=spec.key_write_interval,
         )
         self.secret_key_file = spec.secret_key
+        self._writes = spec.writable
         self.compression = spec.compression
         self.gc_cold = spec.gc_cold
         self.gc_cold_verify = spec.gc_cold_verify
@@ -101,7 +109,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 
     @property
     def writable(self) -> bool:
-        return self.secret_key_file is not None
+        return self._writes
 
     async def start(self, sync_paths: bool = True) -> None:
         if not self._started:
@@ -170,3 +178,44 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 @final
 class WritableS3BinaryCacheStore(S3BinaryCacheStore, CacheWrites):
     """:class:`S3BinaryCacheStore` that takes writes: the spec names a ``secret_key``."""
+
+
+@final
+class PoolResultsStore(S3BinaryCacheStore, CacheWrites):
+    """The large results of a pool's machines (:class:`~pynixd.config.PoolResultsSpec`), which only these machines write and read.
+
+    Each question for a path waits for each substituter, and nothing needs this one: what it lacks is built. So it gets
+    :data:`RESULTS_QUESTION_SECONDS` for an answer, and one failure closes it until its cooldown ends.
+    """
+
+    async def _load_cache_info(self) -> dict[str, str]:
+        with anyio.move_on_after(ROLE_SECONDS):
+            # Nothing tells when the role of a young machine is there, so this asks again.
+            while self.bucket.credentials is None:
+                await self.bucket.start()
+                if self.bucket.credentials is None:
+                    await anyio.sleep(ROLE_INTERVAL)
+        if self.bucket.credentials is None:
+            raise CacheUnopened(f"{self.store_id} has no AWS credentials")
+        try:
+            with anyio.fail_after(RESULTS_QUESTION_SECONDS):
+                return await super()._load_cache_info()
+        except TimeoutError as e:
+            raise CacheUnopened(f"{self.store_id} did not answer") from e
+
+    async def _get_file(self, name: str) -> str | None:
+        try:
+            with anyio.fail_after(RESULTS_QUESTION_SECONDS):
+                return await super()._get_file(name)
+        except TimeoutError as e:
+            self._close_for_a_while("no answer")
+            raise CacheFault(f"{self.store_id} did not answer for {name}") from e
+        except CacheFault as e:
+            self._close_for_a_while(str(e))
+            raise
+
+    def _close_for_a_while(self, why: str) -> None:
+        if self._opened and self._background.open:
+            self._opened = False
+            log.warning("pool_results_closed", store_id=self.store_id, error=why, retry_in=self.opening.failed())
+            self._background.spawn(self._open_after_cooldown)

@@ -66,6 +66,7 @@ from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .host_rules import HostRuleError, read_host_rules
+from .large_results import RESULTS, LargeResults, bucket_of_results
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .operation_parts import PartsObserver, time_the_worker_threads
 from .placement import StartFailure, hands_off
@@ -393,6 +394,8 @@ class Server:
 
         local_store = stores[LOCAL_STORE_ID]
         _adopt_store_dir(local_store)
+        if (bucket := bucket_of_results(local_store)) is not None:
+            stores[RESULTS] = bucket.results().to_store(str(RESULTS))
 
         configured = _configured_substituters(local_store)
         if configured is not None:
@@ -1817,6 +1820,8 @@ class Server:
         if (sandbox := local_store.sandbox_builder) is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
             sandbox.recursive = RecursiveNix(self.ctx)
+            if (bucket := bucket_of_results(local_store)) is not None and bucket.publish_from is not None:
+                sandbox.large_results = LargeResults(self.ctx, bucket.publish_from)
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)
         if isinstance(local_store, EngineStore):

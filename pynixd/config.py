@@ -110,6 +110,7 @@ if TYPE_CHECKING:
         Store,
     )
     from .store.build_pods import BuildPodStore
+    from .store.s3_binary_cache import PoolResultsStore
     from .store.served import ServedLocalStore
     from .substituters import CacheSubstituter, Substituter
 
@@ -1030,7 +1031,7 @@ class ImpureCacheBucketSpec(BaseModel):
 
     url: str
     """``s3://NAME/PREFIX?region=REGION``. The machine may read, write, list and delete below the prefix, by a role or a ``profile``. A
-    rule of the bucket has to delete each object 14 days after its write: pynixd takes no tree that is older than 12, and
+    rule of the bucket has to delete each object below ``trees/`` 14 days after its write: pynixd takes no tree that is older than 12, and
     deletes only the trees that a new one replaces."""
 
     @field_validator("url")
@@ -1046,6 +1047,25 @@ class ImpureCacheBucketSpec(BaseModel):
         if not address.key.strip("/"):
             raise ValueError(f"'{value}' names no prefix in the bucket")
         return value
+
+    publish_from: PositiveInt | None = None
+    """NAR bytes from which a machine also puts a result that it built below ``results/`` in the bucket, before it answers. A later machine
+    of the pool downloads it in place of the build. With it go the other outputs of the build, and each path of their closure that no
+    other cache of the machine has. The machines take these paths without a signature. pynixd deletes none: a rule of the bucket has to.
+    ``None``: never."""
+
+    def results(self) -> PoolResultsSpec:
+        """The binary cache of the large results."""
+        address = parse_s3_url(self.url)
+        return PoolResultsSpec(
+            bucket=address.bucket,
+            key=f"{address.key.strip('/')}/results",
+            region=address.region,
+            scheme=address.scheme,
+            endpoint=address.endpoint,
+            addressing_style=address.style,
+            profile=address.profile,
+        )
 
 
 class ImpureCachePluginSpec(BaseModel):
@@ -1811,6 +1831,8 @@ class ReverseStoreSpec(StoreSpecBase):
     """The most cores one build gets: the builder's own Nix ``cores``. ``None``: every core its host has."""
     node: BuilderNode | None = None
     """The builder's Kubernetes node. While that node takes no pods, the builder gets no new build."""
+    downloads_results: bool = False
+    """The builder's pool keeps large results in a bucket: ask the builder to download a result before its inputs move."""
 
     def to_store(self, store_id: str) -> DaemonStore:
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
@@ -2234,6 +2256,14 @@ class ProvisioningPoolSettings(BaseModel):
         plugins = {spec.feature for spec in self.derivation_plugins}
         return (
             set(self.features) | plugins | ({RULE_PLUGINS_FEATURE} if plugins else set()) | self._unsandboxed | limits
+        )
+
+    @property
+    def keeps_results(self) -> bool:
+        """Whether the machines put their large results into a bucket (:attr:`ImpureCacheBucketSpec.publish_from`)."""
+        return any(
+            isinstance(spec, ImpureCachePluginSpec) and spec.bucket is not None and spec.bucket.publish_from is not None
+            for spec in self.derivation_plugins
         )
 
     @property
@@ -2950,7 +2980,8 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     R2 allows one write a second to a key, an ``UploadPart`` included, and answers more with 429 "Reduce your
     concurrent request rate for the same object" (its limits page). Parallel parts of one NAR broke that: on sg1
     one NAR was refused 106 times on 2026-12-02, and the cold tier's backoff stalled every upload behind it. Writes
-    to different objects still go at once, up to :attr:`parts_in_flight`."""
+    to different objects still go at once, up to :attr:`parts_in_flight`. ``0``, for S3 itself: the parts of one object
+    go at once too."""
     gc_cold: bool = False
     """The collector's cold tier: a path leaves the local store once its closure is here or in a :attr:`gc_stable` store.
 
@@ -3034,6 +3065,26 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
         from .store import S3BinaryCacheStore
 
         return S3BinaryCacheStore(self.model_copy(update={"store_id": StoreId(store_id)}))
+
+
+class PoolResultsSpec(S3BinaryCacheSpec):
+    """The large results of a pool's machines (:attr:`ImpureCacheBucketSpec.publish_from`), which only these machines write and read.
+
+    pynixd makes one; no configuration names it. It has no signing key: one on each machine would prove nothing about a bad machine.
+    """
+
+    trusted: bool = True
+    key_write_interval: float = 0
+    multipart_chunk_size: int = 16 * 1024 * 1024
+
+    @property
+    def writable(self) -> bool:
+        return True
+
+    def to_store(self, store_id: str) -> PoolResultsStore:
+        from .store.s3_binary_cache import PoolResultsStore
+
+        return PoolResultsStore(self.model_copy(update={"store_id": StoreId(store_id)}))
 
 
 class GhaCacheSpec(BinaryCacheSpecBase):

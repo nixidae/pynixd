@@ -198,6 +198,7 @@ class Provisioner:
         }
         """By pool, the plugin specs its tickets carry, as the installer reads them."""
         self._fetch_fixed_inputs_from = {pool.name: pool.fetch_fixed_inputs_from for pool in settings.pools}
+        self._keeps_results = frozenset(pool.name for pool in settings.pools if pool.keeps_results)
         self._deferred_optimise = {pool.name: pool.deferred_optimise for pool in settings.pools}
         self._no_chroot = frozenset(pool.name for pool in settings.pools if pool.allow_no_chroot)
         self.owner = settings.owner or socket.gethostname()
@@ -830,6 +831,7 @@ class Provisioner:
             Lease(idle_seconds=idle, boot_seconds=boot),
             pool=row.pool,
             fetch_fixed_inputs_from=self._fetch_fixed_inputs_from.get(row.pool),
+            downloads_results=row.pool in self._keeps_results,
         )
 
     def _joined_store(self, store: Builder) -> None:

@@ -94,6 +94,8 @@ class Admitted:
     """The pool that launched the builder."""
     fetch_fixed_inputs_from: int | None = None
     """`StoreSpecBase.fetch_fixed_inputs_from` of the builder's store; its pool sets it."""
+    downloads_results: bool = False
+    """`ReverseStoreSpec.downloads_results`: its pool keeps large results in a bucket."""
     claim: PodClaim | None = None
     """A build pod's attempt, which takes the builder's store; the scheduler never sees it."""
 
@@ -183,6 +185,8 @@ def reverse_spec(
     mandatory_features: frozenset[str] = frozenset(),
     pool: str | None = None,
     fetch_fixed_inputs_from: int | None = None,
+    *,
+    downloads_results: bool = False,
 ) -> ReverseStoreSpec:
     """The store a builder's registration describes."""
     systems = set(cast("list[str]", reg.get("systems") or []))
@@ -205,6 +209,7 @@ def reverse_spec(
         transfer_connections=REVERSE_TRANSFER_CONNECTIONS,
         mandatory_features=set(mandatory_features),
         fetch_fixed_inputs_from=fetch_fixed_inputs_from,
+        downloads_results=downloads_results,
         pool=pool,
         node=builder_node(reg.get("node"), store_id),
     )
@@ -436,7 +441,12 @@ async def start_reverse_acceptor(
                 conn.abort()
                 return
             spec = reverse_spec(
-                reg, store_id, admitted.mandatory_features, admitted.pool, admitted.fetch_fixed_inputs_from
+                reg,
+                store_id,
+                admitted.mandatory_features,
+                admitted.pool,
+                admitted.fetch_fixed_inputs_from,
+                downloads_results=admitted.downloads_results,
             )
             systems = spec.systems or set()
             if spec.node is not None and server.node_cache is not None:
