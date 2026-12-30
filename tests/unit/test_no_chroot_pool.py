@@ -25,7 +25,13 @@ from pynixd.goals.engine import GoalEngine
 from pynixd.provisioning.decide import Pool, pool_of
 from pynixd.provisioning.demand import launchable
 from pynixd.scheduler import Scheduler
-from pynixd.serde import BasicDerivation, BuildResultStatus, DerivationOutput
+from pynixd.serde import (
+    BasicDerivation,
+    BuildResultStatus,
+    DerivationOutput,
+    QueryValidPathsRequest,
+    QueryValidPathsResponse,
+)
 from pynixd.serde.auth import Role
 from pynixd.system_features import effective_required_features
 from pynixd_store.builder.local import _enforcement_refusal, uses_sandbox
@@ -43,6 +49,8 @@ from tests.unit.test_provisioning_demand import _enqueue
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from nix_daemon_protocol.wire_ops import WireRequest
 
 SYSTEM = "x86_64-linux"
 OUT = "/nix/store/00000000000000000000000000000001-out"
@@ -238,6 +246,13 @@ async def _built(env: dict[str, str], output: DerivationOutput | None = None) ->
     build: QueuedBuild = queue.by_id[build_id]
     store = FakeStore(MACHINE, pool="open")
     store.conn.answer = answering(BuildResultStatus.BUILT)
+
+    async def has_nothing(request: WireRequest) -> QueryValidPathsResponse:
+        """pynixd asks a pool's machine for the result before it sends an input."""
+        assert isinstance(request, QueryValidPathsRequest)
+        return QueryValidPathsResponse(paths=set())
+
+    store.answer = has_nothing
     here, stream = FakeSandbox(), Streamed()
 
     async def closure(paths: Any) -> list[Any]:

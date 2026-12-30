@@ -47,6 +47,7 @@ from .execution import (
 from .input_fetch import FixedInputFetch
 from .placement import ms_since
 from .pod_size import GROWTH, size_pod
+from .serde import BuildMode
 from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
 from .tracing import Phase
 
@@ -557,6 +558,8 @@ class RemoteBuild[T: Talks, L: Answers]:
         (``docs/design/deferred-inputs.md``).
         """
         self.strip_handled_features(build)
+        if await self.has_the_result(build, store, conn):
+            return 0
         closures = staged.view if staged is not None else self.local
 
         # The builder substitutes first, and pynixd pushes only what no
@@ -598,6 +601,35 @@ class RemoteBuild[T: Talks, L: Answers]:
         return await self.stream(
             self.local, store, missing_paths, peer_store_id=store.store_id, direction="out", substitute=substitute
         )
+
+    async def has_the_result(self, build: QueuedBuild, store: T, conn: BuildConn) -> bool:
+        """Whether a pool's machine holds every output of *build*; it then holds them for the build connection's life.
+
+        Such a machine answers the build with ``ALREADY_VALID`` and reads no input. Only a pool's machine is asked: it
+        builds into its own store. Another builder can be a pynixd that gives the build to a machine of its own, which
+        lacks the outputs and then needs the inputs from there. A kept store volume has the results
+        of earlier machines, and the source tree of one of them is 1.1 million files. The outputs are asked for again
+        after the roots: a collection between the first answer and the root can delete one, and the build then needs
+        its inputs. ``docs/design/cache-in-a-bucket.md``.
+        """
+        if store.pool is None:
+            return False
+        outputs = set(build.request.derivation.output_paths().values())
+        if build.request.build_mode != BuildMode.NORMAL or not outputs or StorePath("") in outputs:
+            return False
+        try:
+            if not outputs <= await store.query_valid_paths(outputs):
+                return False
+            await add_temp_roots(conn, outputs)
+            held = outputs <= await store.query_valid_paths(outputs)
+        except (BackendError, OSError, ConnectionError) as e:
+            # The question only saves a copy. A builder that is gone fails the next step, which knows what to do.
+            log.warning("builder_result_unknown", store_id=store.store_id, error=error_text(e))
+            return False
+        if held:
+            log.info("builder_has_the_result", build_id=build.build_id, store_id=store.store_id, count=len(outputs))
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {store.store_id} has the result already\n"))
+        return held
 
     async def hold_inputs_on(
         self,

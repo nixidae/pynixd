@@ -49,7 +49,10 @@ disk, and red is a failure. A dashed arrow is data that moves.
    local build in [its own sandbox](sandbox.md). On a relay, it gives the build to
    the `nix-daemon`. In both cases the outputs are already in the right store, and
    the program that built them signs them, if it has a key. For a builder, there are four more steps.
-4. **pynixd protects the inputs there, then sends what is missing.** It tells the
+4. **pynixd protects the inputs there, then sends what is missing.** First it asks a
+   machine of a [pool](../guides/cloud-builders.md) whether it has the outputs already,
+   from an earlier build. If so, pynixd sends nothing, and the machine answers step 5 at
+   once. Else, and for every other builder, it tells the
    builder to keep the closure of the inputs, so that no garbage collection there
    deletes a part of it. It asks which inputs the builder has, and lets it
    download others from the caches in its own settings. Only the rest comes from
