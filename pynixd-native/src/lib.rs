@@ -5,6 +5,7 @@
 //! (nixidae/nixidae#2153).
 
 mod canonicalise;
+mod dump;
 mod nar;
 mod sync;
 
@@ -19,6 +20,7 @@ use std::sync::Mutex;
 
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use sha2::{Digest, Sha256};
 
 use crate::nar::{Edges, Hash, Piece, Scanner, HASH_LEN};
@@ -287,6 +289,28 @@ mod _native {
             nar::hash(&pieces, &mut vec![0u8; CHUNK])
         })?;
         Ok((digest.to_vec(), size))
+    }
+
+    /// The NAR of *path* in pieces, as ``pynixd_store.nar_fs.dump_path`` writes it. Linux's NAR only: no case hack.
+    ///
+    /// In Python each file costs five system calls that each give up the GIL. Beside one busy thread, each waits up to
+    /// 5 ms to get it back: 43,000 small files took 0.8 s alone and more than 5 min so.
+    #[pyclass(frozen)]
+    struct NarDump(Mutex<dump::Dump>);
+
+    #[pymethods]
+    impl NarDump {
+        #[new]
+        fn new(path: PathBuf, max_depth: usize) -> Self {
+            NarDump(Mutex::new(dump::Dump::new(path, max_depth)))
+        }
+
+        /// The next bytes, at least *size* of them unless the NAR ends, with the GIL released. Empty at the end. After
+        /// it raised, the dump is of no use.
+        fn read<'py>(&self, py: Python<'py>, size: usize) -> PyResult<Bound<'py, PyBytes>> {
+            let piece = py.detach(|| self.0.lock().unwrap_or_else(|e| e.into_inner()).next(size))?;
+            Ok(PyBytes::new(py, &piece))
+        }
     }
 
     /// ``recursiveSync`` (``file-system.cc:336``) as ``pynixd_store.add.recursive_sync`` does it: each regular file

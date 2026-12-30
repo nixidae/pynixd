@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import os
 import random
+import threading
+import time
 from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store import native
+from pynixd_store import nar_fs, native
 from pynixd_store.add import _nar_hash, recursive_sync
 from pynixd_store.builder.refscan import HASH_LEN, RefScanner, runs, scan_for_references
-from pynixd_store.nar_fs import dump_path
+from pynixd_store.content import dump_tree
+from pynixd_store.nar_fs import MAX_DEPTH, dump_path
+from pynixd_store.source import CHUNK
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import NIX32_CHARS
 
@@ -93,6 +97,111 @@ def test_the_nar_hash_is_python_s(tmp_path: Path, seed: int, monkeypatch: pytest
     monkeypatch.setattr(native, "module", None)
 
     assert fast == _nar_hash(root)
+
+
+@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("seed", range(3))
+async def test_the_stream_of_a_tree_is_python_s(
+    tmp_path: Path, seed: int, backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "out"
+    _tree(root, seed)
+    (root / "empty").mkdir()
+    (root / "large").write_bytes(os.urandom(3 * CHUNK + 5))
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+
+    pieces = [piece async for piece in dump_tree(root)]
+
+    assert b"".join(pieces) == b"".join(dump_path(root))
+    assert all(len(piece) >= CHUNK for piece in pieces[:-1])
+    # A name and the frame around it can go over the end of a piece.
+    assert max(map(len, pieces)) <= CHUNK + 65536
+
+
+@pytest.mark.parametrize("size", [1, 7, 100, 4096])
+def test_a_dump_in_small_pieces_is_the_same(tmp_path: Path, size: int) -> None:
+    root = tmp_path / "out"
+    root.mkdir()
+    for length in (0, 1, 8, 9, 5000):
+        (root / str(length)).write_bytes(os.urandom(length))
+    (root / "x").symlink_to("y")
+    assert native.module is not None
+    dump = native.module.NarDump(root, MAX_DEPTH)
+
+    assert b"".join(iter(lambda: dump.read(size), b"")) == b"".join(dump_path(root))
+    assert dump.read(size) == b""
+
+
+@pytest.mark.parametrize("kind", ["file", "link"])
+async def test_the_stream_of_one_file_or_link(tmp_path: Path, kind: str) -> None:
+    root = tmp_path / "out"
+    if kind == "file":
+        root.write_bytes(b"#!/bin/sh")
+        root.chmod(0o755)
+    else:
+        root.symlink_to("nowhere")
+    assert b"".join([piece async for piece in dump_tree(root)]) == b"".join(dump_path(root))
+
+
+@pytest.mark.parametrize("backend", ["native", "python"])
+async def test_a_tree_that_cannot_be_dumped(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+    with pytest.raises(FileNotFoundError):
+        [piece async for piece in dump_tree(tmp_path / "absent")]
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(ValueError, match="has an unsupported type"):
+        [piece async for piece in dump_tree(tmp_path)]
+
+
+@pytest.mark.parametrize("backend", ["native", "python"])
+async def test_a_tree_that_is_too_deep(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+    monkeypatch.setattr(nar_fs, "MAX_DEPTH", 3)
+    (tmp_path / "1/2").mkdir(parents=True)
+    assert [piece async for piece in dump_tree(tmp_path)]
+    (tmp_path / "1/2/3").mkdir()
+    with pytest.raises(ValueError, match="exceeds maximum NAR directory depth of 3"):
+        [piece async for piece in dump_tree(tmp_path)]
+
+
+async def test_a_file_that_shrinks_ends_the_dump(tmp_path: Path) -> None:
+    root = tmp_path / "out"
+    root.write_bytes(bytes(4 * CHUNK))
+    stream = dump_tree(root)
+    await anext(stream)
+    os.truncate(root, CHUNK)
+    with pytest.raises(ValueError, match="shrank while it was read"):
+        [piece async for piece in stream]
+
+
+def test_a_busy_thread_does_not_slow_the_dump(tmp_path: Path) -> None:
+    """Python takes the GIL five times for each file, and waits up to 5 ms each time: 2,000 files take 5 s."""
+    root = tmp_path / "out"
+    root.mkdir()
+    for number in range(2000):
+        (root / str(number)).write_bytes(b"x" * 100)
+    stop = threading.Event()
+
+    def spin() -> None:
+        while not stop.is_set():
+            pass
+
+    assert native.module is not None
+    busy = threading.Thread(target=spin)
+    busy.start()
+    try:
+        started = time.monotonic()
+        dump = native.module.NarDump(root, MAX_DEPTH)
+        whole = b"".join(iter(lambda: dump.read(CHUNK), b""))
+        took = time.monotonic() - started
+    finally:
+        stop.set()
+        busy.join()
+    assert whole == b"".join(dump_path(root))
+    assert took < 1
 
 
 def test_a_fifo_is_refused_by_both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

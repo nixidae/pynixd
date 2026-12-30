@@ -19,12 +19,12 @@ import structlog
 
 from nix_daemon_protocol.protocol import Verbosity
 
-from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
+from . import add, build_log, collect, nar_fs, native, optimise as hard_links, verify
 from .drv_parser import read_drv_file
 from .source import CHUNK, gathered, on_a_thread
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -166,9 +166,18 @@ class Content(Protocol):
 def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
     """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``), in pieces of about 1 MiB.
 
-    Gathered on the thread: the walk starts a piece at each file, and a hop for each one of 45 µs costs more than its read.
+    With the extension, the GIL is taken once for each piece. In Python each file takes it five times, and waits up to 5 ms
+    for it beside a busy thread: 87,000 small files went to a bucket at 20 MB/s on a machine with 192 cores.
     """
+    if native.module is not None and not nar_fs.archive_settings.use_case_hack:
+        return on_a_thread(_native_pieces(native.module.NarDump(tree, nar_fs.MAX_DEPTH).read))
+    # Gathered on the thread: the walk starts a piece at each file, and a hop for each one of 45 µs costs more than its read.
     return on_a_thread(gathered(nar_fs.dump_path(tree), CHUNK))
+
+
+def _native_pieces(read: Callable[[int], bytes]) -> Generator[bytes]:
+    while piece := read(CHUNK):
+        yield piece
 
 
 class Attached:
