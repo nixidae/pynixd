@@ -1290,6 +1290,7 @@ async def build(
                 )
                 restriction, control = endpoint.restriction, endpoint.control
                 await stack.enter_async_context(recursive(endpoint.listener, restriction))
+                stack.callback(restriction.close)
             if serving is not None:
                 spec["env"]["REAPI_SOCKET"] = f"{build_dir}/{REAPI_SOCKET_NAME}"
                 listener = await anyio.to_thread.run_sync(listen, paths.tmp / REAPI_SOCKET_NAME)
@@ -1392,7 +1393,7 @@ async def build(
                 stop,
             )
         if isinstance(failure, BuilderFailed):
-            disk_full = await anyio.to_thread.run_sync(_disk_full, layout.real_store_dir, paths.tmp)
+            disk_full = await anyio.to_thread.run_sync(_disk_full, layout.real_store_dir, paths.top)
             failure = BuildFailure(
                 BuildResultStatus.TRANSIENT_FAILURE if networked or disk_full else BuildResultStatus.PERMANENT_FAILURE,
                 builder_failure_message(drv_path, drv, failure.reason, list(lines.tail), settings, disk_full=disk_full),
@@ -1539,8 +1540,13 @@ async def build(
                 # which are at `$out` in the sandbox alone. `tests/functional/test_nixft_linux_sandbox.py` holds both.
                 # A builtin's directory may hold privileged files, such as a copy of netrc (`:1695`).
                 if settings.keep_failed and not built and not drv.builder.startswith("builtin:"):
-                    await anyio.to_thread.run_sync(paths.keep)
-                    await on_lines([Message(Verbosity.ERROR, f'note: keeping build directory "{paths.tmp}"')])
+                    try:
+                        await anyio.to_thread.run_sync(paths.keep)
+                    except OSError:
+                        # Not raised: it would replace the build's own result, and leave its locks and its user held.
+                        _log.warning("build_directory_not_kept", drv=str(drv_path), top=str(paths.top), exc_info=True)
+                    else:
+                        await on_lines([Message(Verbosity.ERROR, f'note: keeping build directory "{paths.tmp}"')])
                 else:
                     try:
                         await paths.remove(helpers)

@@ -42,9 +42,11 @@ from anyio.abc import SocketStream
 from ..add import delete_path
 from .restriction import SOCKET_NAME
 from .usage import from_rusage, write_usage
-from .vm import EXIT_NAME, STORE_ALLOWLIST_NAME, VMM_USAGE_NAME
+from .vm import BUILDER_SOCKET_NAME, EXIT_NAME, STORE_ALLOWLIST_NAME, VMM_USAGE_NAME
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from anyio.abc import Process
 
     from .site import BuildPaths
@@ -107,6 +109,7 @@ class DarwinBuildVm:
     def write_job(
         self,
         paths: BuildPaths,
+        host: Path,
         spec_file: Path,
         store_dir: Path,
         visible: frozenset[str],
@@ -116,8 +119,8 @@ class DarwinBuildVm:
         recursive: bool,
     ) -> Path:
         """The launcher's job in the top directory: *visible* are the build store's paths the guest may see,
-        *outputs* the store paths the builder may make. With *recursive*, the guest relays the builder's socket
-        to pynixd's, at the same path on the host."""
+        *outputs* the store paths the builder may make. The launcher's own files go to *host*, which the guest does
+        not see. With *recursive*, the guest relays the builder's socket to pynixd's in *host*."""
         top = paths.top
         job = {
             "snapshot": str(self.snapshot),
@@ -129,6 +132,7 @@ class DarwinBuildVm:
             "build": str(paths.tmp),
             "keep_failed": keep_failed,
             "builder_socket": str(paths.tmp / SOCKET_NAME) if recursive else None,
+            "host": str(host),
             "spec": str(spec_file),
             "outputs": outputs,
         }
@@ -237,6 +241,7 @@ async def _run(job: dict[str, Any], run: Path) -> None:
          str(run / "overlay.qcow2")]
     )  # fmt: skip
     separate = store_dir != HOST_STORE
+    host_dir = Path(job["host"])
     shown, host = set(job["visible"]), set(job["helper"])
     # The profile's paths in a store: an impure host dependency, such as the host's store for a recursive build.
     darwin = json.loads(Path(job["spec"]).read_text())["darwin"]
@@ -247,10 +252,10 @@ async def _run(job: dict[str, Any], run: Path) -> None:
             host.add(source)
     if not separate:
         shown |= host
-    (top / STORE_ALLOWLIST_NAME).write_text("".join(f"{p}\n" for p in sorted(shown)))
-    (top / HOST_ALLOWLIST_NAME).write_text("".join(f"{p}\n" for p in sorted(host)))
+    (host_dir / STORE_ALLOWLIST_NAME).write_text("".join(f"{p}\n" for p in sorted(shown)))
+    (host_dir / HOST_ALLOWLIST_NAME).write_text("".join(f"{p}\n" for p in sorted(host)))
     if job["builder_socket"] is not None:
-        (run / f"vsock.sock_{BUILDER_VSOCK_PORT}").symlink_to(job["builder_socket"])
+        (run / f"vsock.sock_{BUILDER_VSOCK_PORT}").symlink_to(host_dir / BUILDER_SOCKET_NAME)
     empty = run / "empty"
     empty.mkdir()
     async with contextlib.AsyncExitStack() as stack:
@@ -261,9 +266,9 @@ async def _run(job: dict[str, Any], run: Path) -> None:
             stack.push_async_callback(_end, proc)
             return proc
 
-        await started(await server("store", store_dir, "--allowlist", str(top / STORE_ALLOWLIST_NAME)))
+        await started(await server("store", store_dir, "--allowlist", str(host_dir / STORE_ALLOWLIST_NAME)))
         if separate:
-            await started(await server("host", HOST_STORE, "--allowlist", str(top / HOST_ALLOWLIST_NAME)))
+            await started(await server("host", HOST_STORE, "--allowlist", str(host_dir / HOST_ALLOWLIST_NAME)))
         else:
             # The snapshot has the device; QEMU needs a server behind it.
             await started(await server("host", empty))
@@ -325,21 +330,35 @@ async def _run(job: dict[str, Any], run: Path) -> None:
                     piece = await stream.receive()
                     last = (last + piece)[-4096:]
                     os.write(1, piece)
-        if not (top / EXIT_NAME).exists():
-            reason = last.decode(errors="replace").strip().splitlines()[-1:] or ["the guest ended the connection"]
-            (top / EXIT_NAME).write_text(f"init {reason[0]}\n")
-        _move_outputs(top / OUTPUTS_NAME, store_dir)
-        if (kept := top / KEPT_NAME).is_dir():
+        reason = last.decode(errors="replace").strip().splitlines()[-1:] or ["the guest ended the connection"]
+        _report(top, reason[0])
+        _move_outputs(top / OUTPUTS_NAME, store_dir, job["outputs"])
+        if (kept := top / KEPT_NAME).is_dir() and not kept.is_symlink():
             build = Path(job["build"])
             delete_path(build)
             os.rename(kept, build)
 
 
-def _move_outputs(outputs: Path, store_dir: Path) -> None:
-    if not outputs.is_dir():
+def _report(top: Path, reason: str) -> None:
+    """Why the guest stopped, unless the guest said how the build ended."""
+    try:
+        fd = os.open(top / EXIT_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
         return
-    for output in outputs.iterdir():
-        target = store_dir / output.name
+    with os.fdopen(fd, "w") as file:
+        file.write(f"init {reason}\n")
+
+
+def _move_outputs(outputs: Path, store_dir: Path, allowed: Iterable[str]) -> None:
+    """The *allowed* store paths that are in *outputs*, into the store. The guest names what is there, and a move
+    replaces a store path."""
+    if outputs.is_symlink() or not outputs.is_dir():
+        return
+    for name in sorted({Path(path).name for path in allowed}):
+        output = outputs / name
+        if not os.path.lexists(output):
+            continue
+        target = store_dir / name
         delete_path(target)
         os.rename(output, target)
 
@@ -373,11 +392,10 @@ async def main(job_path: Path) -> int:
         await _run(job, run)
     except Exception as e:
         print(f"darwin build VM: {e}", file=sys.stderr, flush=True)
-        if not (top / EXIT_NAME).exists():
-            (top / EXIT_NAME).write_text(f"init {e}\n")
+        _report(top, str(e))
         return 1
     finally:
-        write_usage(top / VMM_USAGE_NAME, from_rusage(resource.getrusage(resource.RUSAGE_CHILDREN)))
+        write_usage(Path(job["host"]) / VMM_USAGE_NAME, from_rusage(resource.getrusage(resource.RUSAGE_CHILDREN)))
         if os.environ.get("PYNIXD_DARWIN_VM_KEEP") != "1":
             shutil.rmtree(run, ignore_errors=True)
     return 0

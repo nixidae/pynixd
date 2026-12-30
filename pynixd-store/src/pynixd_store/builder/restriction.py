@@ -88,6 +88,11 @@ class RestrictionContext:
         self._replies = BufferedByteReceiveStream(control)
         self._attached.set()
 
+    def close(self) -> None:
+        """The build has ended: a wait for a helper that never connected fails. The wait is shielded, so a cancel alone
+        does not end it."""
+        self._attached.set()
+
     def is_allowed(self, path: StorePath) -> bool:
         return path in self.inputs or path in self.added
 
@@ -111,7 +116,7 @@ class RestrictionContext:
             source = str(self._files_of(path))
             await self._attached.wait()
             if self._control is None or self._replies is None:
-                raise RuntimeError("the control socket is attached and missing")
+                raise AddDependencyError("the build ended before its sandbox could take the path")
             await self._control.send(json.dumps({"source": source, "target": str(path)}).encode() + b"\n")
             reply = json.loads(await self._replies.receive_until(b"\n", 1 << 20))
         if reply["error"] is not None:

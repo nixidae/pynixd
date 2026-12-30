@@ -203,6 +203,26 @@ def _sri(algo: str, digest: bytes) -> str:
     return f"{algo}-{base64.b64encode(digest).decode()}"
 
 
+def _check_way(drv_path: StorePath, chroot_root: Path, path: StorePath) -> None:
+    """Refuse an output below a symlink in the chroot.
+
+    A builder that owns the chroot's root, or its build VM's kernel, can put a link in place of a directory above the
+    store. The output would then be a path of the host. The builder has ended, so nothing changes after this look.
+    Without a chroot the way is the host's own.
+    """
+    if chroot_root == chroot_root.parent:
+        return
+    at = chroot_root
+    for part in str(path).strip("/").split("/")[:-1]:
+        at /= part
+        if at.is_symlink():
+            raise BuildFailure(
+                BuildResultStatus.OUTPUT_REJECTED,
+                f"the build of '{magenta(drv_path)}' replaced the directory {_quoted(at)} with a symlink; "
+                "rejecting its outputs",
+            )
+
+
 def _scan(
     drv_path: StorePath,
     name: str,
@@ -372,6 +392,8 @@ def collect_outputs(
     times = OutputTimes() if times is None else times
     times.threads = native.threads()
     looked_at = {name: path for name, path in scratch.items() if known.get(name) not in valid}
+    for path in looked_at.values():
+        _check_way(drv_path, chroot_root, path)
     with reading_ahead([chroot_root / str(path).lstrip("/") for path in looked_at.values()]):
         scanned = {
             name: _scan(

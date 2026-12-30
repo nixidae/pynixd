@@ -451,8 +451,8 @@ and macOS release.
   the VMM's usage. A watchdog kills QEMU and the share servers when the
   launcher dies, because darwin has no parent-death signal.
 - A recursive build's socket is in the build directory. The guest listens
-  there and relays each connection over vsock to the host, where pynixd
-  listens at the same path. A path the builder adds joins the store share's
+  there and relays each connection over vsock to pynixd's socket on the
+  host. A path the builder adds joins the store share's
   allowlist.
 - A build without the sandbox and one for another system stay on the host
   (`choose_site`).
@@ -489,12 +489,28 @@ On Linux, a build for a system other than the store's own stays on the host:
 the guest kernel has no binfmt handler, and emulation in a VM is slow. A `recursive-nix` or `builder-rpc-v0` builder reaches the
 store's socket over vsock, with no TSI: the guest's init listens at the
 socket's place in the build directory and joins each connection to a host
-socket in the top directory. The helper's control socket comes the same way.
+socket. The helper's control socket comes the same way.
 A path the builder adds joins the build store's allowlist before the helper
 binds it, and such a build caches no negative lookup. A `sandbox-paths` source outside both stores
 is writable, as Nix binds it: a directory is a share of its own, and a file
 a share of its parent whose allowlist shows the file alone, because
 virtio-fs mounts only a directory.
+
+A builder that takes over the guest's kernel writes the top directory and the
+chroot as it likes. So the top directory holds only what the guest reads and
+reports. The allowlists, the host's sockets, the build directory's image, the
+VMM's usage and passt's log are in a second directory beside it, on no share
+(`BuildPaths.host_dir`). pynixd opens a report without following a symlink,
+takes a regular file only, and reads a wrong report as none
+(`read_guest_file`). It rejects an output below a directory that became a
+symlink. On Linux the VMM runs under a seccomp filter of its own, so that no
+request of the guest leaves a setuid file, an extended attribute or a device
+node on the host (`filter_requests` in `pynixd-krun.c`). With `keep-failed`,
+the build directory's image moves into the top directory.
+
+The darwin build VM keeps its host files apart too, and moves only the outputs
+of its derivation into the store. Do not take it for a boundary against a
+hostile guest kernel: its file server has fewer checks than libkrun's.
 
 ### The build VM on a Mac
 

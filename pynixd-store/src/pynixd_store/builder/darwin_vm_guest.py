@@ -12,7 +12,7 @@ files took 6 s there against 1 s on the host (measured). With ``keep-failed``, a
 to ``top/vm-build``, which the launcher puts in its place.
 
 A recursive build's socket is in the build directory. The guest listens there and relays each connection over
-vsock to the host, where pynixd listens at the same path.
+vsock to pynixd's socket on the host.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ def _relay(client: socket.socket) -> None:
 
 
 def relay_builder_socket(path: Path) -> None:
-    """Listen at *path*, as pynixd does on the host, and relay each connection to it over vsock."""
+    """Listen at *path*, and relay each connection to pynixd's socket on the host over vsock."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # A build directory may be longer than `sun_path`: bind the name from its directory.
     here = os.getcwd()

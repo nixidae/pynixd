@@ -68,7 +68,12 @@
 #include <string.h>
 #include <signal.h>
 #ifdef __linux__
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #else
 #include <pthread.h>
 #include <sys/event.h>
@@ -224,6 +229,76 @@ static void *watch_parent(void *arg)
     if (kq >= 0)
         kevent(kq, &change, 1, &event, 1, NULL);
     _exit(1);
+}
+#endif
+
+#ifdef __linux__
+#if defined(__x86_64__)
+#define OWN_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define OWN_ARCH AUDIT_ARCH_AARCH64
+#endif
+/* The low half of argument N: both architectures are little-endian. */
+#define LOAD_ARG(n) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[n]))
+#define RETURN(action) BPF_STMT(BPF_RET | BPF_K, action)
+/* The next statements, up to the first return, are for call NR alone. */
+#define ON_CALL(nr, length) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, length)
+#define REFUSE_SETID(nr, arg)                                    \
+    ON_CALL(nr, 4), LOAD_ARG(arg),                               \
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, S_ISUID | S_ISGID, 0, 1), \
+        RETURN(SECCOMP_RET_ERRNO | EPERM), RETURN(SECCOMP_RET_ALLOW)
+/*
+ * What no request of the guest makes this process do on a share: make a file
+ * setuid or setgid, give it a capability or another extended attribute, or
+ * make a device. As root this process would leave such a file on the host,
+ * where the 0700 of the build's directories is the guest's to change. Nix's
+ * own filter refuses a builder the same (`linux-derivation-builder.cc:58`),
+ * but it runs in the guest, and a guest's kernel need not keep it.
+ *
+ * It names the calls libkrun makes for a request, and does not contain a
+ * guest that runs code in this process. A thread inherits the filter, so this
+ * comes before the first call of libkrun.
+ */
+static int filter_requests(void)
+{
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, OWN_ARCH, 1, 0),
+        RETURN(SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        REFUSE_SETID(SYS_fchmod, 1),
+        REFUSE_SETID(SYS_fchmodat, 2),
+        REFUSE_SETID(SYS_mkdirat, 2),
+        /* The mode counts only with O_CREAT, and other opens leave the register as it is. */
+        ON_CALL(SYS_openat, 6),
+        LOAD_ARG(2),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_CREAT, 0, 3),
+        LOAD_ARG(3),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, S_ISUID | S_ISGID, 0, 1),
+        RETURN(SECCOMP_RET_ERRNO | EPERM),
+        RETURN(SECCOMP_RET_ALLOW),
+        /* A whiteout of overlayfs is the device 0:0. */
+        ON_CALL(SYS_mknodat, 10),
+        LOAD_ARG(2),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, S_ISUID | S_ISGID, 7, 0),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, S_IFMT),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, S_IFBLK, 5, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, S_IFCHR, 1, 0),
+        RETURN(SECCOMP_RET_ALLOW),
+        LOAD_ARG(3),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1),
+        RETURN(SECCOMP_RET_ALLOW),
+        RETURN(SECCOMP_RET_ERRNO | EPERM),
+        ON_CALL(SYS_fsetxattr, 1),
+        RETURN(SECCOMP_RET_ERRNO | EOPNOTSUPP),
+        ON_CALL(SYS_lsetxattr, 1),
+        RETURN(SECCOMP_RET_ERRNO | EOPNOTSUPP),
+        ON_CALL(SYS_setxattr, 1),
+        RETURN(SECCOMP_RET_ERRNO | EOPNOTSUPP),
+        RETURN(SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog program = {.len = sizeof filter / sizeof *filter, .filter = filter};
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program);
 }
 #endif
 
@@ -440,6 +515,10 @@ int main(int argc, char *argv[])
     if (rosetta != NULL || tso) {
         fprintf(stderr, "pynixd-krun: --rosetta and --tso are macOS options\n");
         return 2;
+    }
+    if (filter_requests() != 0) {
+        perror("pynixd-krun: seccomp");
+        return 1;
     }
 #endif
 

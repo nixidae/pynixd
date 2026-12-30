@@ -128,3 +128,60 @@ async def test_a_recursive_builder_as_a_build_user_reaches_the_store_in_the_vm(t
 
     assert release != os.uname().release, log
     assert inner == "inner", log
+
+
+# What a guest whose kernel keeps no filter asks of a share. One line in `answers` per request: its error, or nothing.
+REQUESTS = """
+import os, stat
+answers = open("answers", "w")
+def ask(name, call, *args):
+    try:
+        call(*args)
+        print(name, file=answers)
+    except OSError as e:
+        print(name, os.strerror(e.errno), file=answers)
+open("file", "w").close()
+ask("chmod-setuid", os.chmod, "file", 0o4755)
+ask("chmod-setgid", os.chmod, "file", 0o2755)
+ask("chmod", os.chmod, "file", 0o755)
+ask("create-setuid", os.open, "made", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o4755)
+ask("create", os.open, "plain", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+ask("mkdir", os.mkdir, "dir", 0o755)
+ask("block", os.mknod, "block", stat.S_IFBLK | 0o600, os.makedev(8, 0))
+ask("character", os.mknod, "character", stat.S_IFCHR | 0o600, os.makedev(1, 3))
+ask("whiteout", os.mknod, "whiteout", stat.S_IFCHR | 0o600, 0)
+ask("fifo", os.mknod, "fifo", stat.S_IFIFO | 0o600)
+ask("capability", os.setxattr, "file", "security.capability", bytes.fromhex("0100000200200000") + bytes(12))
+"""
+
+
+async def test_the_guests_root_leaves_no_privileged_file_on_the_host() -> None:
+    """The guest's kernel sends any request, whatever filter its builder has, and the VMM is the host's root."""
+    share = HERE / "share"
+    share.mkdir(parents=True)
+    argv = [os.environ["PYNIXD_KRUN"], f"--init={os.environ['PYNIXD_KRUN_INIT']}", "--cpus=1", "--memory=512"]
+    argv += [f"--dax-window={64 << 20}"]
+    argv += [f"--ro=/nix/store:{os.environ['PYNIXD_KRUN_CLOSURE']}", f"--rw={share}", f"--cwd={share}"]
+    argv += [f"--status={share / 'status'}", f"--exit={share / 'exit'}", "--"]
+    argv += [os.environ["PYNIXD_KRUN_PYTHON"], "-I", "-c", REQUESTS]
+    _rc, _out, _err, both = await run_subproc(argv)
+
+    assert (share / "exit").read_text() == "exit 0\n", both
+    lines = (share / "answers").read_text().splitlines()
+    answers = {name: error for name, _, error in (line.partition(" ") for line in lines)}
+    denied = "Operation not permitted"
+    assert answers == {
+        "chmod-setuid": denied,
+        "chmod-setgid": denied,
+        "chmod": "",
+        "create-setuid": denied,
+        "create": "",
+        "mkdir": "",
+        "block": denied,
+        "character": denied,
+        "whiteout": "",
+        "fifo": "",
+        "capability": "Operation not supported",
+    }, both
+    for path in share.iterdir():
+        assert path.lstat().st_mode & 0o7000 == 0, path

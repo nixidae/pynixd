@@ -10,9 +10,13 @@ XFS image the guest mounts over its place in the top directory: a build makes ma
 operation on a share is a round trip to the host.
 
 A ``recursive-nix`` or ``builder-rpc-v0`` builder reaches the store's socket through vsock. The guest's init listens
-at the socket's place in the build directory and joins each connection to the host's socket in the top
-directory. The helper gets its control socket the same way, as descriptor 4. A path the builder adds joins the
+at the socket's place in the build directory and joins each connection to the host's socket. The helper gets its control socket the same way, as descriptor 4. A path the builder adds joins the
 build store's allowlist before the helper binds it.
+
+The guest writes the top directory as it likes, whatever its builder may do: a builder that takes the guest's
+kernel has both writable shares. So what the host uses while the guest runs is in a directory of its own, on no
+share (:meth:`BuildPaths.host_dir`): the allowlists, the sockets, the image, the VMM's usage and passt's log. What
+the guest reports is read with :func:`read_guest_file`.
 
 A fixed-output or impure build gets eth0, a NIC on a socketpair whose other end passt serves (:func:`uplink`). The
 guest has the same fixed addresses in every build: passt translates them to the host's own sockets.
@@ -36,6 +40,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 
+from .guest_file import read_guest_file
 from .restriction import SOCKET_NAME
 
 if TYPE_CHECKING:
@@ -47,10 +52,12 @@ STATUS_NAME = "vm-status"
 EXIT_NAME = "vm-exit"
 DISK_NAME = "build.xfs"
 VMM_USAGE_NAME = "vm-usage.json"
+#: The status is an error message, which goes to every client that waits for the build.
+MAX_STATUS_BYTES = 64 * 1024
 #: The build store's allowlist, which :func:`allow` extends while the guest runs.
 STORE_ALLOWLIST_NAME = "vm-allowlist-store"
-#: The host's end of the builder's socket and of the helper's control socket, in the top directory. The launcher
-#: runs there, so libkrun connects by name: a top directory is longer than ``sun_path``.
+#: The host's end of the builder's socket and of the helper's control socket. The launcher runs in their directory, so
+#: libkrun connects by name: the directory's path is longer than ``sun_path``.
 BUILDER_SOCKET_NAME = "vm-builder.sock"
 CONTROL_SOCKET_NAME = "vm-control.sock"
 CONTROL_FD = 4
@@ -140,15 +147,15 @@ class BuildVm:
             ),
         )
 
-    async def make_disk(self, top: Path, build_dir: Path) -> None:
-        """The build directory's image, ``top/build.xfs``, holding what *build_dir* holds (the files pynixd wrote
+    async def make_disk(self, host: Path, build_dir: Path) -> Path:
+        """The build directory's image, ``build.xfs`` in *host*, holding what *build_dir* holds (the files pynixd wrote
         there for the builder), with their owners.
 
         ``mkfs.xfs -p DIR`` fills the image from a directory, unprivileged. A 64 MiB log, the least XFS takes: the
         default log of a 1 TiB image is 513 MB of the host's disk (measured), this one 65 MB, in 48 ms. ``mke2fs -d
         DIR`` does the same for ext4; no journal, as a build directory need not outlive a crash.
         """
-        image = top / DISK_NAME
+        image = host / DISK_NAME
         await anyio.to_thread.run_sync(_sparse, image, self.disk_gib * 1024**3)
         if self.mkfs.name == "mke2fs":
             argv = [str(self.mkfs), "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-m", "0"]
@@ -156,6 +163,7 @@ class BuildVm:
         else:
             argv = [str(self.mkfs), "-q", "-K", "-l", "size=64m", "-p", str(build_dir), str(image)]
         await anyio.run_process(argv)
+        return image
 
     def builds(self, system: str) -> bool:
         """Whether the guest builds for *system* while the host does not."""
@@ -165,6 +173,7 @@ class BuildVm:
         self,
         *,
         top: Path,
+        host: Path,
         chroot_parent: Path,
         real_store_dir: Path,
         visible: Iterable[StorePath],
@@ -177,7 +186,7 @@ class BuildVm:
         socket_owner: tuple[int, int] | None = None,
         tso: bool = False,
     ) -> list[str]:
-        """The launcher's command line, after it writes the allowlists into *top*.
+        """The launcher's command line, after it writes the allowlists into *host*, a directory on no share.
 
         *visible* names the build store's paths the guest may see, as store paths. *sources* are the host paths
         the helper binds (``sandbox-paths``). One in a store shows its store path. One outside both stores is
@@ -185,8 +194,8 @@ class BuildVm:
         directory is a share of its own, and a file is a share of its parent that shows the file alone, because
         virtio-fs mounts only a directory. The helper reads *spec_file* and gets ``top/vm-status`` as its file
         descriptor 3. A *recursive* build gets the two sockets of the module's docstring. The guest's NIC is on
-        *net_fd*, passt's peer (:func:`uplink`). The launcher must run in *top*. The VMM joins *cgroup*, and the
-        launcher writes the VMM's rusage to ``top/vm-usage.json``. A recursive build's socket belongs to
+        *net_fd*, passt's peer (:func:`uplink`). The launcher must run in *host*. The VMM joins *cgroup*, and the
+        launcher writes the VMM's rusage to ``vm-usage.json`` in *host*. A recursive build's socket belongs to
         *socket_owner*, the build user when the helper runs as root. With *tso*, an x86_64 build under Rosetta,
         the vCPUs keep x86's memory order.
         """
@@ -237,11 +246,11 @@ class BuildVm:
                 argv.append(f"--rw={root}")
                 continue
             name = STORE_ALLOWLIST_NAME if kind == "ro" and real_store_dir.is_relative_to(root) else f"vm-allowlist-{i}"
-            allowlist = top / name
+            allowlist = host / name
             allowlist.write_text("".join(f"{p}\n" for p in allowed or ()))
             argv.append(f"--{kind}={root}:{allowlist}")
         argv += [
-            f"--disk={top / DISK_NAME}:{build_dir}",
+            f"--disk={host / DISK_NAME}:{build_dir}",
         ]
         if recursive:
             argv += [
@@ -261,7 +270,7 @@ class BuildVm:
         if tso:
             argv.append("--tso")
         argv += [
-            f"--usage={top / VMM_USAGE_NAME}",
+            f"--usage={host / VMM_USAGE_NAME}",
             f"--cwd={top}",
             f"--status={top / STATUS_NAME}",
             f"--exit={top / EXIT_NAME}",
@@ -279,9 +288,9 @@ class BuildVm:
         return argv
 
 
-def allow(top: Path, real_store_dir: Path, path: StorePath) -> None:
+def allow(host: Path, real_store_dir: Path, path: StorePath) -> None:
     """Show the store path *path* in the guest: libkrun reads the allowlist again when a lookup misses."""
-    with (top / STORE_ALLOWLIST_NAME).open("a") as file:
+    with (host / STORE_ALLOWLIST_NAME).open("a") as file:
         file.write(f"{real_store_dir / path.name}\n")
 
 
@@ -354,22 +363,20 @@ class GuestEnd:
 def ending(top: Path) -> GuestEnd | None:
     """How the guest ended, or ``None`` when it wrote nothing: it stopped before the helper did, and before its init
     could say why."""
-    try:
-        how, _, rest = (top / EXIT_NAME).read_text().rstrip("\n").partition(" ")
-    except FileNotFoundError:
+    report = read_guest_file(top / EXIT_NAME)
+    if report is None:
         return None
+    how, _, rest = report[:4096].decode(errors="replace").rstrip("\n").partition(" ")
     if how == "init":
         return GuestEnd(None, rest)
-    code = int(rest)
-    return GuestEnd(-code if how == "signal" else code)
+    if how not in ("exit", "signal") or not rest.isdecimal() or len(rest) > 3:
+        return GuestEnd(None, "its report of the exit is not readable")
+    return GuestEnd(-int(rest) if how == "signal" else int(rest))
 
 
 def status(top: Path) -> str:
     """What the helper wrote to its file descriptor 3: an error that stopped the setup, or nothing."""
-    try:
-        return (top / STATUS_NAME).read_bytes().decode(errors="surrogateescape")
-    except FileNotFoundError:
-        return ""
+    return (read_guest_file(top / STATUS_NAME) or b"")[:MAX_STATUS_BYTES].decode(errors="surrogateescape")
 
 
 def _sparse(path: Path, size: int) -> None:
@@ -378,8 +385,8 @@ def _sparse(path: Path, size: int) -> None:
 
 
 @asynccontextmanager
-async def uplink(passt: Path, top: Path) -> AsyncIterator[int]:
-    """The VM's end of a socketpair that *passt* serves, for the launcher's ``--net``; passt's log in *top*.
+async def uplink(passt: Path, host: Path) -> AsyncIterator[int]:
+    """The VM's end of a socketpair that *passt* serves, for the launcher's ``--net``; passt's log in *host*.
 
     passt exits when every copy of this end is closed: the launcher's when the VMM ends, this one at the exit.
     It forwards no port into the guest and maps no host loopback. DNS to :data:`GUEST_DNS` goes to the first resolver
@@ -387,7 +394,7 @@ async def uplink(passt: Path, top: Path) -> AsyncIterator[int]:
     """
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        with await anyio.to_thread.run_sync(lambda: (top / PASST_LOG_NAME).open("wb")) as log:
+        with await anyio.to_thread.run_sync(lambda: (host / PASST_LOG_NAME).open("wb")) as log:
             process = await anyio.open_process(
                 [
                     str(passt),

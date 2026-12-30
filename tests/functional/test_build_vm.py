@@ -177,6 +177,25 @@ async def test_a_build_in_the_vm_registers_what_the_namespaces_register(tmp_path
     assert "vm-top> built" in log
 
 
+async def test_keep_failed_keeps_the_image_of_the_build_directory(tmp_path: Path) -> None:
+    """The guest builds on an image, so a failed build's files are in it."""
+    expr = (
+        'derivation { name = "vm-fails"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        'args = [ "-c" "echo what-the-builder-made > made; exit 1" ]; }'
+    )
+    async with _serve(tmp_path, "vm", BuildVmSpec(memory_mib=512, cpus=1)) as url:
+        _rc, _out, err, _both = await run_subproc(
+            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--keep-failed", "--expr", expr],
+            expected_retcode=1,
+        )
+    [kept] = [line.split('"')[1] for line in err.splitlines() if "keeping build directory" in line]
+    top = Path(kept).parent
+    assert top.stat().st_mode & 0o777 == 0o755
+    with (top / "build.xfs").open("rb") as image:
+        assert image.read(4) == b"XFSB"
+    assert not [p for p in top.parent.iterdir() if "-host-" in p.name]
+
+
 async def test_the_builder_runs_on_the_guest_kernel(tmp_path: Path) -> None:
     """The proof that the VM ran the build: the namespaces share the host's kernel, and the guest has its own."""
     async with _serve(tmp_path, "vm", BuildVmSpec(memory_mib=512, cpus=1)) as url:

@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -31,6 +32,7 @@ from ..drv_parser import REAPI
 from ..hintfmt import magenta
 from . import cgroup as build_cgroup, users as build_users
 from .darwin_vm import DarwinBuildVm
+from .guest_file import read_guest_usage
 from .outputs import BuildFailure
 from .restriction import SOCKET_NAME, RestrictionContext
 from .runner import EXIT_NAME as RUNNER_EXIT_NAME, STATUS_NAME as RUNNER_STATUS_NAME, RunnerSandbox, drv_refusal
@@ -96,10 +98,21 @@ class BuildPaths:
     chroot_parent: Path | None
     root: Path | None
     """The chroot's root; ``None`` for a build without the chroot."""
+    host: Path | None = None
+    """The directory of :meth:`host_dir`, once something asked for it."""
+    image: Path | None = None
+    """A build VM's image of the build directory, in :attr:`host`: what the builder made is there, not in :attr:`tmp`."""
+
+    def host_dir(self) -> Path:
+        """A directory beside the top directory for what a build VM's host side uses. No share shows it: the guest
+        writes the top directory. Blocking."""
+        if self.host is None:
+            self.host = Path(tempfile.mkdtemp(prefix=f"{self.top.name}-host-", dir=self.top.parent))
+        return self.host
 
     async def remove(self, helpers: Helpers | None) -> None:
         await anyio.to_thread.run_sync(self._close)
-        paths = [path for path in (self.chroot_parent, self.top) if path is not None]
+        paths = [path for path in (self.host, self.chroot_parent, self.top) if path is not None]
         if helpers is not None and self.chroot_parent is not None and await helpers.remove(paths):
             return
         for path in paths:
@@ -112,11 +125,19 @@ class BuildPaths:
 
     def keep(self) -> None:
         """``cleanupBuild(false)`` with ``keep-failed`` (``derivation-builder.cc:1697``): the chroot goes, the build
-        directory stays for anyone to read."""
-        if self.chroot_parent is not None:
-            delete_path(self.chroot_parent)
+        directory stays for anyone to read. A build VM's image of it goes into the top directory."""
+        if self.image is not None and self.image.exists():
+            kept = self.top / self.image.name
+            # The guest writes the top directory, and may have anything under this name.
+            delete_path(kept)
+            self.image.rename(kept)
+        for path in (self.host, self.chroot_parent):
+            if path is not None:
+                delete_path(path)
         self.top.chmod(0o755)
-        self.tmp.chmod(0o755)
+        # A build VM's guest may have removed it, or put a symlink there, which `chmod` follows.
+        if self.tmp.is_dir() and not self.tmp.is_symlink():
+            self.tmp.chmod(0o755)
 
 
 @dataclass
@@ -361,16 +382,17 @@ class VmSite(BuildSite):
         user: build_users.BuildUser | None,
     ) -> Endpoint:
         # The guest's init listens in the build directory, and the image holds no host socket.
+        host = await anyio.to_thread.run_sync(paths.host_dir)
         restriction = RestrictionContext(
             inputs,
             None,
             files_of,
             submitting=submitting,
             repairing=repairing,
-            reveal=functools.partial(vm_allow, paths.top, self.real_store_dir),
+            reveal=functools.partial(vm_allow, host, self.real_store_dir),
         )
-        controls = await anyio.to_thread.run_sync(listen, paths.top / VM_CONTROL_SOCKET_NAME)
-        listener = await anyio.to_thread.run_sync(listen, paths.top / VM_BUILDER_SOCKET_NAME)
+        controls = await anyio.to_thread.run_sync(listen, host / VM_CONTROL_SOCKET_NAME)
+        listener = await anyio.to_thread.run_sync(listen, host / VM_BUILDER_SOCKET_NAME)
         group = await stack.enter_async_context(anyio.create_task_group())
         stack.callback(group.cancel_scope.cancel)
         group.start_soon(_attach_control, controls, restriction)
@@ -400,7 +422,8 @@ class VmSite(BuildSite):
         if self.network:
             if self.vm.passt is None:
                 raise ValueError("a build VM without passt has no network")
-            self.net_fd = await stack.enter_async_context(vm_uplink(self.vm.passt, paths.top))
+            host = await anyio.to_thread.run_sync(paths.host_dir)
+            self.net_fd = await stack.enter_async_context(vm_uplink(self.vm.passt, host))
 
     def refusal(self) -> str | None:
         if (file := vm_unshareable(self.sources, self.real_store_dir)) is not None:
@@ -418,11 +441,13 @@ class VmSite(BuildSite):
     async def launch(self, paths: BuildPaths, spec_file: Path, cgroup: Path | None, *, recursive: bool) -> Launch:
         if paths.chroot_parent is None:
             raise ValueError("a build VM runs the sandbox only")
-        await self.vm.make_disk(paths.top, paths.tmp)
+        host = await anyio.to_thread.run_sync(paths.host_dir)
+        paths.image = await self.vm.make_disk(host, paths.tmp)
         # `argv` stats the sources and writes the guest's files.
         argv = await anyio.to_thread.run_sync(
             lambda: self.vm.argv(
                 top=paths.top,
+                host=host,
                 chroot_parent=paths.chroot_parent,
                 real_store_dir=self.real_store_dir,
                 visible=self.visible,
@@ -436,8 +461,8 @@ class VmSite(BuildSite):
                 tso=self.tso,
             )
         )
-        # libkrun connects to the host's sockets by their names in the top directory.
-        return Launch(argv, [] if self.net_fd is None else [self.net_fd], paths.top)
+        # libkrun connects to the host's sockets by their names in this directory.
+        return Launch(argv, [] if self.net_fd is None else [self.net_fd], host)
 
     def setup_error(self, paths: BuildPaths, launch: Launch) -> str:
         return vm_status(paths.top)
@@ -455,7 +480,7 @@ class VmSite(BuildSite):
         # The helper's process makes the status file, so it tells a guest that stopped while booting from one
         # that stopped under the builder. So does the VMM's CPU time.
         started = "after" if (paths.top / VM_STATUS_NAME).exists() else "before"
-        vmm = read_usage(paths.top / VMM_USAGE_NAME)
+        vmm = _vmm_usage(paths)
         cpu = "" if vmm is None else f", its VMM used {(vmm.cpu_user_us + vmm.cpu_system_us) / 1e6:.2f} s of CPU"
         return BuildFailure(
             BuildResultStatus.MISC_FAILURE,
@@ -466,14 +491,18 @@ class VmSite(BuildSite):
     async def usage(
         self, paths: BuildPaths, cgroup: Path | None, samples: tuple[UsageSample, ...]
     ) -> BuildUsage | None:
-        usage = await anyio.to_thread.run_sync(read_usage, paths.top / USAGE_NAME)
+        usage = await anyio.to_thread.run_sync(read_guest_usage, paths.top / USAGE_NAME)
         if cgroup is None:
-            host = await anyio.to_thread.run_sync(read_usage, paths.top / VMM_USAGE_NAME)
+            host = await anyio.to_thread.run_sync(_vmm_usage, paths)
         else:
             host = await anyio.to_thread.run_sync(build_cgroup.read, cgroup)
         if usage is not None and host is not None:
             return with_host(usage, host)
         return usage
+
+
+def _vmm_usage(paths: BuildPaths) -> BuildUsage | None:
+    return None if paths.host is None else read_usage(paths.host / VMM_USAGE_NAME)
 
 
 @dataclass
@@ -505,28 +534,29 @@ class DarwinVmSite(BuildSite):
         repairing: bool,
         user: build_users.BuildUser | None,
     ) -> Endpoint:
-        """The host's socket, as for a build on the host; the guest relays its own to it. A path the builder adds
-        joins the store share's allowlist."""
+        """The host's socket, to which the guest relays the builder's. A path the builder adds joins the store share's
+        allowlist."""
+        host = await anyio.to_thread.run_sync(paths.host_dir)
         restriction = RestrictionContext(
             inputs,
             None,
             files_of,
             submitting=submitting,
             repairing=repairing,
-            reveal=functools.partial(vm_allow, paths.top, self.real_store_dir),
+            reveal=functools.partial(vm_allow, host, self.real_store_dir),
             binds=False,
         )
-        listener = await anyio.to_thread.run_sync(listen, paths.tmp / SOCKET_NAME)
-        await anyio.to_thread.run_sync(build_users.chown_to, user, paths.tmp / SOCKET_NAME)
-        return Endpoint(listener, restriction)
+        return Endpoint(await anyio.to_thread.run_sync(listen, host / VM_BUILDER_SOCKET_NAME), restriction)
 
     def configure(self, spec: ChildSpec, sample_seconds: float) -> None:
         """The helper measures with ``wait4``, as on a darwin host."""
 
     async def launch(self, paths: BuildPaths, spec_file: Path, cgroup: Path | None, *, recursive: bool) -> Launch:
         visible = frozenset(str(self.real_store_dir / path.name) for path in self.visible)
+        host = await anyio.to_thread.run_sync(paths.host_dir)
         job = self.vm.write_job(
             paths,
+            host,
             spec_file,
             self.real_store_dir,
             visible,
@@ -553,8 +583,8 @@ class DarwinVmSite(BuildSite):
     async def usage(
         self, paths: BuildPaths, cgroup: Path | None, samples: tuple[UsageSample, ...]
     ) -> BuildUsage | None:
-        usage = read_usage(paths.top / USAGE_NAME)
-        host = read_usage(paths.top / VMM_USAGE_NAME)
+        usage = read_guest_usage(paths.top / USAGE_NAME)
+        host = _vmm_usage(paths)
         if usage is not None and host is not None:
             return with_host(usage, host)
         return usage

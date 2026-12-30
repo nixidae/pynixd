@@ -54,7 +54,7 @@ DRV = StorePath("/nix/store/cccccccccccccccccccccccccccccccc-x.drv")
 
 
 def _ended(top: Path) -> BuildFailure | BuilderFailed | None:
-    paths = BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None)
+    paths = BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None, host=top / "host")
     return VmSite(VM, REAL, VISIBLE, ()).ended(paths, DRV, 0)
 
 
@@ -79,7 +79,8 @@ def test_a_vm_that_stopped_with_no_word_says_how_far_it_got(tmp_path: Path) -> N
     assert "stopped before the init started the helper" in failure.message
     assert "pynixd-krun exited with 0)" in failure.message
     (tmp_path / "vm-status").touch()
-    (tmp_path / "vm-usage.json").write_text(
+    (tmp_path / "host").mkdir()
+    (tmp_path / "host/vm-usage.json").write_text(
         '{"source": "rusage", "cpu_user_us": 1500000, "cpu_system_us": 250000, '
         '"peak_memory_bytes": 1, "io_read_bytes": 0, "io_write_bytes": 0}\n'
     )
@@ -335,3 +336,42 @@ async def test_a_build_directory_that_stays_is_closed(tmp_path: Path, monkeypatc
     with pytest.raises(OSError, match="busy"):
         await BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None).remove(None)
     assert top.stat().st_mode & 0o777 == 0
+
+
+async def test_the_hosts_directory_is_beside_the_top_directory_and_goes_with_it(tmp_path: Path) -> None:
+    top = tmp_path / "nix-1"
+    (top / "build").mkdir(parents=True)
+    paths = BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None)
+    host = paths.host_dir()
+    assert host.parent == tmp_path
+    assert host.stat().st_mode & 0o777 == 0o700
+    assert paths.host_dir() == host
+    await paths.remove(None)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_keep_moves_the_image_over_whatever_the_guest_put_there(tmp_path: Path) -> None:
+    top = tmp_path / "nix-1"
+    (top / "build").mkdir(parents=True)
+    paths = BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None)
+    paths.image = paths.host_dir() / "build.xfs"
+    paths.image.write_text("image")
+    (top / "build.xfs").mkdir()
+    (top / "build.xfs/file").touch()
+    (top / "build").rmdir()
+    paths.keep()
+    assert (top / "build.xfs").read_text() == "image"
+    assert [p.name for p in tmp_path.iterdir()] == ["nix-1"]
+
+
+def test_a_kept_build_directory_that_a_guest_replaced_by_a_link_opens_nothing_else(tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.mkdir(mode=0o700)
+    top = tmp_path / "nix-1"
+    top.mkdir()
+    (top / "build").symlink_to(secret)
+    paths = BuildPaths(top=top, tmp=top / "build", chroot_parent=None, root=None)
+    host = paths.host_dir()
+    paths.keep()
+    assert secret.stat().st_mode & 0o777 == 0o700
+    assert not host.exists()
