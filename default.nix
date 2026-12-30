@@ -15,19 +15,22 @@ let
   inherit ((import sources.nixvenv { inherit pkgs sources; }).lib) nixvenv ps;
 
   /*
-    anyio from `fixes-4.14.2` of Lillecarl/anyio: the 4.14.2 that nixpkgs
-    gives the rest of the set, plus fixes meant for upstream.
+    anyio from `fixes-4.14.2` of Lillecarl/anyio: the release 4.14.2,
+    plus fixes meant for upstream.
     `setup_unix_local_socket` stats and unlinks a stale socket file on the
-    event loop upstream (nixidae/nixidae#1547). Not upstream `master`: it
-    failed four wirelog recorder tests and `test_collect` with
-    `InvalidStateError` from `Future.set_result`. The fork's tarball has no
+    event loop upstream (nixidae/nixidae#1547). A unix socket that gets ready as
+    its wait is cancelled raised `InvalidStateError` in the loop until 4.17.0
+    (nixidae/nixidae#2428); the fork has that fix. Not 4.17.0 itself: it
+    moves worker threads to a pool that `operation_parts.py` and
+    `worker_threads.py` cannot read, and it imports its modules on first use,
+    on the event loop (nixidae/nixidae#2436). The fork's tarball has no
     git history for setuptools-scm, so the version is set here. Its suite is
     not this build's to run. No nixpkgs patch either: a consumer's newer
     nixpkgs patches `tests/streams/test_tls.py` with agronholm/anyio 818e4ac,
     which does not apply to the fork's tree; a fix the fork needs is a commit
     on the fork.
   */
-  anyioVersion = "4.14.2+lillecarl.2";
+  anyioVersion = "4.14.2+lillecarl.3";
   anyio = pkgs.python3Packages.anyio.overridePythonAttrs {
     version = anyioVersion;
     src = sources.anyio;
