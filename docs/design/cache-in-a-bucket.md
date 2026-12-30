@@ -225,7 +225,7 @@ most of the 3 min away.
 
 | What goes wrong | What says it |
 | --- | --- |
-| restored, empty, or failed | a line in the build's log: `restored the tree KEY from 14:03 (1.3M files, 5.8 GB) in 6 s`, or why not |
+| restored, empty, or failed | a line in the build's log: `restore of the tree 'KEY': from 14:03 UTC, 1300000 files, 25.1 GB, packed 5.8 GB (the seconds of each step, of the slowest pack, and how many packs were asked for again), in 6 s`, or why not |
 | nothing saved | the same, with the reason; `tree_save_failed` in the builder's log. The stored log lacks this line, as it ends with the builder |
 | how long and how much | `pynixd_tree_seconds{what,result}`, `pynixd_tree_bytes_total{what}` |
 | a result taken from the bucket, or published | a line in the build's log, with bytes and seconds |

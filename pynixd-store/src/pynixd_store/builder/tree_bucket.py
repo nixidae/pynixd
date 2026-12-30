@@ -252,9 +252,9 @@ class TreeBucket:
             return _Done(Outcome.HERE, "a build passed in the one on this machine, and the bucket does not have it")
         if mark is not None and mark.generation == head.generation:
             return _Done(Outcome.HERE, "the one on this machine is the bucket's")
-        await self._fill(objects, cache_root, key, head, build, aside)
+        steps = await self._fill(objects, cache_root, key, head, build, aside)
         saved = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(head.saved))
-        return _Done(Outcome.DONE, f"from {saved}, {_amount(head)}", head.packed)
+        return _Done(Outcome.DONE, f"from {saved}, {_amount(head)} ({steps})", head.packed)
 
     async def _head(self, objects: Objects, place: str) -> Head | None:
         content = await objects.read(f"{place}/head.json")
@@ -275,7 +275,8 @@ class TreeBucket:
 
     async def _fill(
         self, objects: Objects, cache_root: Path, key: str, head: Head, build: PluginBuild, aside: list[Path]
-    ) -> None:
+    ) -> str:
+        """Put the tree of *head* in place, and say where the time went."""
         links = await objects.links("GET", _packs(_place(build, key), head.generation, head.packs), LINK_SECONDS)
         free = (await anyio.to_thread.run_sync(shutil.disk_usage, cache_root, limiter=own_thread())).free
         if head.bytes > free:
@@ -289,13 +290,16 @@ class TreeBucket:
                     f"it has {got['files']} files and {got['bytes']} bytes, and the head says {_amount(head)}"
                 )
             await anyio.to_thread.run_sync(lambda: shutil.rmtree(filling / "scratch"), limiter=own_thread())
+            flushing = time.monotonic()
             if build.synced:
                 await anyio.to_thread.run_sync(_sync_disk, filling, abandon_on_cancel=True, limiter=own_thread())
+            flushed = time.monotonic() - flushing
             await anyio.to_thread.run_sync(write_mark, filling, Mark(head.generation), limiter=own_thread())
             place = functools.partial(_put_in_place, cache_root / key, filling, aside)
             # A cancel between the two renames would leave no tree.
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(place, limiter=own_thread())
+        return _steps(got, flushed)
 
     async def _save(self, cache_root: Path, key: str, build: PluginBuild) -> _Done:
         here = cache_root / key
@@ -351,6 +355,16 @@ def _place(build: PluginBuild, key: str) -> str:
 
 def _packs(place: str, generation: str, count: int) -> list[str]:
     return [f"{place}/{generation}/{at:04d}" for at in range(count)]
+
+
+def _steps(got: dict[str, Any], flushed: float) -> str:  # Any: the worker's answer
+    """Where the time of a restore went, for the build's log: a slow one has no other witness on a machine that ends."""
+    steps = got["steps"]
+    return (
+        f"directories {steps['directories']:.1f} s, packs {steps['packs']:.1f} s with half of them in "
+        f"{got['middle_pack']:.1f} s and the slowest in {got['slowest_pack']:.1f} s, {got['again']} asked for again, "
+        f"directory times {steps['directory_times']:.1f} s, count {steps['count']:.1f} s, flush {flushed:.1f} s"
+    )
 
 
 def _amount(head: Head) -> str:

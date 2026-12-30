@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
@@ -308,8 +309,9 @@ def _said(fd: int) -> str:
         os.close(fd)
 
 
-def _retried(do: Callable[[], None]) -> None:
-    """*do*, again after a failure. Not by `curl --retry`: it would write a part of the pack into the pipe twice."""
+def _retried(do: Callable[[], None]) -> int:
+    """*do*, again after a failure, and how often it failed. Not by `curl --retry`: it would write a part of the pack into the pipe
+    twice."""
     for attempt in range(1, ATTEMPTS + 1):
         try:
             do()
@@ -318,7 +320,8 @@ def _retried(do: Callable[[], None]) -> None:
                 raise
             time.sleep(attempt / 2)
         else:
-            return
+            return attempt - 1
+    raise AssertionError("unreachable")
 
 
 class Tools:
@@ -361,8 +364,11 @@ class Tools:
         finally:
             scratch.unlink(missing_ok=True)
 
-    def fetch(self, link: str) -> None:
-        _retried(lambda: _pipe(self.curl, [*self.zstd, "-dc"], self.unpack, given=_as_config(link)))
+    def fetch(self, link: str) -> tuple[float, int]:
+        """Unpack one pack. The seconds it took, and how often it was asked for again."""
+        started = time.monotonic()
+        again = _retried(lambda: _pipe(self.curl, [*self.zstd, "-dc"], self.unpack, given=_as_config(link)))
+        return time.monotonic() - started, again
 
 
 def _as_config(link: str) -> bytes:
@@ -417,14 +423,28 @@ def restore(job: Job) -> None:
     tools = Tools(job)
     directories, *rest = job["links"]
     kept = Path(SCRATCH, "directories")
-    _retried(lambda: _pipe(tools.curl, given=_as_config(directories), out=kept))
+    at = [time.monotonic()]
+    again = _retried(lambda: _pipe(tools.curl, given=_as_config(directories), out=kept))
     place = ([*tools.zstd, "-dc", str(kept)], tools.unpack)
     _pipe(*place)
-    in_threads(job["workers"], [lambda link=link: tools.fetch(link) for link in rest])
+    at.append(time.monotonic())
+    packs = sorted(in_threads(job["workers"], [lambda link=link: tools.fetch(link) for link in rest])) or [(0.0, 0)]
+    at.append(time.monotonic())
     _pipe(*place)
     kept.unlink()
+    at.append(time.monotonic())
     counts = scan(TREE, job["workers"], _count, lambda part: part[2])
-    answer(files=sum(part[0] for part in counts), bytes=sum(part[1] for part in counts))
+    at.append(time.monotonic())
+    answer(
+        files=sum(part[0] for part in counts),
+        bytes=sum(part[1] for part in counts),
+        steps=dict(
+            zip(("directories", "packs", "directory_times", "count"), (b - a for a, b in pairwise(at)), strict=True)
+        ),
+        middle_pack=packs[len(packs) // 2][0],
+        slowest_pack=packs[-1][0],
+        again=again + sum(tries for _seconds, tries in packs),
+    )
 
 
 def _namespaces(job: Job) -> None:

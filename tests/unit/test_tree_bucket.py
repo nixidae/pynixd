@@ -713,6 +713,8 @@ async def test_a_pack_that_fails_once_is_sent_again(
     async with two.build(passed=False) as tree:
         assert _listing(tree) == _listing(one.tree)
     assert len(failed) == 2, "the control: the directories, and the files"
+    again = 2 if method == "GET" else 0
+    assert f" s, {again} asked for again, " in two.said[0], "a slow restore says whether its connections failed"
 
 
 async def test_a_worker_that_is_killed_fails_no_build(
