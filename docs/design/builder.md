@@ -510,7 +510,8 @@ the build directory's image moves into the top directory.
 
 The darwin build VM keeps its host files apart too, and moves only the outputs
 of its derivation into the store. Do not take it for a boundary against a
-hostile guest kernel: its file server has fewer checks than libkrun's.
+hostile guest kernel: its file server checks names and the allowlist as
+libkrun's does, and no filter confines the server itself.
 
 ### The build VM on a Mac
 
