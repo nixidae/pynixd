@@ -108,6 +108,7 @@ design/plugins
 design/rules
 design/build-terms
 design/cache-in-a-bucket
+design/inputs-in-the-bucket
 design/slow-operations
 design/unsynced-paths
 design/waits
