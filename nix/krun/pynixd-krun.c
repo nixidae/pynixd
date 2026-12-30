@@ -105,8 +105,8 @@ static bool push_to_stderr(void *userdata, KrunStr s)
     return true;
 }
 
-static KrunVtableHandle stderr_writer =
-    KRUN_VTABLE_HANDLE(KRUN_PUSH_STR_TYPE_TAG, ((KrunPushStrVtable){.drop = NULL, .push = push_to_stderr}), NULL);
+static const KrunPushStrVtable stderr_writer_vtable = KRUN_VTABLE(KrunPushStrVtable, .drop = NULL, .push = push_to_stderr);
+static KrunVtableHandle stderr_writer = KRUN_TEMP_OBJ(KRUN_PUSH_STR_TYPE_TAG, &stderr_writer_vtable, NULL);
 
 #define CHECK(call)                                       \
     err = NULL;                                           \
@@ -273,7 +273,7 @@ static int add_dirs(KrunFsOverlay overlay, const char *path)
                 return 1;
             }
             dirs[ndirs++] = strdup(copy);
-            CHECK(krun_fs_overlay_add_dir(overlay, KRUN_STR(copy), 0755, &err));
+            CHECK(krun_fs_overlay_add_dir(overlay, KRUN_PATH(copy), 0755, &err));
         }
         *slash = saved;
         if (end)
@@ -286,7 +286,7 @@ static int add_dirs(KrunFsOverlay overlay, const char *path)
 static int add_file(KrunFsOverlay overlay, const char *path, const char *data, size_t len, uint32_t mode)
 {
     KrunError err;
-    CHECK(krun_fs_overlay_add_file(overlay, KRUN_STR(path), ((KrunBytes){.data = (const uint8_t *)data, .len = len}),
+    CHECK(krun_fs_overlay_add_file(overlay, KRUN_PATH(path), ((KrunBytes){.data = (const uint8_t *)data, .len = len}),
                                    mode, false, &err));
     return 0;
 }
@@ -545,16 +545,16 @@ int main(int argc, char *argv[])
             /* Store paths never change, so the guest's cache of them never goes
              * stale: Always. Auto drops a DAX mapping in use on open, and the
              * guest takes a SIGBUS (smol-machines/smolvm#1741). */
-            CHECK(KrunFsDevice fs = krun_fs_device_new_read_only(KRUN_STR(tag), KRUN_STR(shares[i].dir), &err));
+            CHECK(KrunFsDevice fs = krun_fs_device_new_read_only(KRUN_STR(tag), KRUN_PATH(shares[i].dir), &err));
             krun_fs_device_set_dax_window_size(fs, (uint64_t)dax_window);
             CHECK(krun_fs_device_set_cache_policy(fs, KRUN_CACHE_POLICY_ALWAYS, &err));
-            CHECK(krun_fs_device_set_allowlist_file(fs, KRUN_STR(shares[i].allowlist), &err));
+            CHECK(krun_fs_device_set_allowlist_file(fs, KRUN_PATH(shares[i].allowlist), &err));
             CHECK(krun_fs_device_set_negative_timeout_ms(fs, (uint64_t)negative_timeout, &err));
             krun_mmio_device_manager_add(devices, fs);
         } else {
-            CHECK(KrunFsDevice fs = krun_fs_device_new(KRUN_STR(tag), KRUN_STR(shares[i].dir), &err));
+            CHECK(KrunFsDevice fs = krun_fs_device_new(KRUN_STR(tag), KRUN_PATH(shares[i].dir), &err));
             if (shares[i].allowlist) {
-                CHECK(krun_fs_device_set_allowlist_file(fs, KRUN_STR(shares[i].allowlist), &err));
+                CHECK(krun_fs_device_set_allowlist_file(fs, KRUN_PATH(shares[i].allowlist), &err));
             }
             krun_mmio_device_manager_add(devices, fs);
         }
@@ -562,7 +562,7 @@ int main(int argc, char *argv[])
 
 #ifndef __linux__
     if (rosetta != NULL) {
-        CHECK(KrunFsDevice fs = krun_fs_device_new_read_only(KRUN_STR("rosetta"), KRUN_STR(rosetta), &err));
+        CHECK(KrunFsDevice fs = krun_fs_device_new_read_only(KRUN_STR("rosetta"), KRUN_PATH(rosetta), &err));
         CHECK(krun_fs_device_set_rosetta(fs, true, &err));
         krun_mmio_device_manager_add(devices, fs);
     }
@@ -572,7 +572,7 @@ int main(int argc, char *argv[])
     for (int i = 0; i < ndisks; i++) {
         char id[16];
         snprintf(id, sizeof id, "disk%d", i);
-        CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR(id), KRUN_STR(disks[i].image), KRUN_DISK_FORMAT_RAW, &err));
+        CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR(id), KRUN_PATH(disks[i].image), KRUN_DISK_FORMAT_RAW, &err));
         krun_block_device_set_sync_mode(blk, KRUN_SYNC_MODE_NONE);
         krun_mmio_device_manager_add(devices, blk);
     }
@@ -581,7 +581,7 @@ int main(int argc, char *argv[])
         /* Locally administered, as passt's own default guest MAC. */
         static const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
         CHECK(KrunNetDevice nic =
-                  krun_net_device_new_unixstream_fd(KRUN_STR("eth0"), (int)net_fd, KRUN_BYTES(mac), NET_FEATURES, 0, &err));
+                  krun_net_device_new_unixstream_fd(KRUN_STR("eth0"), (int)net_fd, mac, NET_FEATURES, 0, &err));
         krun_mmio_device_manager_add(devices, nic);
     }
 
@@ -589,7 +589,7 @@ int main(int argc, char *argv[])
         /* The guest's cid; the host is 2. */
         CHECK(KrunVsockDevice vsock_dev = krun_vsock_device_new(3, 0, &err));
         for (int i = 0; i < nports; i++)
-            krun_vsock_device_add_unix_port(vsock_dev, FIRST_PORT + i, KRUN_STR(ports[i].socket), false);
+            krun_vsock_device_add_unix_port(vsock_dev, FIRST_PORT + i, KRUN_PATH(ports[i].socket), false);
         krun_mmio_device_manager_add(devices, vsock_dev);
     }
 
@@ -602,7 +602,7 @@ int main(int argc, char *argv[])
     KrunPayload payload;
     if (kernel != NULL) {
         /* libkrun's default command line, which a payload with its own replaces. */
-        CHECK(payload = krun_payload_load_external(KRUN_STR(kernel), KRUN_KERNEL_FORMAT_RAW, (KrunStr){0},
+        CHECK(payload = krun_payload_load_external(KRUN_PATH(kernel), KRUN_KERNEL_FORMAT_RAW, (KrunPath){0},
                                                    KRUN_STR("reboot=k panic=-1 panic_print=0 nomodule console=hvc0 "
                                                             "rootfstype=virtiofs rw quiet no-kvmapf"),
                                                    &err));
@@ -615,18 +615,17 @@ int main(int argc, char *argv[])
         krun_payload_append_cmdline(payload, KRUN_STR(extra));
 
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, (uint8_t)cpus, &err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, (uint32_t)memory, &err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
+    CHECK(krun_vmm_builder_vcpus(builder, (uint8_t)cpus, &err));
+    CHECK(krun_vmm_builder_ram_mib(builder, (uint32_t)memory, &err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
 #ifndef __linux__
     if (tso) {
-        CHECK(krun_vmm_builder_tso(&builder, true, &err));
+        CHECK(krun_vmm_builder_tso(builder, true, &err));
     }
 #endif
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &err));
-    krun_vmm_run(vmm);
-    fprintf(stderr, "pynixd-krun: the VMM's event loop ended\n");
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &err));
+    CHECK(krun_vmm_run_and_exit(vmm, &err));
     return 1;
 }

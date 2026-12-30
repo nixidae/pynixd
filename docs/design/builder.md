@@ -372,8 +372,8 @@ build's observation, and a pynixd peer gets it in `BuildResult.resources`.
 - **A VM build** has a cgroup in the guest. The guest's init makes it and
   gives it to the build's uid, and the helper reads it into the usage file and
   samples it on its event loop: after `unshare(CLONE_NEWPID)` the helper can
-  start no thread. pynixd's libkrunfw sets `CONFIG_PSI`, which the stock x86_64
-  config leaves out. The record also holds the VMM's host cost, in `host_*`
+  start no thread. The stall times need `CONFIG_PSI`, which libkrunfw 6 sets.
+  The record also holds the VMM's host cost, in `host_*`
   fields: its CPU time holds the guest's vCPUs, and its memory the guest's RAM,
   so the two never add. The VMM joins a host cgroup of the build when there is
   one. Otherwise the launcher forks it and writes its `wait4` rusage, because

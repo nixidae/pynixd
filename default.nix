@@ -429,7 +429,7 @@ let
   };
   vivarium = import sources.vivarium { inherit pkgs sources; };
   vivariumLib = vivarium.lib;
-  krun = pkgs.callPackage ./nix/krun/package.nix { inherit (vivarium.packages) libkrun; };
+  krun = pkgs.callPackage ./nix/krun/package.nix { inherit (vivarium.packages) libkrun libkrunfw; };
   buildbarn = pkgs.callPackages ./nix/buildbarn { };
   inherit (buildbarn) siso;
   remoteCompile = pkgs.callPackage ./nix/buildbarn/remote-compile.nix { };

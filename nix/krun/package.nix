@@ -5,7 +5,7 @@
   On Linux libkrun loads libkrunfw, the guest kernel, with `dlopen` by name,
   so the wrapper puts libkrunfw on the library path. libkrunfw is a Linux
   library, so on macOS the launcher boots the arm64 Image an aarch64-linux
-  build of `kernel` installs (`--kernel`), and the binary carries the
+  build of `libkrunfw` installs (`--kernel`), and the binary carries the
   hypervisor entitlement. The init is static: the root it runs from holds no
   other file.
 */
@@ -19,24 +19,6 @@
   darwin,
 }:
 let
-  # A build's stall times read its guest cgroup's pressure files, and libkrunfw's
-  # x86_64 config alone leaves PSI out (aarch64 and riscv64 set it).
-  # nixidae/nixidae#1187.
-  kernel = libkrunfw.overrideAttrs (
-    old:
-    {
-      postPatch = old.postPatch + ''
-        substituteInPlace config-libkrunfw_x86_64 \
-          --replace-fail '# CONFIG_PSI is not set' 'CONFIG_PSI=y'
-      '';
-    }
-    // lib.optionalAttrs stdenv.hostPlatform.isAarch64 {
-      # The kernel libkrunfw bundles, as a file for a macOS host's `--kernel`.
-      postInstall = (old.postInstall or "") + ''
-        install -D -m 444 linux-*/arch/arm64/boot/Image $out/share/libkrunfw/Image
-      '';
-    }
-  );
   init = pkgsStatic.stdenv.mkDerivation {
     name = "pynixd-krun-init";
     src = ./init.c;
@@ -78,12 +60,15 @@ stdenv.mkDerivation {
         runHook preInstall
         install -D pynixd-krun $out/libexec/pynixd-krun
         makeBinaryWrapper $out/libexec/pynixd-krun $out/bin/pynixd-krun \
-          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ kernel ]}
+          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ libkrunfw ]}
         runHook postInstall
       '';
   # Stripping drops the signature, and with it the hypervisor entitlement.
   dontStrip = stdenv.hostPlatform.isDarwin;
-  passthru = { inherit init kernel; };
+  passthru = {
+    inherit init;
+    kernel = libkrunfw;
+  };
   meta = {
     description = "A build guest for pynixd, on libkrun";
     mainProgram = "pynixd-krun";
