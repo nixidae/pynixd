@@ -308,8 +308,9 @@ class TracingSettings(BaseModel):
     service_name: str = "pynixd"
     """The ``service.name`` of each span."""
 
-    queue_size: int = Field(default=2048, ge=1)
-    """Ended spans the exporter's thread holds. Past it, new spans are dropped."""
+    queue_size: int = Field(default=8192, ge=1)
+    """Ended spans the exporter's thread holds. Past it, each new span drops the oldest one, and
+    ``pynixd_tracing_spans_dropped_total`` counts it. A busy host ends about 6,000 in 5 s."""
 
     schedule_delay: float = Field(default=5.0, gt=0)
     """Seconds between two exports, unless a full batch goes first."""

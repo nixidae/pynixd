@@ -3,7 +3,7 @@
 The loop only starts and ends spans. An ended span goes into the batch
 processor's queue, and the processor's own thread encodes and sends it, so no
 export work runs on the loop. The queue is bounded: past :attr:`queue_size` the
-processor drops spans.
+processor drops spans, and :class:`_Drops` counts them.
 
 Each span gets its parent as an explicit context, never through
 :mod:`contextvars`: a build crosses tasks, and a context attached in one task cannot
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -24,17 +25,19 @@ from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+from . import metrics
 from .operation_parts import Parts, opened
 from .tracing import BuildTrace, Ending, OpTrace, Phase, Tracing
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from opentelemetry.context import Context
+    from opentelemetry.sdk.trace import ReadableSpan
     from opentelemetry.trace import Span, Tracer
 
     from pynixd_store.build_stats import BuildObservation
@@ -44,6 +47,9 @@ if TYPE_CHECKING:
     from .tracing import AttributeValue, SessionIdentity
 
 log = structlog.get_logger(__name__)
+
+_BATCH = 512
+"""Spans in one request, the SDK's default. It refuses a queue that is shorter than a batch."""
 
 _PROPAGATOR = TraceContextTextMapPropagator()
 """W3C trace context: what ``open-telemetry`` carries on the daemon protocol, as Determinate's Nix sends it."""
@@ -363,6 +369,60 @@ class OtelBuildTrace(BuildTrace):
         self._wait_reason = None
 
 
+_DROPS_LOGGED_EVERY = 60.0
+"""Seconds between two lines about dropped spans."""
+
+
+class _Drops:
+    """What the batch processor tells of its queue (its ``ProcessorMetricsT``). The queue drops on the thread that
+    ends the span, so this only counts there."""
+
+    def __init__(self, queue_size: int) -> None:
+        self._queue_size = queue_size
+        self._untold = 0
+        self._told_at = -math.inf
+
+    def register_queue_size(self, get_queue_size: Callable[[], int]) -> None:
+        """Nothing here reads the length."""
+
+    def finish_items(self, count: int, error: Exception | None) -> None:
+        """A batch left the queue: the end of a burst is told here."""
+        self._tell()
+
+    def drop_items(self, count: int) -> None:
+        metrics.TRACING_SPANS_DROPPED.inc(count)
+        self._untold += count
+        self._tell()
+
+    def _tell(self) -> None:
+        now = time.monotonic()
+        if self._untold and now - self._told_at >= _DROPS_LOGGED_EVERY:
+            untold, self._untold, self._told_at = self._untold, 0, now
+            log.warning("tracing_spans_dropped", dropped=untold, queue_size=self._queue_size)
+
+
+class _Counting(SpanExporter):
+    """*inner*, with each span that it does not deliver counted: it left the queue and nobody sends it again."""
+
+    def __init__(self, inner: SpanExporter) -> None:
+        self._inner = inner
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        result = SpanExportResult.FAILURE
+        try:
+            result = self._inner.export(spans)
+        finally:
+            if result is not SpanExportResult.SUCCESS:
+                metrics.TRACING_SPANS_DROPPED.inc(len(spans))
+        return result
+
+    def shutdown(self) -> None:
+        self._inner.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._inner.force_flush(timeout_millis)
+
+
 class OtelTracing(Tracing):
     def __init__(self, provider: TracerProvider, shutdown_timeout: float, slow_op_seconds: float) -> None:
         self.provider = provider
@@ -383,14 +443,16 @@ class OtelTracing(Tracing):
             resource=Resource.create({"service.name": settings.service_name}),
             shutdown_on_exit=False,
         )
-        provider.add_span_processor(
-            BatchSpanProcessor(
-                exporter,
-                max_queue_size=settings.queue_size,
-                schedule_delay_millis=settings.schedule_delay * 1000,
-                export_timeout_millis=settings.export_timeout * 1000,
-            )
+        processor = BatchSpanProcessor(
+            _Counting(exporter),
+            max_queue_size=settings.queue_size,
+            max_export_batch_size=min(_BATCH, settings.queue_size),
+            schedule_delay_millis=settings.schedule_delay * 1000,
+            export_timeout_millis=settings.export_timeout * 1000,
         )
+        # The SDK's own way asks for a meter provider and an environment variable, and gives no Prometheus counter.
+        processor._batch_processor._metrics = _Drops(settings.queue_size)  # noqa: SLF001
+        provider.add_span_processor(processor)
         tracing = cls(provider, settings.shutdown_timeout, settings.slow_op_seconds)
         # The SDK's first span imports and compiles what the loop must not. A provider with no processor sends
         # nothing.

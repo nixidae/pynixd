@@ -63,6 +63,7 @@ Start with these:
 | `pynixd_store_build_limit` | the build limit of each store |
 | `pynixd_gc_last_success_timestamp_seconds` | when the collector last finished |
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
+| `pynixd_tracing_spans_dropped_total` | trace spans lost because the collector is slow or down |
 | `pynixd_worker_thread_wait_seconds_total` | if file work waits because all worker threads are taken |
 | `pynixd_worker_thread_seconds_total` | what the worker threads do, by `use`. The database has its own threads |
 | `pynixd_db_use_seconds_total` | where the time of the store database goes, by `use` and `kind`. [Slow operations](#why-an-operation-was-slow) explains the kinds |

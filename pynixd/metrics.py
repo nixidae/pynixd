@@ -149,6 +149,11 @@ QUEUE_WAIT_DURATION = Histogram(
     buckets=(1, 5, 10, 30, 60, 120, 300),
 )
 
+TRACING_SPANS_DROPPED = Counter(
+    "pynixd_tracing_spans_dropped_total",
+    "Trace spans that never reached the collector: the queue to it was full, or it did not take them",
+)
+
 BUILDS_COMPLETED = Counter(
     "pynixd_builds_completed_total",
     "Total number of builds completed",

@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, cast
 
 import anyio
 import pytest
+import structlog
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
+from pynixd import metrics
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.config import TracingSettings
 from pynixd.health import StallWatchdog
@@ -30,7 +32,7 @@ from pynixd.serde import (
     StorePath,
 )
 from pynixd.tracing import NO_OP_TRACE, NO_TRACE, NO_TRACING, Ending, Phase, SessionIdentity
-from pynixd.tracing_otel import OtelTracing
+from pynixd.tracing_otel import OtelTracing, _Drops
 from pynixd_store.build_stats import BuildObservation
 from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_placer
 
@@ -173,6 +175,8 @@ async def test_each_attempt_carries_what_it_cost(traced: Traced) -> None:
     killed = BuildObservation(store_id="n1", status=3, cores=16, oom_kills=1, peak_memory_bytes=1 << 34)
     build.trace.observed(killed, 41)
     build.reset_for_fewer_cores(8)
+    # Between two attempts: nobody's figures.
+    build.trace.observed(killed, 40)
     build.trace.assigned("n1", attempt=1, cores=8, expected_peak_bytes=None, reason=None)
     build.observation = BuildObservation(
         store_id="n1", status=0, build_ms=9000, cpu_user_us=1_500_400, cpu_system_us=0, io_stall_us=2600
@@ -302,6 +306,52 @@ async def test_a_dead_endpoint_does_not_hold_the_watchdog() -> None:
         await anyio.to_thread.run_sync(tracing.close)
         exporter.answer.set()
         await anyio.to_thread.run_sync(lambda: thread.join(timeout=5))
+
+
+async def test_a_full_queue_counts_what_it_drops() -> None:
+    """The SDK holds the processor's counter in a private attribute: an SDK that moves it fails here."""
+    exporter = Recording()
+    settings = TracingSettings(queue_size=4, shutdown_timeout=0.2, schedule_delay=3600)
+    tracing = await anyio.to_thread.run_sync(lambda: OtelTracing.start(settings, exporter))
+    before = metrics.TRACING_SPANS_DROPPED._value.get()
+    try:
+        with structlog.testing.capture_logs() as lines:
+            for _ in range(4):
+                tracing.span("first", 1, 2, {})
+            assert await anyio.to_thread.run_sync(lambda: exporter.exported.wait(5)), "the exporter took no batch"
+            # It hangs on the first batch now, so these stay in the queue.
+            for _ in range(4 + 3):
+                tracing.span("second", 1, 2, {})
+        assert metrics.TRACING_SPANS_DROPPED._value.get() - before == 3
+        told = [line for line in lines if line["event"] == "tracing_spans_dropped"]
+        assert [(line["dropped"], line["queue_size"]) for line in told] == [(1, 4)], "one line a minute"
+
+        drops = _Drops(4)
+        drops.drop_items(1)
+        drops.drop_items(2)
+        drops._told_at -= 61
+        with structlog.testing.capture_logs() as lines:
+            drops.finish_items(4, None)
+            drops.finish_items(4, None)
+        assert [line["dropped"] for line in lines] == [2], "the rest of a burst, once"
+    finally:
+        await anyio.to_thread.run_sync(tracing.close)
+        exporter.answer.set()
+
+
+async def test_a_batch_that_the_collector_refuses_counts_as_lost() -> None:
+    class Refusing(SpanExporter):
+        def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+            del spans
+            return SpanExportResult.FAILURE
+
+    tracing = await anyio.to_thread.run_sync(lambda: OtelTracing.start(TracingSettings(), Refusing()))
+    before = metrics.TRACING_SPANS_DROPPED._value.get()
+    for _ in range(3):
+        tracing.span("x", 1, 2, {})
+    await anyio.to_thread.run_sync(tracing.close)
+
+    assert metrics.TRACING_SPANS_DROPPED._value.get() - before == 3
 
 
 async def test_the_loop_never_exports_and_a_dead_endpoint_holds_exit_for_the_timeout_only() -> None:
