@@ -301,7 +301,8 @@ async def test_a_slow_operation_shows_its_waits(traced: Traced) -> None:
         async with anyio.create_task_group() as tg:
             tg.start_soon(later)
         tell(_part(0.001, Kind.CONNECTION, "short"))
-        await anyio.sleep(SLOW)
+        # A timer of uvloop fires up to 1 ms early.
+        await anyio.sleep(SLOW + 0.01)
     op.ended()
 
     spans = {span.name: span for span in traced.spans()}
