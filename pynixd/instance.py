@@ -970,6 +970,8 @@ class Server:
             return
         self.draining = True
         log.info("server_draining", limit=self.settings.drain_limit)
+        if self.cold_uploader is not None:
+            self.cold_uploader.wake()
         if self.ctx.scheduler is not None:
             self.ctx.scheduler.starts_no_machines = True
             self.ctx.scheduler.trigger()
@@ -1365,6 +1367,8 @@ class Server:
         await self._stores_opened()
         if await self._cold_store_started(uploader.tier):
             await uploader.run()
+        else:
+            uploader.stop()
 
     async def _cold_store_started(self, tier: ColdTier) -> bool:
         """Wait for the cold store's start to end; whether it serves. The open limit can pass while it starts, and its
@@ -1382,7 +1386,7 @@ class Server:
         (:meth:`Collector.run`), so the drive starts another only once the world changed: the cold tier
         covered what the next run would delete (:meth:`_wait_for_cover`). Without a tier the drive ends.
         At most :attr:`gc_drive_max_runs` runs. nixidae/nixidae#1600. A drain ends the drive after the run in
-        progress: the successor drives too.
+        progress, and its wait: the successor drives too.
         """
         cap = self.ctx.settings.gc_drive_max_runs
         if not await self._over_gc_target():

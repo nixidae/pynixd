@@ -11,6 +11,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import anyio
 import anyio.lowlevel
@@ -18,6 +19,7 @@ import pytest
 from anyio.abc import SocketStream
 from anyio.streams.buffered import BufferedByteReceiveStream
 
+from pynixd.cold_tier import ColdUploader
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSettings, S3BinaryCacheSpec
 from pynixd.handover import (
     BUCKET_LOCATION_FIELDS,
@@ -209,6 +211,25 @@ async def test_a_drain_inside_a_pass_lets_it_finish_and_starts_no_other() -> Non
 async def test_a_drain_between_passes_starts_no_other() -> None:
     started, finished = await _drain_around_a_loop(drain_inside=False)
     assert started == finished
+
+
+async def test_a_drain_wakes_a_drive_that_waits_for_the_cold_tier() -> None:
+    server = _relay_server()
+    uploader = server.cold_uploader = ColdUploader(cast("Any", None), workers=1, poll=3600)
+    woken = anyio.Event()
+
+    async def wait() -> None:
+        await uploader.progress()
+        assert server.draining
+        woken.set()
+
+    async with server._background.running(), server._singleton_loops.running(), anyio.create_task_group() as tg:
+        tg.start_soon(wait)
+        await anyio.wait_all_tasks_blocked()
+        await server.drain()
+        with anyio.fail_after(5):
+            await woken.wait()
+            await server.drained.wait()
 
 
 def test_a_family_the_kernel_lacks_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:

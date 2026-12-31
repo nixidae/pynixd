@@ -296,6 +296,15 @@ class ColdUploader:
         if not self.stopped:
             await self._wake.wait()
 
+    def wake(self) -> None:
+        """End each :meth:`progress` that waits: what its caller reads beside the queue has changed."""
+        self._changed()
+
+    def stop(self) -> None:
+        """Upload nothing from now on, and end each :meth:`progress`."""
+        self.stopped = True
+        self._changed()
+
     async def _follow(self) -> None:
         while True:
             # Polled: a nix-daemon, or the other process of a hand-over, registers paths this process never

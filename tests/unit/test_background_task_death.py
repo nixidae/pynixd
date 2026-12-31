@@ -18,6 +18,7 @@ import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server, instance
+from pynixd.cold_tier import ColdUploader
 from pynixd.config import LocalSocketStoreSpec, StoreSpecBase
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode
 from pynixd_store.store_path import StorePath
@@ -277,6 +278,26 @@ async def test_the_cold_tier_waits_for_its_store_to_start(monkeypatch: pytest.Mo
             assert serves == [], "the cold tier went on before its store started"
             answers.set()
     assert serves == [not fails]
+
+
+@pytest.mark.anyio
+async def test_a_cold_store_that_failed_its_start_holds_no_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its uploader never runs, and a drive to the target waited for an upload with no end."""
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (3600.0, 3600.0))
+    cold = _RefusesStart("cold")
+    server = Server(
+        stores={StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}), cold.store_id: cold},
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    uploader = ColdUploader(cast("Any", SimpleNamespace(cold=cold)), workers=1, poll=3600)
+    with anyio.fail_after(5):
+        async with server, anyio.create_task_group() as tg:
+            tg.start_soon(uploader.progress)
+            await anyio.wait_all_tasks_blocked()
+            await server._cold_upload(uploader)
+    assert uploader.stopped
 
 
 @pytest.mark.parametrize("draining", [True, False])
