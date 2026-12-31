@@ -1,6 +1,6 @@
 # Machines of a pool share one managed store
 
-Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Step 1 is built, and nothing uses it yet. nixidae/nixidae#2444, nixidae/nixidae#2465.
+Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Step 1 is built, and nothing uses it yet. Step 3 is built for today's `results/`. nixidae/nixidae#2444, nixidae/nixidae#2465.
 
 Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
 its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
@@ -18,6 +18,7 @@ By the maintainer, 2026-12-30 and 2026-12-31:
 - The database is Aurora. Its cold start is acceptable.
 - As little work with the database as possible until the machine has finished building. Housekeeping starts when the building is finished and the transfer of the results to the client has begun. Where possible, it blocks nothing.
 - When the housekeeping is done, the machine ends, unless it has new builds.
+- The runs of the housekeeping are recorded, so that it does not run more often than it must.
 - Stock Nix can still read the bucket.
 
 **Consistent** means, at rest: each narinfo names an object that exists, each path that it refers to has a narinfo, and each valid path of the catalog has both.
@@ -107,24 +108,25 @@ S3 costs $0.023 for a GB in a month, so 200 GB cost about $4.60. In return the s
 
 Today a build waits until its large results and inputs are in the bucket. Now it answers as soon as its outputs are registered, and the machine notes the paths.
 
-**It starts** 5 s after the last answer, when no build runs on the machine. The controller reads the results by then. Only now does the machine connect to the database.
+**It starts** 5 s after the last answer, when no build runs on the machine. The controller reads the results by then. Only now does the machine connect to the database, and only when [the record](#the-record-of-the-runs) says that something is due.
 
 **In this order:** the uploads, the last use, the sweep and the collection when the store is too large, the listing when it is due.
 
 **A new build** goes first. The housekeeping ends the path that it is at, stops, and goes on after the build. So nothing that a build does waits for it.
 
-**The notes** are in memory. The machine takes a temporary root for the outputs and the inputs before the build gives up its own. A build that failed or was cancelled leaves no note. An upload that fails loses its note and its root. When pynixd stops, it ends the
+**The notes** are in memory. The machine takes a temporary root for the outputs and the inputs before the build gives up its own. A note that fails, or takes 10 s, is left out, and fails no build. A build that failed or was cancelled leaves no note. An upload that fails loses its note and its root. When pynixd stops, it ends the
 housekeeping before it closes the database.
 
-**The controller** has to know that the machine still works. Each machine sends it a sample of its health every 2 s (`PynixdHostHealthStream`), which already says `leaving`. It gets a field `housekeeping`: absent, working or done, and one line about what was done, for the
+**The controller** has to know that the machine still works. Each machine sends it a sample of its health every 2 s (`PynixdHostHealthStream`), which already says `leaving`. It has a field `housekeeping`: absent, working or done, and one line about what was done, for the
 log of the controller, as the machine's own log ends with it. The machine says "working" before it answers a build that left a note. The field is set when the sample is sent.
 
 **The rule is one condition more:** *a machine that works is not at its end.* It counts for each reason to end a machine without a build: idle, used (`single_use`), and one that lacks what the builds need. Such a machine still counts for `max_instances`.
 
 - `idle_seconds` stays, and counts from the last build, beside the housekeeping. So the time is not added. The large pools get 10 s, today 30. It covers the gap between two builds of one command.
-- The machine ends when that time is over and a sample *after* it says done. The provisioner wakes at the change, and does not wait for its next round.
+- The machine ends when that time is over and it said done at least 1 s after its last build. The samples and the answers share one connection, so such a word is newer than the note. The end of the build is the end of its worker (`Scheduler.pool_build`), as a step of the provisioner can start before it, or miss a short build. The provisioner wakes at the change, and does not wait for its next round.
 - After `housekeeping_seconds` (600) without a build it ends in any case. This is a time of its own, as a guest of another pool does not renew the idle time.
-- Without samples the last known state counts, up to the same limit.
+- Without samples the last known state counts, up to the same limit. A machine that says at its registration that it does this work counts as one that works until its first sample.
+- A pool claims no build for a place that a working machine holds and that takes no more builds.
 - `min_instances` and machines that are paid for stay, as today.
 
 **Old and new together.** The controller allows the late uploads when the machine joins (`Lease`). An older controller does not, and the machine then uploads before its answer, as today. The same field gives the guard on the machine its longer limit.
@@ -136,7 +138,37 @@ An older machine has no field, and ends as today.
 - a build of several steps on one machine runs longer without a copy, as nothing goes up before the last one ends;
 - a second machine that asks for a result in that time does not find it, and builds it again. A pool with one machine does not meet this.
 
-exists: `idle_seconds`, `decide.py` (each reason to end a machine), `SystemHealth.leaving`, `idle_guard.py`. None of them knows of work after the answer.
+The code: `pynixd/housekeeping.py` on the machine, `Held.works_until` in the provisioner. `housekeeping_seconds = 0` turns it off for a pool: a build uploads before its answer again.
+
+### The record of the runs
+
+Aurora costs money from the first connection until 5 minutes after the last one. Most edits write nothing, so most runs would wake it to touch the same few paths again. So the object `housekeeping.json` below `store/` records the last runs:
+
+- the id of the store, as the bucket and the catalog have it;
+- when the last collection ended that could not free enough, because `keep_days` protects the rest;
+- when each closure was touched last, by the hash of its large path, for the last day only.
+
+Each time is one of the database's clock. A time in the future counts as none, as a wrong one would stop the touches of all machines.
+
+The machine reads it first. It connects to the database only when at least one of these is true:
+
+| Due | When |
+| --- | --- |
+| an upload | a large path of the build is not in the bucket |
+| a touch | a closure that the build used has no touch in the last 24 hours. So `keep_days` protects a path for at least one day less than its number, and must be at least 2. The option says so |
+| the listing | the object `last-listing` is older than 7 days |
+
+A collection is no reason to connect: the store grows by uploads only, and a run that uploads is connected. It asks for the size each time, with one query. A collection that freed too little is tried again after 6 hours, not at each upload.
+
+A run that connects also does the sweep, so what a dead machine left does not wait for a full store.
+
+**Only what is certain goes into the record.** A touch is recorded after its COMMIT was confirmed; one with no answer is not. The touch returns the paths that the catalog does not have as valid. They are not recorded, and become an upload that is due: a machine that died between the narinfo and the registration leaves a path that looks complete from the bucket.
+
+After its run it writes the record again, on the condition that it is the version that it read (`If-Match`). When another machine was faster, it reads that one, adds its own times, and tries again, three times at most.
+
+The record only saves work. Without it, with a damaged one or with one of another id, all is due. A record that lost a run makes the next machine do that work once more. A touch that is skipped makes the time in the database older, by a day at most. After a restore of the database from an older copy, the administrator deletes the record: it can name touches that the copy lacks. The guide says so.
+
+exists: `last-listing`, the same idea for the listing alone. A table in the catalog would need the connection that this saves.
 
 ### An add
 
@@ -207,14 +239,14 @@ database would let the listing delete the whole store.
 
 ### Last use
 
-In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
+In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement, when the last touch in [the record](#the-record-of-the-runs) is a day old. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
 for a delete on its way and leaves that path out. Without the lock the foreign key refuses the whole statement, and with a collection of many paths each further try can meet the next one.
 
 A new path starts with the time of its add by the clock of the database, not with the age that it had on the machine.
 
 ### A collection
 
-**When.** In the housekeeping. One query says whether it is due: the store is larger than `capacity`. `keep_days` protects what was used
+**When.** In the housekeeping, when [the record](#the-record-of-the-runs) says that it can be due. One query then says whether it is: the store is larger than `capacity`. `keep_days` protects what was used
 lately, also when the store is too large; the log then says so. The sum costs one query, so no size is recorded after each build.
 
 **Who.** One machine at a time, by an advisory lock of the session. It only saves work: two at once leave a consistent store.
@@ -314,6 +346,9 @@ All with a real PostgreSQL. Each one ends with the checker.
 | a machine is killed at each step of an add and a delete, then another one sweeps and lists | an object, a narinfo or a row that stays |
 | an answer that is lost after the COMMIT | the object of a valid path is deleted |
 | a path is used between plan and delete | deleted although used |
+| ten builds in a row that write nothing; a record that is missing, damaged, of another store, from the future, or written by two machines at once | the database wakes for each build; work that is never done again |
+| a touch whose answer is lost; one of a path that has a narinfo and no valid row | recorded as done, and the path goes while it is in use |
+| three machines that write 40 GB each into a store that lacks 50 GB to its `capacity` | nobody collects |
 | an empty database beside a full bucket | all is deleted |
 | the server stops (`SIGSTOP`), refuses, or ends the sessions, at each step | the build waits past its limit, or fails |
 | a connection that opens after 15 minutes | the login fails |
@@ -325,8 +360,8 @@ As today, what the machines write has no signature, so stock Nix needs `--no-che
 ## Steps
 
 1. **Built.** Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
-2. Last use and the collection.
-3. The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it can go live before the database. `cache-in-a-bucket.md` and `inputs-in-the-bucket.md` say the old order and change with it. nixidae/nixidae#2461.
+2. Last use, the collection, and the record of the runs.
+3. **Built.** The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it goes live before the database. nixidae/nixidae#2461.
 4. The option `catalog`, the login, and the writer in `LargeResults`. Guides, trust, permissions.
 5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
 6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
@@ -382,3 +417,22 @@ The third review, on the same day, of the housekeeping:
 | A stop of the controller or a lost connection loses uploads | accepted | listed as a risk. The client has its result |
 | When the roots are taken, and what ends them | accepted | "The notes" |
 | A hand-over is refused while a machine lives, now up to 10 minutes longer | accepted | as with each build today; the restart then takes the machine down |
+
+The fourth review, on the same day, of the code of step 3 and of the record:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A word from before the note counts, as the end of a build was the time of a step | accepted | the end of the worker sets it |
+| A note that fails fails the build, and can wait without a limit | accepted | caught, and 10 s |
+| `min_instances` starts a machine above `max_instances`, and a pool claims builds for a place that it does not have | accepted | both count the machines that work |
+| A machine that has not spoken yet ends with its note | accepted | the registration says that it does such work |
+| A read that outlives its limit counts as an upload | accepted | the step fails |
+| The record cannot know what others wrote since | accepted | no size in the record. Each run that uploads asks |
+| A touch that is recorded and did not happen loses a path in use | accepted | only confirmed ones, by the clock of the database |
+| A path with a narinfo and no valid row looks complete | accepted | the touch returns it as missing |
+
+The maintainer, on the same day:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| Record the runs, so that they are not too many | accepted | the record in the bucket. It also lets the database sleep |
