@@ -34,6 +34,8 @@ from pynixd.serde import (
 from pynixd.store.daemon import DaemonStore
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.connection import Connection
     from pynixd.wire import NixReader, NixWriter
@@ -73,6 +75,7 @@ class MockConnection:
         self.opened_at: float = time.monotonic()
         # `ConnectionPool.get_or_create_conn` reads it when it reuses an idle one.
         self.applied_options = None
+        self.on_close: Callable[[Any], None] | None = None
         # `ConnectionPool.waiting_on_upstream` reads it, and a mock call
         # finishes before anything could scrape it.
         self.current_op: tuple[str, float] | None = None
@@ -133,8 +136,11 @@ class MockConnection:
         """Forward all calls to the parent MockStore's execute_mock method."""
         return await self.store.execute_mock(request)
 
-    def close(self) -> None:
+    async def close(self) -> None:
         self.connected = False
+        if self.on_close is not None:
+            report, self.on_close = self.on_close, None
+            report(self)
 
 
 class MockStore(DaemonStore):

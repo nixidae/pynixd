@@ -452,15 +452,23 @@ temporary roots when the connection ends. nixidae/security#108 changes
 
 nixidae/nixidae#2388, with the fault review's findings S1, S2 and M6.
 
-- The probe sets, in a `finally`, the event object it started with, not
-  the store's current one: `_do_reconnect` replaces it
-  (`store/daemon.py:372`). Its state is `FAILED` when it raised or was
-  cancelled. A waiter that finds `FAILED` raises `StoreUnreachable`
-  instead of going on with no feature matrix.
-- The reconnect loop calls `answer_handshake` itself, under part C's
-  limit, before `record_success`. A store with `probe = false` then takes
-  no place in the pool for the probe, and its feature matrix comes from
-  that handshake before the state is `PROBED`.
+- Each probe is a `ProbeAttempt` (`store/scheduled.py`) with its own state,
+  end event and failure, and it always ends. A waiter reads the attempt it
+  waited for, not the store's current one: `_do_reconnect` puts a new one in
+  its place. When the store failed the attempt, each waiter raises
+  `StoreUnreachable` instead of going on with no feature matrix, and the next
+  caller starts a new attempt.
+- An attempt whose asker was cancelled says nothing about the store, so its
+  waiters try themselves. A reconnect ends the attempt that runs, and its
+  asker and its waiters go on to the reconnect's attempt.
+- Each probe starts with `answer_handshake`, outside the pools and under part
+  C's limit: calls that hang can hold every place in a pool, and the reconnect
+  then never ended. A store with `probe = false` is `PROBED` after that
+  handshake. A store with no matrix in the settings takes the one that the
+  handshake names, and needs no probe builds then. A reconnect takes what the
+  store names then, because a build for a system that a peer lost fails there.
+  Any other handshake only adds: a pynixd that has just started names less
+  until its own stores are up.
 - The probe builds of a reconnect run under `STORE_START_LIMIT`, as at the
   start (nixidae/nixidae#2377).
 - `record_success` after a reconnect does not clear a failure from

@@ -287,8 +287,7 @@ class BuildPodStore(ScheduledStore):
         await self.probe()
 
     async def probe(self) -> None:
-        self.probe_state = ProbeState.PROBED
-        self._probe_event.set()
+        self.probe_attempt.end(ProbeState.PROBED)
 
     def _holds_nothing(self) -> InfrastructureError:
         # A pod's store lives only as long as its build; central has none to ask.

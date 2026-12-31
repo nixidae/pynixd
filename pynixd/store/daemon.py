@@ -29,9 +29,9 @@ from pynixd_store.hintfmt import magenta
 from .. import metrics, wire
 from .._lazy import ssh_errors
 from ..connection import Connection
-from ..constants import HANDSHAKE_TIMEOUT
+from ..constants import HANDSHAKE_TIMEOUT, STORE_START_LIMIT
 from ..daemon_extensions import DELTA_ZSTD_FEATURE
-from ..exceptions import BackendError, PynixdError, StoreUnreachable
+from ..exceptions import BackendError, PynixdError, StoreUnreachable, error_text
 from ..nar import NarRegular, parse_nar
 from ..serde import (
     AddDeltaFilesRequest,
@@ -62,7 +62,7 @@ from .probe import (
     probe_systems,
     refusal,
 )
-from .scheduled import ProbeState, ScheduledStore
+from .scheduled import ProbeAttempt, ProbeState, ScheduledStore
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
@@ -231,6 +231,8 @@ class DaemonStore(
         self.max_lifetime = spec.max_lifetime
         self.read_timeout = spec.read_timeout
         self.conn_counter = 0
+        self._names_its_matrix = False
+        """Whether :attr:`feature_matrix` came from the store's handshake, not from the settings or probe builds."""
         self.holds_open = 0
         """Connections from :meth:`open_hold` not closed yet."""
 
@@ -362,7 +364,7 @@ class DaemonStore(
         conn.on_close = self._hold_closed
         return conn
 
-    def _hold_closed(self, _conn: Connection) -> None:
+    def _hold_closed(self, _conn: Connection | None = None) -> None:
         """A hold closed: the transport goes too when nothing else uses it."""
         self.holds_open -= 1
         if self._background.open:
@@ -398,10 +400,16 @@ class DaemonStore(
         return str(info.path)
 
     async def answer_handshake(self) -> None:
-        """Open one new session outside the pools and close it; this raises when the daemon does not answer."""
-        conn = await self.create_conn()
-        with anyio.CancelScope(shield=True), anyio.move_on_after(10):
-            await conn.close()
+        """Open one new session outside the pools, take what the daemon names in its handshake, and close it.
+
+        This raises when the daemon does not answer. Outside the pools: calls that hang may hold every place there.
+        """
+        conn = await self.open_hold()
+        try:
+            self._on_connection_created(conn)
+        finally:
+            with anyio.CancelScope(shield=True), anyio.move_on_after(10):
+                await conn.close()
 
     async def _create_conn_with_counter(self) -> Connection:
         self.conn_counter += 1
@@ -432,9 +440,10 @@ class DaemonStore(
     async def _do_reconnect(self) -> None:
         for pool in self.pools:
             await pool.renew()
-        self.probe_state = ProbeState.NOT_PROBED
-        self._probe_event = anyio.Event()
-        await self.probe()
+        before, attempt = self.probe_attempt, ProbeAttempt()
+        self.probe_attempt = attempt
+        before.supersede()
+        await self._run_probe(attempt, STORE_START_LIMIT)
 
     async def _reconnect_loop(self) -> None:
         while True:
@@ -572,8 +581,7 @@ class DaemonStore(
         fm = advertised_matrix(conn.features)
         if self.adopts_proof and PROVEN_MATRIX in conn.features:
             self._feature_matrix = self.adopted(fm)
-            self.probe_state = ProbeState.PROBED
-            self._probe_event.set()
+            self.probe_attempt.end(ProbeState.PROBED)
             log.info(
                 "store_adopted_proof",
                 store_id=self.store_id,
@@ -582,8 +590,8 @@ class DaemonStore(
         elif self._feature_matrix is None:
             if fm:
                 self._feature_matrix = fm
-                self.probe_state = ProbeState.PROBED
-                self._probe_event.set()
+                self._names_its_matrix = True
+                self.probe_attempt.end(ProbeState.PROBED)
                 log.info(
                     "store_probed_via_handshake",
                     store_id=self.store_id,
@@ -591,6 +599,12 @@ class DaemonStore(
                     feature_matrix={k: sorted(v) for k, v in fm.items()},
                 )
         else:
+            if self._names_its_matrix and fm:
+                # A probe takes what the store names now: a build for a system it lost fails there. Any other
+                # connection only adds: a pynixd that has just started names less until its own stores are up.
+                known = {} if self.probe_attempt.state == ProbeState.PROBING else self._feature_matrix
+                self._feature_matrix = {s: known.get(s, set()) | fm.get(s, set()) for s in known.keys() | fm.keys()}
+                self.probe_attempt.end(ProbeState.PROBED)
             # The settings name the systems and features of this store. Whether it holds a term, only the store can say.
             self._feature_matrix = {
                 system: (features - TERM_FEATURES) | (fm.get(system, set()) & TERM_FEATURES)
@@ -598,27 +612,49 @@ class DaemonStore(
             }
 
     async def probe(self) -> None:
-        """Ensure the store has been probed, performing probing if needed."""
-        if self.probe_state == ProbeState.PROBED:
-            return
-        if self.probe_state == ProbeState.PROBING:
-            await self._probe_event.wait()
-            return
+        """Ensure the store has been probed: probe it, or wait for the attempt that runs.
 
-        self.probe_state = ProbeState.PROBING
+        :exc:`StoreUnreachable` when that attempt failed. The next caller tries again.
+        """
+        while (attempt := self.probe_attempt).state != ProbeState.PROBED:
+            if attempt.state == ProbeState.PROBING:
+                await attempt.ended.wait()
+                if attempt.failure:
+                    raise StoreUnreachable(f"pynixd: store {self.store_id} could not be probed: {attempt.failure}")
+                continue
+            if attempt.state == ProbeState.FAILED:
+                attempt = self.probe_attempt = ProbeAttempt()
+            await self._run_probe(attempt)
 
-        async with self.transfer_pool.acquire("probe"):
-            pass
+    async def _run_probe(self, attempt: ProbeAttempt, builds_limit: float = math.inf) -> None:
+        """Probe the store as *attempt*, which ends whatever happens here. *builds_limit* bounds the probe builds."""
+        attempt.state = ProbeState.PROBING
+        attempt.scope = anyio.CancelScope()
+        # The transport stays between the handshake and the probe builds: a builder that starts on demand may stop
+        # when its last connection closes.
+        self.holds_open += 1
+        try:
+            with attempt.scope:
+                # Its own limits bound it: the login's and the handshake's.
+                await self.answer_handshake()
+                if attempt.state != ProbeState.PROBED and self._probe:
+                    with anyio.move_on_after(builds_limit) as limit:
+                        await self._probe_with_builds()
+                    if limit.cancelled_caught:
+                        raise StoreUnreachable(
+                            f"pynixd: store {self.store_id} did not finish the probe builds within {builds_limit:g} s"
+                        )
+                attempt.end(ProbeState.PROBED)
+        except Exception as error:
+            attempt.end(ProbeState.FAILED, error_text(error))
+            raise
+        finally:
+            # Nothing after this ends it when the asker was cancelled.
+            attempt.end(ProbeState.FAILED)
+            self._hold_closed()
 
-        if self.probe_state == ProbeState.PROBED:
-            log.debug("probe_skipped_probed_via_handshake", store_id=self.store_id)
-            return
-
-        if not self._probe:
-            self.probe_state = ProbeState.PROBED
-            self._probe_event.set()
-            return
-
+    async def _probe_with_builds(self) -> None:
+        """Learn the feature matrix from one small build per system and feature."""
         existing_systems = set(self._feature_matrix.keys()) if self._feature_matrix else set()
         existing_features: set[str] = set()
         if self._feature_matrix:
@@ -652,9 +688,6 @@ class DaemonStore(
             systems=sorted(self._feature_matrix.keys()) if self._feature_matrix else [],
             feature_matrix={k: sorted(v) for k, v in (self._feature_matrix or {}).items()},
         )
-
-        self.probe_state = ProbeState.PROBED
-        self._probe_event.set()
 
     async def _probe_systems(self, candidates: set[str], limiter: anyio.CapacityLimiter) -> set[str]:
         return await probe_systems(str(self.store_id), self._send_probe, candidates, limiter)

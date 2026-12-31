@@ -632,7 +632,7 @@ async def test_the_spec_makes_a_store_that_holds_nothing() -> None:
     # The scheduler places only on a store with a daemon client.
     assert store.daemon_client is store
     await store.start()
-    assert store.probe_state == ProbeState.PROBED
+    assert store.probe_attempt.state == ProbeState.PROBED
     with pytest.raises(InfrastructureError, match="holds no paths"):
         await store.op_is_valid_path(
             IsValidPathRequest(path=StorePath("/nix/store/00000000000000000000000000000001-x"))

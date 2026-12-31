@@ -56,7 +56,7 @@ from .config import (
     SuccessorStoreSpec,
     UndecidedStoreError,
 )
-from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
+from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT, STORE_START_LIMIT
 from .context import PynixdContext, StoreStart
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import vouched_outputs
@@ -174,12 +174,6 @@ STORES_OPEN_LIMIT: Final = 30.0
 not open by then is not asked, so the limit stays above the slowest healthy start: 1.3 to 5.1 s on dynhetz on
 2026-12-28, and more than 10 s for a test server's builder on a loaded CI runner. A store whose start never ended
 held every cache question for good: nixidae/nixidae#2377."""
-STORE_START_LIMIT: Final = 120.0
-"""How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
-handshake. It holds one login (:data:`~pynixd.constants.SSH_NG_BUILDER_CONNECT_TIMEOUT`) and one handshake
-(:data:`~pynixd.constants.HANDSHAKE_TIMEOUT`); a store with a longer login gets more (:func:`_start_limit`). A builder that logged in and never answered its command held its start for good (nixidae/nixidae#2377);
-over the limit, the start counts as failed and :meth:`Server._restart` tries again. Not an :class:`EngineStore`: its
-start migrates its database, which may take minutes, and a cut migration would be cut again at each restart."""
 
 _SUN_PATH_LIMIT = {"linux": 108, "darwin": 104}
 _SUN_PATH_LIMIT_DEFAULT = 104
@@ -1064,7 +1058,7 @@ class Server:
         """Take the systems the successor names now: a store of it that started late adds one."""
         before = store.feature_matrix
         try:
-            await store.ask_systems()
+            await store.answer_handshake()
         except Exception as error:
             # The hand-off stays: builds run on it, and the next look asks again.
             log.warning("drain_successor_silent", error=error_text(error))

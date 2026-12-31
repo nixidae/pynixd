@@ -59,6 +59,33 @@ class ProbeState(IntEnum):
     NOT_PROBED = 0
     PROBING = 1
     PROBED = 2
+    FAILED = 3
+
+
+@dataclasses.dataclass(eq=False, slots=True)
+class ProbeAttempt:
+    """One try to learn what a store is. It always ends, and whoever waits for it reads its own outcome: a reconnect
+    puts another attempt in its place while they wait (nixidae/nixidae#2388)."""
+
+    state: ProbeState = ProbeState.NOT_PROBED
+    ended: anyio.Event = dataclasses.field(default_factory=anyio.Event)
+    failure: str = ""
+    """What the store did wrong. Empty in a ``FAILED`` attempt whose asker left: that says nothing about the store, so
+    the next caller tries."""
+    scope: anyio.CancelScope | None = None
+
+    def end(self, state: ProbeState, failure: str = "") -> None:
+        """Set the outcome, once: a later call changes nothing."""
+        if not self.ended.is_set():
+            self.state = state
+            self.failure = failure
+            self.ended.set()
+
+    def supersede(self) -> None:
+        """End the attempt for a newer one. Its waiters and its own asker go on to that one."""
+        self.end(ProbeState.FAILED)
+        if self.scope is not None:
+            self.scope.cancel()
 
 
 class ScheduledStore(Store):
@@ -171,8 +198,7 @@ class ScheduledStore(Store):
         self.sample_listeners: set[Callable[[SystemHealth], None]] = set()
         """Each hears every sample of this store's host: a ``PynixdHostHealthStream`` session. nixidae/nixidae#1016."""
         self._features: set[str] = set()
-        self.probe_state: ProbeState = ProbeState.NOT_PROBED
-        self._probe_event: anyio.Event = anyio.Event()
+        self.probe_attempt: ProbeAttempt = ProbeAttempt()
         self._on_reconnect: Callable[[], Awaitable[None]] | None = None
         """Called after a reconnect; the instance sets it. A store with no connection never calls it."""
 
@@ -507,8 +533,7 @@ class ScheduledStore(Store):
 
     async def probe(self) -> None:
         """There is nothing to probe: the spec or nix.conf says what the store builds."""
-        self.probe_state = ProbeState.PROBED
-        self._probe_event.set()
+        self.probe_attempt.end(ProbeState.PROBED)
 
     async def start(self, sync_paths: bool = True) -> None:
         if self._started:

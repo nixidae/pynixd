@@ -395,7 +395,7 @@ class SSHStore(DaemonStore):
         """
         if self._feature_matrix is None:
             with anyio.move_on_after(60):
-                await self._probe_event.wait()
+                await self.probe_attempt.ended.wait()
         systems = sorted(self.systems or ())
         agent = agent_for(systems, self.pressure_settings.agents)
         if agent is None:

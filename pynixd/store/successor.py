@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anyio
-
 from ..connection import Connection
 from .daemon import DaemonStore
 from .probe import advertised_matrix
@@ -38,15 +36,6 @@ class SuccessorStore(DaemonStore):
         and a later connection learns what they build."""
         super()._on_connection_created(conn)
         self._feature_matrix = advertised_matrix(conn.features)
-
-    async def ask_systems(self) -> None:
-        """Take the matrix the successor names now, from one connection outside the pools."""
-        conn = await self.create_conn()
-        try:
-            self._on_connection_created(conn)
-        finally:
-            with anyio.CancelScope(shield=True), anyio.move_on_after(10):
-                await conn.close()
 
     async def create_conn(self) -> Connection:
         # A build the successor already runs for a client of its own is joined, not refused as a loop.

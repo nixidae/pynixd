@@ -125,6 +125,15 @@ connection for ever (the community Mac builder, nixidae/nixidae#2379). Measure a
 on a sound link, to reverse it.
 """
 
+STORE_START_LIMIT: Final = 120.0
+"""How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
+handshake. It holds one login (:data:`SSH_NG_BUILDER_CONNECT_TIMEOUT`) and one handshake (:data:`HANDSHAKE_TIMEOUT`);
+a store with a longer login gets more (:func:`~pynixd.instance._start_limit`). A builder that logged in and never
+answered its command held its start for good (nixidae/nixidae#2377); over the limit, the start counts as failed and
+:meth:`Server._restart <pynixd.instance.Server._restart>` tries again. Not an
+:class:`~pynixd.store.engine_store.EngineStore`: its start migrates its database, which may take minutes, and a cut
+migration would be cut again at each restart. The probe builds of a reconnect have the same limit."""
+
 SSH_KNOWN_HOSTS_FILE: Final = Path("/var/lib/pynixd/known_hosts")
 """Where pynixd records the key each SSH peer presents first. nixidae/nixidae#1811."""
 SSH_KNOWN_HOSTS_FILE_ENV: Final = "PYNIXD_SSH_KNOWN_HOSTS_FILE"

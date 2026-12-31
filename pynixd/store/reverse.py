@@ -196,7 +196,4 @@ class ReverseStore(SSHStore):
 
     async def probe(self) -> None:
         """Mark as probed immediately — metadata comes from the registration handshake."""
-        if self.probe_state == ProbeState.PROBED:
-            return
-        self.probe_state = ProbeState.PROBED
-        self._probe_event.set()
+        self.probe_attempt.end(ProbeState.PROBED)

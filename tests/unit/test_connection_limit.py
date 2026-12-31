@@ -17,6 +17,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import instance
 from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec
+from pynixd.constants import STORE_START_LIMIT
 from pynixd.exceptions import StoreUnreachable
 from pynixd.store.external_unix import ExternalUnixStore
 from pynixd.store.ssh import SSHSubprocessStore
@@ -184,14 +185,14 @@ async def test_a_store_start_holds_one_login_and_one_handshake(tmp_path: Path) -
     config = tmp_path / "ssh_config"
     await anyio.Path(config).write_text("Host mac\n  ConnectTimeout 90\n")
 
-    assert await instance._start_limit(builder()) == instance.STORE_START_LIMIT
-    assert await instance._start_limit(builder(connect_timeout=100)) == instance.STORE_START_LIMIT + 40
-    assert await instance._start_limit(builder(ssh_config=[str(config)])) == instance.STORE_START_LIMIT + 30
-    assert await instance._start_limit(builder(ssh_options=["ConnectTimeout 80"])) == instance.STORE_START_LIMIT + 20
+    assert await instance._start_limit(builder()) == STORE_START_LIMIT
+    assert await instance._start_limit(builder(connect_timeout=100)) == STORE_START_LIMIT + 40
+    assert await instance._start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT + 30
+    assert await instance._start_limit(builder(ssh_options=["ConnectTimeout 80"])) == STORE_START_LIMIT + 20
 
     # The dial reports a file that cannot be read, and its start is tried again; here it would end pynixd.
     await anyio.Path(config).write_text("Host mac\n  Port notanumber\n")
-    assert await instance._start_limit(builder(ssh_config=[str(config)])) == instance.STORE_START_LIMIT
+    assert await instance._start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT
 
 
 async def test_a_store_that_closes_while_a_channel_opens_does_not_dial_again(monkeypatch: pytest.MonkeyPatch) -> None:
