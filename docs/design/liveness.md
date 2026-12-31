@@ -433,7 +433,7 @@ Outputs that were found come here at once. They never stay on the builder
 fails is `BuildLost`. After a real answer it fails the build (issue #12).
 The pull takes its connection before the build's own goes back, as after an
 answer: later it would wait for a place in the pool, which hung requests can
-hold for ever. The pull itself has no limit yet: part K.
+hold for ever. Part K ends a pull that falls silent.
 
 Nix registers the outputs before the post-build hook, so a build whose hook
 failed, and whose answer got lost, is taken for a success. A second request
@@ -446,7 +446,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 
 | step | limit today | starts | with this page |
 | --- | --- | --- | --- |
-| wait for a place | none (`pool.py:448`); a bounded read's 300 s covers it | - | bounded by what the holders do; part K bounds the writes |
+| wait for a place | none (`pool.py:448`); a bounded read's 300 s covers it | - | bounded by what the holders do: part K |
 | queue for the SSH dial (`ssh_lock`, backoff up to 60 s, `ssh.py:453-464`) | none | after the place | outside the limit |
 | SSH dial and login | `connect_timeout`, 60 s for a builder, 10 s for a substituter, or `ConnectTimeout` from `ssh_config` | after the place | unchanged |
 | Unix socket connect (`unix_socket.py:115`) | none | after the place | inside the limit |
@@ -456,7 +456,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | a bounded read (`_BOUNDED_READS`, `daemon.py:78`) | 300 s in all (`read_timeout`) | before the place | unchanged; part D |
 | `QueryValidPaths` that substitutes | 300 s of silence | after the place | unchanged; part D |
 | `BuildDerivation` | silence: 180 s after a first beat, 600 s with none; then the output check, 130 s for its session (`SILENT_BUILD_ANSWER`, `builders.py`) and 60 s for its questions | after the build connection | parts A, B |
-| writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
+| writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | 300 s of silence, then the cut or a question: part K |
 | `OutputHolds.hold` (`output_holds.py`) | `HOLD_LIMIT`, 300 s in all | outside the pools | part E |
 | `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |
 | health stream connect (`monitor.py:259`) | none | outside the pools | inside the limit |
@@ -518,6 +518,8 @@ opens one:
 | the handshake, at its limit too (part C) | 1 | 1 | 1 |
 | the connection, during a request | none: a failed attempt of the build | 1 (`DaemonStore.call`) | - |
 | a bounded read, with nothing from the store | - | 1 silence in each read-limit window | - |
+| a cut (part K) | none: a failed attempt | 1 for a `DaemonStore.call`, as any connection that breaks; for a download 1 silence in each read-limit window; none for an upload | - |
+| the question before a cut (part K) | 1, as any new connection that fails | the same | the same |
 
 The successor of a hand-over has no cooldown (`SuccessorStore.is_healthy`): the
 builds that only it can do would fail, and each build that cannot reach it passes
@@ -618,8 +620,8 @@ succeeded. Now it costs the pull, as a failed hold does.
 | a build, for its hold | rooted, or refused: the pull | the pull | 300 s, then the pull | another connection, with every path of the store |
 | a build, for its turn | the turn before it ends | the same | its own 300 s, which run at the same time | the same |
 
-The pull after a failed hold roots the outputs with no limit
-(`_hold_outputs`), in the build's place on the builder: part K.
+The pull after a failed hold roots the outputs again (`_hold_outputs`), in the
+build's place on the builder. Part K watches it.
 
 ### Part F: a probe always ends, and a reconnect proves the store
 
@@ -730,12 +732,91 @@ remote ends such waits itself.
 | a running build in a draining process | the build ends | the session ends with it | 86,400 s, the drain limit | - |
 | a build with no place on the remote | a place | - | 600 s: `InputRejected` | - |
 
-### Part K: writes have a limit
+### Part K: a silent connection ends, or its store is asked
 
-Writes, NAR streams and `add_temp_roots` to a remote store get the
-transfer silence of waits.md: 300 s with no byte in either direction. They
-hold a place in the pool, so the wait for a place is then bounded by what
-the holders do. gc's page owns the number.
+A copy, a write or a root on another store waits for that store with no limit.
+It holds a place in the store's pool. A store that stops answering, on a
+connection that stays open, so takes the places one by one, and then every
+request to that store waits.
+
+**Silence does not say the same for each.** Nix takes the root and the path's
+lock before it reads the first byte of an upload (`LocalStore::addToStore`,
+`local-store.cc:1088-1092`), and `AddMultipleToStore` does that again for each
+path in the middle of its stream. So an upload whose store reads nothing can
+wait for a build or a collection there, and that is right. A download waits for
+no lock once its answer began.
+
+| the exchange | after 300 s with no progress |
+| --- | --- |
+| a download: a NAR, a manifest or the files of a delta | the connection is cut |
+| everything else: an upload, a root, a collection, a build that a request sends on, a read that `_BOUNDED_READS` leaves out | the store is asked for a new session (`answer_handshake`). It answers: the wait goes on, and it is asked again after 300 s more. It does not, in 130 s: the connection is cut |
+
+**One place.** Each store has one watch (`SilenceWatch`, `store/silence.py`),
+which looks at the connections of its pools ten times in each 300 s. A
+connection that is cut looks to its user like one that broke, and each user has
+that case already. So no caller has a new case, and none can be forgotten. A
+limit in each caller was the other way: ten places in six files, some of them
+generators, which can hold no cancel scope.
+
+**What is silence.** pynixd waits for the store, and since the last look
+
+- it read no byte from the store,
+- the transport passed on none of the bytes that pynixd gave it, and
+- what waits in the SSH connection for the network did not change. All
+  sessions of a store share it. While it moves, nobody knows whether the store
+  has the bytes, and the question would wait behind them too. So a store that
+  hangs is found late while its uplink is full.
+
+pynixd waits for the store when the transport still has bytes for it, or when a
+read waits for it. A read beside an upload whose body has not ended is no wait
+for the store: the source of the body can be a client that thinks, and a
+source has its own watch. A store whose bytes nobody reads now is not silent
+either: the other end of the copy is slow. The looks are counted, not the
+seconds, so a loop that stood still for ten minutes adds one look. After a
+question that failed, a connection that moved meanwhile stays.
+
+**The cut** (`Connection.cut`) wakes the read and the write that wait, with a
+`ConnectionResetError` that names the store and the time. It does not wait for
+the store. An SSH channel is closed and its transport stays: the builds on it
+go on. A cut download counts as one silence against the store (part D):
+the store still answers handshakes, so nothing else would keep the next build
+from it. The close of a connection gets 10 s in all cases now. It had no limit,
+and it waited for a peer that reads nothing.
+
+**exists:** `_until_silent` (`store/daemon.py`) bounds one `call` and sees only
+reads; `_while_the_builder_answers` (`builders.py`) knows builds;
+`upstream_silent` (`instance.py`) logs at 600 s and stays.
+
+**Not watched:**
+
+- a build of the queue: parts A and B. The roots and copies before and after it
+  are watched.
+- the store that pynixd serves, when a Nix daemon runs it (`LocalStore`), and
+  the process that takes over (`SuccessorStore`): a host too busy for a
+  handshake must not cut a client's collection.
+- a connection outside the pools (`open_hold`): part E's and part B's limits.
+- a bounded read: `read_timeout`, which is the same number, ends it first.
+
+**Limits of this.** A store that answers new sessions while the one that
+serves an upload hangs keeps that upload, and its place, for ever. Silence
+cannot tell it from a lock. The log names it (`silent_store_answers`) at one,
+two, four times the limit and so on. The way out is a beat for every long
+operation, as part A has for builds; that is a change of the protocol and waits
+for a case. A pull tries three times (`_PULL_ATTEMPTS`). When its builder
+falls silent in each, the build fails after 15 minutes though it had succeeded,
+as after any three pulls that break. The question opens a session as any
+new connection does, with what that can cost: a store at its limit of sessions
+gets another login (part L), and one that refuses a tunnel loses the transport.
+A client that reads its download no more keeps the place of the store that
+sends it: change 7 of [](waits.md).
+
+| wait of part K | ends when the store answers | is cancelled, dies or raises | never answers | restarts |
+| --- | --- | --- | --- | --- |
+| a download, for its next bytes | they come | the connection breaks | 300 s to 330 s, and up to 130 s more while a question runs, then the cut | the connection breaks |
+| an upload, a root or another long operation | the answer | the same | a question at 300 s to 330 s; at most 130 s later the cut | the same. After a hand-over over a kept tunnel the new process answers for the old one: no limit |
+| the same, on a store that answers new sessions | the answer | the same | no limit | the same |
+| the watch, for its question | the session opens | logged by the new connection; the cut | 130 s in all (`NEW_SESSION_LIMIT`), the wait for the dial included; meanwhile the other connections of this store are not looked at | the new session opens; the old connection broke by itself |
+| a close | the store reads what is left | - | 10 s | - |
 
 ### Part L: a refused channel keeps the transport
 

@@ -175,6 +175,13 @@ class NixReader:
         self.last_read_at = time.monotonic()
         """When the transport last delivered bytes. ``pynixd state`` reads it
         to say how long a daemon has been silent. Issue #93."""
+        self.waiting = False
+        """Whether a read waits for the transport now."""
+        self.cut_reason: str | None = None
+
+    def cut(self, reason: str) -> None:
+        """End the read that waits, and each later one, with *reason*."""
+        self.cut_reason = reason
 
     async def readexactly(self, n: int) -> bytes:
         raise NotImplementedError
@@ -287,6 +294,11 @@ class SSHNixReader(NixReader):
         self._buf: bytes = b""
         self._pos = 0
 
+    def cut(self, reason: str) -> None:
+        super().cut(reason)
+        # The channel wakes its reader only when the remote confirms the close.
+        self.reader._session.connection_lost(ConnectionResetError(reason))
+
     async def discard_until_eof(self) -> int:
         dropped = len(self._buf) - self._pos
         self._buf, self._pos = b"", 0
@@ -309,18 +321,20 @@ class SSHNixReader(NixReader):
         self._pos = 0
         need = n - len(head)
 
+        parts = [head]
+        # A read at least as large as the read-ahead goes straight through.
+        # Buffering it would copy the payload to no purpose. In pieces, so a
+        # slow link shows its progress.
+        straight = need >= self._READAHEAD
+        self.waiting = True
         try:
-            # A read at least as large as the read-ahead goes straight through.
-            # Buffering it would copy the payload to no purpose.
-            if need >= self._READAHEAD:
-                data: bytes = await self.reader.readexactly(need)
-                # Only `need` is new: `head` came out of the buffer, where it
-                # was counted when the transport filled it.
-                self.bytes_read += need
+            while straight and need > 0:
+                data: bytes = await self.reader.readexactly(min(need, self._READAHEAD))
+                self.bytes_read += len(data)
                 self.last_read_at = time.monotonic()
-                return head + data
+                parts.append(data)
+                need -= len(data)
 
-            parts = [head]
             while need > 0:
                 chunk = await self.reader.read(self._READAHEAD)
                 if not chunk:
@@ -338,6 +352,12 @@ class SSHNixReader(NixReader):
             return b"".join(parts)
         except ssh_connection_lost():
             raise EOFError("SSH connection lost") from None
+        except EOFError:
+            if self.cut_reason is not None:
+                raise ConnectionResetError(self.cut_reason) from None
+            raise
+        finally:
+            self.waiting = False
 
     def peer_closed(self) -> bool:
         return self._pos >= len(self._buf) and self.reader.at_eof()
@@ -400,12 +420,17 @@ class UnixNixReader(NixReader):
 
     async def _receive(self, max_bytes: int) -> bytes:
         """At most *max_bytes*, and ``b""`` at the end of the stream."""
+        self.waiting = True
         try:
             chunk = await self.stream.receive(max_bytes)
         except anyio.EndOfStream:
+            if self.cut_reason is not None:
+                raise ConnectionResetError(self.cut_reason) from None
             return b""
         except (anyio.BrokenResourceError, anyio.ClosedResourceError) as ex:
-            raise ConnectionResetError(str(ex) or type(ex).__name__) from ex
+            raise ConnectionResetError(self.cut_reason or str(ex) or type(ex).__name__) from ex
+        finally:
+            self.waiting = False
         self.bytes_read += len(chunk)
         self.last_read_at = time.monotonic()
         return chunk
@@ -528,6 +553,19 @@ class NixWriter:
         one int-add, and framed bytes count too: a :class:`FramedWriter` writes
         into its underlying writer's buffer.
         """
+        self.cut_reason: str | None = None
+
+    def unsent(self) -> int:
+        """Bytes the transport took and has not passed on: the peer, or the link to it, takes no more now."""
+        return 0
+
+    def link_backlog(self) -> int:
+        """Bytes of every user that wait in the link under the transport, where more than one connection shares it."""
+        return 0
+
+    def cut(self, reason: str) -> None:
+        """Drop the transport without a word to the peer; the write that waits ends with *reason*."""
+        self.cut_reason = reason
 
     def write(self, data: bytes) -> None:
         self._pending += data
@@ -686,10 +724,29 @@ class SSHNixWriter(NixWriter):
         try:
             await self.writer.drain()
         except ssh_connection_lost():
-            raise BrokenPipeError("SSH connection lost") from None
+            raise BrokenPipeError(self.cut_reason or "SSH connection lost") from None
+
+    def unsent(self) -> int:
+        size: int = self.writer.channel.get_write_buffer_size()
+        return size
+
+    def link_backlog(self) -> int:
+        # The channel hands its bytes on as soon as the remote has room for them, and here they wait for the network.
+        channel = self.writer.channel
+        # A closed channel has no connection, and `get_connection` asserts one.
+        link = None if channel.is_closing() else channel.get_connection()._transport
+        # asyncssh's transport of a `ProxyCommand` cannot tell.
+        if link is None or not hasattr(link, "get_write_buffer_size"):
+            return 0
+        size: int = link.get_write_buffer_size()
+        return size
+
+    def cut(self, reason: str) -> None:
+        super().cut(reason)
+        self.writer.channel.abort()
 
     def _transport_is_dirty(self) -> bool:
-        return self.writer.channel.get_write_buffer_size() > 0
+        return self.unsent() > 0
 
     def is_closing(self) -> bool:
         return self.writer.channel.is_closing()
@@ -700,7 +757,11 @@ class SSHNixWriter(NixWriter):
         try:
             await self.drain()
         finally:
-            self.writer.close()
+            if self.unsent():
+                # `close` waits until the remote takes the rest, and one that reads nothing never does.
+                self.writer.channel.abort()
+            else:
+                self.writer.close()
 
 
 class UnixNixWriter(NixWriter):
@@ -725,7 +786,7 @@ class UnixNixWriter(NixWriter):
         # A transport the peer closed: uvloop drops the bytes while it closes and raises `RuntimeError` once it has
         # closed, and asyncio drops them with a log line. The peer is gone either way; the drain says `BrokenPipeError`.
         if self._transport.is_closing():
-            raise BrokenPipeError("the peer closed the connection")
+            raise BrokenPipeError(self.cut_reason or "the peer closed the connection")
         self.bytes_written += len(data)
         self._transport.write(data)
 
@@ -739,9 +800,18 @@ class UnixNixWriter(NixWriter):
                 await self.stream.send(b"")
         except (anyio.BrokenResourceError, anyio.ClosedResourceError) as ex:
             raise BrokenPipeError(str(ex) or type(ex).__name__) from ex
+        if self.cut_reason is not None:
+            raise BrokenPipeError(self.cut_reason)
+
+    def unsent(self) -> int:
+        return self._transport.get_write_buffer_size()
+
+    def cut(self, reason: str) -> None:
+        super().cut(reason)
+        self._transport.abort()
 
     def _transport_is_dirty(self) -> bool:
-        return self._transport.get_write_buffer_size() > 0
+        return self.unsent() > 0
 
     def is_closing(self) -> bool:
         return self._transport.is_closing()
@@ -751,7 +821,11 @@ class UnixNixWriter(NixWriter):
         try:
             await self.drain()
         finally:
-            await self.stream.aclose()
+            try:
+                await self.stream.aclose()
+            finally:
+                # A cancelled `aclose` leaves the transport to wait until a peer that reads nothing takes the rest.
+                self._transport.abort()
 
 
 async def stream_parse_nar(

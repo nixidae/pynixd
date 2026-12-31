@@ -58,6 +58,7 @@ class _Conn:
         self.current_op = None
         self.connected = True
         self.dirty = self.ended_by_error = self.holds_roots = False
+        self.waits_for_peer = False
         self.on_close: Callable[[_Conn], None] | None = None
         self.r = SimpleNamespace(last_read_at=time.monotonic(), bytes_read=0, peer_closed=lambda: False)
         self.r.is_dirty = self._clean

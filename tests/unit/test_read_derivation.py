@@ -59,7 +59,10 @@ def _daemon(monkeypatch: pytest.MonkeyPatch, contents: bytes, root: Path) -> Ext
     @contextlib.asynccontextmanager
     async def conn() -> AsyncIterator[Any]:
         yield SimpleNamespace(
-            send_request=done, w=SimpleNamespace(drain=done), r=SimpleNamespace(drain_stderr=done, readexactly=read)
+            send_request=done,
+            download=contextlib.nullcontext,
+            w=SimpleNamespace(drain=done),
+            r=SimpleNamespace(drain_stderr=done, readexactly=read),
         )
 
     store = ExternalUnixStore(ExternalUnixStoreSpec(store_id=StoreId("peer"), store_path=root))

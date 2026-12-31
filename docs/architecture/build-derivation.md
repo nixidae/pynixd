@@ -161,6 +161,7 @@ broken derivation must not go from machine to machine.
 | pynixd cannot connect to the machine | This counts as no failure. Another machine takes the build. If there is none, the build waits up to `unreachable_wait`, 600 seconds by default, and then fails. |
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
 | A machine that runs pynixd stops its sign of life. It sends one each minute while it works on the build | After 3 minutes, pynixd asks it for the outputs over a new connection. When they are all there, pynixd takes them and the build ends. Otherwise this counts as one failure, and the build goes back to the queue. |
+| The machine stops in the middle of a copy | When it sends no byte of an output for 5 minutes, pynixd closes that connection and copies again, three times in all. When it takes no byte of an input for 5 minutes, it may wait for a lock, and that is right. pynixd opens a new connection to ask. If the machine answers, the copy goes on. If not, this counts as one failure, and the build goes back to the queue. |
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. A builder on a node that is cordoned or not Ready does not count. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
 | The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, any machine may take it. After 10 such kills, the build goes elsewhere or fails. |
@@ -187,7 +188,7 @@ does not count here.
 
 A machine can also take connections and then answer no question about its store.
 Three such questions in a row, each with no answer for 300 seconds, start the same
-pause. Only an answer ends this one early, because a new connection proves nothing.
+pause. An output that stops for as long in the middle of its copy counts as one. Only an answer ends this one early, because a new connection proves nothing.
 
 ## When a client sends BuildDerivation
 
@@ -274,5 +275,6 @@ The [map for contributors](../architecture.md) lists the other parts.
 | A builder that leaves | `pynixd/instance.py` | `Server.leave` |
 | The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure`, `ScheduledStore.record_silence` |
 | A machine that falls silent | `pynixd/builders.py` | `RemoteBuild`, `outputs_on` |
+| A copy that stops | `pynixd/store/silence.py` | `SilenceWatch` |
 | The sign of life | `pynixd/build_beat.py` | `beating` |
 | A client's `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler.handle` |

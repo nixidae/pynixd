@@ -88,6 +88,9 @@ class _Conn:
     def __init__(self) -> None:
         self.r, self.w, self.dirty = _Reader(), _Writer(), False
 
+    def download(self) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
     async def send_request(self, request: object) -> None:
         pass
 

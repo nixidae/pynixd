@@ -60,8 +60,9 @@ async def _pull_delta(
         await conn.w.drain()
         await conn.read_reply(QueryDeltaManifestResponse, ReadContext.from_conn(conn, sink=logs))
         frames = framed_reader(codec, conn.r)
-        found = await read_manifest(frames)
-        await frames.ensure_eof()
+        with conn.download():
+            found = await read_manifest(frames)
+            await frames.ensure_eof()
         # Both directions add the path on the route of AddDeltaFiles.
         write = Write(op=AddDeltaFilesRequest.name, info=info)
         opened = await sink.open_delta(write, found)
@@ -75,12 +76,17 @@ async def _pull_delta(
                 await conn.w.drain()
                 await conn.read_reply(ReadDeltaFilesResponse, ReadContext.from_conn(conn, sink=logs))
                 files = framed_reader(codec, conn.r)
-            await sink.add_delta(
-                write, opened, files if files is not None else Empty(), dont_check_sigs=dont_check_sigs, client=client
-            )
-            if files is not None:
-                # The path became valid while the stage waited, and the add read no file.
-                await files.ensure_eof()
+            with conn.download():
+                await sink.add_delta(
+                    write,
+                    opened,
+                    files if files is not None else Empty(),
+                    dont_check_sigs=dont_check_sigs,
+                    client=client,
+                )
+                if files is not None:
+                    # The path became valid while the stage waited, and the add read no file.
+                    await files.ensure_eof()
         finally:
             await opened.close()
         wire = frames.wire_bytes + (files.wire_bytes if files is not None else 0)

@@ -63,6 +63,7 @@ from .probe import (
     refusal,
 )
 from .scheduled import ProbeAttempt, ProbeState, ScheduledStore
+from .silence import SilenceWatch
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
@@ -217,6 +218,8 @@ class DaemonStore(
     runs_daemon = True
     adopts_proof = False
     """Whether a handshake that names :data:`PROVEN_MATRIX` replaces this store's matrix on each connection."""
+    watches_silence = True
+    """Whether a pooled connection on which this store falls silent is cut (:class:`~pynixd.store.silence.SilenceWatch`)."""
     handshake_limit: float = HANDSHAKE_TIMEOUT
     """Seconds for a new connection from the end of the login to the end of Nix's handshake (:meth:`handshake_deadline`)."""
 
@@ -252,6 +255,7 @@ class DaemonStore(
             )
             for lane, slots in (("build", build_slots), ("transfer", transfer_slots))
         )
+        self._watch: anyio.CancelScope | None = None
         self.reconnect_enabled = spec.reconnect
         self.reconnect_min_delay = spec.reconnect_min_delay
         self.reconnect_max_delay = spec.reconnect_max_delay
@@ -423,7 +427,15 @@ class DaemonStore(
                 raise
             raise StoreUnreachable(f"{type(e).__name__}: {e}") from e
         self.record_success()
+        if self.watches_silence and self._watch is None and self._background.open:
+            self._watch = self._background.spawn(self._watch_silence)
         return conn
+
+    async def _watch_silence(self) -> None:
+        try:
+            await SilenceWatch(self).run()
+        finally:
+            self._watch = None
 
     # ── Reconnect loop ──────────────────────────────────────────────
 
@@ -1163,12 +1175,13 @@ class DaemonStore(
             await conn.send_request(NarFromPathRequest(path=sp))
             await conn.w.drain()
             await conn.r.drain_stderr()
-            if nar_size > 0:
-                nar_data = await conn.r.readexactly(nar_size)
-            else:
-                collector = wire.BytesWriter("drv-nar")
-                await wire.stream_parse_nar(conn.r, collector, capture=False)
-                nar_data = collector.get_bytes()
+            with conn.download():
+                if nar_size > 0:
+                    nar_data = await conn.r.readexactly(nar_size)
+                else:
+                    collector = wire.BytesWriter("drv-nar")
+                    await wire.stream_parse_nar(conn.r, collector, capture=False)
+                    nar_data = collector.get_bytes()
 
         if not nar_data:
             log.warning("drv_not_found", drv_path=str(drv_store_path), reason="nar_empty")

@@ -422,7 +422,7 @@ class ConnectionPool:
             or not self.reuse
             or not self._background.open
         ):
-            if conn.dirty:
+            if conn.dirty and conn.w.cut_reason is None:
                 log.warning(
                     DISCARDING_DIRTY_RETURNED,
                     store_id=self.store_id,

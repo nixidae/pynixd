@@ -180,10 +180,13 @@ On a reload, `pynixd handover` takes the running process's listeners over the co
 A store that no new connection reaches: the connect, the SSH login or the daemon handshake fails, so no request arrives there (`StoreUnreachable`). A build does not count this as an attempt on the store. The store's circuit breaker counts it once, whether a build or a transfer dialled, and the build waits for the store up to its `unreachable_wait` (600 s), then fails it for that build. A connection lost during a request is a failed attempt. tests.builder-takeover, nixidae/nixidae#1901.
 
 ### Silent store
-A store that finishes a handshake and answers no read of its database within `read_timeout` (300 s). The circuit breaker counts it apart from connections (`ScheduledStore.record_silence`), at most once in each `read_timeout`, and only a read that completes clears it. docs/design/liveness.md, part D.
+A store that finishes a handshake and answers no read of its database within `read_timeout` (300 s), or sends no byte for as long in the middle of a download (`SilenceWatch`, part K). The circuit breaker counts it apart from connections (`ScheduledStore.record_silence`), at most once in each `read_timeout`, and only a read that completes clears it. docs/design/liveness.md, part D.
 
 ### Beat
 A log message that a pynixd sends another pynixd each minute while it works on a build for it (`BUILD_BEAT`, `pynixd/build_beat.py`, the feature `pynixd-build-beat-1`). The decoder of the log stream drops it, so no Nix client and no build log gets one. After a first beat, 180 s with no byte say that the work stopped. docs/design/liveness.md, part A.
+
+### Cut
+The end that pynixd gives a pooled connection on which its store fell silent (`Connection.cut`, `pynixd/store/silence.py`). What waits there ends as on a connection that broke. A download is cut after 300 s with no progress. Everything else may wait for a lock of the store, so it is cut only when the store takes no new session. docs/design/liveness.md, part K.
 
 ### Output check
 The question to a builder whose build fell silent, over a new session: does it hold every output (`outputs_on`, `pynixd/builders.py`)? If so, the build ended there and its answer got lost, and pynixd takes the outputs as `ALREADY_VALID`. If not, and the builder names the beat, the build is lost there (`BuildLost`): one failed attempt. docs/design/liveness.md, part B.

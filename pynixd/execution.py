@@ -172,6 +172,8 @@ class BuildConn(Protocol):
     holds_roots: bool
     dirty: bool
     """An exchange on it was cut off: nobody may use it again."""
+    caller_watches: bool
+    """The holder ends a silent exchange itself."""
     beat_at: float | None
     """When the daemon last said that it still works on the build; ``None``: never for this request."""
 

@@ -111,7 +111,8 @@ async def _answer_beside_send[T](
     async with anyio.create_task_group() as tg:
         tg.start_soon(reading)
         try:
-            await send(go_on)
+            with conn.upload():
+                await send(go_on)
         except Exception as e:  # noqa: BLE001 -- the answer decides which error the caller sees
             broken = e
             if not conn.w.is_closing() and not isinstance(e, ConnectionError):
@@ -258,7 +259,8 @@ class DaemonWrites:
                 )
             if missing.valid:
                 return DeltaSent(files=0, wire=wire)
-            positions = await read_positions(FramedReader(conn.r))
+            with conn.download():
+                positions = await read_positions(FramedReader(conn.r))
 
             def files_and_size() -> tuple[list[tuple[bytes, int]], int]:
                 files = files_at(outgoing.scanned, positions)

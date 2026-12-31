@@ -98,12 +98,13 @@ class NarReader:
             await conn.w.drain()
             await conn.r.drain_stderr()
             remaining = nar_size
-            while remaining > 0:
-                chunk = await conn.r.readexactly(min(remaining, _CHUNK_SIZE))
-                remaining -= len(chunk)
-                # Before the yield: a consumer that has its bytes closes this generator there.
-                finished = remaining == 0
-                yield chunk
+            with conn.download():
+                while remaining > 0:
+                    chunk = await conn.r.readexactly(min(remaining, _CHUNK_SIZE))
+                    remaining -= len(chunk)
+                    # Before the yield: a consumer that has its bytes closes this generator there.
+                    finished = remaining == 0
+                    yield chunk
         finally:
             if not finished:
                 conn.dirty = True

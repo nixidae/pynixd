@@ -33,7 +33,7 @@ from .activity import next_activity_id
 from .build_beat import BEAT_SILENCE
 from .build_grant import admitted
 from .build_result import already_valid, result_succeeded
-from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
+from .constants import NEW_SESSION_LIMIT
 from .daemon_extensions import BuildWithTermsRequest
 from .deferred import DeferredPath
 from .exceptions import (
@@ -97,7 +97,7 @@ PULL_BACKOFF_SECONDS = 2.0
 patched :func:`anyio.sleep`: nixidae/nixidae#1019."""
 SILENT_BUILD_PROBE = 600.0
 """How long a build on a builder that sends no beat is silent before pynixd asks its store over a new session."""
-SILENT_BUILD_ANSWER = SSH_NG_BUILDER_CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + 10.0
+SILENT_BUILD_ANSWER = NEW_SESSION_LIMIT
 """How long that session may take to open. The store's own limits, for the login and for the handshake, end it first
 and count the failure against the store; this one bounds the wait for another caller's dial too, and counts nothing."""
 OUTPUT_CHECK_ANSWER = 60.0
@@ -113,8 +113,6 @@ HOLD_LIMIT = 300.0
 """How long a build may take to leave its outputs on its builder: what their closure is, its turn at the store's hold,
 a new connection for that, and the roots. Then it pulls them. The build's place on the builder stays taken."""
 
-_CLOSE_LIMIT = 10.0
-"""How long the close of a connection may wait for a peer that reads nothing. The transport closes in any case."""
 _FIXED_WEIGHT = 0.3
 """How far one pod moves a pod builder's fixed cost: the mean follows a cluster whose load changes."""
 
@@ -495,8 +493,8 @@ class _Asked:
 
 
 async def _close(conn: BuildConn) -> None:
-    """Close *conn*, also when this task is cancelled, and whether or not its peer reads."""
-    with anyio.CancelScope(shield=True), anyio.move_on_after(_CLOSE_LIMIT):
+    """Close *conn*, also when this task is cancelled."""
+    with anyio.CancelScope(shield=True):
         await conn.close()
 
 
@@ -813,12 +811,15 @@ class RemoteBuild[T: Talks, L: Answers]:
             traceparent=clock.traceparent,
             options=options,
         )
+        conn.caller_watches = True
         try:
             resp, found = await self._while_the_builder_answers(build, store, conn, clock, held, call)
         except BaseException:
             with anyio.CancelScope(shield=True):
                 await clock.stop_open_activities()
             raise
+        finally:
+            conn.caller_watches = False
         if found:
             await clock.stop_open_activities()
         resp = marked_raised(without_error_prefix(with_build_times(resp, sent_at, int(time.time()))))

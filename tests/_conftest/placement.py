@@ -68,6 +68,7 @@ class FakeConn:
         self.holds_roots = False
         self.dirty = False
         self.closed = False
+        self.caller_watches = False
         self.beat_at: float | None = None
         self.last_read_at = -math.inf
         self.calls: list[WireRequest] = []

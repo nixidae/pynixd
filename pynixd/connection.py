@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import math
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 import structlog
@@ -34,7 +34,7 @@ from .serde.context import ReadContext, WriteContext
 from .tracing import NO_OP_TRACE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
     from types import TracebackType
 
@@ -55,6 +55,8 @@ log = structlog.get_logger(__name__)
 
 _LINGER_SECONDS = 0.05
 """How long a streamed message may wait in the writer for more to join it."""
+CLOSE_LIMIT: Final = 10.0
+"""How long the close of a connection may wait for a peer that reads nothing. The transport closes in any case."""
 KEPT_FROM_THE_DAEMON = frozenset({"store", "builders"})
 """A client's overrides that pynixd answers itself, and that no build sees: no daemon it uses, nor its own builder.
 
@@ -307,6 +309,12 @@ class Connection:
         self.beat_at: float | None = None
         """When the newest beat of the present :meth:`call` came; ``None`` before the first (``docs/design/liveness.md``,
         part A)."""
+        self.uploading: bool = False
+        """A body goes out from a source, which may be slow itself: the read of the answer waits for the source too."""
+        self.downloading: bool = False
+        """The daemon answered and sends a body: it waits for no lock now."""
+        self.caller_watches: bool = False
+        """The holder ends a silent exchange itself, as a build of the queue does."""
         self._closed = False
         self.on_close: Callable[[Connection], None] | None = None
         """Report-once hook the pool sets to collect this connection's totals.
@@ -350,18 +358,53 @@ class Connection:
         """The daemon says that it still works on the build it was asked for."""
         self.beat_at = time.monotonic()
 
-    async def close(self) -> None:
-        """Close the connection and release the underlying transport.
+    @property
+    def waits_for_peer(self) -> bool:
+        """Whether nothing goes on here before the peer reads or sends (``docs/design/liveness.md``, part K)."""
+        return self.w.cut_reason is None and (self.w.unsent() > 0 or (self.r.waiting and not self.uploading))
 
-        Once. A second close would wait again for a peer that reads nothing, and a holder that gave up on such a
-        peer has already closed the connection under a limit.
+    @property
+    def progress(self) -> tuple[int, int, int]:
+        """The bytes that came from the peer, those that the transport passed on to it, and what waits in a shared
+        link: while that changes, nobody knows whether the peer has our bytes yet."""
+        return self.r.bytes_read, self.w.bytes_written - self.w.unsent(), self.w.link_backlog()
+
+    @contextlib.contextmanager
+    def upload(self) -> Iterator[None]:
+        """:attr:`uploading` for the block."""
+        self.uploading = True
+        try:
+            yield
+        finally:
+            self.uploading = False
+
+    @contextlib.contextmanager
+    def download(self) -> Iterator[None]:
+        """:attr:`downloading` for the block."""
+        self.downloading = True
+        try:
+            yield
+        finally:
+            self.downloading = False
+
+    def cut(self, reason: str) -> None:
+        """Give the peer up: what waits on this connection ends with an :exc:`OSError` of *reason*. Asks the peer
+        nothing, so it cannot wait."""
+        self.dirty = True
+        self.r.cut(reason)
+        self.w.cut(reason)
+
+    async def close(self) -> None:
+        """Close the connection and release the underlying transport, in at most :data:`CLOSE_LIMIT`.
+
+        Once. A second close would wait again for a peer that reads nothing.
         """
         if self._closed:
             return
         self._closed = True
         self.connected = False
         try:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception), anyio.move_on_after(CLOSE_LIMIT):
                 await self.w.close()
         finally:
             # The hook disarms itself: removal paths overlap (a retired

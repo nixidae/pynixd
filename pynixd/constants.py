@@ -125,6 +125,11 @@ connection for ever (the community Mac builder, nixidae/nixidae#2379). Measure a
 on a sound link, to reverse it.
 """
 
+NEW_SESSION_LIMIT: Final = SSH_NG_BUILDER_CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + 10.0
+"""Seconds for a silent store to take a new session, when nothing but that says whether it lives
+(``docs/design/liveness.md``, parts B and K). The login's and the handshake's own limits end it first; this bounds
+the wait for another caller's dial too."""
+
 STORE_START_LIMIT: Final = 120.0
 """How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
 handshake. It holds one login (:data:`SSH_NG_BUILDER_CONNECT_TIMEOUT`) and one handshake (:data:`HANDSHAKE_TIMEOUT`);

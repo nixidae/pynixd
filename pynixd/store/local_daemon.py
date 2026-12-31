@@ -68,6 +68,9 @@ class LocalStore(LocalHost, DaemonStore):
     the machine's daemon, which the spec allows only for the store at ``/``.
     """
 
+    watches_silence = False
+    """A host too busy for a handshake must not cut a client's collection."""
+
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
         """Configure local daemon paths, socket management, and monitor."""
         super().__init__(spec)

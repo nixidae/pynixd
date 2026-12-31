@@ -152,6 +152,24 @@ async def test_a_silent_build_leaves_a_builder_that_does_not_answer(
     assert "did not answer a new session" in build.store_errors[BUILDER]
 
 
+async def test_only_the_build_itself_is_taken_from_the_watch_of_silent_connections() -> None:
+    """The roots before it and the answers after it have no other limit (``docs/design/liveness.md``, part K)."""
+    remote = Remote(0)
+    conn, watched = remote.store.conn, dict[type[object], bool]()
+
+    async def answer(request: WireRequest) -> Any:
+        watched[type(request)] = not conn.caller_watches
+        return await remote.answer(request)
+
+    conn.answer = answer
+
+    await _run(remote.store)
+
+    assert watched.pop(BuildDerivationRequest) is False
+    assert all(watched.values())
+    assert not conn.caller_watches
+
+
 async def test_a_silent_build_with_no_beat_stays_on_a_builder_that_answers() -> None:
     remote = Remote(SILENCE * 6)
 

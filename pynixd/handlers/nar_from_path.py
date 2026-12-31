@@ -106,18 +106,19 @@ class NarFromPathHandler(Handler):
             # `narFromPath` throws after `stopWork` (`daemon.cc:918`).
             # nixidae/nixidae#1008.
             try:
-                if nar_size > 0:
-                    await wire.forward_raw(
-                        conn.r,
-                        ctx.proxy.w,
-                        nar_size,
-                        on_bytes=meter.on_bytes,
-                    )
-                else:
-                    # No nar_size to count against, and the parse reports no
-                    # lengths, so these bytes stay off the byte counter. The
-                    # path and the duration still count in `finish` below.
-                    await wire.stream_parse_nar(conn.r, ctx.proxy.w)
+                with conn.download():
+                    if nar_size > 0:
+                        await wire.forward_raw(
+                            conn.r,
+                            ctx.proxy.w,
+                            nar_size,
+                            on_bytes=meter.on_bytes,
+                        )
+                    else:
+                        # No nar_size to count against, and the parse reports no
+                        # lengths, so these bytes stay off the byte counter. The
+                        # path and the duration still count in `finish` below.
+                        await wire.stream_parse_nar(conn.r, ctx.proxy.w)
             except Exception as exc:
                 # Raised outside the group, which would wrap it in an ExceptionGroup.
                 failure = exc
