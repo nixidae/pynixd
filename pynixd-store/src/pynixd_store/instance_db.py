@@ -19,7 +19,6 @@ from .write_lock import caller
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
-    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
     from .database import Params, Row, Session, Write
@@ -77,9 +76,6 @@ class InstanceDB:
     async def connection(self) -> AsyncIterator[Session]:
         async with self._backend.connection() as session:
             yield session
-
-    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
-        return self._backend.transaction(name or caller())
 
     async def run_write[T](
         self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None

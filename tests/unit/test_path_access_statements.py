@@ -57,8 +57,7 @@ async def test_a_runtime_seed_stops_at_a_derivation(store_db: LocalStoreDB) -> N
     await store_db.flush_references()
     assert await _touched(store_db) == {LIBC, HELLO, DRV}
 
-    async with store_db.transaction() as session:
-        await session.execute(f"DELETE FROM {PATH_ACCESS_TABLE}")
+    await store_db.execute(f"DELETE FROM {PATH_ACCESS_TABLE}")
     store_db.mark_paths([DRV])
     await store_db.flush_references()
     assert await _touched(store_db) == {DRV}
@@ -76,8 +75,7 @@ async def test_a_second_flush_moves_the_time_forward(store_db: LocalStoreDB) -> 
     await _store(store_db)
     store_db.mark_path(HELLO)
     await store_db.flush_references()
-    async with store_db.transaction() as session:
-        await session.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = 1")
+    await store_db.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = 1")
     store_db.mark_path(HELLO)
     await store_db.flush_references()
     times = await access_times(store_db)
@@ -98,8 +96,7 @@ async def test_a_flush_writes_a_time_only_when_it_is_old(
     store_db.mark_path(HELLO)
     await store_db.flush_references()
     stamp = int(time.time()) - age
-    async with store_db.transaction() as session:
-        await session.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = {stamp}")
+    await store_db.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = {stamp}")
     store_db.mark_path(HELLO)
     await store_db.flush_references()
     times = await access_times(store_db)

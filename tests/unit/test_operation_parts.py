@@ -107,10 +107,10 @@ async def test_the_turn_the_lock_and_the_connection_are_told_apart(
         if whole:
             await db.run_write(name, insert)
             return
-        async with db.transaction(name) as session:
+        async with db.backend.transaction(name) as session:
             await insert(session)
 
-    async with anyio.create_task_group() as tg, db.transaction("first"):
+    async with anyio.create_task_group() as tg, db.backend.transaction("first"):
         tg.start_soon(write, "second")
         await anyio.sleep(0.1)
     second = next(part for part in told if part.name == "second")
@@ -177,7 +177,7 @@ async def test_a_write_that_never_gets_the_lock_is_told(
     with closing(sqlite3.connect(db_file, isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
         with pytest.raises(DatabaseBusy):
-            async with db.transaction("w"):
+            async with db.backend.transaction("w"):
                 pass
     (part,) = told
     assert (part.name, part.error) == ("w", "DatabaseBusy")
@@ -197,7 +197,7 @@ async def test_a_caller_that_leaves_is_told_and_takes_no_place(db: LocalStoreDB,
     async def use() -> None:
         with anyio.move_on_after(0.15):
             if wait == "turn":
-                async with db.transaction("w"):
+                async with db.backend.transaction("w"):
                     pass
             else:
                 await db.fetchall(slow)
@@ -214,7 +214,7 @@ async def test_a_caller_that_leaves_is_told_and_takes_no_place(db: LocalStoreDB,
     assert part.spent[kinds[wait]] >= 0.1
     assert part.name != "unknown"
     assert (backend.slots.in_use, backend.writers.in_use) == (0, 0)
-    async with db.transaction("after"):
+    async with db.backend.transaction("after"):
         pass
 
 
@@ -226,7 +226,7 @@ async def test_an_observer_that_raises_harms_no_write(db: LocalStoreDB) -> None:
     try:
         with capture_logs() as logs:
             for _ in range(2):
-                async with db.transaction("w") as session:
+                async with db.backend.transaction("w") as session:
                     await session.execute("INSERT INTO t VALUES (1)")
             assert await db.fetchall("SELECT count(*) FROM t") == [(2,)]
     finally:
@@ -372,8 +372,7 @@ async def test_every_use_is_counted(traced: Traced) -> None:
 
 async def test_no_part_of_the_database_has_a_value(db: LocalStoreDB, told: list[Part]) -> None:
     """A trace leaves the machine: the name of a use is a function, never the text of a statement."""
-    async with db.transaction() as session:
-        await session.execute("INSERT INTO t VALUES (?)", (424242,))
+    await db.execute("INSERT INTO t VALUES (?)", (424242,))
     await db.fetchall("SELECT x FROM t WHERE x = 424242")
     assert len(told) == 2
     assert not any("424242" in repr(part) or "SELECT" in repr(part) for part in told)

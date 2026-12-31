@@ -64,10 +64,9 @@ async def test_a_listing_converts_only_the_entries_with_no_row(
     """One missing row of a large store made each collection decode and write every row again (#2169)."""
     count = 200_000
     links = store_db.links
-    async with store_db.transaction() as session:
-        await session.executemany(
-            session.sql.links.record, ({"inode": inode, "digest": bytes(32)} for inode in range(1, count))
-        )
+    await store_db.executemany(
+        store_db.sql.links.record, [{"inode": inode, "digest": bytes(32)} for inode in range(1, count)]
+    )
     decoded: list[str] = []
 
     def decode(name: str) -> bytes:
@@ -99,8 +98,7 @@ async def test_a_listing_converts_only_the_entries_with_no_row(
 
 async def test_a_database_that_refuses_costs_rows_and_no_collection(store_db: LocalStoreDB) -> None:
     """The index only saves a listing of `.links`: an error here ended the collection that asked."""
-    async with store_db.transaction() as session:
-        await session.execute(f"DROP TABLE {LINK_TABLE}")
+    await store_db.execute(f"DROP TABLE {LINK_TABLE}")
     links = store_db.links
     await links.record([(5, ONE)])
     await links.forget([(5, ONE)])

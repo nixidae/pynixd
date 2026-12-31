@@ -77,8 +77,8 @@ def run_committed[T](name: str, committed: Callable[[T], None] | None, answer: T
 class Session(Protocol):
     """One connection, held for one block.
 
-    A write belongs in :meth:`transaction`. A write outside one is not kept: the
-    session is for reads, and for TEMP tables that die with it.
+    A write belongs in :meth:`Backend.run_write`, or in :meth:`transaction` where no other writer waits. A write outside
+    a transaction is not kept: the session is for reads, and for TEMP tables that die with it.
     """
 
     @property
@@ -89,7 +89,7 @@ class Session(Protocol):
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
         """One write transaction on this connection: committed when the block ends, rolled back when it raises.
 
-        For a session that no other writer waits behind. A write of the store takes :meth:`Backend.transaction`.
+        For a session that no other writer waits behind. A write of the store takes :meth:`Backend.run_write`.
         *name* is what the log calls it when it holds SQLite's write lock for long; the calling function by default.
         """
         ...

@@ -23,8 +23,9 @@ import anyio
 import pytest
 from structlog.testing import capture_logs
 
+import pynixd
 import pynixd_store
-from pynixd_store import nix_tables, sqlite_db
+from pynixd_store import crossings, nix_tables, sqlite_db
 from pynixd_store.database import DatabaseBusy, DatabaseError
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.postgres_db import PostgresBackend
@@ -59,7 +60,7 @@ class Store:
         return [row[0] for row in self.other.execute("SELECT x FROM t ORDER BY rowid")]
 
     async def add(self, x: int, until: float | None = None) -> None:
-        async with self.db.transaction("add", until) as session:
+        async with self.db.backend.transaction("add", until) as session:
             await session.execute("INSERT INTO t VALUES (?)", (x,))
 
     async def add_whole(self, x: int, until: float | None = None) -> None:
@@ -173,7 +174,7 @@ async def test_a_write_inside_another_use_of_the_database_is_an_error(store: Sto
     """In a write it would wait for itself. In a read it would keep a reader's place for as long as it waits."""
     for use, why in (
         (store.db.connection(), "would keep a reader's connection"),
-        (store.db.transaction(), "would wait for itself"),
+        (store.db.backend.transaction("test"), "would wait for itself"),
     ):
         async with use:
             with pytest.raises(DatabaseError, match=why):
@@ -224,7 +225,7 @@ async def _write(
     if whole:
         await store.db.run_write("write", write, until, committed)
         return
-    async with store.db.transaction("write", until) as session:
+    async with store.db.backend.transaction("write", until) as session:
         await write(session)
 
 
@@ -488,7 +489,7 @@ async def _uses_every_statement(session: Session) -> list[object]:
 
 
 async def test_a_whole_write_has_the_answers_of_one_by_statements(store: Store) -> None:
-    async with store.db.transaction() as session:
+    async with store.db.backend.transaction("test") as session:
         expected = await _uses_every_statement(session)
         await session.execute("DELETE FROM t")
     assert expected[:-1] == [1, 2, (10,), None, [(7,), (9,), (10,)]]
@@ -727,7 +728,7 @@ async def test_a_cancelled_statement_keeps_no_other_writer_out(store: Store) -> 
     )
 
     async def write() -> None:
-        async with store.db.transaction() as session:
+        async with store.db.backend.transaction("test") as session:
             await session.execute(endless)
 
     async with anyio.create_task_group() as tg:
@@ -1106,6 +1107,88 @@ def _waits_for_something_else(tree: ast.AST) -> list[int]:
 async def test_the_check_of_the_waits_finds_one(code: str, found: list[int]) -> None:
     tree = ast.parse(f"async def f():\n{'\n'.join('  ' + line for line in code.splitlines())}")
     assert [line - 1 for line in _waits_for_something_else(tree)] == found
+
+
+async def test_one_statement_is_one_call_with_the_name_of_its_caller(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def adds_a_row() -> None:
+        assert await store.db.execute("INSERT INTO t VALUES (?), (?)", (1, 2)) == 2
+
+    async def adds_rows() -> None:
+        await store.db.executemany("INSERT INTO t VALUES (?)", [(3,), (4,)])
+
+    await store.add(0)  # Opens the connection of the writes.
+    monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
+    with capture_logs() as logs:
+        await adds_a_row()
+        await adds_rows()
+        await store.db.execute("DELETE FROM t WHERE x = 4", name="removes a row")
+    kinds = {kind["kind"].rsplit(".", 1)[-1]: kind for line in logs for kind in line.get("kinds", [])}
+    assert {name: kinds[name]["calls"] for name in ("adds_a_row", "adds_rows", "removes a row")} == {
+        "adds_a_row": 1,
+        "adds_rows": 1,
+        "removes a row": 1,
+    }
+    assert store.rows() == [0, 1, 2, 3]
+    assert await store.is_unused()
+
+
+async def test_rows_of_one_call_are_there_together_or_not_at_all(store: Store) -> None:
+    store.other.execute("CREATE UNIQUE INDEX once ON t (x)")
+    with pytest.raises(DatabaseError, match="UNIQUE"):
+        await store.db.executemany("INSERT INTO t VALUES (?)", [(1,), (2,), (1,)])
+    assert store.rows() == []
+    await store.db.executemany("INSERT INTO t VALUES (?)", [(1,), (2,)])
+    assert store.rows() == [1, 2]
+    assert await store.is_unused()
+
+
+async def test_one_statement_gives_up_the_wait_for_the_lock_at_its_time(store: Store) -> None:
+    store.other.execute("BEGIN IMMEDIATE")
+    with anyio.fail_after(20):
+        for call in (
+            partial(store.db.execute, "INSERT INTO t VALUES (1)", until=time.monotonic() + 0.1),
+            partial(store.db.executemany, "INSERT INTO t VALUES (?)", [(1,)], until=time.monotonic() + 0.1),
+        ):
+            with pytest.raises(DatabaseBusy):
+                await call()
+    store.other.execute("ROLLBACK")
+    assert store.rows() == []
+    assert await store.is_unused()
+
+
+# Those that open a transaction by themselves: the engines, and PostgreSQL sessions that no writer waits behind.
+_ENGINES = frozenset(
+    {"sqlite_db.py", "postgres_db.py", "postgres_schema.py", "lease.py", "database_move.py", "shared_catalog.py"}
+)
+
+
+def _held_transactions(tree: ast.AST) -> list[int]:
+    """The lines where a coroutine keeps a write transaction open from statement to statement."""
+    return [
+        item.context_expr.lineno
+        for block in ast.walk(tree)
+        if isinstance(block, ast.AsyncWith)
+        for item in block.items
+        if isinstance(call := item.context_expr, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "transaction"
+    ]
+
+
+async def test_nobody_keeps_the_writer_from_statement_to_statement() -> None:
+    """nixidae/nixidae#2497: :meth:`LocalStoreDB.execute` and :meth:`LocalStoreDB.run_write` take the whole write."""
+    planted = "async def f(db):\n  async with db.transaction() as s:\n    await s.execute(q)"
+    assert _held_transactions(ast.parse(planted)) == [2]
+    sources = [
+        path
+        for package in (pynixd_store, pynixd)
+        for path in Path(str(package.__file__)).parent.rglob("*.py")
+        if path.name not in _ENGINES
+    ]
+    assert len(sources) > 200
+    assert [f"{path.name}:{line}" for path in sources for line in _held_transactions(ast.parse(path.read_text()))] == []
 
 
 async def test_nobody_waits_for_anything_else_with_a_connection_in_hand() -> None:

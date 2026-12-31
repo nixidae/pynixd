@@ -342,7 +342,7 @@ async def test_a_write_has_its_own_name(db: LocalStoreDB, held_reports: Reports)
     done = anyio.Event()
 
     async def a_client() -> None:
-        async with db.transaction("the_write"):
+        async with db.backend.transaction("the_write"):
             await done.wait()
 
     backend = sqlite_backend(db)
@@ -481,7 +481,7 @@ async def test_the_state_names_the_holders_and_needs_no_slot(db: LocalStoreDB, t
     done = anyio.Event()
 
     async def a_client() -> None:
-        async with db.transaction("the_write"):
+        async with db.backend.transaction("the_write"):
             await done.wait()
 
     async with anyio.create_task_group() as tg:

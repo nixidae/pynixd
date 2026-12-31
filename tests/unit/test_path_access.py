@@ -260,7 +260,7 @@ class TestFlushingTheReferences:
         _store_with_a_closure(tmp_path)
         monkeypatch.setattr(local_store_db, "_TOUCH_CHUNK", 1)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
-            async with db.transaction() as session:
+            async with db.backend.transaction("test") as session:
                 await session.executemany(f"INSERT INTO {PATH_ACCESS_TABLE} VALUES (?, 1)", [(LIBC,), (HELLO,)])
                 await session.execute("CREATE TABLE Written (path TEXT)")
                 await session.execute(
@@ -527,7 +527,7 @@ class TestAskingTheTable:
             await db.flush_references()
             prune = db.sql.path_access.prune
             assert prune is not None
-            async with db.transaction() as session:
+            async with db.backend.transaction("test") as session:
                 assert await session.execute(prune, (db.sql.codec.path_set([HELLO, GONE]),)) == 0
             assert set(await _access_times(db)) == {HELLO, LIBC}
 

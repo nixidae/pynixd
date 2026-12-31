@@ -1,7 +1,7 @@
 """pynixd's queries of the local Nix store database.
 
-A caller reads with :meth:`fetchone` and :meth:`fetchall`, writes in :meth:`transaction`, and
-holds a :class:`Session` (``database.py``) for anything longer. The backend
+A caller reads with :meth:`fetchone` and :meth:`fetchall`, and writes with :meth:`execute`,
+:meth:`executemany` and :meth:`run_write`. None of them hands out the connection of the writes. The backend
 (:class:`sqlite_db.SqliteBackend`) holds the connections; no driver is imported here.
 
 Reference updates are batched writes into pynixd's own access table:
@@ -348,23 +348,16 @@ class LocalStoreDB:
     async def connection(self) -> AsyncIterator[Session]:
         """A pooled connection for one block; a refusal of the database raises :exc:`DatabaseError`.
 
-        For reads. A write goes in :meth:`transaction`, after this block: it waits for the other writers.
+        For reads. A write goes in :meth:`execute` or :meth:`run_write`, after this block: it waits for the other
+        writers.
         """
         async with self.backend.connection() as session:
             yield session
 
-    def transaction(self, name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
-        """One write transaction: committed when the block ends, rolled back when it raises.
-
-        *name* as in :meth:`Session.transaction`, and *until* as in :meth:`Backend.transaction`. The caller has no
-        connection: it would wait for itself.
-        """
-        return self.backend.transaction(name or caller(), until)
-
     async def run_write[T](
         self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
     ) -> T:
-        """:meth:`Backend.run_write`. The caller has no connection, as for :meth:`transaction`."""
+        """:meth:`Backend.run_write`. The caller has no connection: it would wait for itself."""
         return await self.backend.run_write(name, write, until, committed)
 
     def execute(
@@ -373,6 +366,7 @@ class LocalStoreDB:
         """Run one statement in a transaction of its own; the number of rows it changed.
 
         *name* is what the logs call the write, by default the caller's function. *until* as in :meth:`Backend.run_write`.
+        A statement that has SQLite's write lock runs to its end, also for a cancelled caller: so a small one.
         """
         return self.run_write(name or caller(), lambda session: session.execute(sql, params), until)
 

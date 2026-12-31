@@ -107,8 +107,7 @@ async def test_the_estimates_read_the_newest_built_rows(store_db: LocalStoreDB) 
 
 
 async def _end_all_at(db: LocalStoreDB, seconds: int) -> None:
-    async with db.transaction() as session:
-        await session.execute(f"UPDATE {BUILD_OBSERVATION_TABLE} SET finishedAt = {seconds}", ())
+    await db.execute(f"UPDATE {BUILD_OBSERVATION_TABLE} SET finishedAt = {seconds}", ())
 
 
 async def test_an_estimate_is_new_only_when_its_median_is(store_db: LocalStoreDB) -> None:
@@ -176,8 +175,7 @@ VALUES ('hello', 'x86_64-linux', 's1', '{{store}}', 0, {{ms}}, {{size}}, 1)
 
 
 async def _old_row(db: LocalStoreDB, store: str, size: int, ms: int) -> None:
-    async with db.transaction() as session:
-        await session.execute(OLD_INSERT.format(store=store, size=size, ms=ms), ())
+    await db.execute(OLD_INSERT.format(store=store, size=size, ms=ms), ())
 
 
 def _sent(store: str, size: int, send_ms: int | None, inputs_ms: int = 60_000) -> BuildObservation:

@@ -67,7 +67,7 @@ def _locked(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 async def sweep_of_a_pool(db: LocalStoreDB) -> None:
-    async with db.transaction():
+    async with db.backend.transaction("sweep_of_a_pool"):
         await anyio.sleep(0.05)
 
 
@@ -98,7 +98,7 @@ async def test_a_writer_that_times_out_names_the_operation_that_holds_the_lock(d
     done = anyio.Event()
 
     async def hold() -> None:
-        async with db.transaction("the_holder"):
+        async with db.backend.transaction("the_holder"):
             await done.wait()
 
     with structlog.testing.capture_logs() as logs:

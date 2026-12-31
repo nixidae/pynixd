@@ -362,7 +362,7 @@ async def _old_rows(db: LocalStoreDB, *ages_ms: int) -> None:
     """Decisions of an older pynixd, with one candidate each."""
     now_ms = int(time.time() * 1000)
     for age in ages_ms:
-        async with db.transaction() as session:
+        async with db.backend.transaction("test") as session:
             await session.execute(
                 f"INSERT INTO {PLACEMENT_DECISION_TABLE} (decidedAtMs, passId, buildId, attempt, drvPath, name, system,"
                 " shape, outcome, queuedMs, preferLocal, localCanBuild, weights)"

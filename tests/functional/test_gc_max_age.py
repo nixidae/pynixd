@@ -127,13 +127,13 @@ INSERT INTO {PATH_ACCESS_TABLE} (pathId, lastReferencedAt)
 SELECT id, %s FROM ValidPaths WHERE path = ANY(%s)
 ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 """
-        async with db.transaction() as session:
+        async with db.backend.transaction("test") as session:
             await session.execute(statement, (when, sorted(paths)))
             await session.execute(
                 "UPDATE ValidPaths SET registrationTime = %s WHERE path = ANY(%s)", (when, sorted(paths))
             )
         return
-    async with db.transaction() as session:
+    async with db.backend.transaction("test") as session:
         await session.executemany(
             f"INSERT OR REPLACE INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt) VALUES (?, ?)",
             [(path, when) for path in sorted(paths)],

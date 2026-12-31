@@ -215,8 +215,7 @@ async def test_a_store_without_the_table_syncs_each_path(
     calls: list[None] = []
     _syncfs(monkeypatch, lambda: calls.append(None))
     steps = _steps(store_db, tmp_path)
-    async with store_db.transaction() as session:
-        await session.execute("DROP TABLE PynixdUnsynced")
+    await store_db.execute("DROP TABLE PynixdUnsynced")
     store_db.schema = SchemaState(version=0, usable=False)
     assert not steps.covers
     assert await steps.step()

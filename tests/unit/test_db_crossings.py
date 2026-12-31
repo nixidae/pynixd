@@ -37,7 +37,7 @@ def _db(tmp_path: Path) -> LocalStoreDB:
 async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = _db(tmp_path)
     with capture_logs() as logs:
-        async with db.transaction("register_valid_paths") as session:
+        async with db.backend.transaction("register_valid_paths") as session:
             await session.execute("INSERT INTO t VALUES (1)")
             time.sleep(0.03)  # noqa: ASYNC251 -- the event loop is busy, which only the last part may show
         await db.fetchall("SELECT x FROM t")
@@ -65,7 +65,7 @@ async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pyte
 async def test_a_whole_write_is_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = _db(tmp_path)
     # The connection is made here, with its pragmas.
-    async with db.transaction("first"):
+    async with db.backend.transaction("first"):
         pass
 
     async def write(session: Session) -> None:
@@ -95,7 +95,7 @@ async def _one_write(db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch, body: Ca
         await session.execute("INSERT INTO t VALUES (1)")
         body()
 
-    async with db.transaction("first"):
+    async with db.backend.transaction("first"):
         pass
     monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
     with capture_logs() as logs:
@@ -205,7 +205,7 @@ async def test_the_wait_for_the_write_lock_is_told_from_sqlite(tmp_path: Path) -
                 other.execute("COMMIT")
 
             group.start_soon(free_it)
-            async with db.transaction() as session:
+            async with db.backend.transaction("test") as session:
                 spent = session._conn.spent  # type: ignore[attr-defined]  # zuban: the session of this engine
                 assert spent.lock_s >= 0.08
                 assert spent.sqlite_s < 0.02, "BEGIN and the pragma of a new connection are all that ran"

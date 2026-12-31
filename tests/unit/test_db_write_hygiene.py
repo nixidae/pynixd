@@ -140,7 +140,7 @@ async def test_a_pool_closed_under_a_transaction_raises_database_error(tmp_path:
     """The store closed while the placement trace wrote; the rollback's `ValueError` crashed the trace's task group."""
     db = _pool(tmp_path)
     with pytest.raises(DatabaseError, match=r"no active connection|closed database"):
-        async with db.transaction() as session:
+        async with db.backend.transaction("test") as session:
             await db.close_db_pool()
             await session.execute("INSERT INTO t VALUES (1)")
 
@@ -149,7 +149,7 @@ async def test_a_pool_closed_under_a_transaction_raises_database_error(tmp_path:
 async def test_a_failed_rollback_keeps_the_error_of_the_block(tmp_path: Path) -> None:
     db = _pool(tmp_path)
     with pytest.raises(RuntimeError, match="boom"):
-        async with db.transaction():
+        async with db.backend.transaction("test"):
             await db.close_db_pool()
             raise RuntimeError("boom")
 
@@ -236,7 +236,7 @@ async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, m
     try:
         async with sqlite_backend(db).acquire_conn() as conn:
             await conn.set_trace_callback(statements.append)
-        async with db.transaction("opens its connection"):
+        async with db.backend.transaction("opens its connection"):
             pass
         writer = sqlite_backend(db)._write_conn
         assert writer is not None

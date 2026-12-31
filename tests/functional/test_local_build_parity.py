@@ -1377,7 +1377,7 @@ async def test_fsync_metadata_sets_the_databases_synchronous_mode(
         async with _serve(root, Side.pynixd, settings=settings, postgres=None) as (url, _root):
             (root / "added").write_text("added\n")
             await run_subproc([NIX_BIN, "store", "add-file", "--store", url, str(root / "added")])
-            async with opened[-1].transaction("which mode") as session:
+            async with opened[-1].backend.transaction("which mode") as session:
                 row = await session.fetchone("PRAGMA synchronous")
         modes[fsync_metadata] = row[0] if row else None
     assert modes == {True: 1, False: 0}, modes
