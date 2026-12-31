@@ -71,6 +71,9 @@ default. `PROBE_CONCURRENCY` already holds back for this.
 
 ## The proposal
 
+Parts 1 to 3 are not built. [The replay](#deadlines-from-history-the-replay-of-2027-01-01) of the
+build history says why. Part 4 is built, as parts B and K below have it.
+
 Four parts. Each produces facts and leaves decisions to a policy, so the
 scheduler plugins planned later (decision models, work stealing) read the
 same facts instead of replacing this code.
@@ -237,7 +240,7 @@ facts does.
 3. The "what do you know about this derivation" operation comes later. The
    first version relies on the output check over a new connection.
 
-Not implemented yet. A store that refuses connections is a separate case,
+The replay of 2027-01-01 below changed this: parts 1 to 3 are not built. A store that refuses connections is a separate case,
 done: a build waits for it up to the store's `unreachable_wait`, and does
 not count the refusals as attempts (nixidae/nixidae#1901,
 `tests.builder-takeover`).
@@ -970,6 +973,33 @@ the late confirmation in asyncssh 2.24, and for an SFTP client it still is in
 is closed (`opened_whole`, `ssh.py`). Two short commands over `conn.run` are
 outside this: the upload of the agent where SFTP is refused.
 
+### Deadlines from history: the replay of 2027-01-01
+
+Parts 1 to 3 are not built. Parts A to K end the cases that they were for: a builder that is gone, a build
+that the remote lost, and a session that hangs. A deadline adds only one case: a builder that
+answers, beats, and gets nowhere with the build.
+
+Part 2's rule was run over the 219,832 builds that dynhetz recorded from 21 October 2026 to 1 January 2027,
+each against the builds before it:
+
+| factor, floor | builds over their deadline | of these ended well |
+| --- | --- | --- |
+| 3, 600 s (as decided) | 110 | 110 |
+| 10, 600 s | 57 | 57 |
+| 3, 1,800 s | 21 | 21 |
+| 5, 3,600 s | 3 | 3 |
+
+So each question would have been about a good build, most often one with a long copy or a newer source.
+An attempt that did not end well leaves no row, so the traces of the last ten days were read too: 88 such
+attempts ran for more than 600 s. In most, the build itself failed or its client cancelled it. The long ones waited on the
+remote for a builder that might still come (up to 6,821 s), or for a copy of outputs that stood still (2,799 s). Part J
+names what ended the first, and part K ends the second. One was different: `webkitgtk` ran for 25,881 s on a builder that was short of
+memory, was killed, and then took 1,622 s on another. It had no history on any store, and the
+rule gives such a build no deadline.
+
+Build them when a build with a history runs on a store that answers, and gets nowhere. For the shortage of memory,
+what the build waits for is the better sign, and it needs no history.
+
 ### Order
 
 Each part ships alone, reviewed, with its fault test seen failing first.
@@ -986,7 +1016,7 @@ Each part ships alone, reviewed, with its fault test seen failing first.
    not built.
 7. Part I, after its measurement: not built, the case did not occur.
 8. Part G.
-9. Parts 1 to 3 above (probe build, deadlines from history): unchanged.
+9. Parts 1 to 3 above (probe build, deadlines from history): not built, after the replay.
 
 ### Decided (the coordinator, 2026-12-28)
 
