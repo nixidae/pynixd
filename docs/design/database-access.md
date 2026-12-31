@@ -320,7 +320,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 | one write or read holds a slot | log `db_slots_held`, at least every 10 s: who, for how long, and how many wait. `pynixd state` | the log |
 | another process holds the lock | log `db_write_lock_timeout` after 30 s, with pid and command; the error of the client has them too | the log only |
 | a write held the lock for over 1 s | log `db_write_lock_held` | the same |
-| where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, `commit` a part of `sqlite`. Of `locked`, `cpu` is what the thread computed; `runnable` is its wait for a processor, and `from_disk` counts the writes that read from a disk with the lock in hand. For one operation: [Slow operations](slow-operations.md) | the same |
+| where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, `commit` a part of `sqlite`. Of `locked`, `cpu` is what the thread computed; `runnable` is its wait for a processor, and `from_disk` counts the writes that read from a disk with the lock in hand. `read_kib` is how much they read, before COMMIT and in it. For one operation: [Slow operations](slow-operations.md) | the same |
 | the checkpoint loop fails | log `db_checkpoint_loop_failed` | — |
 | what follows a commit fails | log `db_after_commit_failed` | — |
 

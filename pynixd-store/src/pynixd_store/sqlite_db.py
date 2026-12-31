@@ -195,6 +195,7 @@ class TimedConnection(aiosqlite.Connection):
             spent.cpu_s += write.cpu_s
             spent.runnable_s += write.runnable_s
             spent.blocks += write.blocks
+            spent.commit_blocks += write.commit_blocks
         return cancelled
 
     async def end(self, *, interrupt: bool) -> BaseException | None:
@@ -408,6 +409,7 @@ class _WholeWrite[T]:
     cpu_s: float = 0.0
     runnable_s: float = 0.0
     blocks: int = 0
+    commit_blocks: int = 0
     answer: list[T] = field(default_factory=list)
     """What the write returned, once its rows are there."""
     error: BaseException | None = None
@@ -426,7 +428,10 @@ class _WholeWrite[T]:
             self.ended = time.perf_counter()
             if self.locked:
                 self.cpu_s += time.thread_time()
-                self.blocks += thread_clock.blocks_read()
+                read = thread_clock.blocks_read()
+                self.blocks += read
+                if self.committing:
+                    self.commit_blocks += read
                 self.runnable_s += thread_clock.runnable_s()
 
     def _run(self, conn: sqlite3.Connection, busy_ms: int) -> None:
@@ -438,6 +443,7 @@ class _WholeWrite[T]:
         with holding(self.db_path, self.name) as hold:
             try:
                 answer = _run_through(self.name, self.write(_ThreadSession(conn, self.sql, self.db_path)))
+                self.commit_blocks = -thread_clock.blocks_read()
                 hold.committing, self.committing = time.monotonic(), time.perf_counter()
                 with translated():
                     conn.commit()

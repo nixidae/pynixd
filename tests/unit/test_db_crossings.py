@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from pynixd_store.crossings import Use
     from pynixd_store.database import Session
 
 
@@ -145,11 +146,34 @@ async def test_a_wait_for_a_processor_is_told(tmp_path: Path, monkeypatch: pytes
 async def test_the_uses_that_read_from_disk_are_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A test's directory can be in memory, so the kernel's answer is planted.
     db = _db(tmp_path)
-    blocks = iter((100, 108, 108, 108))
+    # With the lock in hand, before COMMIT, and after it.
+    blocks = iter((100, 108, 132, 132, 132, 132))
     monkeypatch.setattr(thread_clock, "blocks_read", lambda: next(blocks))
-    assert (await _one_write(db, monkeypatch, lambda: None))["from_disk"] == 1
-    assert (await _one_write(db, monkeypatch, lambda: None))["from_disk"] == 0
+    reads = await _one_write(db, monkeypatch, lambda: None)
+    assert (reads["from_disk"], reads["read_kib"]) == (1, [4, 12])
+    reads_nothing = await _one_write(db, monkeypatch, lambda: None)
+    assert (reads_nothing["from_disk"], reads_nothing["read_kib"]) == (0, [0, 0])
     await db.close_db_pool()
+
+
+async def test_a_write_that_fails_before_its_commit_has_read_nothing_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _db(tmp_path)
+    blocks = iter((100, 108))
+    monkeypatch.setattr(thread_clock, "blocks_read", lambda: next(blocks))
+    used: list[Use] = []
+    monkeypatch.setattr(crossings.Crossings, "add", lambda _self, _kind, use, *_, **__: used.append(use))
+
+    async def write(session: Session) -> None:
+        del session
+        raise ValueError("refused")
+
+    with pytest.raises(ValueError, match="refused"):
+        await db.run_write("register_valid_paths", write)
+    await db.close_db_pool()
+    (use,) = [use for use in used if use.blocks]
+    assert (use.blocks, use.commit_blocks) == (8, 0)
 
 
 async def test_the_way_back_is_told_from_sqlite(tmp_path: Path) -> None:

@@ -54,6 +54,8 @@ class Spent:
     """Of *locked_s*, how long the thread waited for a processor."""
     blocks: int = 0
     """The blocks that the thread read from a disk with the write lock in hand."""
+    commit_blocks: int = 0
+    """Of these, the ones that COMMIT read."""
 
 
 class Use(NamedTuple):
@@ -80,6 +82,9 @@ class Use(NamedTuple):
     """From the connection until it went back. What the parts before *locked* do not add up to is the caller's own work."""
     blocks: int
     """What the thread read from a disk with the write lock in hand, in blocks of 512 bytes. Not a time."""
+    commit_blocks: int
+    """Of these, what COMMIT read. A frame that goes over an old one in the WAL does that when the kernel has dropped the
+    old one: no cache of SQLite helps there."""
 
     @classmethod
     def of(cls, spent: Spent, *, queue_s: float, slot_s: float, held_s: float) -> Use:
@@ -96,10 +101,11 @@ class Use(NamedTuple):
             runnable=spent.runnable_s,
             held=held_s,
             blocks=spent.blocks,
+            commit_blocks=spent.commit_blocks,
         )
 
 
-_TIMES: Final = tuple(part for part in Use._fields if part != "blocks")
+_TIMES: Final = tuple(part for part in Use._fields if part not in {"blocks", "commit_blocks"})
 
 
 @dataclass(slots=True)
@@ -110,6 +116,8 @@ class _Kind:
     locked_s: float = 0.0
     from_disk: int = 0
     """The uses that read from a disk with the write lock in hand."""
+    blocks: int = 0
+    commit_blocks: int = 0
     samples: list[Use] = field(default_factory=list)
 
 
@@ -136,6 +144,8 @@ class Crossings:
         of.held_s += use.held
         of.locked_s += use.locked
         of.from_disk += use.blocks > 0
+        of.blocks += use.blocks
+        of.commit_blocks += use.commit_blocks
         if len(of.samples) < _SAMPLES_PER_KIND:
             of.samples.append(use)
         now = time.monotonic()
@@ -168,6 +178,8 @@ class Crossings:
             kinds=[
                 {"kind": kind, "uses": of.uses, "calls": of.calls, "locked_s": round(of.locked_s, 2)}
                 | {"from_disk": of.from_disk}
+                # The sum of all uses, in KiB: before COMMIT, and in it.
+                | {"read_kib": [(of.blocks - of.commit_blocks) // 2, of.commit_blocks // 2]}
                 | {f"{part}_ms": _spread([getattr(use, part) for use in of.samples]) for part in _TIMES}
                 for kind, of in most
             ],
