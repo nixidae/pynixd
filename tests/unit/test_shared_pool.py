@@ -223,6 +223,78 @@ async def test_a_machine_that_dies_at_any_step_of_a_delete(postgres_conninfo: st
     assert await _kill_each(postgres_conninfo, (LIBC, APP), delete, after=after) == 5
 
 
+@pytest.mark.parametrize(
+    ("step", "after", "valid"),
+    [("upload", False, False), ("put_new", True, False), ("register", False, False), ("register", True, True)],
+)
+async def test_a_cancelled_add_gives_its_claims_back(
+    postgres_conninfo: str, step: str, *, after: bool, valid: bool
+) -> None:
+    """A claim that stays keeps the path from all machines for 15 minutes. No sweep runs here. *after*: the request is done."""
+    objects: dict[str, Held] = {}
+    reached = anyio.Event()
+
+    async def seam(at: str, _name: str, request: Request) -> Any:
+        if at != step:
+            return await request()
+        if after:
+            await request()
+        reached.set()
+        await anyio.sleep_forever()
+        return None
+
+    async with machine(postgres_conninfo, objects, seam) as store, anyio.create_task_group() as tg:
+        tg.start_soon(_add, store, LIBC, APP)
+        with anyio.fail_after(10):
+            await reached.wait()
+            # The upload of the other path ends too, but it is not valid.
+            await anyio.sleep(0.2)
+        tg.cancel_scope.cancel()
+    async with machine(postgres_conninfo, objects) as other:
+        assert await faults_at_rest(other, objects) == []
+        assert await other.catalog.stored([LIBC, APP]) == ({LIBC} if valid else set())
+
+
+async def test_an_upload_that_fails_gives_the_claims_of_the_others_back(postgres_conninfo: str) -> None:
+    objects: dict[str, Held] = {}
+    uploads = 0
+
+    async def seam(at: str, _name: str, request: Request) -> Any:
+        nonlocal uploads
+        if at == "upload":
+            uploads += 1
+            if uploads == 2:
+                raise CacheFault("no answer")
+            await anyio.sleep_forever()
+        return await request()
+
+    async with machine(postgres_conninfo, objects, seam) as store:
+        with pytest.raises(CacheFault):
+            await _add(store, LIBC, APP)
+    async with machine(postgres_conninfo, objects) as other:
+        assert await faults_at_rest(other, objects) == []
+        await _add(other, LIBC, APP)
+        assert await other.catalog.stored([LIBC, APP]) == {LIBC, APP}
+
+
+async def test_a_listing_that_a_build_stops_stays_due(postgres_conninfo: str) -> None:
+    objects = {f"nar/1-{number}.nar": Held(b"x", 0.0) for number in range(5)}
+    builds = False
+
+    async def seam(step: str, _name: str, request: Request) -> Any:
+        nonlocal builds
+        builds = builds or step == "remove"
+        return await request()
+
+    async with machine(postgres_conninfo, objects, seam) as store:
+        store.building = lambda: builds
+        assert (await store.reconcile()).objects == 1
+        assert await store.listing_due(await store.catalog.now())
+        store.building = lambda: False
+        assert (await store.reconcile()).objects == 4
+        assert not await store.listing_due(await store.catalog.now())
+
+
 # ── Requests that arrive late, and answers that are lost ────────────
 
 

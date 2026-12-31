@@ -38,7 +38,7 @@ from pynixd_store.builder.extra import SET_BY_PYNIXD, target_refusal
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, EXTRA_PREFIX, IMPURE_CACHE_FEATURE, overlap
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
 from pynixd_store.developer import Subsystem
-from pynixd_store.s3_url import S3URLError, https_url, object_url, parse as parse_s3_url
+from pynixd_store.s3_url import DEFAULT_REGION, S3URLError, https_url, object_url, parse as parse_s3_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
 from .constants import (
@@ -1041,6 +1041,35 @@ class ContainerfilePluginSpec(BaseModel):
     most 100 GB (nixidae/nixidae#1946)."""
 
 
+class PoolCatalogSpec(BaseModel):
+    """The database that manages the store of a pool in its bucket (``docs/design/shared-pool-store.md``). The machines log in with the token
+    of their role, and need no password."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(min_length=1)
+    """The end point of the database, in the region of the bucket. The name has to be the one in its certificate."""
+    port: int = Field(default=5432, ge=1, le=65535)
+    """The port of :attr:`host`."""
+    database: str = Field(min_length=1)
+    """A database of its own, which :attr:`user` owns: the machines make their tables in it."""
+    user: str = Field(min_length=1)
+    """The user of the machines. It has the role ``rds_iam``, and the role of the machines may ``rds-db:connect`` as this user."""
+    capacity: ByteSize = Field(gt=0)
+    """What the store may take in the bucket: a number of bytes, or a string such as ``200GB``. Above it, a machine deletes what nobody
+    used for the longest time, until the store is a tenth below."""
+    keep_days: int = Field(default=3, ge=2)
+    """No machine deletes what was used in the last days, also when the store is larger than :attr:`capacity`. A use is written down once a
+    day, so a path is safe for one day less than this number."""
+
+    @field_validator("host")
+    @classmethod
+    def _takes_writes(cls, value: str) -> str:
+        if ".cluster-ro-" in value and value.endswith(".rds.amazonaws.com"):
+            raise ValueError(f"'{value}' only reads: name the end point of the cluster")
+        return value
+
+
 class ImpureCacheBucketSpec(BaseModel):
     """A bucket that keeps the trees of ``impure-cache`` while no machine runs (``docs/design/cache-in-a-bucket.md``)."""
 
@@ -1074,19 +1103,47 @@ class ImpureCacheBucketSpec(BaseModel):
     """NAR bytes from which a machine also puts an input of a build there, with what the input refers to, when no cache of the machine has it.
     It does so before it answers, for a minute at most. Only paths with a signature or a content address go. Each later machine of the pool
     can take them, for any client. ``None``: never. It needs :attr:`publish_from`."""
+    catalog: PoolCatalogSpec | None = None
+    """The machines write results and inputs below ``store/`` in place of ``results/``, each with all that it refers to, after the answer of
+    the build. The database knows the last use of each path, and the machines delete what nobody uses: no rule of the bucket may
+    delete there. They go on reading ``results/``. It needs :attr:`publish_from`."""
 
     @model_validator(mode="after")
     def _inputs_go_beside_results(self) -> ImpureCacheBucketSpec:
-        if self.inputs_from is not None and self.publish_from is None:
-            raise ValueError("inputs_from needs publish_from, which makes the machines read the bucket")
+        for name, value in (("inputs_from", self.inputs_from), ("catalog", self.catalog)):
+            if value is not None and self.publish_from is None:
+                raise ValueError(f"{name} needs publish_from, which makes the machines read the bucket")
         return self
+
+    @model_validator(mode="after")
+    def _the_catalog_is_near(self) -> ImpureCacheBucketSpec:
+        # `NAME.REGION.rds.amazonaws.com`. The region goes into the signature of the login, and the server only says that it is wrong.
+        if self.catalog is not None and self.catalog.host.endswith(".rds.amazonaws.com"):
+            region = self.catalog.host.removesuffix(".rds.amazonaws.com").rpartition(".")[2]
+            if region != self.region:
+                raise ValueError(
+                    f"catalog.host is in {region} and the bucket in {self.region}: they have to be in one region"
+                )
+        return self
+
+    @property
+    def region(self) -> str:
+        return parse_s3_url(self.url).region or DEFAULT_REGION
 
     def results(self) -> PoolResultsSpec:
         """The binary cache of the large results."""
+        return self._cache("results")
+
+    def store(self) -> PoolResultsSpec:
+        """The binary cache that :attr:`catalog` manages. It has whole closures, so it comes after the public caches: a machine takes
+        their paths with their signatures."""
+        return self._cache("store").model_copy(update={"priority": 50.0})
+
+    def _cache(self, below: str) -> PoolResultsSpec:
         address = parse_s3_url(self.url)
         return PoolResultsSpec(
             bucket=address.bucket,
-            key=f"{address.key.strip('/')}/results",
+            key=f"{address.key.strip('/')}/{below}",
             region=address.region,
             scheme=address.scheme,
             endpoint=address.endpoint,
@@ -2295,6 +2352,17 @@ class ProvisioningPoolSettings(BaseModel):
     def _plugins_go_together(self) -> ProvisioningPoolSettings:
         if error := _plugins_error(self.derivation_plugins):
             raise ValueError(f"pool {self.name}: {error}")
+        return self
+
+    @model_validator(mode="after")
+    def _a_catalog_needs_time(self) -> ProvisioningPoolSettings:
+        if not self.housekeeping_seconds and any(
+            isinstance(spec, ImpureCachePluginSpec) and spec.bucket is not None and spec.bucket.catalog is not None
+            for spec in self.derivation_plugins
+        ):
+            raise ValueError(
+                f"pool {self.name}: bucket.catalog needs housekeeping_seconds, as the machines write to the store after their builds"
+            )
         return self
 
     @property

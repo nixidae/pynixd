@@ -105,6 +105,9 @@ class Round:
     swept: int = 0
     collected: Collected | None = None
     strays: Strays | None = None
+    untidy: list[str] = field(default_factory=list)
+    """Why a step after the add failed. The next round tries it again."""
+    connected: bool = False
     stopped: bool = False
     """A build began, so the caller has to call for another round after it."""
 
@@ -160,25 +163,37 @@ class PoolKeeper:
         return Due(frozenset(closures), listing=await self._store.listing_due(now))
 
     async def round(
-        self, closures: Mapping[str, Sequence[ValidPathInfo]], source: PathSource, done: Round | None = None
+        self,
+        closures: Mapping[str, Sequence[ValidPathInfo]],
+        source: PathSource,
+        done: Round | None = None,
+        *,
+        tidy: bool = False,
     ) -> Round:
-        """Do what is due after builds that made or used the paths of *closures*. Each closure has its references first.
+        """Do what is due after builds that made or used the paths of *closures*. Each closure has its references first. With *tidy* it
+        connects in any case, as the last round stopped before its sweep and its collection had ended.
 
-        A step that fails does not keep the next ones from their work: its :exc:`~pynixd_store.errors.BucketFault` or
-        :exc:`~pynixd_store.database.DatabaseError` is raised at the end. A catalog that is gone, a bucket of another store
-        (:exc:`~pynixd_store.errors.ForeignBucket`) and a fault of *source* end the round.
+        A step that fails does not keep the next ones from their work. The :exc:`~pynixd_store.errors.BucketFault` or
+        :exc:`~pynixd_store.database.DatabaseError` of the add is raised at the end; :attr:`Round.untidy` has those of the others. A
+        catalog that is gone, a bucket of another store (:exc:`~pynixd_store.errors.ForeignBucket`) and a fault of *source* end the round.
         """
         done = done or Round()
         done.due = due = await self.due(list(closures))
-        if not due:
+        if not due and not tidy:
             return done
+        done.connected = True
         store = self._store
         async with store.catalog:
             store_id = await store.claim()
             wanted = {path: closures[path] for path in closures if path in due.closures}
-            failed: list[BucketFault | DatabaseError] = []
+            failed: BucketFault | DatabaseError | None = None
+            try:
+                await self._add(store_id, wanted, source, done)
+            except CatalogGone:
+                raise
+            except (BucketFault, DatabaseError) as error:
+                failed = error
             steps: list[Callable[[], Awaitable[None]]] = [
-                lambda: self._add(store_id, wanted, source, done),
                 lambda: self._sweep(done),
                 lambda: self._collect(store_id, done),
                 lambda: self._list(wanted, done),
@@ -191,10 +206,11 @@ class PoolKeeper:
                 except CatalogGone:
                     raise
                 except (BucketFault, DatabaseError) as error:
-                    failed.append(error)
+                    log.warning("pool_store_untidy", error=str(error))
+                    done.untidy.append(str(error))
             done.stopped = store.building()
-            if failed:
-                raise failed[0]
+            if failed is not None:
+                raise failed
         return done
 
     async def _sweep(self, done: Round) -> None:

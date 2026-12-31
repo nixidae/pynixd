@@ -520,6 +520,7 @@ let
       )) sourceDirs
     );
   pythonExtensions = [
+    "pem"
     "py"
     "pyi"
     "toml"

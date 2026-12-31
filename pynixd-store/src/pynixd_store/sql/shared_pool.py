@@ -23,10 +23,15 @@ NOW_IS: Final = f"SELECT {NOW}"
 
 TOUCH: Final = f"""
 INSERT INTO {A} (pathId, lastReferencedAt)
-SELECT p.id, floor(extract(epoch FROM statement_timestamp()))::bigint FROM (SELECT id FROM ValidPaths WHERE path = ANY(%s) ORDER BY id FOR KEY SHARE) p
+SELECT p.id, floor(extract(epoch FROM statement_timestamp()))::bigint FROM (
+  SELECT id FROM ValidPaths
+  WHERE path = ANY(%(paths)s) OR deriver IN (SELECT deriver FROM ValidPaths WHERE path = ANY(%(paths)s) AND deriver <> '')
+  ORDER BY id FOR KEY SHARE
+) p
 ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 """
-"""The last use of the valid ones of a list of paths, one time for all: ``clock_timestamp`` is another one for each row. The lock waits for a delete and then leaves its path out. Without it, a path that goes
+"""``paths``: the last use of the valid ones, and of the other outputs of their derivations, as a machine that lacks one of them builds all.
+One time for all: ``clock_timestamp`` is another one for each row. The lock waits for a delete and then leaves its path out. Without it, a path that goes
 during the statement makes the foreign key refuse all of them, and with a collection of many paths each try again meets the next one."""
 
 CLAIM: Final = f"""

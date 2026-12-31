@@ -1,6 +1,6 @@
 # Machines of a pool share one managed store
 
-Status (2026-12-31): designed, after four reviews. Steps 1 and 2 are built, and nothing uses them yet. Step 3 is built for today's `results/`. nixidae/nixidae#2444, nixidae/nixidae#2465.
+Status (2026-12-31): designed, after four reviews. Steps 1 to 4 are built, and no pool has the option yet: it needs a database in AWS. nixidae/nixidae#2444, nixidae/nixidae#2465.
 
 Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
 its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
@@ -47,7 +47,7 @@ It does not make an edit faster. An edit writes nothing here today, and one stat
 | Requests to S3 | `S3Bucket` | new: conditions on a PUT and a DELETE |
 | A store with its NARs in a bucket | `BucketContent` | not this: it shares objects between paths and needs locks that hold |
 | Last use of each path | `PynixdPathAccess`, its statement `touch` | the table. New: a statement that locks the paths first, see "Last use". `PathUse` waits, cuts and leaves out derivations |
-| What a machine writes, and when | `LargeResults` | gets another place to write to |
+| What a machine writes, and when | `LargeResults`, `Housekeeping` | the notes and their start as they are. New: `PoolStoreWriter`, one round for all notes |
 | Reading on a machine, with limits of time | `PoolResultsStore` | as it is, at another prefix |
 | Collections of a whole store | `Collector` | not this: it belongs to the local store of a pynixd, its roots and its disk |
 
@@ -140,6 +140,53 @@ An older machine has no field, and ends as today.
 
 The code: `pynixd/housekeeping.py` on the machine, `Held.works_until` in the provisioner. `housekeeping_seconds = 0` turns it off for a pool: a build uploads before its answer again.
 
+### The writer on the machine
+
+`PoolStoreWriter` (`pynixd/pool_store_writer.py`) does the work of `LargeResults` when the bucket has a `catalog`. `Housekeeping` keeps the notes, their roots, the start and the word for the controller.
+
+**One round for all notes.** `LargeResults` works off one note after the other. Here one round (`PoolKeeper.round`) takes all notes that wait, so the machine connects once. The results of all notes go before the inputs of any.
+
+**A round stops**, it is not cancelled: it ends the paths that it is at, and cleans up the ones that wait. A claim that is cut off keeps its path from all machines for 15 minutes. It stops
+
+- when a build starts. Its notes stay for the next round, also when that build has ended before the round looks: a stop holds until the round has ended;
+- a minute before the controller ends the machine, `housekeeping_seconds` after the last build. The machine has the number from its lease, or takes 600 s. Its notes are gone then. A cancel two minutes later is the reserve;
+- on a machine that AWS takes back, when a new result waits. There a round takes results alone, and an input that is on its way ends at its next read. Builds no longer stop it.
+
+**What goes in.** Each of these is a *root*, and the store gets its whole closure. The record has the time of each root.
+
+| Root | When |
+| --- | --- |
+| each output of a build | the build passed, and one output has at least `publish_from` bytes |
+| an input, or what an input refers to, of at least `inputs_from` bytes | no public cache has it |
+| a path that a build used or answered with, of the same size | the store has it, and no public cache |
+
+The last row is for the last use. A build that failed or that may not publish used its inputs too, and one that found its result on the machine used that. Without `inputs_from` the inputs are in this row alone, and the size is `publish_from`.
+A path that a public cache has is no root: the next machine gets it there. It can be in the closure of one, and then it goes in.
+When a public cache does not answer, the inputs that only it could have are left out of that round.
+
+**What must not go in.** The other machines take each path without a signature. So each path of the closure of a root has to be one of these, or the root is left out, and the machine says why:
+
+- built on this machine, and not by a plugin of a rule without a signature (`UnvouchedPaths`);
+- signed, or named by its content. The machine sees that a signature is there, and does not check it, as for `inputs_from`;
+- the same as in the store, by the hash of its NAR. `results/` does not count, as it takes unsigned inputs.
+
+`results/` takes a result with an unsigned input in its closure. This store does not: such a path comes from a client, and with whole closures it can have the name of one that a public cache has.
+For the same reason `store/` comes after the public caches (`priority` 50): a machine takes glibc with its signature, and only what no other cache has from here.
+
+**Outputs of one derivation** go together, as a machine that lacks one of them builds all. A touch of a path is one of the valid paths with the same deriver too.
+
+**No build waits, also without a controller that allows it.** An older controller cannot send the option `catalog`. pynixd refuses a pool that has it with `housekeeping_seconds = 0`. On a machine that no pool started, the rounds run in the background.
+
+**A failure.** An add that failed, a bucket or a catalog that is gone, or a NAR that gives no byte for 60 s: no round begins for 10 minutes. The notes of that time are dropped, and the machine says so. A step after the add that fails is only said, as the uploads are done. A bucket that did not open costs its notes, without the pause.
+At most 100 notes wait, as each holds a temporary root.
+
+**Reads.** `store/` is a second `PoolResultsStore` beside `results/`, with the same 10 s and the same pause after a failure. Each question for a path asks both at once.
+
+**The login** (`pynixd/store/catalog_login.py`) signs the token with the credentials that the requests to S3 have, for the region of the bucket. A host of AWS in another region, or an end point that only reads, is refused at the start of pynixd. AWS signs the certificates of its databases itself, and no system trusts them.
+So pynixd brings AWS's list (`rds-global-bundle.pem`, 114 roots, the first ends in 2061), and checks the name of the host too (`verify-full`).
+
+exists: `PathSource`, `PoolKeeper`, `PoolResultsStore`, `S3Bucket`, the stall watch of `LargeResults`; botocore's `generate_db_auth_token` needs a client of RDS, which loads the model of that whole service. A test compares its token with ours. None found for a list of roots: rds, sslrootcert, in nixpkgs and the dependencies.
+
 ### The record of the runs
 
 Aurora costs money from the first connection until 5 minutes after the last one. Most edits write nothing, so most runs would wake it to touch the same few paths again. So the object `housekeeping.json` below `store/` records the last runs:
@@ -193,6 +240,7 @@ What a failure does:
 
 - *A certain one*, at any step (a damaged source, S3 refuses, no row has our name, a reference is gone, the database refuses): the clean-up below, with our name.
 - *No answer*: the path may be valid. Do nothing. The sweep looks later.
+- *Another path of the add fails, or the add is cancelled*: it does the delete of the sweep for each claim that it has. So a claim stays only when the machine dies.
 
 At the end, the machine asks again for the paths that it left out. What refers to them is uploaded in the meantime, and gets its narinfo and its registration when they are valid. The limit is the one of the housekeeping.
 
@@ -325,9 +373,11 @@ After a failure of the catalog, the housekeeping says done, and the controller l
 ## Upgrade and the way back
 
 - An installer from before this refuses the option `catalog` and does not start. So the installer goes first, as for `bucket`.
-- The machines go on reading `results/` until its rule has emptied it, so nothing is built again because of the switch.
+- The machines go on reading `results/` until its rule has emptied it. A result that has no signature goes into `store/` when it is built again after that, once.
 - The bucket keeps its rule that ends incomplete uploads. Only a rule that deletes objects must not reach `store/`.
-- Back: remove `catalog`. The machines write below `results/` again. Then delete `store/` and the database.
+- Back: remove `catalog` first, as an older pynixd or installer refuses the option. The machines write below `results/` again. No machine reads `store/` then, so each large result that is not in `results/` is built once more.
+  Then delete `store/` and the database, both of them: one without the other is refused for good.
+- Pools that share the store get their installers together. When a new pynixd changes the tables, an older one does not use the store, so it touches nothing, and the others collect what it needs.
 
 ## Tests
 
@@ -366,7 +416,7 @@ As today, what the machines write has no signature, so stock Nix needs `--no-che
 1. **Built.** Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
 2. **Built.** Last use, the collection, and the record of the runs (`PoolKeeper`).
 3. **Built.** The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it goes live before the database. nixidae/nixidae#2461.
-4. The option `catalog`, the login, and the writer in `LargeResults`. Guides, trust, permissions.
+4. **Built.** The option `catalog`, the login, and the writer. Guides, trust, permissions.
 5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
 6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE or a PUT names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
 7. Later: the save of the tree goes into the housekeeping too. It took 6 s of an edit. A next build with the same tree then has to wait for it.
@@ -461,3 +511,40 @@ The review of the code of step 2, on the same day. It found no way to lose a pat
 | A collection that is cut off leaves no line in the log | accepted | it always writes one |
 | A damaged object with a very large number stops each round | accepted | it counts as no time |
 | An add that waits for a dead machine's claim can use up the time of the round | left | it ends when the claim is 15 minutes old |
+
+Found while step 4 was built:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| One failed upload left the claims of the uploads beside it, and the next add waited 15 minutes for them | changed | an add that ends early gives them back |
+
+The review of the code of step 4, on the same day. It found no way to delete the object of a valid path:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A path that came as a delta counts as built on the machine | accepted | the receiver of a delta clears the mark, as for each other copy |
+| `results/` vouches for an unsigned input | accepted | only the store does |
+| A build that begins just before the limit loses the notes | accepted | the limit then counts from the end of that build |
+| The closure of each root is quadratic, on the event loop | accepted | 0.34 s for each root with 6,000 paths before |
+| The listing does not stop for a build, and a cut-off one pauses the uploads | accepted | it stops, and stays due |
+| A collection that a build stopped does not go on | accepted | the next round connects for it |
+| A machine that ends still uploads what was used | accepted | results alone |
+| Nobody checks a signature | left | as today, and [Trust](../trust.md) says so. The key of the controller is not on the machine |
+
+Two reviews of "The writer on the machine", 2026-12-31, before its code:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A machine's own copy of a public path goes in with the closure of a result, and is taken before the signed one | accepted | one rule for each path of each closure, and the priority |
+| That the bucket has a path does not say that the copy here came from there | accepted | the hash of the NAR decides |
+| A short build between two looks makes a stopped round look complete, and its notes go | accepted | a stop holds until the round has ended |
+| A result that is on the machine already is never touched, nor are the inputs of a build that failed | accepted | the third row. The machine gets the request in each case |
+| Whether a path came from the bucket cannot be seen in the question of the controller | accepted | the row needs neither the question nor the origin |
+| A small output is collected while the large one of the same build is in use | accepted | the touch takes the same deriver |
+| A failure of the sweep, or a silent public cache, costs the results of 10 minutes | accepted | only a failed add pauses |
+| 600 s do not fit the limit of the controller | accepted | the number of the lease |
+| On a machine that ends, a result waits for inputs that are on their way | accepted | no inputs there |
+| Notes grow without a bound on a machine that always builds | accepted in part | a bound. Work beside the builds is not wanted |
+| A path that takes longer than the limit is uploaded again after each build | left | at the measured speed it would have more than 100 GB |
+| `ca_file` names a file that nothing puts on a machine | accepted | the option is gone |
+| The way back, and pools with two versions of pynixd | accepted | "Upgrade and the way back" |

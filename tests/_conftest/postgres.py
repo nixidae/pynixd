@@ -50,9 +50,10 @@ _STOP_SECONDS = 30.0
 class PostgresCluster:
     socket_dir: Path
     server_pid: int
+    port: int = 5432
 
     def conninfo(self, dbname: str = "postgres") -> str:
-        return psycopg.conninfo.make_conninfo(host=str(self.socket_dir), dbname=dbname)
+        return psycopg.conninfo.make_conninfo(host=str(self.socket_dir), port=self.port, dbname=dbname)
 
 
 def _program(name: str) -> str:
@@ -90,7 +91,8 @@ async def _keep_log(root: Path, pid: int) -> None:
 
 
 @contextlib.asynccontextmanager
-async def running_cluster() -> AsyncIterator[PostgresCluster]:
+async def running_cluster(*settings: str, port: int = 5432) -> AsyncIterator[PostgresCluster]:
+    """A cluster with more *settings*, each ``NAME=VALUE``. The port is a part of the name of its socket."""
     # `mkdtemp`, not `tmp_path`: a unix socket path holds at most 107 bytes.
     root = Path(await anyio.to_thread.run_sync(lambda: tempfile.mkdtemp(prefix="pynixd-pg-")))
     data = root / "data"
@@ -128,6 +130,9 @@ async def running_cluster() -> AsyncIterator[PostgresCluster]:
                 "log_lock_waits=on",
                 "-c",
                 "log_min_duration_statement=1000",
+                "-c",
+                f"port={port}",
+                *(word for setting in settings for word in ("-c", setting)),
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -135,14 +140,15 @@ async def running_cluster() -> AsyncIterator[PostgresCluster]:
         )
     # A session fixture's server, started during the first test that asks for it.
     process_probe.outlives_tests(server.pid)
-    cluster = PostgresCluster(socket_dir=root, server_pid=server.pid)
+    cluster = PostgresCluster(socket_dir=root, server_pid=server.pid, port=port)
     try:
         await _wait_ready(cluster, server)
         yield cluster
     finally:
         with anyio.CancelScope(shield=True):
             # SIGINT is the fast shutdown: open sessions roll back and end.
-            server.send_signal(signal.SIGINT)
+            with contextlib.suppress(ProcessLookupError):  # it never started: its log says why
+                server.send_signal(signal.SIGINT)
             with anyio.move_on_after(_STOP_SECONDS):
                 await server.wait()
             if server.returncode is None:

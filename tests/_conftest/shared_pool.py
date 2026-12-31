@@ -23,7 +23,7 @@ from pynixd_store.source import CHUNK, Pieces
 from tests.unit.test_bucket_content import _info, _nar
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Container, Iterable, Mapping
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd.config import NarCompression
@@ -190,9 +190,11 @@ def store_path(number: int, name: str) -> str:
     return f"/nix/store/{number:032d}-{name}"
 
 
-async def closure(paths: Mapping[str, Iterable[str]]) -> tuple[list[ValidPathInfo], LocalPaths]:
-    """An info for each path with its references, in the given order, and a store that has them."""
-    nars = {path: _nar(f"{path}\n".encode()) for path in paths}
+async def closure(
+    paths: Mapping[str, Iterable[str]], *, large: Container[str] = (), padding: int = 0
+) -> tuple[list[ValidPathInfo], LocalPaths]:
+    """An info for each path with its references, in the given order, and a store that has them. Those of *large* have *padding* bytes more."""
+    nars = {path: _nar(f"{path}\n".encode() + b"x" * (padding if path in large else 0)) for path in paths}
     infos = []
     for path, references in paths.items():
         info = await _info(path, nars[path])

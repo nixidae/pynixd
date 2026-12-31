@@ -51,7 +51,7 @@ from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, 
 from ..session import current
 from ..system_features import UNKNOWN_PATH_KINDS, answers_for, terms_of
 from ..terms import NO_TERMS, TERM_FEATURES
-from ..unvouched import UnvouchedPaths
+from ..unvouched import UnvouchedPaths, named_outputs
 from .probe import ACCEPTED, NO_CHROOT_ENV, probe_request, refusal
 from .sandbox_proof import Answer, Proof, SandboxProbes
 
@@ -606,6 +606,11 @@ class SandboxBuilder:
                 failure = await self.hook.run(settings, request.drv_path, vouched, on_log)
                 if failure is not None:
                     built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
+            read: set[StorePath] = set()
+            if built.status is BuildResultStatus.ALREADY_VALID:
+                read = named_outputs(request)
+            elif request.build_mode == BuildMode.NORMAL:
+                read = set(request.derivation.input_srcs)
             if (
                 self.large_results is not None
                 and built.status is BuildResultStatus.BUILT
@@ -622,12 +627,14 @@ class SandboxBuilder:
                 # The inputs of a fetch are its tools: the build that waits for the source would wait for them too.
                 fetches = all(output.is_fixed_ca for output in request.derivation.outputs.values())
                 inputs: set[StorePath] = set() if fetches else set(request.derivation.input_srcs)
-                if self.housekeeping is not None and self.housekeeping.allowed:
-                    await self.housekeeping.note(outputs, inputs)
+                if self.housekeeping is not None and self.housekeeping.takes_notes:
+                    await self.housekeeping.note(outputs, inputs, read)
                 else:
                     await self.large_results.publish(outputs, say)
                     if inputs:
                         await self.large_results.publish_inputs(inputs, say)
+            elif self.housekeeping is not None and read:
+                await self.housekeeping.note(set(), set(), read)
         finally:
             self.running -= 1
             if self.housekeeping is not None:

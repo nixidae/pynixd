@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Self
 import anyio
 import psycopg
 import structlog
+from psycopg.conninfo import make_conninfo
 from psycopg.pq import TransactionStatus
 
 from . import postgres_schema, register, sql
@@ -60,6 +61,11 @@ class Limits:
             "idle_in_transaction_session_timeout": self.idle_in_transaction,
         }
         return " ".join(f"-c {name}={int(seconds * 1000)}" for name, seconds in names.items())
+
+
+def conninfo_of(**parts: str | int) -> str:
+    """The connection string of libpq with *parts*, each escaped."""
+    return make_conninfo("", **parts)
 
 
 class Claimed(Enum):
@@ -230,9 +236,9 @@ class SharedCatalog:
         return int(row[0])
 
     async def touch(self, paths: Iterable[str]) -> None:
-        """Set the last use of the valid ones of *paths*, in one statement."""
+        """Set the last use of the valid ones of *paths*, and of what the same derivations made, in one statement."""
         async with self._transaction() as session:
-            await session.execute(statements.TOUCH, (list(paths),))
+            await session.execute(statements.TOUCH, {"paths": list(paths)})
 
     async def stored(self, paths: Iterable[str]) -> set[str]:
         """Those of *paths* that are valid and have a row."""

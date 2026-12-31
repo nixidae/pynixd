@@ -49,6 +49,8 @@ ASK_AGAIN_SECONDS: Final = 5.0
 """Between two questions for a path that another machine adds. PostgreSQL could tell, but only on a connection kept for it."""
 FAULTS_ALLOWED: Final = 3
 """After so many requests that the bucket did not take, a sweep or a listing ends. The next one goes on."""
+GIVE_BACK_SECONDS: Final = 20.0
+"""What an add that failed, or that is cancelled, may take to give its claims back."""
 NARINFO_TRIES: Final = 5
 LISTED_OBJECT: Final = "last-listing"
 LISTING_EVERY_SECONDS: Final = 7 * 24 * 3600
@@ -144,6 +146,8 @@ class _Entry:
         self.info = info
         self.path = str(info.path)
         self.staged: _Staged | None = None
+        self.claim: str | None = None
+        """The name in the row of this add, until its path is valid or a clean-up ran."""
         self.found: Claimed | None = None
         self.asked = anyio.Event()
 
@@ -251,6 +255,26 @@ class SharedPoolStore:
         await self.catalog.touch(paths)
         valid = await self.catalog.stored(paths)
         left = [entry for entry in entries if entry.path not in valid]
+        try:
+            await self._add_all(left, source, valid, done)
+        except BaseException as error:
+            if not isinstance(error, CatalogGone):
+                await self._give_back(left)
+            raise
+        if done.written:
+            # One time for the whole closure. By the times of their registration a reference looks older than what refers to it, and a
+            # collection would need a round for each second of the add.
+            await self.catalog.touch(paths)
+
+    async def _give_back(self, entries: Sequence[_Entry]) -> None:
+        """The clean-up of what is not finished. A claim that stays keeps its path from all machines until it is old."""
+        with anyio.CancelScope(shield=True), anyio.move_on_after(GIVE_BACK_SECONDS):
+            async with anyio.create_task_group() as tg:
+                for entry in entries:
+                    if entry.claim is not None:
+                        tg.start_soon(self._finish_quietly, Leftover(entry.path, entry.claim))
+
+    async def _add_all(self, left: list[_Entry], source: PathSource, valid: set[str], done: Added) -> None:
         while left:
             done.waiting = [entry.path for entry in left]
             left = await self._round(left, source, valid, done)
@@ -264,10 +288,6 @@ class SharedPoolStore:
             if left:
                 # Another machine tells nobody here that its add ended.
                 await anyio.sleep(self._ask_again)
-        if done.written:
-            # One time for the whole closure. By the times of their registration a reference looks older than what refers to it, and a
-            # collection would need a round for each second of the add.
-            await self.catalog.touch(paths)
 
     async def _round(self, left: list[_Entry], source: PathSource, valid: set[str], done: Added) -> list[_Entry]:
         """Upload and publish what can be; those of *left* that wait for another machine."""
@@ -328,6 +348,7 @@ class SharedPoolStore:
             entry.found = claim
             return
         entry.found = None
+        entry.claim = claim
         try:
             async with source.nar(info) as nar:
                 checked = CheckedSource(nar, NarCheck(info, positions=self._positions), info.info.nar_size)
@@ -336,6 +357,7 @@ class SharedPoolStore:
                 raise AddError(f"the NAR of '{entry.path}' was not read to its end")
         except Exception as error:
             await self._clean_up_after(entry.path, claim, error)
+            entry.claim = None
             if not isinstance(error, AddError):
                 raise
             done.failed[entry.path] = str(error)
@@ -372,6 +394,7 @@ class SharedPoolStore:
             log.warning("pool_store_add_lost", store_id=self._label, path=entry.path, error=str(error))
             await self._fail(entry, str(error), done)
             return False
+        entry.claim = None
         done.written.append(entry.info)
         return True
 
@@ -414,6 +437,13 @@ class SharedPoolStore:
             await self._clean_up(path, name)
         except (BucketFault, DatabaseError) as error:
             log.info("pool_store_clean_up_left", store_id=self._label, path=path, error=str(error))
+
+    async def _finish_quietly(self, left: Leftover) -> None:
+        """Not the clean-up alone: a COMMIT that was on its way can have made the path valid."""
+        try:
+            await self._finish(left)
+        except (BucketFault, DatabaseError) as error:
+            log.info("pool_store_clean_up_left", store_id=self._label, path=left.path, error=str(error))
 
     # ── The delete ──────────────────────────────────────────────────
 
@@ -522,7 +552,7 @@ class SharedPoolStore:
         return not is_recent(began, now, LISTING_EVERY_SECONDS)
 
     async def reconcile(self) -> Strays:
-        """Compare the bucket with the catalog, and remove what only one of them knows."""
+        """Compare the bucket with the catalog, and remove what only one of them knows. One that a build stops stays due."""
         began = await self.catalog.now()
         # The bucket first and the rows after: an object whose row is gone never gets one again.
         objects: dict[str, int] = {}
@@ -543,15 +573,20 @@ class SharedPoolStore:
         strays = objects.keys() - {row.name for row in rows}
         removed: list[int] = []
         for name in sorted(strays):
+            if self.building():
+                break
             with faults:
                 await self.bucket.remove(name)
                 removed.append(objects[name])
         known = {narinfo_name(row.path) for row in rows}
         stray_narinfos = 0
         for name in sorted(narinfos - known):
+            if self.building():
+                break
             with faults:
                 stray_narinfos += await self._remove_stray_narinfo(name)
-        await self.bucket.put(LISTED_OBJECT, f"{began}\n".encode(), content_type=TEXT_TYPE)
+        if not self.building():
+            await self.bucket.put(LISTED_OBJECT, f"{began}\n".encode(), content_type=TEXT_TYPE)
         found_all = Strays(len(removed), sum(removed), stray_narinfos, broken)
         if found_all != Strays():
             log.warning(
@@ -579,6 +614,8 @@ class SharedPoolStore:
             return 0
         removed = 0
         for path in await self.catalog.with_referrers(broken):
+            if self.building():
+                break
             with faults:
                 removed += await self.delete(path, unused_since=None)
         return removed

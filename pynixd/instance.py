@@ -68,7 +68,7 @@ from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .host_rules import HostRuleError, read_host_rules
 from .housekeeping import Housekeeping
-from .large_results import RESULTS, LargeResults, bucket_of_results
+from .large_results import POOL_STORE, RESULTS, LargeResults, bucket_of_results
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .operation_parts import PartsObserver, time_the_worker_threads
 from .placement import StartFailure, hands_off
@@ -392,6 +392,8 @@ class Server:
         _adopt_store_dir(local_store)
         if (bucket := bucket_of_results(local_store)) is not None:
             stores[RESULTS] = bucket.results().to_store(str(RESULTS))
+            if bucket.catalog is not None:
+                stores[POOL_STORE] = bucket.store().to_store(str(POOL_STORE))
 
         configured = _configured_substituters(local_store)
         if configured is not None:
@@ -1828,8 +1830,13 @@ class Server:
             sandbox.recursive = RecursiveNix(self.ctx)
             if (bucket := bucket_of_results(local_store)) is not None and bucket.publish_from is not None:
                 sandbox.large_results = LargeResults(self.ctx, bucket.publish_from, bucket.inputs_from)
+                rounds = None
+                if bucket.catalog is not None:
+                    # A thread, as for the leases: psycopg takes 0.14 s to load.
+                    module = await anyio.to_thread.run_sync(lambda: _optional.pool_store_writer)
+                    rounds = module.PoolStoreWriter(self.ctx, sandbox.target, bucket, bucket.catalog)
                 self.ctx.housekeeping = sandbox.housekeeping = Housekeeping(
-                    sandbox.large_results, sandbox.target.engine.temp_roots
+                    sandbox.large_results, sandbox.target.engine.temp_roots, rounds
                 )
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)

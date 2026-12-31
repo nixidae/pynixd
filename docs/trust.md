@@ -109,6 +109,11 @@ Each of these is a decision with its reason. A report about one needs something 
 - *With `bucket.inputs_from`, an input of one client's build can go to any client of the pool.* It stays in the bucket for as long as the rule of the bucket says, and each
   later machine of the pool can take it for any client. So the option is for a pool whose clients may see each other's inputs. A machine writes only an input that has
   a signature or a content address. It does not have the key of the controller, so it sees that a signature is there, and not that it is right.
+- *With `bucket.catalog`, each machine of each pool on the store can write and delete all of it* (`docs/design/shared-pool-store.md`). A machine that somebody took over
+  can put in any path, and drop the tables. The others take these paths without a signature, for any client's build, as with `results/`. They ask the public caches first,
+  so a bad copy of a public path is taken only where no public cache answers. Do not share a store between pools whose machines may not trust each other.
+  A machine puts in only what it built itself, what has a signature or a content address, and what the pool has with the same contents. It sees that a signature is there, and not
+  that it is right. The role of the machines gets one more right, to log in to that database as one user. A build cannot get the credentials of the role.
 - *The binary cache over HTTP needs no login to read, by default.* The contents of a store are no secret. An upload needs a login.
 
 ## What is a finding

@@ -18,7 +18,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd import large_results
 from pynixd.config import ImpureCacheBucketSpec
 from pynixd.exceptions import CacheFault
-from pynixd.large_results import RESULTS, STALL_SECONDS, LargeResults, _Watched
+from pynixd.large_results import RESULTS, STALL_SECONDS, LargeResults, Watched
 from pynixd.serde import StorePath
 from pynixd.store import s3_binary_cache
 from pynixd.store.binary_cache import BinaryCacheStore, StagedNar
@@ -317,7 +317,7 @@ async def test_a_slow_upload_that_moves_is_no_stall() -> None:
         yield b"x"
 
     with anyio.CancelScope(deadline=anyio.current_time() + 1) as stall:
-        assert await _Watched(Pieces(pieces()), stall).read(5) == b"x"
+        assert await Watched(Pieces(pieces()), stall).read(5) == b"x"
         assert stall.deadline > anyio.current_time() + STALL_SECONDS - 5
 
 

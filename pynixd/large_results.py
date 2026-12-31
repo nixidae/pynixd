@@ -47,6 +47,9 @@ log = structlog.get_logger(__name__)
 
 RESULTS: Final = StoreId("pool-results")
 """The store of ``results/`` in the bucket: a substituter of this machine, and what :class:`LargeResults` writes."""
+POOL_STORE: Final = StoreId("pool-store")
+"""The store of ``store/`` in the bucket, when it has a ``catalog``: a substituter of this machine, and what
+:class:`~pynixd.pool_store_writer.PoolStoreWriter` writes."""
 LIMIT_SECONDS: Final = 300.0
 """What a publication may take while a build waits for it."""
 STALL_SECONDS: Final = 60.0
@@ -69,7 +72,7 @@ def bucket_of_results(local: Store) -> ImpureCacheBucketSpec | None:
     return None
 
 
-class _Watched:
+class Watched:
     """*source*, which moves the deadline of *stall* at each read."""
 
     def __init__(self, source: Source, stall: anyio.CancelScope) -> None:
@@ -107,7 +110,12 @@ def _aside(turn: Turn) -> Step:
     return step
 
 
-def _why(error: BaseException) -> str:
+async def any_is_large(local: Store, outputs: Collection[StorePath], least: int) -> bool:
+    infos = [await local.query_path_info(path) for path in outputs]
+    return any(info is not None and info.info.nar_size >= least for info in infos)
+
+
+def why(error: BaseException) -> str:
     return TOO_LONG if isinstance(error, TimeoutError) else str(error) or type(error).__name__
 
 
@@ -163,7 +171,7 @@ class LargeResults:
             else:
                 sent = await self._write(cache, outputs, _aside(turn), say)
         except Exception as e:
-            reason = _why(e)
+            reason = why(e)
             log.warning("large_results_failed", paths=names, exc_info=True)
         if sent is None:
             self._closed_until = time.monotonic() + PAUSE_SECONDS
@@ -209,7 +217,7 @@ class LargeResults:
                 reason = None
         except Exception as e:
             first = next(iter(leaves(e)), e)
-            reason = _why(first)
+            reason = why(first)
             log.warning("inputs_to_bucket_failed", exc_info=True)
         size = sum(info.info.nar_size for info in sent)
         seconds = time.monotonic() - started
@@ -230,7 +238,8 @@ class LargeResults:
         todo = [info.path for info in closure.values() if info.info.nar_size >= least]
         wanted = set(todo)
         while todo:
-            new = closure[todo.pop()].info.references & closure.keys() - wanted
+            # Not `keys() - wanted` first: that is a set of the whole closure for each path.
+            new = (closure[todo.pop()].info.references & closure.keys()) - wanted
             wanted |= new
             todo.extend(new)
         return referenced_first([info for path, info in closure.items() if path in wanted - self._settled])
@@ -271,7 +280,7 @@ class LargeResults:
                 step() as stall,
                 Pieces(self._ctx.local_store.read_nar(info.path, info.info.nar_size)) as nar,
             ):
-                await cache.publish(await cache.stage_nar(info, _Watched(nar, stall)))
+                await cache.publish(await cache.stage_nar(info, Watched(nar, stall)))
             sent.append(info)
             self._settled.add(info.path)
 
@@ -306,8 +315,7 @@ class LargeResults:
         return there
 
     async def _any_is_large(self, outputs: set[StorePath]) -> bool:
-        infos = [await self._ctx.local_store.query_path_info(path) for path in outputs]
-        return any(info is not None and info.info.nar_size >= self._publish_from for info in infos)
+        return await any_is_large(self._ctx.local_store, outputs, self._publish_from)
 
     def _cache(self) -> BinaryCacheStore | None:
         cache = self._ctx.stores.get(RESULTS)
@@ -379,7 +387,7 @@ class LargeResults:
             async with slots:
                 try:
                     async with step() as stall, Pieces(local.read_nar(info.path, info.info.nar_size)) as nar:
-                        staged[info.path] = await cache.stage_nar(info, _Watched(nar, stall))
+                        staged[info.path] = await cache.stage_nar(info, Watched(nar, stall))
                 except Exception as e:
                     failed.append(e)
                     tg.cancel_scope.cancel()

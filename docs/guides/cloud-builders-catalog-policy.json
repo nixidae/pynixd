@@ -1,0 +1,11 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LogInToTheCatalog",
+      "Effect": "Allow",
+      "Action": "rds-db:connect",
+      "Resource": "arn:aws:rds-db:eu-north-1:111122223333:dbuser:cluster-ABCDEFGHIJKL0123456789/pynixd"
+    }
+  ]
+}

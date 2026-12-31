@@ -13,7 +13,7 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.protocol import GCAction, Verbosity
-from pynixd import Server, housekeeping
+from pynixd import Server, housekeeping, pool_store_writer
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.psi import HousekeepingState
 from pynixd.store import SSHSubprocessStore
@@ -223,6 +223,63 @@ async def test_a_machine_uploads_after_its_answer(tmp_path: Path, monkeypatch: p
         again, said = await pool.build("two", forget=out, then=second)
         assert again == out
         assert "downloaded the result" in said, said
+
+
+async def test_the_machines_of_a_pool_share_a_managed_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres_conninfo: str
+) -> None:
+    """``docs/design/shared-pool-store.md``: the client has its answer first, and stock Nix reads the store without another cache."""
+    monkeypatch.setattr(housekeeping, "START_SECONDS", 0.1)
+    asked = 0
+
+    def login(*_: object, **_options: object) -> Callable[[], Awaitable[str]]:
+        async def conninfo() -> str:
+            nonlocal asked
+            asked += 1
+            return postgres_conninfo
+
+        return conninfo
+
+    monkeypatch.setattr(pool_store_writer, "login", login)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as server:
+        where = f"region=us-east-1&addressing-style=path&endpoint={quote(server.endpoint, safe='')}"
+        catalog = {"host": "db.invalid", "database": "d", "user": "u", "capacity": "1GB"}
+        pool = _Pool(
+            tmp_path,
+            {"url": f"s3://cache/pool?{where}", "publish_from": LARGE, "inputs_from": 1, "catalog": catalog},
+        )
+        pool.waits = True
+
+        async def answered(machine: LocalEngineStore) -> None:
+            assert "large" in await _named(machine)
+            assert not [name for name in _objects(server) if name.endswith(".narinfo")], "the client waited"
+            assert not asked, "the database woke up during the build"
+
+        out, said = await pool.build("one", then=answered)
+        assert "store of the pool" not in said
+        # The result, the tool that it refers to, and the source, which only the build read.
+        assert "put 3 paths" in pool.did
+        assert asked == 1
+        kept = {name for name in _objects(server) if not name.endswith("/nix-cache-info")}
+        assert {name.split("/")[1] for name in kept} == {"store"}
+        assert {"pool/store/housekeeping.json", "pool/store/last-listing"} <= kept
+
+        async def second(machine: LocalEngineStore) -> None:
+            assert {"large", "large-tool"} <= await _named(machine)
+            assert "large-source" not in await _named(machine)
+
+        again, said = await pool.build("two", forget=out, then=second)
+        assert again == out
+        assert "downloaded the result" in said, said
+        assert asked == 1, "a use of this day is written down already"
+
+        here = _root("nix")
+        rmtree_robust(here)
+        source = f"s3://cache/pool/store?{where}"
+        await run_subproc(
+            [str(NIX_BIN), "copy", "--from", source, "--to", f"local?root={here}", "--no-check-sigs", out]
+        )
+        assert (here / out.lstrip("/")).read_bytes() == (_root("one") / out.lstrip("/")).read_bytes()
 
 
 async def test_a_new_machine_downloads_the_inputs_that_an_earlier_one_got_from_the_controller(

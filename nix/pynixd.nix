@@ -66,7 +66,9 @@ pythonBuilder (finalAttrs: {
     fileset = lib.fileset.unions [
       ../pyproject.toml
       ../LICENSE
-      (lib.fileset.fileFilter (file: file.hasExt "py" || file.name == "py.typed") ../pynixd)
+      (lib.fileset.fileFilter (
+        file: file.hasExt "py" || file.hasExt "pem" || file.name == "py.typed"
+      ) ../pynixd)
     ];
   };
 

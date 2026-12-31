@@ -101,11 +101,19 @@ prefix of that bucket:
 | Permission | For |
 | --- | --- |
 | `s3:GetObject`, `s3:PutObject` | trees, results and inputs |
-| `s3:DeleteObject` | a tree that a newer one replaces |
+| `s3:DeleteObject` | a tree that a newer one replaces, and with a `catalog` the paths that nobody uses |
 | `s3:AbortMultipartUpload` | the parts of a large upload that failed. Without it, they stay and cost money |
 | `s3:ListBucket` on the bucket | S3 then answers that an object is missing, and not that it is forbidden |
 
 ```{literalinclude} cloud-builders-role-policy.json
+:language: json
+```
+
+A pool with a [`catalog`](#share-one-managed-store) needs one more. `rds-db:connect` lets the machines
+log in to one database as one user. The name after `dbuser:` is the resource id of the cluster, and
+not its name:
+
+```{literalinclude} cloud-builders-catalog-policy.json
 :language: json
 ```
 
@@ -503,6 +511,82 @@ inputs_from = 16000000; # 16 MB
 - **An input goes up after the build**, as a large result does.
 - **Each later machine of the pool can take the input, for any client.** Do not set it in a pool
   whose clients may not see each other's inputs.
+
+### Share one managed store
+
+The rules of S3 delete each object at a certain age, also one that each build needs, and they set no
+limit to the size. With a small PostgreSQL database beside the bucket, the machines manage it
+themselves. A path that builds use stays, and what nobody uses goes when the space is needed.
+
+```nix
+bucket = {
+  url = "s3://my-pool-cache/graviton?region=eu-north-1";
+  publish_from = 1000000000;
+  inputs_from = 16000000;
+  catalog = {
+    host = "my-pool.cluster-abc123.eu-north-1.rds.amazonaws.com";
+    database = "pynixd";
+    user = "pynixd";
+    capacity = "200GB";
+    keep_days = 3;
+  };
+};
+```
+
+The machines then write below `store/` in place of `results/`. They still read `results/`. Pools with
+the same `url` and `catalog` share one store.
+
+**It has not run with a database in AWS yet.** The tests use a PostgreSQL of their own.
+
+- **Each large result goes in with all that it refers to**, also what a public cache has. So does each
+  large input that no public cache has. Stock Nix can read the store with no other cache:
+  `nix copy --from 's3://my-pool-cache/graviton/store?region=eu-north-1' --no-check-sigs PATH`.
+- **Above `capacity`, a machine deletes the paths that nobody used for the longest time.** It never
+  deletes what was used in the last `keep_days` less one, so the store can be larger for a time.
+- **A path without a signature or a content address stays out**, with all that refers to it, unless
+  the machine built it itself or the store has the same one. `provisioning_housekeeping` names it. For what you built yourself, set
+  `secret-key-files` in your own pynixd.
+- **No build waits for the database.** The machines connect after their builds, and only when there is
+  something to write, or when a path had no use for a day. A database that does not answer costs the
+  uploads of 10 minutes.
+- **The pool needs `housekeeping_seconds`**, 600 by default. pynixd refuses 0.
+
+To set it up, once:
+
+1. Make a PostgreSQL in the region of the bucket, such as Aurora Serverless v2 with 0 as its least
+   capacity: it then pauses when no machine uses it. Turn on IAM authentication. Give it an end point
+   with an IPv4 address, and let the security group of the machines reach its port.
+2. As the administrator of the database, make the user and its database. The order counts: a user that
+   is a member of `rds_iam` can no longer log in with a password, and the second line makes you a
+   member of `pynixd`.
+
+   ```sql
+   CREATE USER pynixd;
+   GRANT pynixd TO CURRENT_USER;
+   CREATE DATABASE pynixd OWNER pynixd;
+   REVOKE pynixd FROM CURRENT_USER;
+   SELECT pg_has_role(CURRENT_USER, 'pynixd', 'MEMBER');
+   ```
+
+   The last line must answer `f`. With `t` you are still a member, and the next statement would lock you
+   out: first make another administrator, or a way to log in without a password. Then:
+
+   ```sql
+   GRANT rds_iam TO pynixd;
+   ```
+
+3. Give the role of the machines [the right to log in](#for-the-machines). They need no password, and
+   make their tables themselves.
+4. **Take the prefix `store/` out of each rule of the bucket that deletes objects.** Keep the rule that
+   ends incomplete uploads.
+5. Update the installer of each pool before you set `catalog`. An older one does not start with it.
+   Later, update the pools that share a store together.
+
+When you restore the database from an older copy, delete `store/housekeeping.json` in the bucket. It
+can name uses that the copy does not have.
+
+To go back, remove `catalog` first. Then delete `store/` and the database, both of them: pynixd
+refuses one without the other.
 
 ## When AWS takes a machine back
 

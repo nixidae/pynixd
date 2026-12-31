@@ -322,7 +322,7 @@ async def test_a_read_that_outlives_its_limit_is_no_upload(monkeypatch: pytest.M
 
     with pytest.raises(TimeoutError):
         async with large_results._aside(turn)() as stall:
-            await large_results._Watched(cast("Any", _Slow()), stall).read(1)
+            await large_results.Watched(cast("Any", _Slow()), stall).read(1)
 
 
 async def test_a_stop_gives_up_the_roots_of_every_note(monkeypatch: pytest.MonkeyPatch) -> None:

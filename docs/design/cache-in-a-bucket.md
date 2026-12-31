@@ -375,7 +375,7 @@ The review of the code for large results, on the same day:
 
 **The large results of step 3 are not what the maintainer chose on 2025-12-25** for results that builders share: a store that pynixd manages, with PostgreSQL
 (`../research/builder-storage.md`). A plain cache in the bucket has no database and deletes by age. It is enough for one pool with a few large paths, and simpler to run. The managed store
-is nixidae/nixidae#2444, and `results/` can move into it.
+is nixidae/nixidae#2444: [the shared store](shared-pool-store.md), which `bucket.catalog` turns on in the place of `results/`.
 
 For the maintainer:
 

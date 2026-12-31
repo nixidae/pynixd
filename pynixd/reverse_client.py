@@ -27,6 +27,7 @@ from . import wire
 from .config import ReverseInitiatorSettings, ScheduleMode
 from .end_notice import EC2
 from .hangup import ssh_hangup
+from .housekeeping import LIMIT_SECONDS
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
 from .serde.auth import Role
@@ -336,6 +337,7 @@ class ReverseInitiator:
         )
         if self._ctx.housekeeping is not None:
             self._ctx.housekeeping.allowed = bool(lease.housekeeping_seconds)
+            self._ctx.housekeeping.limit_seconds = lease.housekeeping_seconds or LIMIT_SECONDS
         if self._ctx.end_notice is not None and lease.end_notice == EC2:
             self._ctx.end_notice.look()
         if self._settings.idle_lease is not None:
