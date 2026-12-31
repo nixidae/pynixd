@@ -62,7 +62,7 @@ def _db(tmp_path: Path, *, sigs: str | None = None) -> LocalStoreDB:
             "insert into ValidPaths (path, hash, registrationTime, narSize, sigs) values (?, 'sha256:abc', 1, 10, ?)",
             (PATH, sigs),
         )
-    db = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=False, reference_flush_interval=5.0)
+    db = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=False, drv_hash_interval=5.0)
     _OPENED.append(db)
     return db
 

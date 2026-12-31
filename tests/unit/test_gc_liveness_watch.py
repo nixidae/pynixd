@@ -53,8 +53,8 @@ async def test_refresh_never_asks_nix() -> None:
 
 
 def test_a_watch_needs_a_layout_and_a_database(tmp_path: Path) -> None:
-    active = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=True, reference_flush_interval=60)
-    inactive = LocalStoreDB(db_path=None, store_path=None, read_only=True, reference_flush_interval=60)
+    active = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=True, drv_hash_interval=60)
+    inactive = LocalStoreDB(db_path=None, store_path=None, read_only=True, drv_hash_interval=60)
     layout = StoreLayout.chroot(tmp_path)
     assert LivenessWatch.of(None, active) is None
     assert LivenessWatch.of(layout, inactive) is None
@@ -70,7 +70,7 @@ def test_a_watch_mirrors_the_served_store(tmp_path: Path) -> None:
         relocated=False,
     )
 
-    db = LocalStoreDB(db_path=layout.db_path, store_path=None, read_only=True, reference_flush_interval=60)
+    db = LocalStoreDB(db_path=layout.db_path, store_path=None, read_only=True, drv_hash_interval=60)
 
     watch = LivenessWatch.of(layout, db)
 

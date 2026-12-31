@@ -346,7 +346,7 @@ async def _interval(db: LocalStoreDB) -> int:
 
 
 def _store(wal: Log) -> LocalStoreDB:
-    return LocalStoreDB(db_path=wal.path, store_path=wal.path.parent, read_only=False, reference_flush_interval=60.0)
+    return LocalStoreDB(db_path=wal.path, store_path=wal.path.parent, read_only=False, drv_hash_interval=60.0)
 
 
 async def test_writers_leave_the_wal_to_a_checkpointer_that_works(wal: Log, monkeypatch: pytest.MonkeyPatch) -> None:

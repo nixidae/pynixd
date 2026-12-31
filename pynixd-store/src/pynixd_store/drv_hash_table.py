@@ -1,6 +1,6 @@
 """The proved hashes of derivations in the store database: ``PynixdDrvHash``. docs/design/derivation-hash-table.md.
 
-A row is true for ever, so nothing depends on when it is written: a registration notes the paths, and the flush loop of
+A row is true for ever, so nothing depends on when it is written: a registration notes the paths, and a loop of
 :class:`LocalStoreDB <pynixd_store.local_store_db.LocalStoreDB>` writes them in small transactions. A row that is missing
 costs a parse, and so does each error of the database here.
 

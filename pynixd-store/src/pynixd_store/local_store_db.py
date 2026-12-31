@@ -120,7 +120,8 @@ class RootsReport:
     """What goes dead without the selected roots: the exclusive counts alone."""
 
 
-_DEFAULT_REFERENCE_FLUSH_INTERVAL = 5.0
+_DRV_HASH_INTERVAL_S: Final = 5.0
+"""Between two writes of the hashes of derivations."""
 
 
 class LocalStoreDB:
@@ -141,7 +142,7 @@ class LocalStoreDB:
         db_path: Path | None,
         store_path: Path | None,
         read_only: bool,
-        reference_flush_interval: float,
+        drv_hash_interval: float,
         *,
         immutable: bool = False,
         connections: SqliteConnections = SQLITE_DEFAULTS,
@@ -156,7 +157,7 @@ class LocalStoreDB:
             else SqliteBackend(db_path, read_only=self.read_only, immutable=immutable, connections=connections)
         )
         self._synchronous: str | None = None
-        self.reference_flush_interval = reference_flush_interval
+        self.drv_hash_interval = drv_hash_interval
         self.flush_scope: anyio.CancelScope | None = None
         self._checkpoint_scope: anyio.CancelScope | None = None
         self._flush_ended: anyio.Event | None = None
@@ -211,7 +212,7 @@ class LocalStoreDB:
         cls,
         layout: StoreLayout,
         *,
-        reference_flush_interval: float = _DEFAULT_REFERENCE_FLUSH_INTERVAL,
+        drv_hash_interval: float = _DRV_HASH_INTERVAL_S,
     ) -> LocalStoreDB:
         """An instance that answers no query, for a store with no usable database.
 
@@ -223,7 +224,7 @@ class LocalStoreDB:
             db_path=None,
             store_path=layout.real_store_dir,
             read_only=True,
-            reference_flush_interval=reference_flush_interval,
+            drv_hash_interval=drv_hash_interval,
         )
 
     @property
@@ -355,7 +356,7 @@ class LocalStoreDB:
     async def open(
         cls,
         layout: StoreLayout,
-        reference_flush_interval: float = _DEFAULT_REFERENCE_FLUSH_INTERVAL,
+        drv_hash_interval: float = _DRV_HASH_INTERVAL_S,
         *,
         read_only: bool = False,
         migrate: bool = True,
@@ -374,7 +375,7 @@ class LocalStoreDB:
         """
         db_path = await anyio.to_thread.run_sync(resolve_db_path, layout)
         if db_path is None:
-            return cls.inactive(layout, reference_flush_interval=reference_flush_interval)
+            return cls.inactive(layout, drv_hash_interval=drv_hash_interval)
 
         read_only = (
             read_only or layout.read_only or not await anyio.to_thread.run_sync(os.access, db_path.parent, os.W_OK)
@@ -384,7 +385,7 @@ class LocalStoreDB:
             db_path=db_path,
             store_path=layout.real_store_dir,
             read_only=read_only,
-            reference_flush_interval=reference_flush_interval,
+            drv_hash_interval=drv_hash_interval,
             immutable=layout.immutable,
             connections=connections,
         )
@@ -403,7 +404,7 @@ class LocalStoreDB:
             # opened, then report the store as having no database.
             with suppress(Exception):
                 await instance.close_db_pool()
-            return cls.inactive(layout, reference_flush_interval=reference_flush_interval)
+            return cls.inactive(layout, drv_hash_interval=drv_hash_interval)
 
         instance.schema = await instance.backend.migrate() if migrate or read_only else await unmigrated_schema(db_path)
         if not instance.schema.usable:
@@ -429,7 +430,7 @@ class LocalStoreDB:
         cls,
         backend: Backend,
         layout: StoreLayout,
-        reference_flush_interval: float = _DEFAULT_REFERENCE_FLUSH_INTERVAL,
+        drv_hash_interval: float = _DRV_HASH_INTERVAL_S,
     ) -> LocalStoreDB:
         """Open the store database that *backend* holds, or raise :exc:`DatabaseError`.
 
@@ -440,7 +441,7 @@ class LocalStoreDB:
             db_path=None,
             store_path=layout.real_store_dir,
             read_only=False,
-            reference_flush_interval=reference_flush_interval,
+            drv_hash_interval=drv_hash_interval,
             backend=backend,
         )
         try:
@@ -731,7 +732,7 @@ class LocalStoreDB:
 
     async def _write_drv_hashes(self) -> None:
         while True:
-            await anyio.sleep(self.reference_flush_interval)
+            await anyio.sleep(self.drv_hash_interval)
             await self.drv_hashes.write()
 
     # ── Lifecycle ─────────────────────────────────────────────────────

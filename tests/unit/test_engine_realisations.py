@@ -72,7 +72,7 @@ def _db(tmp_path: Path) -> LocalStoreDB:
     with closing(sqlite3.connect(tmp_path / "db.sqlite")) as conn, conn:
         conn.executescript(_SCHEMA)
         conn.executemany("insert into ValidPaths (path) values (?)", [(OUT,), (OTHER,)])
-    db = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=False, reference_flush_interval=5.0)
+    db = LocalStoreDB(db_path=tmp_path / "db.sqlite", store_path=None, read_only=False, drv_hash_interval=5.0)
     _OPENED.append(db)
     return db
 

@@ -139,7 +139,7 @@ write, and reads go on beside a foreign lock.
   all others. Then the caller gets `DatabaseBusy`. The error names the write that had the slot, or the process that had the lock.
 - A COMMIT that SQLite refuses (without a WAL, beside a reader) is rolled back, and `NixTables._write` runs the function again
   until the patience is over, as it does today for an hour. Writes that are not functions fail then, as today.
-- `flush_references` and `prune_path_access` hold a connection when they begin a transaction. They give it back first. A task that
+- The flush of the used paths and `prune_path_access` hold a connection when they begin a transaction. They give it back first. A task that
   holds a slot of the pool or of the writers and asks for the writer slot gets an error at once.
 - `TimedConnection.end` closes a connection in a wait that nothing cuts short, see below, and then both slots go back. This ends cause 6.
   BEGIN, COMMIT and ROLLBACK need no such wait of their own: the close is behind them in the queue of the same thread. With only that
@@ -269,12 +269,12 @@ A read now waits for a reader's place, 120 s at most, and not 30 s for the write
 
 ### Step 6: a write that lets the others go first
 
-nixidae/nixidae#2497. Status: designed.
+nixidae/nixidae#2497. Status: built.
 
 The maintainer's decisions (2026-12-31):
 
 - `execute_soon` puts a statement into a queue and answers at once. The queue runs while no other write runs or waits. It does no batching.
-- The use of paths has a controller of its own. It commits every second or every 100 paths, and puts its statements on `execute_soon`.
+- The use of paths has a controller of its own. It commits every second or every 100 or 1,000 paths, and puts its statements on `execute_soon`.
 
 #### What it gains, and what not
 
@@ -371,7 +371,7 @@ class SoonWrites:
 
 class LocalStoreDB:
     def execute_soon(self, sql: str, params: Params = (), *, name: str | None = None) -> None:
-        """Run one statement later, behind the writes that somebody waits for. Its loss must be no error.
+        """Run one statement later, behind the writes that somebody waits for. Its loss must be no error, nor a second run.
 
         It answers nothing, and says no error. The statements run in their order, each in a transaction of its own.
         *name* as in :meth:`execute`.
@@ -396,7 +396,7 @@ while True:
 | question | answer |
 | --- | --- |
 | how long it waits for others | `ASIDE_S` = 5 s, **from when it was put in**, not from when it is the first. So 1,000 statements on a store that never rests are late by 5 s and their own time, not by 5,000 s |
-| when it leaves the queue | in `committed` of `run_write`, which runs exactly when the rows are there. A `Task.cancel()` during the write raises after the COMMIT. Without this, the close would run the statement a second time |
+| when it leaves the queue | in `committed` of `run_write`, which on SQLite runs exactly when the rows are there. A `Task.cancel()` during the write raises after the COMMIT. Without this, the close would run the statement a second time |
 | `DatabaseBusy` | it stays the first, and the loop tries again after 1 s. Nothing else could write either. Each try has the patience of 30 s, and logs who has the lock, as today |
 | any other `DatabaseError`, also `LeaseLost` | it is dropped. The next one runs |
 | any other exception | a bug. It leaves the loop, and ends the store, as in every loop of `Background` |
@@ -405,6 +405,7 @@ while True:
 | a read-only or closed store | `execute_soon` does nothing, as `mark_paths` today |
 | before `start` | it waits in the queue. `close` runs it, also when `start` was never called |
 | a crash | loses the queue |
+| `Task.cancel()` on PostgreSQL | can hide a COMMIT that landed. The statement then runs twice, so each user must bear that; `touch` does |
 
 After an error, `_write_first` removes the statement only when it still is the first: on PostgreSQL the connection can fail after the COMMIT, when `committed` has removed it already.
 
@@ -414,7 +415,7 @@ After an error, `_write_first` removes the statement only when it still is the f
 
 ```python
 class PathUse:
-    def __init__(self, db: LocalStoreDB, soon: SoonWrites) -> None: ...
+    def __init__(self, db: LocalStoreDB) -> None: ...
 
     pending: dict[MarkKind, set[str]]
 
@@ -432,9 +433,9 @@ class PathUse:
 The loop:
 
 1. Wait for the first path. **No path: no timer and no work.**
-2. Wait for a second, or for the 100th path.
+2. Wait for a second, or for the 1,000th path.
 3. One round, with `out` = `SoonWrites.empty`.
-4. Rest for ten times as long as the reads of the round took. After a round that failed: 30 s.
+4. Rest for ten times as long as the reads of the round took, but for 1 s at least and 60 s at most. After a round that failed: 30 s.
 5. Paths that came in the meantime count at once in steps 1 and 2.
 
 A round:
@@ -446,7 +447,7 @@ A round:
 
 | question | answer |
 | --- | --- |
-| "100 paths" | 100 used paths end the wait, and one statement has 100 rows. One used path can stand for thousands of rows: a system has 4,260 |
+| "100 or 1,000 paths" | 1,000 used paths end the wait, and one statement has 100 rows. They do not end the rest, so rounds begin a second apart at least. Measured for 15 s with paths in random order, all with an old time: at 1,000 a second 16 MB written, and 3 MB with the flush each 5 s; at 3,000 a second 48 MB, and 9 MB. With a round for each 1,000 paths it was 126 MB. It ends when each path was written once, for 5 minutes. One used path can stand for thousands of rows: a system has 4,260 |
 | the rest | the reads for one system take 50 to 60 ms on dynhetz (measured). A client that builds names it all the time, so a round each second would cost 5 times what it costs today, and more for a large build. With the rest, the reads use a tenth of one thread at most. Up to 100 ms of reads, the second of the maintainer holds |
 | a statement is lost | the paths stay, and the next round writes them. This is today's rule, and it matters: an old time on a **dependency** also deletes the path above it, however new that one is (`Collector._plan_lru`) |
 | a path that is not valid yet | gets no row, as today. The next use of it writes it |
@@ -460,7 +461,7 @@ A round:
 
 Nothing changes: it does not wait for the queue.
 
-- A use is in the table after about 1 s, plus the rest of at most ten reads, plus 5 s and the ordinary queue on a store that never rests. Today it is 5 s, plus the ordinary queue.
+- A use is in the table after about 1 s, plus the rest of at most ten reads and 60 s, plus 5 s and the ordinary queue on a store that never rests. Today it is 5 s, plus the ordinary queue.
 - pynixd's own collections keep each path that a client was told of for 15 minutes, and what it refers to (`AskedPaths`, `GarbagePlanner.asked_paths`). A build holds its inputs. So a path that was used some seconds ago does not depend on the table.
 - `gc_max_age` and `gc_min_life` are hours or days.
 - **PostgreSQL**: the same. The queue of another instance could not be asked anyway.
@@ -473,7 +474,7 @@ the second half of `flush_loop`: every 5 s, `drv_hashes.write()`. `flush_scope` 
 **Close** (`_end_loops_and_flush`):
 
 1. Cancel `flush_scope`, and wait for the end of the task. A statement that runs ends first, because `run_write` waits for it.
-2. In the 30 s of `_LAST_FLUSH_S`, with the 28 s of `_LAST_WRITES_S` as `until`: `path_use.write(until)`, then `drv_hashes.write(CLOSING_S, until)`.
+2. In the 30 s of `_LAST_FLUSH_S`, with the 28 s of `_LAST_WRITES_S` as `until`: `path_use.write(until)`, then `drv_hashes.write(CLOSING_S, until)`. After an error the round has two more tries, a second apart: no other round comes, and a server that starts again ends each connection once.
 3. The checkpoint loop and the pool, as today.
 
 `write(until)` first runs what is in the queue, then one round. Both need no loop, so a database that never had one closes the same way. A `DatabaseBusy` ends it: its try had all the time there was.
@@ -502,7 +503,7 @@ the second half of `flush_loop`: every 5 s, `drv_hashes.write()`. `flush_scope` 
 #### Seen from outside
 
 - `pynixd_store_db_soon_waiting` and `pynixd_store_db_soon_dropped_total`, with the label `store_id`, in `StoreDatabaseCollector`.
-- The line `db_soon_dropped`, and the debug line `db_flush_complete`, as today.
+- The line `db_soon_dropped`, and the debug line `path_use_written`.
 - `db_crossings` names the write `PathUse`. The wait at the gate is before the write, so `queue_ms` does not have it, and no new field is needed.
 
 #### What changes where
@@ -547,11 +548,11 @@ A prototype on the real `DatabaseSlots`, `SqliteBackend` and `LocalStoreDB` pass
 | ordinary writes without a pause, 20 statements: all are in after one time `ASIDE_S`, not after 20, and none before | the time counts from the first place; no gate |
 | the task of the queue is cancelled while its statement runs, by scope and by `Task.cancel()`: the drain does not run it again | it leaves the queue after the call, not in `committed` |
 | random, 25 seeds: writes that leave in both ways or have 4 ms of patience, a close at a random moment, then the drain. Each statement is there once, in its order. No ordinary write waited for more than one. No slot is taken | no wake in `release` |
-| 99 paths wait for the second, and the 100th does not. No path: no round | |
+| 99 paths wait for the second, and the last one of a full round does not. No path: no round | |
 | 250,000 rows: none is dropped | |
 | close with no loop writes all that is pending, once | |
 
-Still to write, beside those:
+These are in `test_soon_writes.py` and `test_path_use.py`, and beside them:
 
 - A statement that fails does not stop the next. A full queue drops and counts, and the log has one line in a minute.
 - A lock of another process: the statement stays, and is written when the lock goes. `close` behind it has one limit: `test_a_stop_behind_a_foreign_lock_has_one_limit` stays, with the name `PathUse`.
@@ -660,7 +661,7 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | keeps the files | keeps the files | 130 s, then keeps the files | shielded, so this limit is its end |
 | 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock, again after 15 s | the store closes: interrupted, then closed |
 | 12. `close`, for running writes | they are over; after the last flush, who waits for a slot gets an error at once | as 1 | goes on | no limit: the log names the holder, and systemd ends the process | waits to the end, then goes on |
-| 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all, but a COMMIT that runs, and a flush that the stop finds at work, end as 4 | shielded |
+| 13. the last writes at a stop (`PathUse.write`, `DrvHashTable.write`) | the write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all, but a COMMIT that runs, and a flush that the stop finds at work, end as 4 | shielded |
 | 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A shared read, and the question of `one_unit`, end after 130 s | as today |
 | 15. PostgreSQL: a connection of the pool | one comes back | its clean-up gives it back | the same | 30 s, the default of `psycopg_pool` | leaves the queue |
 

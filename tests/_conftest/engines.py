@@ -36,12 +36,12 @@ def sqlite_store(tmp_path: Path) -> LocalStoreDB:
         conn.executescript(SCHEMA)
         conn.executescript(CA_SCHEMA)
         conn.execute(PROVENANCE_COLUMN)
-    return LocalStoreDB(db_path=db_path, store_path=None, read_only=False, reference_flush_interval=60.0)
+    return LocalStoreDB(db_path=db_path, store_path=None, read_only=False, drv_hash_interval=60.0)
 
 
 def postgres_store(conninfo: str) -> LocalStoreDB:
     backend = PostgresBackend(conninfo, POSTGRES)
-    return LocalStoreDB(None, None, read_only=False, reference_flush_interval=60.0, backend=backend)
+    return LocalStoreDB(None, None, read_only=False, drv_hash_interval=60.0, backend=backend)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])

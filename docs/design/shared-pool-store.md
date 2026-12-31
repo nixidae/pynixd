@@ -46,7 +46,7 @@ It does not make an edit faster. An edit writes nothing here today, and one stat
 | A NAR that is checked while it streams | `CheckedSource` | as it is |
 | Requests to S3 | `S3Bucket` | new: conditions on a PUT and a DELETE |
 | A store with its NARs in a bucket | `BucketContent` | not this: it shares objects between paths and needs locks that hold |
-| Last use of each path | `PynixdPathAccess`, its statement `touch` | the table. New: a statement that locks the paths first, see "Last use". `flush_references` waits, cuts and leaves out derivations |
+| Last use of each path | `PynixdPathAccess`, its statement `touch` | the table. New: a statement that locks the paths first, see "Last use". `PathUse` waits, cuts and leaves out derivations |
 | What a machine writes, and when | `LargeResults` | gets another place to write to |
 | Reading on a machine, with limits of time | `PoolResultsStore` | as it is, at another prefix |
 | Collections of a whole store | `Collector` | not this: it belongs to the local store of a pynixd, its roots and its disk |

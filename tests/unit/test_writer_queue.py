@@ -48,9 +48,7 @@ class Store:
         self.other = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=0)
         self.other.execute(f"PRAGMA journal_mode = {'WAL' if wal else 'TRUNCATE'}")
         self.other.execute("CREATE TABLE t (x INTEGER)")
-        self.db = LocalStoreDB(
-            self.path, where, read_only=False, reference_flush_interval=60.0, connections=connections
-        )
+        self.db = LocalStoreDB(self.path, where, read_only=False, drv_hash_interval=60.0, connections=connections)
         self.db.synchronous = "OFF"
         backend = self.db.backend
         assert isinstance(backend, SqliteBackend)

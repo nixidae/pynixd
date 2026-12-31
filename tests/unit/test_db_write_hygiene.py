@@ -49,7 +49,7 @@ async def test_failed_checkout_returns_clean(tmp_path: Path) -> None:
         db_path=db_path,
         store_path=tmp_path,
         read_only=False,
-        reference_flush_interval=60.0,
+        drv_hash_interval=60.0,
     )
     try:
         async with sqlite_backend(db).acquire_conn() as conn:
@@ -74,7 +74,7 @@ def _pool(tmp_path: Path) -> LocalStoreDB:
     db_path = tmp_path / "db.sqlite"
     with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("CREATE TABLE t (x INTEGER)")
-    return LocalStoreDB(db_path=db_path, store_path=tmp_path, read_only=False, reference_flush_interval=60.0)
+    return LocalStoreDB(db_path=db_path, store_path=tmp_path, read_only=False, drv_hash_interval=60.0)
 
 
 @pytest.mark.anyio
@@ -204,7 +204,7 @@ async def _flushing_db(tmp_path: Path) -> LocalStoreDB:
         db_path=db_path,
         store_path=tmp_path,
         read_only=False,
-        reference_flush_interval=60.0,
+        drv_hash_interval=60.0,
     )
     db.schema = await apply_migrations(db_path, read_only=False)
     assert db.schema.usable

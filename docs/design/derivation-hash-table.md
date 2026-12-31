@@ -30,7 +30,7 @@ same effect without a start. nixidae/nixidae#2399 gave the second memory as much
 - `drv_walk.fill`: one walk on a worker thread that fills both, for a store with files on disk. A bucket store, and every caller of `output_hashes` but the registration, reads
   one file after the other instead.
 - `parse_store_drv` and `load_drv_file`: every text of a `.drv` in the store passes one of them.
-- `LocalStoreDB.flush_loop`: every 5 s it writes the last-used times that were collected in memory. The new rows get their own part of each round.
+- `LocalStoreDB._loops`: the loops that write what was collected in memory, such as `PathUse` for the last-used times. The new rows get a loop of their own, every 5 s.
 - `LocalStoreDB.fetchall`: a read on a connection of the pool. The one who asks can leave at any time.
 - `sync_session`: a connection of its own for a worker thread, which takes none of the pool.
 - Nix keeps the hashes in memory only, for one connection (`derivation/masked.cc:18` in 2.36).

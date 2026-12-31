@@ -77,9 +77,10 @@ When a path was last used.
 - **Why this shape:** one small row per path, because it changes again and again while the row in
   `ValidPaths` does not. On PostgreSQL the key is the id of the path, so the row goes with the path.
   On SQLite the key is the text of the path. No reason for that is on record.
-- **Written** every few seconds, for the paths that clients and builds used, and for all that these
-  paths need. A path that was written less than 5 minutes ago is left out. Without that, busy clients
-  wrote the same rows again and again, and that was most of what pynixd wrote.
+- **Written** about a second after a client or a build used a path, for that path and for all that it
+  needs. The write lets all other writes go first. A path that was written less than 5 minutes ago is
+  left out. Without that, busy clients wrote the same rows again and again, and that was most of what
+  pynixd wrote.
 - **Read** by the garbage collector, for the age of each path. The age is never older than
   `registrationTime`.
 - **A lost row:** the path counts as last used when it came in. The collector can delete it too early,

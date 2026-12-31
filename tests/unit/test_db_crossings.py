@@ -31,7 +31,7 @@ def _db(tmp_path: Path) -> LocalStoreDB:
     path = tmp_path / "db.sqlite"
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE t (x INTEGER)")
-    return LocalStoreDB(db_path=path, store_path=tmp_path, read_only=False, reference_flush_interval=60.0)
+    return LocalStoreDB(db_path=path, store_path=tmp_path, read_only=False, drv_hash_interval=60.0)
 
 
 async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

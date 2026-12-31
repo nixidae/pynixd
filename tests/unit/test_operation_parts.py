@@ -79,7 +79,7 @@ def db_file(tmp_path: Path) -> Path:
 @pytest.fixture
 async def db(db_file: Path) -> AsyncIterator[LocalStoreDB]:
     """Closed also after a failed test: the thread of an open connection keeps pytest from its end."""
-    db = LocalStoreDB(db_path=db_file, store_path=db_file.parent, read_only=False, reference_flush_interval=60.0)
+    db = LocalStoreDB(db_path=db_file, store_path=db_file.parent, read_only=False, drv_hash_interval=60.0)
     try:
         yield db
     finally:

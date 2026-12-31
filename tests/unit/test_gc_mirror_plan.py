@@ -68,7 +68,7 @@ class LabDB(LocalStoreDB):
     """The lab's `db.sqlite`, which the mirror reads, with the access queries of a `FakeDB`."""
 
     def __init__(self, db_path: Path, fake: FakeDB) -> None:
-        super().__init__(db_path=db_path, store_path=None, read_only=False, reference_flush_interval=60)
+        super().__init__(db_path=db_path, store_path=None, read_only=False, drv_hash_interval=60)
         self.fake = fake
 
     async def query_paths_not_referenced_since(self, max_age_seconds: int) -> set[str]:  # type: ignore[override]  # the fake answers strings

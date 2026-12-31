@@ -43,7 +43,7 @@ class Store:
         self.other = sqlite3.connect(path, isolation_level=None, timeout=0)
         self.other.execute("PRAGMA journal_mode = WAL")
         self.other.execute("CREATE TABLE t (x INTEGER)")
-        self.db = LocalStoreDB(path, where, read_only=False, reference_flush_interval=60.0)
+        self.db = LocalStoreDB(path, where, read_only=False, drv_hash_interval=60.0)
         self.db.synchronous = "OFF"
 
     @property
@@ -321,7 +321,7 @@ async def test_the_loop_of_the_store_runs_it(store: Store) -> None:
 
 
 async def test_a_store_that_does_not_write_takes_nothing(tmp_path: Path, store: Store) -> None:
-    reader = LocalStoreDB(tmp_path / "db.sqlite", tmp_path, read_only=True, reference_flush_interval=60.0)
+    reader = LocalStoreDB(tmp_path / "db.sqlite", tmp_path, read_only=True, drv_hash_interval=60.0)
     reader.execute_soon(ADD, (1,))
     assert reader.soon.waiting == 0
     await reader.close()
