@@ -1,10 +1,11 @@
-# A connection for the writes, with a cache of its own
+# Settings for the connections to SQLite, and a connection for the writes
 
-nixidae/nixidae#2364. Status: design, reviewed once. Step 1 comes first, and decides whether step 2 is built.
+nixidae/nixidae#2364. Status: step 1 is built. Step 2 is a design, reviewed once before it had settings.
 
 pynixd writes to the store database through one connection at a time. That connection keeps almost nothing in memory, so
 a write reads the same database pages from the disk again and again, while it holds the write lock. This page gives the
-writes a connection of their own that keeps those pages.
+writes a connection of their own, and three settings: how many connections read, and how much a reader and the writer keep in
+memory. The defaults keep today's sizes. The settings are the maintainer's decision (2026-12-31).
 
 ## The problem
 
@@ -51,7 +52,9 @@ cause is not known. One possible cause: the kernel can swap the cache out, and t
 | What | Where | Used here |
 | --- | --- | --- |
 | The queue of writers: one at a time in this process | `SqliteBackend.writers` | stays; it makes one connection enough |
-| The pool, 8 connections, and its slots | `SqliteBackend.acquire_conn`, `slots` | stays; a write still takes a slot |
+| The pool, 8 connections, and its slots | `SqliteBackend.acquire_conn`, `slots`, `max_conns` | stays, for the readers alone. `max_conns` gets its value from a setting |
+| Settings of PostgreSQL | `postgres.max_conns` | stay as they are |
+| How many prices are read at once: 6, chosen for 8 connections | `_READS_AT_ONCE` in `placement.py` | follows the number of readers |
 | Pragmas for each connection, once | `_apply_writer_pragmas` | takes the cache size for the writer |
 | A connection that failed is closed and never used again | `_checkin` | stays, for the writer too |
 | Writes of worker threads, on fresh connections | `sync_session(write=True)` | stay |
@@ -66,7 +69,7 @@ thread, so that reason does not apply.
 | Option | Gain | Cost |
 | --- | --- | --- |
 | A. Only a larger `cache_size` for each connection | none measured | up to 8 times the memory |
-| **B. The writer keeps its connection, with 64 MB** (chosen) | 2 to 4 times in the test | one more connection and thread, up to 64 MB |
+| **B. The writer keeps its connection, and the sizes are settings** (chosen) | with 64 MB: 2 to 4 times in the test, on a machine with enough memory | one more connection and thread, and the memory that is set |
 | C. `mmap_size` | not measured | reads go through the kernel's cache, which is what the builds take away. An I/O error becomes a signal that ends the process |
 | D. Read the pages before the lock, on a reading connection | not measured | each write is done twice, and the writer's own cache still starts empty |
 
@@ -83,13 +86,33 @@ measured. It is compared with B before B is built.
 `db_crossings` counts the uses that read from the disk, and not how much. So a cache that saves nine of ten reads would hardly show. Each kind gets
 `read_kib`: the sum of what its uses read before COMMIT, and in it. The second number is what this page does not change.
 
-## Step 2: the writer's connection
+## Step 2: the settings, and the writer's connection
+
+```toml
+[local_store.sqlite]
+readers = 8            # connections that read
+reader_cache_mb = 2    # for each of them
+writer_cache_mb = 2    # the one connection that writes
+```
+
+- **They are for SQLite alone.** PostgreSQL has many readers and many writers at once, and its server has the cache. A store with `sqlite` and
+  `postgres` does not start, and the message says why. `LocalStoreDB` hands the block to `SqliteBackend`, and the backend of PostgreSQL never sees it.
+- **There is no number of writers.** SQLite admits one.
+- **`reader_cache_mb` counts for each reader**, so its memory is `readers` times that. Each commit empties it, and dynhetz makes about 270 a minute.
+  So it can help inside one long read, such as a closure, and hardly between two reads. Not measured.
+- **What keeps SQLite's default:** the reader of each client session (`SyncReader`), or the memory would grow with the clients; the connections
+  of worker threads (`sync_session`), of the checkpointer and of snapshots, which are few or short.
+- **The database of a relay** (`instance_db.py`) is another file, with few rows. It keeps the defaults.
+- `placement.py` reads at most `readers - 2` prices at once, and at least 1. With PostgreSQL it counts `max_conns`, so 8 gives 6 as today.
+- The start takes the values once. Another value needs a new process.
+
+**The connection of the writer:**
 
 `SqliteBackend` gets one field, `_write_conn`: the connection of the last write that ended well, or `None`.
 
-1. **Take.** `acquire_conn` with a write's turn takes `_write_conn` and sets the field to `None`. When it is `None`, it opens a new
-   connection. It never takes an idle one of the readers. A read never takes `_write_conn`.
-2. **Set up.** A connection that is opened for a write gets `cache_size = -65536` (64 MiB). This does not go into `_writer_pragmas`: each
+1. **Take.** A write has its turn (`writers`), and takes `_write_conn`, or opens a new connection when the field is `None`. It takes no slot of the
+   pool, and never an idle connection of the readers. A read never takes `_write_conn`.
+2. **Set up.** A connection gets the `cache_size` of its kind when it is opened. This does not go into `_writer_pragmas`: each
    connection of the pool gets those, and `sync_session(write=True)` too.
 3. **Give back.** `_checkin` puts the connection into `_write_conn` when the whole write is over, no transaction is open, and the
    connection is still in `_all_conns`. `close` empties that list before its first `await`, so a connection that comes back later is
@@ -99,10 +122,11 @@ measured. It is compared with B before B is built.
    opens a new one.
 5. **Close.** `_close_connections` ends every connection in `_all_conns`, and the writer's is one of them. It clears `_write_conn` too.
 
-Nothing changes in who waits for whom. The writer still needs the turn and then a slot. So at most 8 connections are in use, and at
-most 9 are open.
+**What changes in who waits for whom:** a write no longer waits for a reader that is slow to give its connection back, and a reader no longer waits
+because a write has a connection. A task that has a reader's connection and begins a write is refused, as today: it would hold an old
+state of the database during its own write. At most `readers + 1` connections are open.
 
-The size is a constant and no setting. SQLite takes the memory page by page, so a small database takes little.
+SQLite takes the memory of a cache page by page, so a small database takes little.
 
 ## What still empties the cache
 
@@ -121,8 +145,9 @@ another connection but TRUNCATE, RESTART too. dynhetz makes about 270 writes a m
 - **`close` while a write runs**: see 3.
 - **A wrong page in the cache**: SQLite checks before each transaction whether another connection committed. pynixd adds no rule
   of its own.
-- **Memory**: up to 64 MiB for each process and database, and an idle pynixd keeps it. During a hand-over two processes have it. The
-  kernel can swap it out.
+- **Memory**: up to `readers * reader_cache_mb + writer_cache_mb` for each process, and an idle pynixd keeps it. During a hand-over two
+  processes have it. The kernel can swap it out. The guide says so beside the settings.
+- **`readers = 1`**: allowed only when no code reads inside another read. To check in the code; else the least is 2.
 
 ## Tests
 
@@ -132,17 +157,22 @@ another connection but TRUNCATE, RESTART too. dynhetz makes about 270 writes a m
 - After a failed COMMIT and after a write that left a transaction open: the connection is closed, and the next write works on a new one.
 - A commit of another connection between two writes: the second write sees it.
 - `close` during a write, and after one: no connection and no thread is left.
-- The cache size is 64 MiB on the writer, and the default on a reader and in `sync_session(write=True)`.
+- Each setting reaches its own kind of connection and no other: writer, reader, `SyncReader`, `sync_session`.
+- `readers` reads run at once and one more waits. A write goes on while all readers are in use, and a read while a write runs.
+- `sqlite` beside `postgres` is refused. Without `sqlite`, all is as today. An unknown name in the block is refused.
+- The prices read at once follow `readers`, and `max_conns` with PostgreSQL.
 - Planted faults: a reader takes `_write_conn`; the field keeps a closed connection; the pragma is missing.
 
 ## Between the steps
 
-1. Step 1 runs for a day on dynhetz. When most of what is read comes in COMMIT, the WAL is the case to solve, and step 2 is not built.
-2. The test under a memory limit runs again on a quiet machine, five rounds or more: 2 MB, 64 MB, and `MemoryLow`. Step 2 is built only when its
-   mean and its 95th percentile are better too, and not the median alone.
+Step 2 can land before the numbers are there, because its defaults change no size. A larger value on dynhetz waits for both:
 
-## After step 2 runs
+1. Step 1 runs for a day there. When most of what is read comes in COMMIT, the WAL is the case to solve, and a larger cache is not tried.
+2. The test under a memory limit runs again on a quiet machine, five rounds or more: 2 MB, 64 MB, and `MemoryLow`. The mean and the 95th percentile
+   must be better too, and not the median alone.
+
+## After a larger value runs
 
 Compare a day with the day before, for `register_valid_paths` and `invalidate_path_checked`, in minutes with a like number of builds: the first number of
 `read_kib` for each use, and `locked_ms` less `commit_ms`, median and 95th percentile. When the first does not fall to less than half, or the 95th percentile
-grows, the change goes out again.
+grows, the value goes back.
