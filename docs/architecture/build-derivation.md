@@ -118,7 +118,9 @@ machine can also hold back an amount of memory from all of its builds
 builds, several times a second. The kernel enforces the limit, so a build that grows faster
 than pynixd looks still meets it. When that limit is under 256 MiB, no build starts
 there. When this is so for 10 minutes on each machine that can take a build, the
-build may go to a build pod that is a last resort. In Kubernetes, pynixd can also tell the scheduler
+build may go to a build pod that is a last resort. The same holds for machines with too
+little disk, and for machines that send no figures. A machine that is only full ends
+this wait. In Kubernetes, pynixd can also tell the scheduler
 how much its builds hold: it changes the memory request of a placeholder pod
 (`pressure.pod_request`). [Where Nix builds run in
 Kubernetes](../design/kubernetes-builds.md) has the reasons. Two more limits of the same kind make

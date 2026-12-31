@@ -7,7 +7,7 @@ two-column table under their section's title.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from pydantic import BaseModel
 from rich.console import Console, Group, RenderableType
@@ -42,6 +42,20 @@ def _sections(report: StateReport, prefix: str) -> list[RenderableType]:
     return parts
 
 
+_IN_WAITS_FOR: Final = frozenset({"blocked_by", "no_candidate_s"})
+"""The fields of :class:`BuildRow` that :func:`_waits_for` words. As columns they squeeze the others."""
+
+
+def _waits_for(row: BuildRow) -> str | None:
+    """Why a pending build waits: the reason in words, and each blocked builder with what blocks it."""
+    if row.waits_for is None:
+        return None
+    text = WAITS_FOR.get(row.waits_for, row.waits_for)
+    blocked = ", ".join(f"{store} {why}" for store, why in row.blocked_by.items())
+    since = "" if row.no_candidate_s is None else f", none for {row.no_candidate_s:.0f} s"
+    return f"{text} ({blocked}{since})" if blocked else text
+
+
 def _cell(value: Any) -> str:
     if value is None:
         return "-"
@@ -58,14 +72,14 @@ def _row_cells(row: BaseModel, columns: list[str]) -> list[str]:
     cells = []
     for column in columns:
         value = getattr(row, column)
-        if isinstance(row, BuildRow) and column == "waits_for" and value is not None:
-            value = WAITS_FOR.get(value, value)
+        if isinstance(row, BuildRow) and column == "waits_for":
+            value = _waits_for(row)
         cells.append(_cell(value))
     return cells
 
 
 def _table(title: str, rows: list[BaseModel], names: list[str] | None = None) -> Table:
-    columns = list(type(rows[0]).model_fields)
+    columns = [name for name in type(rows[0]).model_fields if name not in _IN_WAITS_FOR]
     table = Table(title=title, title_justify="left")
     if names is not None:
         table.add_column("name", style="bold")

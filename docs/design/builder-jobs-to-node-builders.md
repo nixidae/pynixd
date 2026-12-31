@@ -143,15 +143,15 @@ build (`last_resort_from`, `ROOM_WAIT`). The design uses the same clock for more
 | --- | --- |
 | without memory for builds | 10 min, as now |
 | short of disk | 10 min |
-| silent | 60 s |
+| silent | 10 min. The first text said 60 s: [part H](liveness.md#part-h-why-no-builder-takes-a-build-and-since-when) has the reason |
 
 - **One function in placement answers for a build: which builders could take it, why each one cannot now, and since when.** The wait for a builder that starts, the wait for a cordoned node, these rules, the text for the client and
   `pynixd state` all read it. It belongs to the work on the start of the stores.
-- So a build has one clock here. It starts when every node builder that could take the build has one of these reasons, in any mix, and the shortest one that holds for all of them counts. A builder that
+- So a build has one clock here. It starts when every node builder that could take the build has one of these reasons, in any mix. A builder that
   changes between two reasons does not clear it.
-- **A builder that could take the build and is only full clears it**, like one that could start it now. Full means that its slots are used. A builder whose limit was lowered for memory is short of memory, not full. Else a builder that was short of memory for one moment, and is full since, would send its whole
+- **A builder that could take the build and is only full clears it**, like one that could start it now. Full means that its slots are used. A builder is short of memory only when others left its builds under 256 MiB. Else a builder that was short of memory for one moment, and is full since, would send its whole
   queue to pods after 10 minutes. Today's code has this fault for memory.
-- The clock counts only while central's own event loop is well. When all builders fall silent at once, central is the likely cause, and all builds would go to pods in one pass.
+- When all builders fall silent at once, central is the likely cause. The 10 minutes are longer than such a stall, so the builds do not go to pods.
 - The clock sets the next pass of the scheduler. Now none runs when it ends, unless something else happens.
 
 **A builder that is full is not on the list.** Builds wait for it, as for a Job now. Pods in its place would take memory that other pods use, and that hurt them even with a limit

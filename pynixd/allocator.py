@@ -467,6 +467,12 @@ def short_of_disk(store: Candidate, settings: StoreRankingSettings, now: float) 
     return now < store.disk_full_until
 
 
+def never_fits(store: Candidate, settings: StoreRankingSettings) -> bool:
+    """Whether the whole disk of *store* is smaller than what a build needs free: no wait gives it the room."""
+    disk = store.monitor.health.disk if store.monitor is not None else None
+    return disk is not None and disk.total_bytes < disk_needed(disk, settings)
+
+
 @dataclass(frozen=True, slots=True)
 class DiskWait:
     """Why a build that no store takes waits for disk, or fails for it."""
@@ -728,8 +734,9 @@ def takes_no_build_now(store: TakesBuilds) -> bool:
     return store.no_schedule or store.node_wait is not None
 
 
-def lacks_memory(build: Placeable, now: float) -> bool:
-    """Whether memory keeps *build* off the regular stores: it outgrew one, or waited too long for room on any."""
+def may_leave_the_regular_stores(build: Placeable, now: float) -> bool:
+    """Whether a build pod may take *build* beside regular stores that can build it: it outgrew the memory of one, or
+    each has been blocked for too long (:attr:`QueuedBuild.last_resort_from`)."""
     return build.leaves_machine or (build.last_resort_from is not None and now >= build.last_resort_from)
 
 
@@ -750,6 +757,11 @@ def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, 
     if store.node_wait is not None:
         return NO_NODE_NOW
     return None
+
+
+def is_last_resort(store: Candidate, platform: str) -> bool:
+    """Whether *store* builds *platform* only when no regular store can."""
+    return store.last_resort or platform in store.last_resort_systems
 
 
 class BuildAllocator[S: Candidate]:
@@ -814,17 +826,15 @@ class BuildAllocator[S: Candidate]:
                 excluded.append(ExcludedStore(store.store_id, reason))
         # A last-resort store is a candidate only when no other store can
         # build this at all; load and disk do not count. nixidae/nixidae#1018.
-        # Build pods also take a build that memory keeps off the others. A borrowed machine does not: that is offload.
+        # Build pods also take a build that something keeps off the others for too long. A borrowed machine does not:
+        # that is offload.
         platform = build.request.derivation.platform
         now = time.monotonic()
 
-        def last_resort(store: S) -> bool:
-            return store.last_resort or platform in store.last_resort_systems
-
         def waits(store: S) -> bool:
-            return last_resort(store) and not (store.own_pods and lacks_memory(build, now))
+            return is_last_resort(store, platform) and not (store.own_pods and may_leave_the_regular_stores(build, now))
 
-        if any(not last_resort(store) for store in capable):
+        if any(not is_last_resort(store, platform) and not never_fits(store, settings) for store in capable):
             excluded += [
                 ExcludedStore(store.store_id, "last resort, and another store can build it")
                 for store in capable

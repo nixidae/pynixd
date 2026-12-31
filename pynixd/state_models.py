@@ -93,6 +93,11 @@ class BuildRow(_Model):
     """Whether it runs on a machine that a client's rule rented for another build, and does not keep it."""
     leaves_in_s: dict[int, float] = {}
     """The seconds that each request with a ``pool.timeout`` still waits for a machine (docs/design/build-routes.md)."""
+    blocked_by: dict[str, str] = {}
+    """What keeps each builder that could build it from every build now: a :class:`~pynixd.blocked.Blocked` for a
+    pending build."""
+    no_candidate_s: float | None = None
+    """How long no builder at all could take it; ``None``: one is only full, or a pool may rent a machine for it."""
     waits_for: str | None = None
     """A :data:`WaitReason` for a pending build. A plain string, because a daemon
     from before the keys sent the sentence itself."""

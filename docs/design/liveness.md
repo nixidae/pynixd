@@ -305,7 +305,7 @@ one that reaches the process that holds it.
 | 9 | `QueryActiveBuilds` (op 48) lists build processes, not queued, forwarded or finished builds. It does not serve | A |
 | 10 | Writes to a remote store have no limit, and they hold a place in the pool (`daemon.py:451`) | K |
 | 11 | Extra sessions outside the pool count against `sshd`'s `MaxSessions` (10); a refused channel closes the whole transport (`ssh.py:580-626`) | A, L |
-| 12 | The last-resort rule holds only for stores with their own pods (`own_pods`, n-1544) | H |
+| 12 | The last-resort rule holds only for stores with their own pods (`own_pods`, n-1544) | H: it stays so |
 
 ### Part A: the remote beats on the build's session
 
@@ -656,33 +656,128 @@ same boot is no proof of life.
 
 ### Part H: why no builder takes a build, and since when
 
-**exists:** `pending_reason` (`state.py:184`) gives the reasons;
-`build.unreachable_since` (`placement.py:1285`, `:1345`) is a clock per
-build with the `next_wake` rule; `Placer.no_candidate` (`placement.py:642`).
+**The faults.**
 
-One function in `placement.py` answers, for a build, each capable builder
-with one reason: silent, short of memory, short of disk, starting,
-cordoned, or full. It also answers one time, `no_candidate_since`, kept on
-the build like `unreachable_since`:
+- A build whose only builders are silent, or have no connection, waits, and its
+  client reads nothing. `pynixd state` says `no_store`, and not which builder or
+  since when.
+- Nothing can tell "nobody has been able to take this build for 10 minutes" from
+  "the queue is long". Part J needs that.
+- The clock that lets a build pod take a build (`last_resort_from`) runs on when a
+  builder has memory again and is only full. After 10 minutes the whole queue of
+  a busy node goes to pods, and those take the memory of the node's other pods.
+- That clock runs for memory alone. A build whose node builders are all silent or
+  short of disk waits for ever beside pods that could take it.
+- Nothing wakes the scheduler when that clock ends.
 
-- The time starts when no capable builder can take the build now.
-- A switch between silent and short of memory or disk does not reset it.
-- A builder that is only full, or that can start the build, resets it.
-- It counts only while central's own loop is well. After a stall of the
-  loop, the silent clock starts again.
-- At each end of a clock it sets `next_wake`, never in the past.
+**exists:** `pending_reason` (`state.py`), one word per build; `ExcludedStore`
+(`allocator.py`), the reason of each store that the ranking left out;
+`unreachable_since` (`build_queue.py`), whose end *fails* a store for a build. It
+stays apart: the clocks here never fail a store.
 
-Its readers: placement's waits (`_start_waits`, `last_resort_from` at
-`placement.py:885-895`, the cordon wait), part J, and large-drv's limits
-(silent 60 s; short of disk or memory 10 min, then a pod may take the
-build). Finding 12: the last-resort rule reads it for every last-resort
-store, borrowed ones too. n-1544 calls it for the node builders and owns
-the `next_wake` fix.
+**Measured** in the placement trace of dynhetz, 24 to 31 December: 232,033 builds
+placed. The longest waits, by the reason the pass gave:
 
-What happens after a builder is lost is large-drv's table, "When a builder
-is lost" (`builder-jobs-to-node-builders.md`). This page names the row:
-part A's silence with no valid outputs is "the builder no longer has this
-build".
+| the build waited because | builds over 60 s | over 600 s |
+| --- | --- | --- |
+| each candidate was full | 1,176 | 55, the longest 2,364 s |
+| no store could take it | 76 | 17, the longest 1,910 s |
+
+- The 55 were right to wait. So a full builder never starts a clock.
+- The 17 could run on a machine of a pool alone. Five got one, after up to 1,910 s;
+  the trace shows no end for the other 12. So a long wait for a rented machine is no
+  sign that something is wrong, and it starts no clock here.
+- One builder fell silent in the seven days while a build waited, and none was
+  short of disk. The rules for those two are small for that reason.
+
+**The answer for one builder.** `blocked_by` (`blocked.py`) says it in each pass for
+each *capable* builder: one that the build may use, that has its system and features,
+that did not fail it too often, and that is not leaving. The local store counts when
+the client allows it, and alone for a check or a repair. (Those start on a short disk too:
+they have no other place.) The first row that holds
+counts.
+
+| the builder | word |
+| --- | --- |
+| is in cooldown | `unreachable` |
+| its first start still runs, or its last start failed. Said only when no other builder has the build in its ranking | `starting` |
+| is on a node that takes no pods | `cordoned` |
+| dialled in, and sent no health sample in time | `silent` |
+| has too little disk | `disk` |
+| has under 256 MiB for all its builds (`leaves_builds_nothing`) | `memory` |
+| anything else: it can start the build, is full, is under `min_schedule_score`, is claimed or kept by another build | none |
+
+- A limit that pynixd lowered because its *own* builds use the memory is "full": the
+  end of a build raises it. Only the memory that others took is `memory`.
+- A builder that pynixd dials is never `silent`: its monitor logs a failed sample and
+  keeps the last figures. When it stops answering, its connections fail and it goes
+  into cooldown.
+
+**Two clocks, one place that writes them.** Both live on the build. The pass that
+looks at the build writes them, before the ranking reads one of them.
+
+| | `no_candidate_since` | `last_resort_from` |
+| --- | --- | --- |
+| asks | would the ranking give the build to any builder, once it has room? | the same, of the builders that are no last resort |
+| starts | the first pass in which the answer is no | the same; the clock names the time 600 s later (`ROOM_WAIT`) |
+| a builder changes from one reason to another | runs on | runs on |
+| a builder is full, or could start the build | cleared | cleared |
+| a build pod takes the build | cleared | runs on: a build that outgrew its pod gets a larger one at once |
+| a hand-off takes the build, or is full | cleared | cleared |
+| a pool may rent a machine for the build | cleared | runs on |
+| read by | the client's text, `pynixd state`, part J | the ranking: a build pod may then take the build |
+
+An idle last resort that the ranking holds back is no answer "yes".
+
+**When a build pod may take the build.**
+
+- At once, when each builder that is no last resort is `unreachable`, `cordoned`, `starting`, or
+  has a disk that no build fits. The ranking counts those as absent. The last one is new:
+  such a build failed, beside a pod that could take it.
+- After 600 s, when each of the others is `silent`, `disk` or `memory`, in any mix.
+- **One limit, also for silence.** The first design had 60 s for it. But a builder that
+  dies closes its link after about 70 s (`macbook` on dynhetz, five times on 31
+  December) and then leaves. One that is silent for longer holds its link, and is most
+  likely busy: after 60 s its queue would go to pods.
+- One limit also covers a stall of central's own loop. After a stall all builders look
+  silent, for some seconds. Only a build that no builder could take for 10 minutes
+  before it goes to a pod then.
+- While the time lies ahead, it sets `next_wake`. In the past it sets none, so the
+  loop does not spin. The wait after a kill for memory (`takes_after_kill`) sets it
+  too. Nothing did, and with no sample from any builder no pass ran at its end.
+- **Only build pods.** A borrowed machine (`last_resort` with no `own_pods`) takes
+  only what no other store can build (nixidae/nixidae#1018): load and disk do not
+  count, and neither does silence. This replaces finding 12's "borrowed ones too".
+
+**What the client reads.** The texts for disk, for a start and for a node stay. With
+none of those, and no pool to rent from, a build with a silent or unreachable builder
+reads `waits for store 'macbook', which does not answer`: one text for both reasons, so a
+builder that goes from one to the other prints one line. `pynixd state` gets two
+fields for each build that waits: `blocked_by`, the word of each blocked builder,
+and `no_candidate_s`.
+
+**What ends each wait.**
+
+| wait | ends when the builder is well | leaves | never comes back | central restarts |
+| --- | --- | --- | --- | --- |
+| a build beside blocked builders and a build pod | the next pass, which the builder's sample triggers | the pod takes it at once | 600 s: the pod takes it | the client sends it again. Until a builder dials in, pods take it at once |
+| the same with no pod | as above | fails when none is declared or seen lately, as now | `unreachable_wait` for a lost connection, when no other builder may still register and no pool may rent one. Else no limit, as now: the client reads why. For a client that is a pynixd: part J | as above |
+
+**Known limits.**
+
+- A builder that has left is not capable, so pods take its queue at once, and
+  `blocked_by` does not name it. The same after a restart of central. That is as before
+  this part. A word for "away" would need the list of the builders that central
+  remembers (`ComingBuilders`), and a wait for them.
+- With `max-jobs 0`, a local store that could do the build still holds back a last
+  resort beside it, as `rank_stores` does not read the client's `max-jobs`. A build pod
+  takes the build after the 600 s. Before, it never did. A borrowed machine never does.
+- A builder under `min_schedule_score` counts as full, so while one is there, no pod takes
+  the build. The setting is off by default.
+
+**Not in this part.** What happens after a builder is lost is the table "When a
+builder is lost" in [](builder-jobs-to-node-builders.md). This page names the row: part
+A's silence with no valid outputs is "the builder no longer has this build".
 
 ### Part I: a cache question while a cache starts
 
@@ -721,6 +816,19 @@ remote ends such waits itself.
   hook and `ssh-ng` too, and that pynixd counts it neither as a fault of
   the build nor against the store's health. A long queue must not fail a
   build.
+
+  The reviews of part H found five more questions:
+  - **A client with no other store.** It ends the build with this status today, so a
+    full disk of 10 minutes would fail a build that waits now. And the status closes the
+    store to that build for good. "Not now" needs a status of its own, or the client
+    says in its request that it has another store.
+  - **A pool that cannot rent.** `launchable` reads the settings alone, and not a
+    quota or a back-off. Such a build has no clock, so it is never ended.
+  - **A shared build.** With a plain Nix client beside, ending the build fails both.
+  - **A cooldown that ends.** A builder counts as well when its cooldown ends, also with no
+    connection since. That may clear the clock again and again: measure it first.
+  - **The end of the 600 s** needs its own `next_wake`, and the decision belongs in the
+    pass that has just looked, not to a reader of the stored time.
 
 **What ends each wait of part J.**
 

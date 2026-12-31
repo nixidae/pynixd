@@ -12,7 +12,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from itertools import batched, takewhile
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import anyio
 import structlog
@@ -45,13 +45,17 @@ from .allocator import (
     explore_store,
     fit_memory,
     incapable_reason,
+    is_last_resort,
+    may_leave_the_regular_stores,
     memory_room,
+    never_fits,
     outside_its_reach,
     pick_store,
     reserved_memory,
     steered_features,
     takes_no_build_now,
 )
+from .blocked import ABSENT, ROOM_WAIT, Blocked, blocked_by, leaves_builds_nothing
 from .coming_builders import matrix_supports
 from .config import NoLocalJobs
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
@@ -71,7 +75,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from pynixd_store.instance_state import InstanceState
 
-    from .allocator import Monitor, Monitored
+    from .allocator import Monitor
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import Builder
     from .config import StoreRankingSettings
@@ -102,11 +106,6 @@ store that had built the same shape less than 6 minutes before. nixidae/nixidae#
 REACH_RECHECK_SECONDS = 5.0
 """Seconds after a build's wait for an unhealthy store ends until the next pass looks for the reconnect it asked
 for. A reconnect that succeeds runs a pass by itself."""
-
-LEAST_ROOM: Final = 256 * 2**20
-"""Under this many bytes for all builds of a store, none starts there."""
-ROOM_WAIT: Final = 600.0
-"""Seconds a build that was killed for memory waits for a machine with more, before it takes any."""
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
@@ -646,15 +645,6 @@ def has_build_room(
     return store.build_limit.has_room(running, in_lane=in_lane) and not leaves_builds_nothing(store)
 
 
-def leaves_builds_nothing(store: Monitored) -> bool:
-    """Whether the limit over the builds of *store* is under :data:`LEAST_ROOM`, as when other pods use the node up.
-
-    A build limit is at least 1, so without this each waiting build started in turn and was killed within a second.
-    """
-    memory = None if store.monitor is None else store.monitor.health.build_memory
-    return memory is not None and memory.limit_bytes is not None and memory.limit_bytes < LEAST_ROOM
-
-
 def takes_after_kill(
     store: TakesAfterKill, build: QueuedBuild, others: int, reserved_bytes: int, now: float | None = None
 ) -> bool:
@@ -744,6 +734,11 @@ class _Notes[S: Candidate]:
     def end(self, outcome: Outcome, reason: str | None = None) -> None:
         self.outcome = outcome
         self.reason = reason
+
+
+def _no_answer(build: QueuedBuild) -> StoreId | None:
+    """The first store that keeps *build* waiting because it does not answer."""
+    return next((s for s, why in build.blocked_by.items() if why in {Blocked.SILENT, Blocked.UNREACHABLE}), None)
 
 
 def _nothing() -> None:
@@ -965,6 +960,8 @@ class Placer[S: PlacedStore]:
         finally:
             if lane and notes.outcome is Outcome.WAITING:
                 notes.outcome = None
+            if notes.outcome is Outcome.ASSIGNED:
+                build.no_candidate_since = None
             if notes.outcome is Outcome.WAITING:
                 build.trace.waiting(notes.reason or "waiting")
                 self.sharing.waits(build)
@@ -1024,6 +1021,39 @@ class Placer[S: PlacedStore]:
         )
         transfer = await self.estimator.transfer_seconds(build)
         expected = expected_build_seconds(build, self.local_id)
+        local_store = self.local
+        local_capable = local_store is not None and (
+            not build.not_here
+            and not local_store.draining
+            and not local_store.no_schedule
+            and not build.is_blacklisted(local_store.store_id)
+            and (
+                builds_externally(build)
+                or local_store.supports_derivation(build.request.derivation.platform, build_features)
+            )
+        )
+        local_can_build = local_capable and local_store is not None and local_store.is_healthy
+        # `derivation-building-goal.cc:599`: a check acts on this store, so it builds here or nowhere.
+        here_only = build.request.build_mode != BuildMode.NORMAL
+        no_local_jobs = self.settings.no_local_jobs
+        local_forbidden = refused = False
+        if no_local_jobs is not NoLocalJobs.one_slot and not build.not_here and client_forbids_local(self.queue, build):
+            # No remote takes a check, so `-j0` refuses it with Nix's max-jobs reason. nixidae/nixidae#1617.
+            has_remote = not here_only and self._has_compatible_store(build, build_features)
+            refused = not has_remote and no_local_jobs is NoLocalJobs.remote_only
+            local_forbidden = has_remote
+        if not lane:
+            # Before the ranking, which reads the clock: with that of the last pass, a pod took a build whose builder
+            # had become well since, and was only full.
+            self._look_at_the_blocked(
+                build,
+                build_features,
+                here_only=here_only,
+                local=local_capable and not local_forbidden,
+                forbidden=local_can_build and local_forbidden,
+            )
+        if local_forbidden:
+            local_can_build = False
         ranked = self.ranking.rank_stores(
             build,
             assigned_this_pass,
@@ -1038,34 +1068,17 @@ class Placer[S: PlacedStore]:
             notes.excluded += [ExcludedStore(c.store_id, barred[c.store_id]) for c in ranked if c.store_id in barred]
             ranked = RankedStores([c for c in ranked if c.store_id not in barred], ranked.excluded)
 
-        local_store = self.local
-        local_can_build = local_store is not None and (
-            not build.not_here
-            and local_store.is_healthy
-            and not local_store.draining
-            and not local_store.no_schedule
-            and not build.is_blacklisted(local_store.store_id)
-            and (
-                builds_externally(build)
-                or local_store.supports_derivation(build.request.derivation.platform, build_features)
-            )
-        )
-        # `derivation-building-goal.cc:599`: a check acts on this store, so it builds here or nowhere.
-        here_only = build.request.build_mode != BuildMode.NORMAL
-        no_local_jobs = self.settings.no_local_jobs
-        if no_local_jobs is not NoLocalJobs.one_slot and not build.not_here and client_forbids_local(self.queue, build):
-            # No remote takes a check, so `-j0` refuses it with Nix's max-jobs reason. nixidae/nixidae#1617.
-            has_remote = not here_only and self._has_compatible_store(build, build_features)
-            if not has_remote and no_local_jobs is NoLocalJobs.remote_only:
-                notes.end(Outcome.FAILED, "the client forbids local builds, and no remote store can build it")
-                await self._fail_with_no_local_jobs(build)
-                return False
-            if has_remote:
-                local_can_build = False
-                ranked = RankedStores([c for c in ranked if c.store_id != self.local_id])
-                notes.excluded.append(ExcludedStore(self.local_id, "the client forbids local builds"))
+        if refused:
+            notes.end(Outcome.FAILED, "the client forbids local builds, and no remote store can build it")
+            await self._fail_with_no_local_jobs(build)
+            return False
+        # Without the reasons of the stores that were left out: a check builds on a short disk too, as in Nix, for it has
+        # no other place; and the disk of a store that may not take the build says nothing.
         if here_only:
             ranked = RankedStores([c for c in ranked if c.store_id == self.local_id])
+        if local_forbidden:
+            ranked = RankedStores([c for c in ranked if c.store_id != self.local_id])
+            notes.excluded.append(ExcludedStore(self.local_id, "the client forbids local builds"))
         # Restricted, not scored: a fresh machine lacks every input and has no history, so no score would rank it
         # first. With none up, the build waits in `no_candidate`, and that launches one.
         free = {
@@ -1142,8 +1155,6 @@ class Placer[S: PlacedStore]:
         if ranked:
             roomy = [c for c in ranked if lane or self._has_room(c.store, running_builds, assigned_this_pass)]
             notes.roomy = {c.store_id for c in roomy}
-            if any(not c.store.last_resort for c in roomy):
-                build.last_resort_from = None
             if not roomy:
                 self.held_by_pressure.add(build.build_id)
                 self.wants_lane[build.build_id] = [c.store for c in ranked]
@@ -1156,8 +1167,6 @@ class Placer[S: PlacedStore]:
                 if not all(leaves_builds_nothing(c.store) for c in ranked):
                     notes.end(Outcome.WAITING, "every candidate is at its build limit")
                     return True
-                if build.last_resort_from is None:
-                    build.last_resort_from = time.monotonic() + ROOM_WAIT
                 text = "waits for memory: other work left builds none on any store that can take this one"
                 notes.end(Outcome.WAITING, text)
                 await build.tell_wait(text)
@@ -1175,6 +1184,9 @@ class Placer[S: PlacedStore]:
                 ]
                 if not roomy:
                     self.waits_after_kill.add(build.build_id)
+                    if build.room_wanted_since is not None:
+                        # Else none runs when the wait ends and no store sends a sample.
+                        self._wake_at(max(time.monotonic(), build.room_wanted_since + ROOM_WAIT))
                     text = (
                         f"ran out of memory: waits for {build.needs_room_bytes // 2**20} MiB free, "
                         f"at most {ROOM_WAIT / 60:.0f} minutes"
@@ -1326,10 +1338,14 @@ class Placer[S: PlacedStore]:
                     if failure.starting
                     else f"waits for store '{failure.store.store_id}', whose start failed: {failure.error}"
                 )
+            build.blocked_by.update({failure.store.store_id: Blocked.STARTING for failure in start_waits})
             node_wait = self._node_wait(ranked.excluded)
             # One text a pass: `tell_wait` repeats a text that another one came between.
-            if node_wait is not None and disk is None and not start_waits:
-                await build.tell_wait(node_wait)
+            if disk is None and not start_waits:
+                if node_wait is not None:
+                    await build.tell_wait(node_wait)
+                elif build.no_candidate_since is not None and (gone := _no_answer(build)) is not None:
+                    await build.tell_wait(f"waits for store '{gone}', which does not answer")
             self.no_candidate.add(build.build_id)
             if disk is not None:
                 notes.end(Outcome.WAITING, disk.text)
@@ -1341,6 +1357,62 @@ class Placer[S: PlacedStore]:
                 notes.end(Outcome.WAITING, "no store is a candidate now")
             return True
         return False
+
+    def _look_at_the_blocked(
+        self, build: QueuedBuild, build_features: set[str], *, here_only: bool, local: bool, forbidden: bool
+    ) -> None:
+        """Write the reasons and the clocks of *build* for this pass; one for the lanes comes after it.
+
+        *local*: the local store could take it. *forbidden*: it is well, and the client forbids local builds. The
+        ranking does not read that, so the store holds a last resort back as a regular one does.
+        """
+        now = time.monotonic()
+        platform = build.request.derivation.platform
+        capable = [
+            store
+            for store in self._stores_of(build)
+            if (local if store.store_id == self.local_id else not here_only)
+            and not store.draining
+            and not store.no_schedule
+            and not build.is_blacklisted(store.store_id)
+            and (
+                store.store_id == self.local_id
+                or store.supports_derivation(platform, steered_features(store, build, build_features))
+            )
+        ]
+        why = {store.store_id: blocked_by(store, self.settings, now) for store in capable}
+        build.blocked_by = {store_id: reason for store_id, reason in why.items() if reason is not None}
+        # Without those for which the ranking lets a last resort take the build at once.
+        regulars = [
+            why[store.store_id]
+            for store in capable
+            if not is_last_resort(store, platform)
+            and why[store.store_id] not in ABSENT
+            and not never_fits(store, self.settings)
+        ]
+        held_back = bool(regulars) or (
+            forbidden and self.local is not None and not is_last_resort(self.local, platform)
+        )
+        if not held_back or None in regulars:
+            build.last_resort_from = None
+        else:
+            if build.last_resort_from is None:
+                build.last_resort_from = now + ROOM_WAIT
+            if build.last_resort_from > now:
+                self._wake_at(build.last_resort_from)
+        pods_may = may_leave_the_regular_stores(build, now)
+        may_take = any(
+            why[store.store_id] is None
+            and (not is_last_resort(store, platform) or not held_back or (pods_may and store.own_pods))
+            for store in capable
+        )
+        if may_take or (not self.starts_no_machines() and self.launchable(build)):
+            build.no_candidate_since = None
+        elif build.no_candidate_since is None:
+            build.no_candidate_since = now
+
+    def _wake_at(self, wake: float) -> None:
+        self.next_wake = wake if self.next_wake is None else min(self.next_wake, wake)
 
     def _hand_off(
         self,
@@ -1354,6 +1426,7 @@ class Placer[S: PlacedStore]:
 
         No ranking, memory or cores: the target's own scheduler places the build under its own limits.
         """
+        build.forget_the_blocked()
         if not has_build_room(target, running_builds, assigned_this_pass):
             notes.end(Outcome.WAITING, "each connection to the hand-off target carries a build")
             return True
@@ -1689,7 +1762,7 @@ class Placer[S: PlacedStore]:
             else:
                 continue
             ended = False
-            self.next_wake = wake if self.next_wake is None else min(self.next_wake, wake)
+            self._wake_at(wake)
         if not ended:
             return None
         for store in compatible:
@@ -1746,7 +1819,7 @@ class Placer[S: PlacedStore]:
             else:
                 continue
             waiting.append(failure)
-            self.next_wake = wake if self.next_wake is None else min(self.next_wake, wake)
+            self._wake_at(wake)
         return waiting
 
     async def _fail_no_compatible_store(

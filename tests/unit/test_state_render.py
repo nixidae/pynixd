@@ -27,6 +27,15 @@ def test_a_pending_build_says_what_it_waits_for_in_words() -> None:
     assert "a local slot" in _text(StateReport(builds=[row]))
 
 
+def test_a_pending_build_names_its_blocked_builders() -> None:
+    row = BuildRow(
+        id=3, drv="x", state="pending", age_s=1, waits_for="no_store", blocked_by={"node": "disk"}, no_candidate_s=41.6
+    )
+    words = " ".join(_text(StateReport(builds=[row])).replace("│", " ").split())
+    assert "node disk" in words
+    assert "42 s" in words
+
+
 def test_rows_keyed_by_name_get_a_name_column() -> None:
     text = _text(StateReport(stores={"local": StoreRow(healthy=True, systems=["x86_64-linux"])}))
     assert "name" in text

@@ -14,8 +14,9 @@ import pytest
 
 from nix_daemon_protocol.build_resources import BuildResources
 from nix_daemon_protocol.ids import StoreId
+from pynixd.blocked import ROOM_WAIT
 from pynixd.build_queue import BuildQueue
-from pynixd.placement import ROOM_WAIT, takes_after_kill
+from pynixd.placement import takes_after_kill
 from pynixd.psi import CgroupMemory, MemInfo, SystemHealth
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
 from tests._conftest.execution import FakeSandbox, fake_executor, queued

@@ -177,6 +177,8 @@ What happens to that build depends on what it held:
 A builder with less than 256 MiB for builds gets none. When that is so on every node for 10 minutes, the waiting builds may
 go to build pods. A test found the need for the way out: a build had outgrown one node, the other node was full, and it waited for
 ever. nixkube's test now covers a build that outgrew its node. The 10 minutes have unit tests only.
+The same holds for a node that is short of disk, and for a builder that sends no health samples. A
+builder that is only full ends the wait ([part H](liveness.md#part-h-why-no-builder-takes-a-build-and-since-when)).
 Both ways out are for build pods. A borrowed machine that is a last resort still gets only what no other store can build.
 
 - **As much as possible.** No number says how much memory builds get. An empty node gives them everything above the floor,

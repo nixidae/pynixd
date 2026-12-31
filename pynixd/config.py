@@ -636,8 +636,9 @@ class StoreSpecBase(SettingsNotes):
     regular store means wait, not move. For borrowed machines, such as the
     nix-community builders. nixidae/nixidae#1018.
 
-    A store of build pods also takes a build that outgrew its machine, or that
-    found no memory for builds on any regular store for 10 minutes.
+    A store of build pods also takes a build that outgrew its machine, or whose
+    regular stores all had no memory for builds, too little disk or no health
+    sample for 10 minutes.
     """
     last_resort_systems: set[str] = Field(default_factory=set)
     """Systems this store builds as :attr:`last_resort` does, and every other system as usual.

@@ -162,11 +162,24 @@ $ sudo pynixd state --section builds --json
 | `pressure` | room under the build limit of a store, memory that other programs use, or more free memory after the build was killed for memory |
 | `local_slot` | another build of the same client: it reached its `max-jobs` |
 | `memory` | memory on the local store: a `preferLocalBuild` build of a client on this machine expects a peak over 1 GiB (`ranking.memory_headroom_bytes`), and the free memory less what the running builds may still grow by is smaller |
-| `no_store` | a store that can take it: each one has too little disk, no connection, a Kubernetes node that takes no pods, or fewer points than `ranking.min_schedule_score` |
+| `no_store` | a store that can take it: each one has too little disk, does not answer, is on a Kubernetes node that takes no pods, or has fewer points than `ranking.min_schedule_score` |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |
 
 For most of these waits, the client also reads the reason in the build log, in a line that
 starts with `pynixd:`.
+
+`blocked_by` names the stores that could do the build and take none now, each with one
+word. `no_candidate_s` is how long that is true of all of them. It is empty while one
+store is only full, or while a pool may rent a machine for the build.
+
+| `blocked_by` | the store |
+| --- | --- |
+| `unreachable` | lost its connection, and pynixd waits before it tries again |
+| `starting` | still starts, or its last start failed |
+| `silent` | sends no figures about its machine |
+| `cordoned` | is on a Kubernetes node that takes no pods |
+| `disk` | has less free disk than a build needs (`ranking.min_free_bytes`) |
+| `memory` | has under 256 MiB for all builds, because other programs use the rest |
 
 What to do about each one:
 
@@ -180,7 +193,7 @@ What to do about each one:
   build limit protects the machine, and small builds then start beside large ones.
 - `memory`: look at the rows with the state `building` and the store `local`. The build
   starts when enough of them end.
-- `no_store`: look at `healthy` and at `disk_free_mb` in `limit` of each store. Then
+- `no_store`: `blocked_by` names the stores and the reasons. When it is empty,
   look at `ranking.min_schedule_score`, and at `kubectl get nodes` for a store on
   Kubernetes.
 

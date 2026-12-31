@@ -187,6 +187,12 @@ def _builds_section(ctx: PynixdContext) -> list[BuildRow]:
                 terms=None if (terms := terms_of(build.request)) == NO_TERMS else terms.words(),
                 guest=build.is_building and build.guest,
                 leaves_in_s={int(r): round(left, 1) for r, left in sorted(build.patience(now).items())},
+                blocked_by={}
+                if build.is_building
+                else {str(store_id): why.value for store_id, why in build.blocked_by.items()},
+                no_candidate_s=None
+                if build.is_building or build.no_candidate_since is None
+                else round(now - build.no_candidate_since, 1),
                 waits_for=None if build.is_building else pending_reason(scheduler, build, wanters),
             )
         )

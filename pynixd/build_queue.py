@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildObservation, StoreEstimate
     from pynixd_store.memory_model import MemoryModel
 
+    from .blocked import Blocked
     from .connection import ClientConn
     from .deferred import DeferredPath
     from .limits import Limit, SetLimit
@@ -162,9 +163,14 @@ class QueuedBuild:
         """The last kill for memory: twice what the build held is more than the machine ever had for builds."""
         self.leaves_machine = False
         """The same with no other build beside it, or :data:`MAX_SQUEEZES` kills: more waiting does not help."""
+        self.blocked_by: dict[StoreId, Blocked] = {}
+        """In the last pass, what kept each blocked builder from this build, which it could do else."""
+        self.no_candidate_since: float | None = None
+        """The first of the passes in a row in which no builder could take the build, as :func:`time.monotonic`;
+        ``None``: one was only full, or a pool may rent a machine for it (docs/design/liveness.md, part H)."""
         self.last_resort_from: float | None = None
-        """When build pods that are the last resort may take the build, since other work left builds no memory on every
-        regular store; ``None``: a regular store has room."""
+        """When build pods that are the last resort may take the build: :data:`~pynixd.blocked.ROOM_WAIT` after the
+        first of the passes in a row in which each regular builder was blocked. ``None``: one was not."""
         self.squeezes = 0
         """The attempts that ended because others took the memory of the machine."""
         self.kills_in_company = 0
@@ -507,6 +513,11 @@ class QueuedBuild:
         self.store_failures[failed_store_id] = max(failures, MAX_STORE_RETRIES) if elsewhere else failures
         self.store_errors[failed_store_id] = reason
         self.unreachable_since.pop(failed_store_id, None)
+
+    def forget_the_blocked(self) -> None:
+        """No builder of this process counts now: the build goes to a hand-off. One that comes back waits anew."""
+        self.blocked_by = {}
+        self.no_candidate_since = self.last_resort_from = None
 
     def give_up_on(self, store_id: StoreId, reason: str) -> None:
         """Count *store_id* as failed for good for this build, which waited for it too long; *reason* says so."""
