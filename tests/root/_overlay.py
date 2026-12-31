@@ -67,7 +67,40 @@ async def overlay_volume() -> AsyncIterator[Stores]:
             directory.mkdir(parents=True)
         yield stores
     finally:
-        await run_subproc(["umount", volume])
+        rc, _out, _err, said = await run_subproc(["umount", volume], expected_retcode=None)
+        if rc:
+            # Before the second try: whoever held it can let go at any moment.
+            holders = _holders(volume)
+            await run_subproc(["umount", "--lazy", volume])
+            raise RuntimeError(f"{said.strip()} Held by: {holders or 'nobody that /proc shows'}")
+
+
+def _holders(volume: Path) -> list[str]:
+    """Each process that has *volume* open, mapped, as a directory of its own, or mounted in another namespace
+    (nixidae/nixidae#2496)."""
+    found: list[str] = []
+    for process in Path("/proc").glob("[0-9]*"):
+        # A process can end while this reads it.
+        with contextlib.suppress(OSError):
+            why = [
+                f"{link.name} {target}"
+                for link in (process / "cwd", process / "root", *(process / "fd").iterdir())
+                if (target := _target(link)).startswith(str(volume))
+            ]
+            why += [line for line in (process / "maps").read_text().splitlines() if str(volume) in line][:3]
+            if (process / "ns/mnt").readlink() != Path("/proc/self/ns/mnt").readlink():
+                why += [line for line in (process / "mountinfo").read_text().splitlines() if str(volume) in line][:3]
+            if why:
+                name = (process / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")[:200]
+                found.append(f"{process.name} {name}: {why}")
+    return found
+
+
+def _target(link: Path) -> str:
+    try:
+        return str(link.readlink())
+    except OSError:  # an fd that closed since the listing
+        return ""
 
 
 @contextlib.asynccontextmanager
