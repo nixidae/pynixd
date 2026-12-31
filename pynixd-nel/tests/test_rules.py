@@ -173,16 +173,14 @@ async def test_a_rule_with_no_end_stops_when_it_is_cancelled(rules: RulePlugin) 
         await answer(rules, SPINS)
     assert limit.cancelled_caught
     assert time.monotonic() - began < 3
-    await anyio.lowlevel.checkpoint()  # the cancelled call's last callback holds a value
-    assert _evaluators() == 0
+    await _every_evaluator_ends()
 
 
 async def test_a_cancel_while_a_rule_opens_leaves_nothing_behind(rules: RulePlugin) -> None:
     for step in range(20):
         with anyio.move_on_after(step / 1000):
             await answer(rules, "{ ... }: { }")
-    await anyio.lowlevel.checkpoint()
-    assert _evaluators() == 0
+    await _every_evaluator_ends()
     assert await answer(rules, "{ ... }: { }") == {}
 
 
@@ -229,6 +227,16 @@ async def test_a_large_rule_gives_its_memory_back(rules: RulePlugin) -> None:
             break
         await answer(rules, "{ ... }: { }")
     assert _mapped() <= KEPT_HEAP
+
+
+async def _every_evaluator_ends() -> None:
+    """The last callback of a cancelled call holds a value, and comes from the call's thread: late on a busy host.
+
+    Nothing says that it ran, so this asks again. One that stays is a leak, and the limit fails the test.
+    """
+    with anyio.fail_after(10):
+        while _evaluators():
+            await anyio.sleep(0.01)
 
 
 def _evaluators() -> int:
