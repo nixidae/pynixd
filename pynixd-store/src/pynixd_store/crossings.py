@@ -48,6 +48,12 @@ class Spent:
     free by then."""
     commit_s: float = 0.0
     """COMMIT in the thread. *sqlite_s* and *locked_s* have it too."""
+    cpu_s: float = 0.0
+    """Of *locked_s*, how long the thread computed. A whole write only, as the next two."""
+    runnable_s: float = 0.0
+    """Of *locked_s*, how long the thread waited for a processor."""
+    blocks: int = 0
+    """The blocks that the thread read from a disk with the write lock in hand."""
 
 
 class Use(NamedTuple):
@@ -66,8 +72,14 @@ class Use(NamedTuple):
     """How long it held the write lock, the ways to and from the thread in that time included."""
     commit: float
     """How long COMMIT took, which *sqlite* and *locked* have too."""
+    cpu: float
+    """Of *locked*, how long the thread computed. This and the next two are 0 for all but a whole write."""
+    runnable: float
+    """Of *locked*, how long the thread waited for a processor. The rest is a wait for the disk or for the interpreter lock."""
     held: float
     """From the connection until it went back. What the parts before *locked* do not add up to is the caller's own work."""
+    blocks: int
+    """What the thread read from a disk with the write lock in hand, in blocks of 512 bytes. Not a time."""
 
     @classmethod
     def of(cls, spent: Spent, *, queue_s: float, slot_s: float, held_s: float) -> Use:
@@ -80,8 +92,14 @@ class Use(NamedTuple):
             lock=spent.lock_s,
             locked=spent.locked_s,
             commit=spent.commit_s,
+            cpu=spent.cpu_s,
+            runnable=spent.runnable_s,
             held=held_s,
+            blocks=spent.blocks,
         )
+
+
+_TIMES: Final = tuple(part for part in Use._fields if part != "blocks")
 
 
 @dataclass(slots=True)
@@ -90,6 +108,8 @@ class _Kind:
     calls: int = 0
     held_s: float = 0.0
     locked_s: float = 0.0
+    from_disk: int = 0
+    """The uses that read from a disk with the write lock in hand."""
     samples: list[Use] = field(default_factory=list)
 
 
@@ -115,6 +135,7 @@ class Crossings:
         of.calls += calls
         of.held_s += use.held
         of.locked_s += use.locked
+        of.from_disk += use.blocks > 0
         if len(of.samples) < _SAMPLES_PER_KIND:
             of.samples.append(use)
         now = time.monotonic()
@@ -146,7 +167,8 @@ class Crossings:
             # [median, 95 %, maximum] of one use, in ms.
             kinds=[
                 {"kind": kind, "uses": of.uses, "calls": of.calls, "locked_s": round(of.locked_s, 2)}
-                | {f"{part}_ms": _spread([getattr(use, part) for use in of.samples]) for part in Use._fields}
+                | {"from_disk": of.from_disk}
+                | {f"{part}_ms": _spread([getattr(use, part) for use in of.samples]) for part in _TIMES}
                 for kind, of in most
             ],
         )

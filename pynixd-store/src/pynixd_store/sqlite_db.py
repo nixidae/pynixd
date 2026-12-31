@@ -22,6 +22,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from . import thread_clock
 from .crossings import Crossings, Spent, Use
 from .database import DatabaseBusy, DatabaseError, Params, Row, run_committed
 from .db_migrations import SchemaState, apply_migrations
@@ -189,6 +190,9 @@ class TimedConnection(aiosqlite.Connection):
             self._wrote_s = write.ended - write.locked
             spent.locked_s += self._wrote_s
             spent.commit_s += write.ended - (write.committing or write.ended)
+            spent.cpu_s += write.cpu_s
+            spent.runnable_s += write.runnable_s
+            spent.blocks += write.blocks
         return cancelled
 
     async def end(self, *, interrupt: bool) -> BaseException | None:
@@ -413,12 +417,17 @@ class _WholeWrite[T]:
     locked: float = 0.0
     committing: float = 0.0
     ended: float = 0.0
+    cpu_s: float = 0.0
+    runnable_s: float = 0.0
+    blocks: int = 0
     answer: list[T] = field(default_factory=list)
     """What the write returned, once its rows are there."""
     error: BaseException | None = None
 
     def run(self, conn: sqlite3.Connection, *, busy_ms: int) -> None:
         self.began = time.perf_counter()
+        # The first call of a thread opens its file: not with the write lock in hand.
+        thread_clock.runnable_s()
         try:
             self._run(conn, busy_ms)
         except BaseException as error:
@@ -427,11 +436,17 @@ class _WholeWrite[T]:
                 self.error = error
         finally:
             self.ended = time.perf_counter()
+            if self.locked:
+                self.cpu_s += time.thread_time()
+                self.blocks += thread_clock.blocks_read()
+                self.runnable_s += thread_clock.runnable_s()
 
     def _run(self, conn: sqlite3.Connection, busy_ms: int) -> None:
         with translated():
             _begin_immediate(conn, busy_ms=busy_ms)
         self.locked = time.perf_counter()
+        self.cpu_s, self.runnable_s = -time.thread_time(), -thread_clock.runnable_s()
+        self.blocks = -thread_clock.blocks_read()
         with holding(self.db_path, self.name) as hold:
             try:
                 answer = _run_through(self.name, self.write(_ThreadSession(conn, self.sql, self.db_path)))

@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import closing
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
 from structlog.testing import capture_logs
 
 from pynixd.filters import scheduler_focus
-from pynixd_store import crossings
+from pynixd_store import crossings, thread_clock
 from pynixd_store.local_store_db import LocalStoreDB
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pynixd_store.database import Session
@@ -80,6 +84,72 @@ async def test_a_whole_write_is_one_call(tmp_path: Path, monkeypatch: pytest.Mon
     assert 0 < kind["commit_ms"][2] < kind["locked_ms"][2] - 29
     parts = sum(kind[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
     assert parts <= kind["held_ms"][2] + 0.1
+
+
+async def _one_write(db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch, body: Callable[[], None]) -> dict[str, Any]:
+    """The line of one write that has the lock while *body* runs."""
+
+    async def write(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        body()
+
+    await db.fetchall("SELECT x FROM t")
+    monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
+    with capture_logs() as logs:
+        await db.run_write("register_valid_paths", write)
+    monkeypatch.setattr(crossings, "REPORT_EVERY_S", 60.0)
+    (kind,) = [kind for kind in logs[0]["kinds"] if kind["kind"] == "register_valid_paths"]
+    return dict(kind)
+
+
+def _compute() -> None:
+    until = time.thread_time() + 0.05
+    while time.thread_time() < until:
+        pass
+
+
+async def test_work_under_the_lock_is_told_from_a_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _db(tmp_path)
+    waits = await _one_write(db, monkeypatch, lambda: time.sleep(0.05))
+    works = await _one_write(db, monkeypatch, _compute)
+    await db.close_db_pool()
+    assert waits["locked_ms"][2] >= 50
+    assert waits["cpu_ms"][2] < 25
+    assert 50 <= works["cpu_ms"][2] <= works["locked_ms"][2]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux says it")
+async def test_a_wait_for_a_processor_is_told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _db(tmp_path)
+    cpu = min(os.sched_getaffinity(0))
+
+    def beside_another() -> None:
+        # The thread of the connection shares one processor with a program that never waits.
+        before = os.sched_getaffinity(0)
+        os.sched_setaffinity(0, {cpu})
+        other = subprocess.Popen([sys.executable, "-c", "while True: pass"])  # noqa: ASYNC220 -- in the thread of the connection
+        try:
+            _compute()
+            time.sleep(0.1)
+            _compute()
+        finally:
+            other.kill()
+            other.wait()
+            os.sched_setaffinity(0, before)
+
+    line = await _one_write(db, monkeypatch, beside_another)
+    await db.close_db_pool()
+    assert line["runnable_ms"][2] >= 5
+
+
+async def test_the_uses_that_read_from_disk_are_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A test's directory can be in memory, so the kernel's answer is planted.
+    db = _db(tmp_path)
+    blocks = iter((100, 108, 108, 108))
+    monkeypatch.setattr(thread_clock, "blocks_read", lambda: next(blocks))
+    assert (await _one_write(db, monkeypatch, lambda: None))["from_disk"] == 1
+    assert (await _one_write(db, monkeypatch, lambda: None))["from_disk"] == 0
+    await db.close_db_pool()
 
 
 async def test_the_way_back_is_told_from_sqlite(tmp_path: Path) -> None:
