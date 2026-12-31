@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="root makes the networ
 ASK = """
 import json, os, socket, subprocess, sys
 
-ADDRESS = ("169.254.169.254", 80)
+# No build user: when a build of another worker ends, its daemon kills every process of that build's user.
+NOT_ROOT = 40001
 subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
 subprocess.run(["ip", "address", "add", "169.254.169.254/32", "dev", "lo"], check=True)
 subprocess.run(["ip", "address", "add", "169.254.169.253/32", "dev", "lo"], check=True)
@@ -37,8 +38,8 @@ def reaches(address, uid):
 def look():
     return {
         "root": reaches("169.254.169.254", 0),
-        "build": reaches("169.254.169.254", 30001),
-        "build, another address": reaches("169.254.169.253", 30001),
+        "build": reaches("169.254.169.254", NOT_ROOT),
+        "build, another address": reaches("169.254.169.253", NOT_ROOT),
     }
 
 
