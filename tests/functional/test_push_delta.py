@@ -95,9 +95,12 @@ async def test_only_the_files_the_receiver_lacks_cross(tmp_path: Path) -> None:
         await copy(tmp_path, sending, socket, first)
         assert peer.takes_deltas
         info, outgoing = await _sent(sender, second)
+        info.info.ultimate = True
         crossed = await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
         assert crossed.files == len(CHANGED[1]) + len(NEW)
-        assert await receiver.engine.is_valid_path_uncached(second)
+        there = await receiver.engine.query_path_info(second)
+        assert there is not None
+        assert not there.info.ultimate, "the receiver did not build it"
         assert not _stages(receiver)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
 

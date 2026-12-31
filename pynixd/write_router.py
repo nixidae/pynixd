@@ -348,7 +348,7 @@ class EngineWrites:
         await self.refuse(write)
         if not write.repair and await self.engine.is_valid_path_uncached(str(info.path)):
             return None
-        return await self.engine.open_delta(info, found)
+        return await self.engine.open_delta(as_copied(info), found)
 
     async def add_delta(
         self, write: Write, opened: OpenDelta, source: Source, *, dont_check_sigs: bool, client: WriteClient
