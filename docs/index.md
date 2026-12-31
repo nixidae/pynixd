@@ -104,6 +104,7 @@ design/build-routes
 design/builder-version
 design/derivation-hash-table
 design/liveness
+design/placement-spans
 design/plugins
 design/rules
 design/build-terms
