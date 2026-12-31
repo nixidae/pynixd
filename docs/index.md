@@ -113,6 +113,7 @@ design/fast-uploads
 design/native-unpack
 design/named-trees
 design/store-by-machine
+design/launch-by-price
 design/rent-early
 design/slow-operations
 design/unsynced-paths
