@@ -39,7 +39,7 @@ def _postgres(conninfo: str) -> PostgresSpec:
 async def _held(bucket: Bucket, conninfo: str, path: str) -> tuple[bool, bool, bool, bool]:
     """Whether *path* is valid, has its row of ``PynixdBucketNar``, its narinfo, and its NAR object.
 
-    Read as the next holder reads them, on a connection of its own: an instance that lost its lease reads nothing.
+    Read as the next holder reads them, on a connection of its own: an instance that lost its lease writes nothing.
     """
     async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as server:
         valid = await (await server.execute("SELECT 1 FROM ValidPaths WHERE path = %s", (path,))).fetchone()

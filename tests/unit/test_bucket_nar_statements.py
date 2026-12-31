@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import anyio
+
 from pynixd_store import register
+from pynixd_store.bucket_id_tables import CatalogId
 from pynixd_store.bucket_nar_tables import BucketNar, HeldObject
 
 if TYPE_CHECKING:
-    import pytest
-
     from pynixd_store.local_store_db import LocalStoreDB
 
 HELLO = "/nix/store/00000000000000000000000000000002-hello"
@@ -71,17 +72,29 @@ async def test_unfinished_rows_are_those_of_paths_not_valid(store_db: LocalStore
     assert await tables.unfinished() == [(TWIN, URL), (LOST, URL)]
 
 
-async def test_the_search_for_unfinished_rows_takes_no_write_lock(
-    store_db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """It reads every row: under the lock, it kept each writer out for 5 s on sg1."""
-    await store_db.bucket_nar.intend(LOST, URL, "xz")
+async def test_no_read_waits_for_a_writer(store_db: LocalStoreDB) -> None:
+    """The search for unfinished rows reads every row: under the write lock, it kept each writer out for 5 s on sg1."""
+    tables = store_db.bucket_nar
+    await tables.intend(LOST, URL, "xz")
+    await tables.stored(LOST, BucketNar(URL, "xz", FILE_HASH, 7))
+    await store_db.bucket_id.intend("mine")
+    # Another task: one task may not read inside its own write.
+    async with anyio.create_task_group() as tg:
+        locked, done = anyio.Event(), anyio.Event()
 
-    def refuse(*_args: object) -> None:
-        raise AssertionError("a write transaction")
+        async def write() -> None:
+            async with store_db.backend.transaction("a long write"):
+                locked.set()
+                await done.wait()
 
-    monkeypatch.setattr(store_db, "transaction", refuse)
-    assert await store_db.bucket_nar.unfinished() == [(LOST, URL)]
+        tg.start_soon(write)
+        await locked.wait()
+        with anyio.fail_after(20):
+            assert await tables.unfinished() == [(LOST, URL)]
+            assert await tables.find(LOST) == await tables.stored_at(URL) == BucketNar(URL, "xz", FILE_HASH, 7)
+            assert await tables.sharers(URL, HELLO) == 1
+            assert await store_db.bucket_id.find() == CatalogId("mine", written=False)
+        done.set()
 
 
 async def test_usage_counts_an_object_once_and_rounds_each_file_up(store_db: LocalStoreDB) -> None:

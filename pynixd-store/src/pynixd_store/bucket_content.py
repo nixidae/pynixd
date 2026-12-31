@@ -234,7 +234,7 @@ class BucketContent(Attached):
     async def _fenced(self, what: str, *held: str) -> AsyncIterator[None]:
         """A delete or a narinfo put: only with time left on the lease, and no longer than that.
 
-        A delete also only while this process still holds the locks of *held*.
+        Also only while this process still holds the locks of *held*.
         """
         await self._still_held(what, *held)
         lease = self.lease
@@ -253,9 +253,14 @@ class BucketContent(Attached):
             raise BucketFault(f"store {self._name}: {what} took longer than {lease.bucket_seconds}s") from exc
 
     def _key(self, info: ValidPathInfo) -> str:
+        """The key of the object, with the epoch of the lease. None without the lease: the object could be another holder's."""
         url = self.bucket.nar_object(info)
-        epoch = None if self.lease is None else self.lease.taken
-        return url if epoch is None else epoch_key(url, epoch)
+        if self.lease is None:
+            return url
+        epoch = self.lease.taken
+        if epoch is None or self.lease.remaining() <= 0:
+            raise BucketFault(f"store {self._name}: this process holds no lease, and '{magenta(info.path)}' needs one")
+        return epoch_key(url, epoch)
 
     async def claim(self, *, writable: bool) -> None:
         """Check that the catalog wrote this bucket, before the store writes or deletes in it; adopt it when *writable*.
@@ -505,7 +510,7 @@ class BucketContent(Attached):
         nar = await self.stored(str(info.path))
         if nar is None:
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
-        async with self._fenced("a narinfo put"):
+        async with self._fenced("a narinfo put", str(info.path)):
             await self.bucket.publish_narinfo(info, nar)
         # The registration comes next: with the lock lost, the other process's sweep may remove the row and the object.
         await self._still_held("a registration", str(info.path))

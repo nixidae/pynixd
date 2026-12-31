@@ -24,8 +24,7 @@ class BucketIdTables:
         self._db = db
 
     async def find(self) -> CatalogId | None:
-        async with self._db.transaction() as session:
-            row = await session.fetchone(session.sql.bucket_id.find)
+        row = await self._db.fetchone(self._db.sql.bucket_id.find)
         return None if row is None else CatalogId(bucket_id=str(row[0]), written=row[1] is not None)
 
     async def intend(self, bucket_id: str) -> CatalogId:

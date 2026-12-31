@@ -31,6 +31,11 @@ class HeldObject:
 
 
 class BucketNarTables:
+    """No read here takes a transaction: on SQLite it would wait behind every writer, and hold the write lock. On PostgreSQL a
+    read then does not check the lease. :class:`~pynixd_store.bucket_content.BucketContent` does so before it touches the
+    bucket.
+    """
+
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
 
@@ -49,8 +54,7 @@ class BucketNarTables:
         await self._db.execute(self._db.sql.bucket_nar.stored, params)
 
     async def find(self, path: str) -> BucketNar | None:
-        async with self._db.transaction() as session:
-            row = await session.fetchone(session.sql.bucket_nar.find, {"path": path})
+        row = await self._db.fetchone(self._db.sql.bucket_nar.find, {"path": path})
         if row is None:
             return None
         return BucketNar(
@@ -62,16 +66,14 @@ class BucketNarTables:
 
     async def stored_at(self, url: str) -> BucketNar | None:
         """A row whose object *url* is in the bucket, or ``None``."""
-        async with self._db.transaction() as session:
-            row = await session.fetchone(session.sql.bucket_nar.stored_at, {"url": url})
+        row = await self._db.fetchone(self._db.sql.bucket_nar.stored_at, {"url": url})
         if row is None:
             return None
         return BucketNar(url=url, compression=str(row[0]), file_hash=str(row[1]), file_size=int(row[2]))
 
     async def sharers(self, url: str, path: str) -> int:
         """How many rows of paths other than *path* name object *url*."""
-        async with self._db.transaction() as session:
-            row = await session.fetchone(session.sql.bucket_nar.sharers, {"url": url, "path": path})
+        row = await self._db.fetchone(self._db.sql.bucket_nar.sharers, {"url": url, "path": path})
         return 0 if row is None else int(row[0])
 
     async def forget(self, path: str) -> None:
@@ -80,8 +82,8 @@ class BucketNarTables:
     async def unfinished(self) -> list[tuple[str, str]]:
         """``(path, url)`` of each row whose path is not valid.
 
-        No transaction, as :meth:`usage`: on sg1 this held the write lock for 5 s. A caller that acts on a row checks
-        it again under the path's lock.
+        In a transaction this held the write lock for 5 s on sg1. A caller that acts on a row checks it again under the
+        path's lock.
         """
         async with self._db.connection() as session:
             rows = await session.fetchall(session.sql.bucket_nar.unfinished)
@@ -90,7 +92,7 @@ class BucketNarTables:
     async def usage(self) -> tuple[int, int]:
         """``(objects, bytes)`` the stored paths fill in the bucket: each NAR object once, and a narinfo per path.
 
-        No transaction: it takes the write lock, and this reads every row (0.6 s for 300000) at each watermark poll.
+        It reads every row (0.6 s for 300000) at each watermark poll.
         """
         async with self._db.connection() as session:
             row = await session.fetchone(session.sql.bucket_nar.usage)

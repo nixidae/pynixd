@@ -873,6 +873,57 @@ async def test_a_delete_with_too_little_lease_left_touches_nothing(tmp_path: Pat
         assert _objects(cache) == []
 
 
+async def test_a_repair_without_a_lease_puts_no_byte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an epoch in its key, the upload could replace an object that the next holder's rows name."""
+    nar = _nar(b"its own bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        content = _content(engine)
+        lease = content.lease = _Lease(taken=1)
+        check = content._check_references  # noqa: SLF001 -- the last wait before the key
+
+        async def then_lost(info: ValidPathInfo) -> None:
+            await check(info)
+            lease.taken, lease.left = None, 0.0
+
+        monkeypatch.setattr(content, "_check_references", then_lost)
+        before = _objects(cache)
+        read: list[bytes] = []
+
+        async def source() -> AsyncIterator[bytes]:
+            read.append(nar)
+            yield nar
+
+        with pytest.raises(BucketFault, match="holds no lease"):
+            await engine.add_to_store(info, Nar(Pieces(source())), repair=True)
+        assert (read, _objects(cache)) == ([], before)
+
+
+async def test_a_narinfo_goes_only_under_the_lock_of_its_path(tmp_path: Path) -> None:
+    """A holder that was suspended and lost its locks would replace the narinfo of the next holder."""
+    nar = _nar(b"signed\n")
+    async with _two_processes(tmp_path, shared=True) as (first, _second):
+        await _add(first, await _info(HELLO, nar), nar)
+        info = await first.query_path_info(HELLO)
+        assert info is not None
+        published: list[str] = []
+
+        class Watched(_Failing):
+            async def publish_narinfo(self, info: ValidPathInfo, nar: BucketNar) -> None:
+                published.append(str(info.path))
+                await super().publish_narinfo(info, nar)
+
+        _content(first).bucket = Watched(_content(first).bucket, "")  # type: ignore[arg-type]  # it wraps any bucket
+        async with _content(first).hold(HELLO):
+            locks = first.db.backend.shared_locks()
+            assert locks is not None
+            await locks.close()
+            with pytest.raises(SharedLockLost):
+                await _content(first).publish(info)
+        assert published == []
+
+
 @asynccontextmanager
 async def _two_processes(tmp_path: Path, *, shared: bool) -> AsyncIterator[tuple[StoreEngine, StoreEngine]]:
     """Two engines on one bucket and one database, as the old and the new process of a hand-over.
