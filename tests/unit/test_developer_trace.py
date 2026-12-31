@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from typing import TYPE_CHECKING, Any
@@ -16,8 +17,8 @@ from pynixd.cli.base import setup_logging
 from pynixd.config import DeveloperSettings, PlacementTraceSettings, PynixdSettings
 from pynixd.placement_trace import CandidateTrace, Outcome, PlacementDecision, PlacementTrace
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
-from pynixd.tracing import NO_TRACING, Ending, Phase
-from pynixd.tracing_log import LoggedTracing
+from pynixd.tracing import NO_TRACING, BuildTrace, Ending, Phase, Tracing
+from pynixd.tracing_log import LoggedBuildTrace, LoggedTracing
 from pynixd_store import developer
 from pynixd_store.builder.disk_yield import LEAST, DiskYield, Give
 from pynixd_store.developer import Moves, Subsystem
@@ -152,6 +153,14 @@ async def test_a_builds_life_is_told_in_order(lines: list[MutableMapping[str, An
         "build_phase_ended",
         "build_ended",
     ]
+
+
+@pytest.mark.parametrize(("logged", "base"), [(LoggedBuildTrace, BuildTrace), (LoggedTracing, Tracing)])
+def test_the_log_hands_everything_on(logged: type, base: type) -> None:
+    """A method of the base records nothing: one that the logged class leaves out never reaches the spans."""
+    methods = {name for name, value in vars(base).items() if inspect.isfunction(value) and not name.startswith("_")}
+    assert methods
+    assert methods - vars(logged).keys() == set()
 
 
 def test_a_placement_is_told_without_a_database(lines: list[MutableMapping[str, Any]]) -> None:

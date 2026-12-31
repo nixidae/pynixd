@@ -119,5 +119,8 @@ class LoggedTracing(Tracing):
     def op(self, name: str, identity: SessionIdentity, parent: str = "", *, always: bool = False) -> OpTrace:
         return self._inner.op(name, identity, parent, always=always)
 
+    def span(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self._inner.span(name, started_ns, ended_ns, attributes)
+
     def close(self) -> None:
         self._inner.close()
