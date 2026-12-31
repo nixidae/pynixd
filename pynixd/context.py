@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from .config import PynixdSettings
     from .health import LoopLagMonitor
+    from .housekeeping import Housekeeping
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
     from .routes import Rule, RulePlugin
@@ -131,6 +132,8 @@ class PynixdContext:
     """
     leaving: anyio.Event = field(default_factory=anyio.Event)
     """Set by :meth:`Server.leave`: this process takes no new work and ends."""
+    housekeeping: Housekeeping | None = None
+    """What this machine does for its pool after its builds; :class:`Server` sets it on a machine with a bucket."""
     gc_activity: GCActivity = field(default_factory=GCActivity)
     """What the collector does now and did last, for ``pynixd state``."""
     loop_lag: LoopLagMonitor | None = None

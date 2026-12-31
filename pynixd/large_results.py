@@ -6,6 +6,8 @@ The option ``bucket.publish_from`` of the plugin ``impure-cache`` turns it on. `
 
 from __future__ import annotations
 
+import contextlib
+import math
 import time
 from typing import TYPE_CHECKING, Final
 
@@ -24,7 +26,8 @@ from .unvouched import UnvouchedPaths
 from .write_router import Signatures
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+    from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
@@ -35,17 +38,24 @@ if TYPE_CHECKING:
     from .store import Store
     from .store.binary_cache import StagedNar
 
+    type Turn = Callable[[], Awaitable[None]]
+    """Returns when no build runs on this machine."""
+    type Step = Callable[[], AbstractAsyncContextManager[anyio.CancelScope]]
+    """Goes around each piece of a publication, and gives the scope whose deadline each read moves."""
+
 log = structlog.get_logger(__name__)
 
 RESULTS: Final = StoreId("pool-results")
 """The store of ``results/`` in the bucket: a substituter of this machine, and what :class:`LargeResults` writes."""
 LIMIT_SECONDS: Final = 300.0
-"""What a publication may take. The build waits for it."""
+"""What a publication may take while a build waits for it."""
 STALL_SECONDS: Final = 60.0
 """How long nothing may be read from the store. The last parts and the join in the bucket fall into it."""
 INPUTS_LIMIT_SECONDS: Final = 60.0
-"""What the inputs of one build may take, after its results. What is done by then stays."""
+"""What the inputs of one build may take, after its results, while the build waits. What is done by then stays."""
 PAUSE_SECONDS: Final = 600.0
+TOO_LONG: Final = "it took too long"
+PAUSED: Final = f"an upload failed less than {PAUSE_SECONDS / 60:.0f} minutes before"
 UPLOADS_AT_ONCE: Final = 4
 
 
@@ -68,11 +78,37 @@ class _Watched:
 
     async def read(self, n: int) -> bytes:
         data = await self._source.read(n)
-        self._stall.deadline = anyio.current_time() + STALL_SECONDS
+        if not self._stall.cancel_called:
+            self._stall.deadline = anyio.current_time() + STALL_SECONDS
         return data
 
     async def skip(self, n: int) -> None:
         await self._source.skip(n)
+
+
+def _at_once(stall: anyio.CancelScope) -> Step:
+    """The steps of a publication that a build waits for. They share *stall*."""
+    return lambda: contextlib.nullcontext(stall)
+
+
+def _aside(turn: Turn) -> Step:
+    """The steps of one that nobody waits for: each one waits for its *turn*, then has a *stall* of its own. The time that
+    a build takes in between counts for none."""
+
+    @contextlib.asynccontextmanager
+    async def step() -> AsyncIterator[anyio.CancelScope]:
+        await turn()
+        with anyio.fail_after(STALL_SECONDS) as stall:
+            yield stall
+        if stall.cancel_called:
+            # A read in a thread outlives the cancel, and `fail_after` raises only past the deadline.
+            raise TimeoutError
+
+    return step
+
+
+def _why(error: BaseException) -> str:
+    return TOO_LONG if isinstance(error, TimeoutError) else str(error) or type(error).__name__
 
 
 class LargeResults:
@@ -94,17 +130,26 @@ class LargeResults:
         self._left_out: set[StorePath] = set()
         """The inputs that nobody vouches for, and those that refer to one."""
 
-    async def publish(self, outputs: set[StorePath], say: Callable[[str], Awaitable[None]]) -> None:
+    async def wants(self, outputs: set[StorePath], inputs: Collection[StorePath]) -> bool:
+        """Whether a build that made *outputs* from *inputs* can leave something to write."""
+        return (self._inputs_from is not None and bool(inputs)) or await self._any_is_large(outputs)
+
+    async def publish(
+        self, outputs: set[StorePath], say: Callable[[str], Awaitable[None]], turn: Turn | None = None
+    ) -> None:
         """Write *outputs*, all of one build, when one of them is large; *say* takes a line for the log of the build.
 
-        All: a machine that lacks one of them has to build.
+        All: a machine that lacks one of them has to build. With *turn* no build waits for this one, and it goes aside
+        for each that starts.
         """
-        if time.monotonic() < self._closed_until:
-            return
         names = ", ".join(sorted(path.name for path in outputs))
+        if time.monotonic() < self._closed_until:
+            if turn is not None:
+                await say(f"pynixd: {names} did not go into the bucket of the pool: {PAUSED}\n")
+            return
         started = time.monotonic()
         sent: list[ValidPathInfo] | None = None
-        reason = "it took too long"
+        reason = TOO_LONG
         try:
             if not await self._any_is_large(outputs):
                 return
@@ -112,10 +157,13 @@ class LargeResults:
                 # No pause: the cache opens by itself.
                 await say(f"pynixd: {names} did not go into the bucket of the pool: this machine could not open it\n")
                 return
-            with anyio.move_on_after(LIMIT_SECONDS), anyio.move_on_after(STALL_SECONDS) as stall:
-                sent = await self._write(cache, outputs, stall, say)
+            if turn is None:
+                with anyio.move_on_after(LIMIT_SECONDS), anyio.move_on_after(STALL_SECONDS) as stall:
+                    sent = await self._write(cache, outputs, _at_once(stall), say)
+            else:
+                sent = await self._write(cache, outputs, _aside(turn), say)
         except Exception as e:
-            reason = str(e) or type(e).__name__
+            reason = _why(e)
             log.warning("large_results_failed", paths=names, exc_info=True)
         if sent is None:
             self._closed_until = time.monotonic() + PAUSE_SECONDS
@@ -131,15 +179,24 @@ class LargeResults:
             f"pynixd: put {names} into the bucket of the pool ({len(sent)} paths, {size / 1e9:.1f} GB) in {seconds:.0f} s\n"
         )
 
-    async def publish_inputs(self, inputs: Collection[StorePath], say: Callable[[str], Awaitable[None]]) -> None:
-        """Write what no cache has of the large ones among *inputs*, all that a build could read, and of what those refer to."""
-        if self._inputs_from is None or time.monotonic() < self._inputs_closed_until:
+    async def publish_inputs(
+        self, inputs: Collection[StorePath], say: Callable[[str], Awaitable[None]], turn: Turn | None = None
+    ) -> None:
+        """Write what no cache has of the large ones among *inputs*, all that a build could read, and of what those refer to.
+        *turn* is as for :meth:`publish`."""
+        if self._inputs_from is None:
+            return
+        if time.monotonic() < self._inputs_closed_until:
+            if turn is not None:
+                await say(f"pynixd: no input went into the bucket of the pool: {PAUSED}\n")
             return
         started = time.monotonic()
         sent: list[ValidPathInfo] = []
-        reason: str | None = "it took too long"
+        reason: str | None = TOO_LONG
+        # The limit of the whole is enough while a build waits.
+        step = _at_once(anyio.CancelScope()) if turn is None else _aside(turn)
         try:
-            with anyio.move_on_after(INPUTS_LIMIT_SECONDS):
+            with anyio.move_on_after(INPUTS_LIMIT_SECONDS if turn is None else math.inf):
                 async with self._inputs_lock:
                     wanted = await self._large_inputs(inputs, self._inputs_from)
                     if not wanted:
@@ -148,11 +205,11 @@ class LargeResults:
                         # No pause: the cache opens by itself.
                         await say("pynixd: no input went into the bucket of the pool: this machine could not open it\n")
                         return
-                    await self._write_inputs(cache, wanted, sent, say)
+                    await self._write_inputs(cache, wanted, sent, step, say)
                 reason = None
         except Exception as e:
             first = next(iter(leaves(e)), e)
-            reason = str(first) or type(first).__name__
+            reason = _why(first)
             log.warning("inputs_to_bucket_failed", exc_info=True)
         size = sum(info.info.nar_size for info in sent)
         seconds = time.monotonic() - started
@@ -183,10 +240,12 @@ class LargeResults:
         cache: BinaryCacheStore,
         wanted: list[ValidPathInfo],
         sent: list[ValidPathInfo],
+        step: Step,
         say: Callable[[str], Awaitable[None]],
     ) -> None:
         """Write those of *wanted*, references first, that somebody vouches for and no cache has; *sent* gets each one."""
-        there = await self._in_a_cache(wanted)
+        async with step():
+            there = await self._in_a_cache(wanted)
         unvouched = await UnvouchedPaths(self._ctx.local_store).among({info.path for info in wanted})
         missing: list[ValidPathInfo] = []
         for info in wanted:
@@ -208,9 +267,11 @@ class LargeResults:
             f"pynixd: putting {len(missing)} inputs, {size / 1e9:.2f} GB, into the bucket of the pool for the next machine\n"
         )
         for info in missing:
-            async with Pieces(self._ctx.local_store.read_nar(info.path, info.info.nar_size)) as nar:
-                staged = await cache.stage_nar(info, nar)
-            await cache.publish(staged)
+            async with (
+                step() as stall,
+                Pieces(self._ctx.local_store.read_nar(info.path, info.info.nar_size)) as nar,
+            ):
+                await cache.publish(await cache.stage_nar(info, _Watched(nar, stall)))
             sent.append(info)
             self._settled.add(info.path)
 
@@ -258,11 +319,12 @@ class LargeResults:
         self,
         cache: BinaryCacheStore,
         outputs: set[StorePath],
-        stall: anyio.CancelScope,
+        step: Step,
         say: Callable[[str], Awaitable[None]],
     ) -> list[ValidPathInfo]:
         """The paths that it wrote: those of the closure of *outputs* that no cache of this machine has."""
-        missing = await self._missing(await self._ctx.local_store.query_closure_with_info(outputs))
+        async with step():
+            missing = await self._missing(await self._ctx.local_store.query_closure_with_info(outputs))
         if not missing:
             return []
         if unvouched := await UnvouchedPaths(self._ctx.local_store).among({info.path for info in missing}):
@@ -272,10 +334,11 @@ class LargeResults:
             return []
         size = sum(info.info.nar_size for info in missing)
         await say(f"pynixd: putting {len(missing)} paths, {size / 1e9:.1f} GB, into the bucket of the pool\n")
-        staged = await self._stage(cache, missing, stall)
+        staged = await self._stage(cache, missing, step)
         # A machine that reads one narinfo has to find those of the references.
         for info in missing:
-            await cache.publish(staged[info.path])
+            async with step():
+                await cache.publish(staged[info.path])
         return missing
 
     async def _missing(self, closure: list[ValidPathInfo]) -> list[ValidPathInfo]:
@@ -303,7 +366,7 @@ class LargeResults:
         return [info for info in closure if info.path not in there]
 
     async def _stage(
-        self, cache: BinaryCacheStore, infos: list[ValidPathInfo], stall: anyio.CancelScope
+        self, cache: BinaryCacheStore, infos: list[ValidPathInfo], step: Step
     ) -> dict[StorePath, StagedNar]:
         """The NAR of each of *infos* in the bucket, where nobody sees it yet."""
         local = self._ctx.local_store
@@ -315,7 +378,7 @@ class LargeResults:
         async def stage(info: ValidPathInfo) -> None:
             async with slots:
                 try:
-                    async with Pieces(local.read_nar(info.path, info.info.nar_size)) as nar:
+                    async with step() as stall, Pieces(local.read_nar(info.path, info.info.nar_size)) as nar:
                         staged[info.path] = await cache.stage_nar(info, _Watched(nar, stall))
                 except Exception as e:
                     failed.append(e)

@@ -31,8 +31,10 @@ neither knows the inputs of one build.
 
 ## The change
 
-After a build that passed, and **before its answer**, `LargeResults` also
-looks at the inputs of the build:
+After a build that passed, `LargeResults` also looks at the inputs of the
+build. It does so in [the housekeeping](shared-pool-store.md#housekeeping),
+after the answer. Under an older controller, or with
+`housekeeping_seconds = 0`, it does so before the answer:
 
 1. **Which paths.** Of the input closure, the paths with at least
    `inputs_from` NAR bytes, each with its own closure. A small path that such
@@ -63,15 +65,15 @@ passed, for a request that may answer for its derivation, with known output
 paths. A build that only fetches an input of another build does not wait for
 its own inputs.
 
-Before the answer, because nothing keeps a machine alive after it: the
-controller sees no work, and ends the machine when it was idle for long
-enough, or at once in a `single_use` pool. The roots of the build hold the
-inputs until then too. The first build with a new Chromium pin waits for
-about 0.8 GB. An edit writes nothing.
+A controller that does not wait for the housekeeping sees no work after the
+answer, and ends the machine when it was idle for long enough, or at once in
+a `single_use` pool. So the write is before the answer there, and the first
+build with a new Chromium pin waits for about 0.8 GB. An edit writes nothing.
 
 Inputs have their own pause after a failure, so that they never turn off the
-large results. The wait counts as time of the build, so the first build of a
-pin looks longer to the placement than it was.
+large results. A wait counts as time of the build, so the first build of a
+pin looks longer to the placement than it was, where the write is before the
+answer.
 
 ### Trust
 
@@ -90,8 +92,6 @@ pin looks longer to the placement than it was.
 
 ### Left out
 
-- **A write in the background.** It needs a sign to the controller that the
-  machine still works. That comes with "tidy up, then end" (nixidae/nixidae#2461).
 - **The three steps beside each other.** With the inputs in the bucket, the
   fetch and the push are nearly empty.
 - **An input that is fetched when the build reads it:** nixidae/nixidae#1846.
@@ -100,8 +100,8 @@ pin looks longer to the placement than it was.
 
 | what | result |
 | --- | --- |
-| the bucket does not answer, or is slow | at most 60 s for the inputs, and up to 30 s to end an upload in parts. A large result of the same build has its own 300 s before that. Then the answer, and a pause of 10 min for inputs alone |
-| the machine is taken away in the middle | the build is lost. The time in which that can happen is longer by the write. Paths that were done stay |
+| the bucket does not answer, or is slow | in the housekeeping: 60 s without a byte end it, and no build waits. Before the answer: at most 60 s for the inputs, and up to 30 s to end an upload in parts. A large result of the same build has its own 300 s before that. Then the answer, and a pause of 10 min for inputs alone |
+| the machine is taken away in the middle | in the housekeeping, what is not done is lost, and the client has its result. Before the answer, the build is lost. Paths that were done stay |
 | a second client waits for the same build, with a shorter limit | its limit can end its wait, for a build that passed. A line in the log at the start helps against a limit on silence |
 | two machines write one path | the last one counts. Both have the path from the controller, so the bytes are equal |
 | a rule of the bucket deletes an old path, or a reference of one | the next machine gets it from the controller, and writes it again |

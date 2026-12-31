@@ -210,6 +210,7 @@ def reverse_spec(
         mandatory_features=set(mandatory_features),
         fetch_fixed_inputs_from=fetch_fixed_inputs_from,
         downloads_results=downloads_results,
+        works_after_builds=reg.get("housekeeping") is True,
         pool=pool,
         node=builder_node(reg.get("node"), store_id),
     )

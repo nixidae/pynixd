@@ -17,7 +17,8 @@ A controller that admits the builder sends its idle limit (`pynixd-lease`),
 and the builder's pynixd writes it to `LEASE`. The guard then ends the
 machine `LEASE_MARGIN` after that limit, in place of its own argument, and
 counts quiet from the lease's arrival, as the controller counts idle from
-registration.
+registration. A lease that lets the machine work after its builds (`housekeeping_seconds`) counts when it is
+the longer one: an upload is no operation of a client and changes no database.
 
 `--wait` holds a CI job instead (nixidae/nixidae#1473): a runner has no
 poweroff that ends its job cleanly, so the guard returns once quiet, and the
@@ -34,7 +35,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeGuard
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -112,16 +113,22 @@ def quiet_for(now: float, booted: float, changes: Iterable[float]) -> float:
 
 
 def limit(seconds: float, lease: str | None) -> float:
-    """The quiet seconds that end this machine: the lease's idle limit and margin, else *seconds*."""
+    """The quiet seconds that end this machine: the lease's longer limit and margin, else *seconds*."""
     if lease is None:
         return seconds
     try:
-        idle = json.loads(lease)["idle_seconds"]
-    except (ValueError, TypeError, KeyError):
+        said = json.loads(lease)
+        idle = said["idle_seconds"]
+        work = said.get("housekeeping_seconds")
+    except (ValueError, TypeError, KeyError, AttributeError):
         return seconds
-    if isinstance(idle, bool) or not isinstance(idle, int | float) or idle < 0:
+    if not _is_seconds(idle):
         return seconds
-    return float(idle) + LEASE_MARGIN
+    return max(float(idle), float(work) if _is_seconds(work) else 0.0) + LEASE_MARGIN
+
+
+def _is_seconds(value: object) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value >= 0
 
 
 def read_lease(path: Path = LEASE) -> str | None:

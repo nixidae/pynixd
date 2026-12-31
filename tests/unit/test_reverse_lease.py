@@ -7,16 +7,17 @@ from __future__ import annotations
 
 import contextlib
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import asyncssh
 import pytest
 
 from pynixd.config import PynixdSettings, ReverseInitiatorSettings
 from pynixd.context import PynixdContext
+from pynixd.housekeeping import Housekeeping
 from pynixd.provisioning.ticket import LEASE_COMMAND, Lease
 from pynixd.reverse_client import ReverseInitiator, _ReverseSSHServer
-from pynixd.reverse_server import send_lease
+from pynixd.reverse_server import reverse_spec, send_lease
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -75,6 +76,35 @@ async def test_a_builder_with_no_lease_path_takes_the_lease_and_writes_nothing(t
     async with _builder(_initiator(None)._handle_request) as conn:
         assert await send_lease(conn, "provisioned-p1", LEASE)
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_only_a_controller_that_waits_lets_the_machine_upload_after_its_answer() -> None:
+    initiator = _initiator(None)
+    work = initiator._ctx.housekeeping = Housekeeping(cast("Any", None), cast("Any", None))
+    async with _builder(initiator._handle_request) as conn:
+        assert await send_lease(conn, "provisioned-p1", LEASE.model_copy(update={"housekeeping_seconds": 600.0}))
+        assert work.allowed
+        assert await send_lease(conn, "provisioned-p1", LEASE)
+        assert not work.allowed, "an older controller ends the machine with its uploads"
+
+
+@pytest.mark.parametrize("works", [True, False])
+async def test_a_machine_says_at_its_registration_that_it_works_after_its_builds(
+    works: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older machine says nothing, and then the controller waits for no sample of it."""
+
+    async def refused(*_: object, **__: object) -> None:
+        raise OSError("no controller")
+
+    initiator = _initiator(None)
+    if works:
+        initiator._ctx.housekeeping = Housekeeping(cast("Any", None), cast("Any", None))
+    monkeypatch.setattr(asyncssh, "connect_reverse", refused)
+    monkeypatch.setattr(ReverseInitiator, "_load_host_keys", lambda _self: [])
+    with pytest.raises(OSError, match="no controller"):
+        await initiator._connect_and_serve()
+    assert reverse_spec(json.loads(initiator._registration), "provisioned-p1").works_after_builds is works
 
 
 async def test_a_text_that_is_no_lease_is_refused(tmp_path: Path) -> None:

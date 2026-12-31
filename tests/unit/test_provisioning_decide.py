@@ -188,6 +188,69 @@ def test_an_idle_unused_single_use_instance_takes_a_waiting_build() -> None:
     assert decide([ONCE], [ONCE_BUILD], [fresh], now=5) == Decision()
 
 
+def test_a_machine_that_works_after_its_builds_is_not_at_its_end() -> None:
+    """Whatever would end it: its idle time, its one build, or what it lacks. It has its place in the pool meanwhile."""
+    idle = dataclasses.replace(_running("i-1", idle_since=0.0), works_until=600.0)
+    assert decide([ARM], [], [idle], now=100) == Decision()
+    assert decide([ARM], [], [dataclasses.replace(idle, works_until=None)], now=100).terminate == {
+        "i-1": EndReason.IDLE
+    }
+    one = dataclasses.replace(ONCE, max_instances=1)
+    used = dataclasses.replace(_once("i-1", builds=0, used=True, idle_since=10), works_until=600.0)
+    assert decide([one], [ONCE_BUILD], [used], now=11) == Decision(), "a second machine for a pool of one"
+    small = dataclasses.replace(ARM, max_instances=1)
+    lacks = dataclasses.replace(idle, retiring=True)
+    assert decide([small], [ARM_BUILD], [lacks], now=11) == Decision()
+    refused = dataclasses.replace(idle, store_id=StoreId("s"))
+    assert decide([small], [dataclasses.replace(ARM_BUILD, gave_up=frozenset({StoreId("s")}))], [refused], now=11) == (
+        Decision()
+    )
+
+
+def test_a_machine_that_works_counts_against_the_maximum_before_the_minimum() -> None:
+    once = dataclasses.replace(ONCE, max_instances=1, min_instances=1)
+    used = dataclasses.replace(_once("i-1", builds=0, used=True, idle_since=10), works_until=600.0)
+    assert decide([once], [], [used], now=11) == Decision()
+    assert decide([once], [], [], now=11) == Decision(launch={"once": 1})
+
+
+def test_a_machine_that_works_takes_a_build() -> None:
+    idle = dataclasses.replace(_running("i-1", idle_since=0.0), works_until=600.0)
+    assert decide([ARM], [ARM_BUILD] * 2, [idle], now=100) == Decision()
+
+
+def test_a_build_with_two_pools_goes_to_the_one_that_has_a_place() -> None:
+    """The machine of the first pool takes no more builds and still works, so that pool starts none."""
+    once = dataclasses.replace(ONCE, max_instances=1)
+    other = dataclasses.replace(ONCE, name="other", max_instances=1)
+    want = dataclasses.replace(ONCE_BUILD, pools=("once", "other"))
+    used = dataclasses.replace(_once("i-1", builds=0, used=True, idle_since=10), works_until=600.0)
+    assert attribute([once, other], [want], [used], now=11) == {"other": 1}
+    assert attribute([once, other], [want], [dataclasses.replace(used, works_until=None)], now=11) == {"once": 1}
+
+
+def test_a_machine_under_notice_that_works_holds_no_place() -> None:
+    leaving = dataclasses.replace(_running("i-1", notice=50.0), works_until=600.0)
+    small = dataclasses.replace(ARM, max_instances=1)
+    assert decide([small], [ARM_BUILD], [leaving], now=10) == Decision(launch={"arm": 1})
+
+
+def test_only_a_pool_whose_machines_have_a_bucket_for_results_waits_for_their_work() -> None:
+    pool = {"name": "big", "template": "t", "systems": ["x86_64-linux"]}
+
+    def seconds(bucket: dict[str, object] | None, **more: object) -> float:
+        plugins = [] if bucket is None else [{"kind": "impure-cache", "bucket": bucket}]
+        return pool_of(
+            ProvisioningPoolSettings.model_validate({**pool, "derivation_plugins": plugins, **more})
+        ).housekeeping_seconds
+
+    url = "s3://cache/pool?region=eu-north-1"
+    assert seconds({"url": url, "publish_from": 1000}) == 600.0
+    assert seconds({"url": url, "publish_from": 1000}, housekeeping_seconds=0) == 0.0
+    assert seconds({"url": url}) == 0.0
+    assert seconds(None) == 0.0
+
+
 def test_a_single_use_pool_has_one_slot() -> None:
     pool = {"name": "once", "template": "t", "systems": ["x86_64-linux"], "single_use": True}
     assert pool_of(ProvisioningPoolSettings.model_validate(pool)).single_use

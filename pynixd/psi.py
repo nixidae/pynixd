@@ -21,6 +21,7 @@ import contextlib
 import os
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 
 @dataclass
@@ -190,6 +191,13 @@ class CgroupMemory:
     """The build cgroup's own ``io.pressure``."""
 
 
+class HousekeepingState(StrEnum):
+    """What a rented machine does after its builds (:mod:`pynixd.housekeeping`), as its controller reads it."""
+
+    WORKING = "working"
+    DONE = "done"
+
+
 @dataclass
 class SystemHealth:
     """One sample of a host: pressure, memory, CPU, load, and the store's free disk."""
@@ -206,6 +214,10 @@ class SystemHealth:
     """The cgroup the store's builds run in, when the monitor knows it."""
     leaving: bool = False
     """The host's pynixd stops once its builds end: a pynixd controller gives it no new one (:meth:`Server.leave`)."""
+    housekeeping: HousekeepingState | None = None
+    """Whether the host still works for its pool after its builds; ``None``: its controller does not wait for that."""
+    housekeeping_said: str = ""
+    """What the last housekeeping did, for the log of the controller."""
     timestamp: float = field(default_factory=time.monotonic)
 
     @property

@@ -1840,6 +1840,8 @@ class ReverseStoreSpec(StoreSpecBase):
     """The builder's Kubernetes node. While that node takes no pods, the builder gets no new build."""
     downloads_results: bool = False
     """The builder's pool keeps large results in a bucket: ask the builder to download a result before its inputs move."""
+    works_after_builds: bool = False
+    """The builder has work for its pool after its builds (:mod:`pynixd.housekeeping`), and says so in its samples."""
 
     def to_store(self, store_id: str) -> DaemonStore:
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
@@ -2184,6 +2186,10 @@ class ProvisioningPoolSettings(BaseModel):
     an output for a request that still runs is not idle (``docs/design/deferred-outputs.md``)."""
     idle_max_seconds: float | None = Field(default=None, ge=0)
     """The longest idle spell; ``None``: no cap but :attr:`launch_timeout`, which bounds the boot."""
+    housekeeping_seconds: float = Field(default=600.0, ge=0)
+    """How long after its last build a machine may work for the pool: it puts large results and inputs into the bucket
+    of :attr:`derivation_plugins` then, and no build waits for it. It ends when that is done and its idle time is over.
+    0: a build uploads before its answer. ``docs/design/shared-pool-store.md``, "Housekeeping"."""
     launch_timeout: float = Field(default=180.0, gt=0)
     """Seconds a machine may take from launch to registration before it is ended. An EC2 builder took
     21-29 s on 2026-11-17."""

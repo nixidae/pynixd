@@ -6,14 +6,16 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import anyio
 import asyncssh
 import botocore.session
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.protocol import GCAction, Verbosity
-from pynixd import Server
+from pynixd import Server, housekeeping
 from pynixd.config import SSHSubprocessStoreSpec
+from pynixd.psi import HousekeepingState
 from pynixd.store import SSHSubprocessStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.collect import GCOptions, GCSettings
@@ -89,6 +91,10 @@ class _Pool:
     def __init__(self, tmp_path: Path, bucket: dict[str, object]) -> None:
         self.tmp_path = tmp_path
         self.bucket = bucket
+        self.waits = False
+        """Whether the controller lets the machine upload after its answer."""
+        self.did = ""
+        """What the last machine did then."""
         self.here = _store("here")
         self.now = time.time_ns()
         self.expression = tmp_path / "t.nix"
@@ -118,6 +124,12 @@ class _Pool:
         async with Server(
             stores={StoreId("local"): machine_store}, ssh_port=0, http_port=None, ssh_admin_keys=[self.admins]
         ) as machine:
+            work = machine.ctx.housekeeping
+            if self.waits:
+                assert work is not None
+                work.allowed = True
+                # The machine is busy until the client has its answer and *then* has looked.
+                work.build_began()
             spec = SSHSubprocessStoreSpec(
                 store_id=MACHINE,
                 host="127.0.0.1",
@@ -142,6 +154,12 @@ class _Pool:
                 command = [str(CLIENT_BIN), "build", "--file", str(self.expression), "--store", uri, "--impure", *own]
                 _, out, err, _ = await run_subproc([*command, "--no-link", "--print-out-paths", "--print-build-logs"])
                 await then(machine_store)
+                if self.waits and work is not None:
+                    work.build_ended()
+                    with anyio.fail_after(30):
+                        while work.state is not HousekeepingState.DONE:
+                            await anyio.sleep(0.05)
+                    self.did = work.said
         return out.strip(), err
 
 
@@ -179,6 +197,32 @@ async def test_a_new_machine_downloads_what_an_earlier_one_built(
         assert again == out
         assert ("downloaded the result" in said) is keeps, said
         assert (_root("two") / out.lstrip("/")).read_text() == content
+
+
+async def test_a_machine_uploads_after_its_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``docs/design/shared-pool-store.md``, "Housekeeping": the client has its result, and then the bucket gets it."""
+    monkeypatch.setattr(housekeeping, "START_SECONDS", 0.1)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as server:
+        url = f"s3://cache/pool?region=us-east-1&addressing-style=path&endpoint={quote(server.endpoint, safe='')}"
+        pool = _Pool(tmp_path, {"url": url, "publish_from": LARGE, "inputs_from": 1})
+        pool.waits = True
+
+        async def answered(machine: LocalEngineStore) -> None:
+            assert "large" in await _named(machine)
+            assert _objects(server) <= {"pool/results/nix-cache-info"}, "the client waited for the upload"
+
+        out, said = await pool.build("one", then=answered)
+        assert "bucket of the pool" not in said
+        assert "(2 paths" in pool.did
+        assert "put 1 inputs" in pool.did
+        assert len([name for name in _objects(server) if name.endswith(".narinfo")]) == 3
+
+        async def second(machine: LocalEngineStore) -> None:
+            assert {"large", "large-tool"} <= await _named(machine)
+
+        again, said = await pool.build("two", forget=out, then=second)
+        assert again == out
+        assert "downloaded the result" in said, said
 
 
 async def test_a_new_machine_downloads_the_inputs_that_an_earlier_one_got_from_the_controller(

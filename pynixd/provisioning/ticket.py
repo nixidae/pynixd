@@ -85,6 +85,9 @@ class Lease(BaseModel):
     """How long the controller lets this builder idle before it ends it."""
     boot_seconds: float
     """What the controller measured from launch to registration."""
+    housekeeping_seconds: float | None = None
+    """How long after its last build the controller waits for the machine's housekeeping (:mod:`pynixd.housekeeping`).
+    ``None``: not at all, as an older controller says it, and the machine uploads before it answers a build."""
 
 
 class SealError(ValueError):

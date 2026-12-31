@@ -322,6 +322,9 @@ class ProvisionedRow(_Model):
     """Seconds from launch to registration; None while it boots."""
     idle_limit_s: float | None = None
     """How long it may idle before it ends: its boot time, within the pool's bounds."""
+    housekeeping: str | None = None
+    """A :class:`~pynixd.psi.HousekeepingState`: whether it still works for its pool after its builds. None for one that
+    does no such work."""
 
 
 class GCRunRow(_Model):

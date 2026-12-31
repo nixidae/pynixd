@@ -276,6 +276,8 @@ class ReverseInitiator:
             port = ticket.acceptor_port or port
             ticket_key = ticket.controller_key
             registration = {**registration, "join_token": ticket.token}
+        if self._ctx.housekeeping is not None:
+            registration = {**registration, "housekeeping": True}
         self._registration = json.dumps(registration).encode()
         controllers = await anyio.to_thread.run_sync(controller_pins, self._settings, ticket_key)
         unpinned = None
@@ -324,7 +326,14 @@ class ReverseInitiator:
         except ValidationError as error:
             process.stderr.write(f"pynixd: not a lease: {error}\n".encode())
             return 1
-        log.info("reverse_initiator_lease", idle_seconds=lease.idle_seconds, boot_seconds=lease.boot_seconds)
+        log.info(
+            "reverse_initiator_lease",
+            idle_seconds=lease.idle_seconds,
+            boot_seconds=lease.boot_seconds,
+            housekeeping_seconds=lease.housekeeping_seconds,
+        )
+        if self._ctx.housekeeping is not None:
+            self._ctx.housekeeping.allowed = bool(lease.housekeeping_seconds)
         if self._settings.idle_lease is not None:
             try:
                 await write_lease(anyio.Path(self._settings.idle_lease), lease)

@@ -24,6 +24,9 @@ but still counts against the pool's maximum, and it is terminated as soon as
 that build ends, whether or not builds wait: a build that waits needs a new
 instance, not this one.
 
+An instance that still works for its pool after its builds (:attr:`Held.works_until`) is not at its end, whatever
+ends it otherwise, and it counts against the pool's maximum.
+
 A guest (:mod:`~pynixd.sharing`) holds a slot, but the machine is there for the builds with a rule. So one of those
 waits :attr:`Pool.pressure_wait` for the guest's end before it counts as short of a slot (:attr:`Want.waited`).
 """
@@ -36,6 +39,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from ..config import ImpureCachePluginSpec
 from ..system_features import pool_asks
 
 if TYPE_CHECKING:
@@ -100,6 +104,8 @@ class Pool:
     """What the backlog counts for a build with no history; :func:`backlog_machines`."""
     launch_ahead_seconds: float = 0.0
     """How long a build whose inputs are still to come counts as one that waits; :func:`~pynixd.provisioning.demand.early_wants`."""
+    housekeeping_seconds: float = 0.0
+    """How long after its last build an instance may work for the pool. 0: it does no such work."""
 
     def idle_limit(self, boot_seconds: float | None) -> float:
         """How long an instance that took *boot_seconds* to register may idle: its boot, within the pool's bounds."""
@@ -117,6 +123,15 @@ class Pool:
             and pool_asks(self.mandatory_features, named=named) <= want.features
             and (want.held_for is None or want.held_for >= self.pressure_wait)
         )
+
+
+def housekeeping_seconds(settings: ProvisioningPoolSettings) -> float:
+    """The pool's :attr:`~ProvisioningPoolSettings.housekeeping_seconds`, when its machines have a bucket for results."""
+    has_bucket = any(
+        isinstance(plugin, ImpureCachePluginSpec) and plugin.bucket is not None and plugin.bucket.publish_from
+        for plugin in settings.derivation_plugins
+    )
+    return settings.housekeeping_seconds if has_bucket else 0.0
 
 
 def pool_of(settings: ProvisioningPoolSettings) -> Pool:
@@ -137,6 +152,7 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
         boot_seconds=settings.boot_seconds,
         unknown_build_seconds=settings.unknown_build_seconds,
         launch_ahead_seconds=settings.launch_ahead_seconds,
+        housekeeping_seconds=housekeeping_seconds(settings),
     )
 
 
@@ -188,6 +204,8 @@ class Held:
     """It lacks what a waiting build needs: it takes no more builds, and ends once it holds none."""
     store_id: StoreId | None = None
     """Its builder's store, which :attr:`Want.gave_up` names."""
+    works_until: float | None = None
+    """It runs no build and works for its pool, or has not said yet that it does not: until when that keeps it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +246,10 @@ def assigned(
     lent = {one.id: one.guests for ones in machines.values() for one in ones}
     with_room = {name: [one for one in ones if slots[one.id] or lent[one.id]] for name, ones in machines.items()}
     startable = {
-        pool.name: 0 if pool.name in cooling else pool.max_instances - len(machines[pool.name]) for pool in pools
+        pool.name: 0
+        if pool.name in cooling
+        else pool.max_instances - len(machines[pool.name]) - working_last(pool, held, now)
+        for pool in pools
     }
     planned = dict.fromkeys(startable, 0)
     """The free slots of the machines that the builds before make their pool start."""
@@ -395,8 +416,22 @@ def _lasts(pool: Pool, one: Held, now: float) -> bool:
     return not (overdue or spent or one.retiring or one.notice is not None)
 
 
+def working_last(pool: Pool, held: Sequence[Held], now: float) -> int:
+    """How many of the pool's instances take no more builds and stay for their own work: each one has a place of
+    :attr:`~Pool.max_instances`. One under a notice has none, as its replacement starts before it ends."""
+    return sum(
+        one.pool == pool.name and one.works_until is not None and one.notice is None and not _lasts(pool, one, now)
+        for one in held
+    )
+
+
 def _idle(one: Held) -> bool:
-    return one.state is InstanceState.RUNNING and one.builds == 0 and one.idle_since is not None
+    return (
+        one.state is InstanceState.RUNNING
+        and one.builds == 0
+        and one.idle_since is not None
+        and one.works_until is None
+    )
 
 
 def decide(
@@ -426,7 +461,7 @@ def decide(
                 # Before `used`, which a drained single-use one is too: this end counts for the back-off.
                 if _idle(one):
                     terminate[one.id] = EndReason.LACKING
-            elif pool.single_use and one.used and one.builds == 0:
+            elif pool.single_use and one.used and one.builds == 0 and one.works_until is None:
                 terminate[one.id] = EndReason.USED
         lasting = [one for one in mine if _lasts(pool, one, now)]
         short_of_slots = without_slot(pool, wants, lasting)
@@ -435,9 +470,9 @@ def decide(
             terminate[useless[0].id] = EndReason.LACKING
             lasting.remove(useless[0])
         need = max(math.ceil(short_of_slots / pool.slots), paid.get(pool.name, 0) - len(lasting))
-        room = pool.max_instances - len(lasting)
+        room = pool.max_instances - len(lasting) - working_last(pool, held, now)
         short = max(pool.min_instances - len(lasting), 0)
-        count = max(min(need, room), short, 0)
+        count = max(min(max(need, short), room), 0)
         if count:
             launch[pool.name] = count
         spare = len(lasting) - max(pool.min_instances, paid.get(pool.name, 0))

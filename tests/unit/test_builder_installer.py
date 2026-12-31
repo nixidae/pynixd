@@ -296,6 +296,9 @@ def test_a_lease_sets_the_limit_with_the_margin() -> None:
     assert guard.limit(600.0, None) == 600.0
     assert guard.limit(600.0, '{"idle_seconds": 90.0, "boot_seconds": 90.0}') == 90.0 + guard.LEASE_MARGIN
     assert guard.limit(20.0, '{"idle_seconds": 3600}') == 3600 + guard.LEASE_MARGIN, "a lease may lengthen it too"
+    both = '{"idle_seconds": 10, "boot_seconds": 40, "housekeeping_seconds": 600}'
+    assert guard.limit(900.0, both) == 600 + guard.LEASE_MARGIN, "the guard ends a machine that still uploads"
+    assert guard.limit(900.0, '{"idle_seconds": 10, "housekeeping_seconds": null}') == 10 + guard.LEASE_MARGIN
 
 
 @pytest.mark.parametrize(

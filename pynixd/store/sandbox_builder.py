@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from pynixd_store.builder.usage import BuildUsage
 
     from ..config import LocalSocketStoreSpec
+    from ..housekeeping import Housekeeping
     from ..large_results import LargeResults
     from ..recursive import RecursiveNix
     from ..serde import SetOptionsRequest, StorePath
@@ -141,6 +142,7 @@ class SandboxBuilder:
         #: it the sandbox refuses those. It holds the instance's context, which each server's session needs.
         self.recursive: RecursiveNix | None = None
         self.large_results: LargeResults | None = None
+        self.housekeeping: Housekeeping | None = None
         #: What a ``reapi`` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
@@ -539,6 +541,8 @@ class SandboxBuilder:
         tree = terms.tree or SHARED_TREE
         await activity.start()
         self.running += 1
+        if self.housekeeping is not None:
+            self.housekeeping.build_began()
         try:
             while True:
                 used.clear()
@@ -614,12 +618,20 @@ class SandboxBuilder:
                 async def say(text: str) -> None:
                     await on_log(LogNext(text=text))
 
-                await self.large_results.publish(set(built.paths.values()), say)
+                outputs = set(built.paths.values())
                 # The inputs of a fetch are its tools: the build that waits for the source would wait for them too.
-                if not all(output.is_fixed_ca for output in request.derivation.outputs.values()):
-                    await self.large_results.publish_inputs(request.derivation.input_srcs, say)
+                fetches = all(output.is_fixed_ca for output in request.derivation.outputs.values())
+                inputs: set[StorePath] = set() if fetches else set(request.derivation.input_srcs)
+                if self.housekeeping is not None and self.housekeeping.allowed:
+                    await self.housekeeping.note(outputs, inputs)
+                else:
+                    await self.large_results.publish(outputs, say)
+                    if inputs:
+                        await self.large_results.publish_inputs(inputs, say)
         finally:
             self.running -= 1
+            if self.housekeeping is not None:
+                self.housekeeping.build_ended()
             with anyio.CancelScope(shield=True):
                 try:
                     await activity.stop()

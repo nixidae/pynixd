@@ -240,6 +240,8 @@ class Scheduler:
         a provisioner sets it (:meth:`Provisioner.claim`)."""
         self.pool_store_added: Callable[[Builder], None] = lambda _builder: None
         """Told each store of a provisioning pool as it joins, before the pass that may place on it."""
+        self.pool_build: Callable[[StoreId, int], None] = lambda *_: None
+        """Told 1 as a build's worker starts on a store, and -1 when it ended; a provisioner sets it."""
         self.pool_refusals: Callable[[QueuedBuild], Sequence[str]] = lambda _build: ()
         """Why no pool launches a machine for a build that its settings say it could; a provisioner sets it."""
         self.ahead = Ahead()
@@ -956,6 +958,7 @@ class Scheduler:
             store.draining = True
         scope = anyio.CancelScope()
         build.worker = scope
+        self.pool_build(store.store_id, 1)
         workers.start_soon(self._run_worker, build, store, scope)
 
     async def _run_worker(self, build: QueuedBuild, store: Builder, scope: anyio.CancelScope) -> None:
@@ -977,6 +980,7 @@ class Scheduler:
                 await self.queue.fail(build.build_id, f"pynixd internal error: {error_text(e)}")
         finally:
             build.worker_ended(scope)
+            self.pool_build(store.store_id, -1)
             self.trigger()
 
     async def start(self) -> None:

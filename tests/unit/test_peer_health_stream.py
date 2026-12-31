@@ -19,7 +19,7 @@ from pynixd.config import PressureSettings
 from pynixd.daemon_extensions.pynixd_host_health import HEALTH_JSON, PynixdHostHealthStreamRequest
 from pynixd.handlers.pynixd_host_health import PynixdHostHealthStreamHandler
 from pynixd.monitor import PeerHealthMonitor, local_disk
-from pynixd.psi import CgroupMemory, DiskSpace, PsiMetric, SystemHealth
+from pynixd.psi import CgroupMemory, DiskSpace, HousekeepingState, PsiMetric, SystemHealth
 from pynixd.serde import LogNext
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
@@ -51,7 +51,7 @@ async def _ctx(local: Any, client: Client, interval_ms: int) -> Any:
     request = PynixdHostHealthStreamRequest(interval_ms=interval_ms)
     await request.to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION))
     proxy = SimpleNamespace(
-        ctx=SimpleNamespace(leaving=anyio.Event()),
+        ctx=SimpleNamespace(leaving=anyio.Event(), housekeeping=None),
         r=BytesReader(writer.get_bytes()[8:], "test"),
         version=PROTOCOL_VERSION,
         standard_features=frozenset(),
@@ -139,6 +139,33 @@ async def test_a_builder_that_leaves_says_so(tmp_path: Path) -> None:
             await client.done.wait()
         tg.cancel_scope.cancel()
     assert client.samples[0].leaving
+    assert client.samples[0].housekeeping is None, "a machine with no such work says nothing"
+
+
+@pytest.mark.anyio
+async def test_a_machine_says_what_it_does_after_its_builds(tmp_path: Path) -> None:
+    """When the sample goes, not when it was taken: the machine has to say it before it answers a build."""
+    local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
+    client = Client(wanted=2)
+    ctx = await _ctx(local, client, interval_ms=2000)
+    work = ctx.proxy.ctx.housekeeping = SimpleNamespace(state=HousekeepingState.WORKING, said="")
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
+        with anyio.fail_after(5):
+            await client.first.wait()
+            work.state, work.said = HousekeepingState.DONE, "put big into the bucket"
+            for listener in tuple(local.daemon_client.sample_listeners):
+                listener(SystemHealth(load1=0.7))
+            await client.done.wait()
+        tg.cancel_scope.cancel()
+    assert [(sample.housekeeping, sample.housekeeping_said) for sample in client.samples] == [
+        (HousekeepingState.WORKING, ""),
+        (HousekeepingState.DONE, "put big into the bucket"),
+    ]
+
+
+def test_an_older_controller_reads_the_sample_of_a_newer_machine() -> None:
+    assert HEALTH_JSON.validate_json('{"load1": 0.5, "a_later_field": "x"}').housekeeping is None
 
 
 @pytest.mark.anyio

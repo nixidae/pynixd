@@ -66,6 +66,7 @@ from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .host_rules import HostRuleError, read_host_rules
+from .housekeeping import Housekeeping
 from .large_results import RESULTS, LargeResults, bucket_of_results
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .operation_parts import PartsObserver, time_the_worker_threads
@@ -1826,6 +1827,9 @@ class Server:
             sandbox.recursive = RecursiveNix(self.ctx)
             if (bucket := bucket_of_results(local_store)) is not None and bucket.publish_from is not None:
                 sandbox.large_results = LargeResults(self.ctx, bucket.publish_from, bucket.inputs_from)
+                self.ctx.housekeeping = sandbox.housekeeping = Housekeeping(
+                    sandbox.large_results, sandbox.target.engine.temp_roots
+                )
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)
         if isinstance(local_store, EngineStore):
@@ -1943,6 +1947,9 @@ class Server:
         if self.stall_watchdog is not None:
             self.stall_watchdog.beat()
             self.stall_watchdog.start(asyncio.get_running_loop(), self.ctx.tracing)
+        if self.ctx.housekeeping is not None:
+            # Ends before the database closes, and after the builds.
+            self._singleton_loops.spawn(self.ctx.housekeeping.run)
         self._spawn(self.loop_lag.run)
         self._spawn(self.worker_threads.run)
         self._spawn(self.worker_thread_use.run)

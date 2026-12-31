@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import secrets
 import socket
@@ -44,6 +45,7 @@ from pynixd_store.database import DatabaseError
 from pynixd_store.provisioning_tables import PENDING
 
 from ..coming_builders import PROVISIONED_PREFIX
+from ..psi import HousekeepingState
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
 from ..terms import TERM_FEATURES
@@ -61,6 +63,7 @@ from .decide import (
     decide,
     free_slots,
     pool_of,
+    working_last,
 )
 from .demand import (
     backlogs,
@@ -88,6 +91,7 @@ if TYPE_CHECKING:
     from ..build_queue import QueuedBuild
     from ..builders import Builder
     from ..config import ProvisioningSettings
+    from ..psi import SystemHealth
     from ..scheduler import Scheduler
     from .provider import Machine, Provider
 
@@ -111,6 +115,9 @@ WAITS = "waits for a machine of pool "
 """How each reason of this module starts, as a client reads it."""
 WAITS_FOR_ANY = "waits for a free builder, or for a machine of pool "
 """The same for a build that another store takes too, when all of them are busy."""
+HEARD_AFTER = 1.0
+"""How long after a machine's last build its word that it is done counts: a machine says that it works before it
+answers the build, on another channel of the same connection."""
 LATE_BOOTS = 1.5
 """After how many expected boots a machine that has not joined is late. Of 112 machines that joined on dynhetz by
 2026-12-29, 53 took longer than the one before them in their pool, and 5 took 1.5 times as long."""
@@ -144,6 +151,21 @@ class Coming:
             f"the one that started at {launched} takes longer than the {self.expected:.0f} seconds expected, "
             f"and pynixd ends it after {self.timeout:.0f}"
         )
+
+
+@dataclasses.dataclass(slots=True)
+class AfterBuilds:
+    """What the provisioner knows of a machine's work after its builds. It lives from the machine's join to its end."""
+
+    last_end: float
+    """When its last build ended, a guest too, or when it joined. The end of the build's worker sets it, not a step that sees
+    the machine empty: a step can start before the build ends, and one that hangs sees no short build at all."""
+    word: HousekeepingState | None
+    """What it said last. A machine that says at its registration that it does such work starts as one that works, until
+    its first sample. ``None``: it does no such work, or is older than it."""
+    heard_at: float
+    runs: int = 0
+    """Its builds whose worker has not ended."""
 
 
 def token_sha256(token: str) -> str:
@@ -214,6 +236,7 @@ class Provisioner:
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
+        self._after: dict[StoreId, AfterBuilds] = {}
         self._ending: set[str] = set()
         self._counts_for: dict[BuildId, str] = {}
         """The pool that each build of the last step counts against (:func:`assigned`)."""
@@ -252,6 +275,7 @@ class Provisioner:
         self._scheduler.single_use = lambda store: store.pool in single_use
         self._scheduler.claim = self.claim
         self._scheduler.pool_store_added = self._joined_store
+        self._scheduler.pool_build = self._pool_build
         self._scheduler.pool_refusals = self.refusals
         self._scheduler.placer.sharing.takes_guests = self._takes_guests
         weighted = any(pool.claim_weight is not None for pool in self.pools)
@@ -270,7 +294,11 @@ class Provisioner:
         """The pool whose machine *build* waits for, or None; :func:`claiming_pool`, with this provisioner's state."""
         if self.launches_held or not counts(build):
             return None
-        cooling = self._cooling(self._clock())
+        now = self._clock()
+        cooling = self._cooling(now)
+        held = [one for _, one in self._seen]
+        # A machine that takes no more builds and still works has a place that no other can have.
+        taken = {pool.name: taken.get(pool.name, 0) + working_last(pool, held, now) * pool.slots for pool in self.pools}
         return claiming_pool(self.pools, want_of(build), expected_seconds, self._boots, taken, cooling, free)
 
     def _cooling(self, now: float) -> frozenset[str]:
@@ -381,6 +409,7 @@ class Provisioner:
         cooling = self._cooling(now)
         firsts = list(zip(waiting, assigned(self.pools, waiting, held, now, cooling), strict=True))
         held = [self._retire(row, one, firsts) for row, one in zip(rows, held, strict=True)]
+        self._seen = list(zip(rows, held, strict=True))
         self._counts_for = {
             want.build_id: pool.name
             for want, pool in zip(waiting, assigned(self.pools, waiting, held, now, cooling), strict=True)
@@ -478,6 +507,7 @@ class Provisioner:
                 idle_limit_s=None
                 if one.boot_seconds is None or one.pool not in pools
                 else round(pools[one.pool].idle_limit(one.boot_seconds), 1),
+                housekeeping=None if (after := self._after.get(store_id_of(row.id))) is None else after.word,
             )
             for row, one in self._seen
         ]
@@ -560,7 +590,39 @@ class Provisioner:
             notice=None if machine is None else machine.notice,
             boot_seconds=boot_seconds(row),
             used=self._used(store_id),
+            works_until=self._works_until(row, now),
         )
+
+    def _works_until(self, row: InstanceRow, now: float) -> float | None:
+        """:attr:`Held.works_until`. A machine whose samples stopped counts by its last word."""
+        after = self._after.get(store_id_of(row.id))
+        pool = next((pool for pool in self.pools if pool.name == row.pool), None)
+        if after is None or after.word is None or pool is None or not pool.housekeeping_seconds:
+            return None
+        if after.runs:
+            return now + pool.housekeeping_seconds
+        if after.word is HousekeepingState.DONE and after.heard_at >= after.last_end + HEARD_AFTER:
+            return None
+        until = after.last_end + pool.housekeeping_seconds
+        return until if now < until else None
+
+    def _pool_build(self, store_id: StoreId, change: int) -> None:
+        """A build's worker started on a store (1), or ended there (-1)."""
+        if (after := self._after.get(store_id)) is not None:
+            after.runs += change
+            after.last_end = self._clock()
+
+    def _heard(self, store_id: StoreId, health: SystemHealth) -> None:
+        """Take what a sample says of the machine's work after its builds."""
+        if (after := self._after.get(store_id)) is None:
+            return
+        before, after.word, after.heard_at = after.word, health.housekeeping, self._clock()
+        if after.word is HousekeepingState.WORKING:
+            return
+        if before is HousekeepingState.WORKING and health.housekeeping_said:
+            log.info("provisioning_housekeeping", store_id=store_id, said=health.housekeeping_said)
+        if any(one.store_id == store_id and one.works_until is not None for _, one in self._seen):
+            self.wake()
 
     def _takes_guests(self, store_id: StoreId) -> bool:
         """Whether a guest may still start on the machine: not past its idle time, which a guest does not renew."""
@@ -605,6 +667,8 @@ class Provisioner:
                 deadlines.append(one.launched_at + pool.launch_timeout - now)
             elif one.idle_since is not None and not one.builds:
                 deadlines.append(one.idle_since + pool.idle_limit(one.boot_seconds) - now)
+            if one.works_until is not None:
+                deadlines.append(one.works_until - now)
         deadlines.extend(one.late_at - now for one in self._coming.values())
         deadlines.extend(at - now for proof in self._proofs.values() if (at := proof.next_change(now)) is not None)
         # One that is past gives no deadline: it would end every wait at once. A machine that something keeps is past its
@@ -686,7 +750,8 @@ class Provisioner:
                 and one.notice is None
                 and not one.retiring
             ]
-            full = len(lasting) >= pool.max_instances and not any(free_slots(pool, one) >= least for one in lasting)
+            places = pool.max_instances - working_last(pool, held, self._clock())
+            full = len(lasting) >= places and not any(free_slots(pool, one) >= least for one in lasting)
             if wants and full and pool.name not in decision.launch:
                 await self._tell_waiting(
                     pool.name, f"it may have {pool.max_instances} at once, and each one is at work", pressed=False
@@ -777,6 +842,7 @@ class Provisioner:
             await self._tables.ended(row.id, reason, at_ms=self._ms())
             self._back_off(row, reason)
             self._idle_since.pop(row.id, None)
+            self._after.pop(store_id_of(row.id), None)
             self._draining.discard(row.id)
             self._retiring.discard(row.id)
             self._launched_at.pop(store_id_of(row.id), None)
@@ -851,7 +917,11 @@ class Provisioner:
             store_id,
             frozenset() if pool is None else pool.mandatory_features,
             # The machine's own guard must not end it while a build ahead keeps it.
-            Lease(idle_seconds=max(idle, pool_or_none.launch_ahead_seconds), boot_seconds=boot),
+            Lease(
+                idle_seconds=max(idle, pool_or_none.launch_ahead_seconds),
+                boot_seconds=boot,
+                housekeeping_seconds=pool_or_none.housekeeping_seconds or None,
+            ),
             pool=row.pool,
             fetch_fixed_inputs_from=self._fetch_fixed_inputs_from.get(row.pool),
             downloads_results=row.pool in self._keeps_results,
@@ -860,6 +930,9 @@ class Provisioner:
     def _joined_store(self, store: Builder) -> None:
         now = self._clock()
         launched_at = self._launched_at.pop(store.store_id, now)
+        does_it = store.store.works_after_builds
+        self._after[store.store_id] = AfterBuilds(now, HousekeepingState.WORKING if does_it else None, now)
+        store.store.sample_listeners.add(functools.partial(self._heard, store.store_id))
         if store.pool is None or (proof := self._proofs.get(store.pool)) is None:
             return
         lacks = proof.joined(store.store_id, store.feature_matrix, launched_at, now)

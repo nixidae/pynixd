@@ -7,7 +7,8 @@ import dataclasses
 import itertools
 import json
 import os
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import pytest
@@ -42,6 +43,7 @@ from pynixd.provisioning.provider import (
 )
 from pynixd.provisioning.provisioner import Provisioner, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
+from pynixd.psi import HousekeepingState, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
 from pynixd.system_features import with_terms
@@ -305,6 +307,239 @@ async def test_an_idle_builder_ends_after_its_idle_time(world: _World) -> None:
     assert world.provider.terminated == [launched.provider_id]
     assert world.removed == [store_id]
     assert await world.records.provisioned.live() == []
+
+
+@pytest.fixture
+async def working(tmp_path: Path) -> AsyncIterator[_Working]:
+    """A pool whose machines work after their builds, with one machine that ran its build."""
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    bucket = ImpureCacheBucketSpec(url="s3://cache/pool?region=eu-north-1", publish_from=1000)
+    plugins: list[BuiltinPluginSpec] = [ImpureCachePluginSpec(kind="impure-cache", bucket=bucket)]
+    async with db:
+        world = _World(db, scheduler, _Provider(), derivation_plugins=plugins)
+        scheduler.add_dynamic_feature("aarch64-linux")
+        await world.wait_for("1")
+        await world.provisioner.step()
+        [launched] = world.provider.machines_.values()
+        joined = await world.provisioner.join(world.ticket(launched.provider_id).token)
+        assert joined is not None
+        assert joined.lease is not None
+        assert joined.lease.housekeeping_seconds == 600.0
+        machine = MockStore(joined.store_id, feature_matrix={"aarch64-linux": set()})
+        builder = SimpleNamespace(
+            store_id=joined.store_id, store=machine, pool="arm", feature_matrix={"aarch64-linux": set()}
+        )
+        world.provisioner.attach()
+        world.provisioner._joined_store(cast("Any", builder))
+        await world.finish_all()
+        await world.provisioner.step()
+        yield _Working(world, machine)
+
+
+@dataclasses.dataclass
+class _Working:
+    world: _World
+    machine: MockStore
+
+    async def says(self, state: HousekeepingState | None, said: str = "") -> None:
+        """One sample of the machine, then a step."""
+        for listener in tuple(self.machine.sample_listeners):
+            listener(SystemHealth(housekeeping=state, housekeeping_said=said))
+        await self.world.provisioner.step()
+
+    async def after(self, seconds: float) -> bool:
+        """Whether the machine has ended *seconds* later."""
+        self.world.now += seconds
+        await self.world.provisioner.step()
+        return bool(self.world.provider.terminated)
+
+
+async def test_a_machine_ends_when_it_is_idle_and_says_that_its_work_is_done(working: _Working) -> None:
+    await working.says(HousekeepingState.WORKING)
+    assert not await working.after(61)
+    [row] = working.world.provisioner.report()
+    assert row.housekeeping == "working"
+    with capture_logs() as logs:
+        await working.says(HousekeepingState.DONE, "put big into the bucket")
+    assert working.world.provider.terminated, "it waits for nothing more"
+    [entry] = [entry for entry in logs if entry["event"] == "provisioning_housekeeping"]
+    assert entry["said"] == "put big into the bucket"
+
+
+async def test_a_machine_that_ended_leaves_nothing_behind(working: _Working) -> None:
+    """Also when a last sample comes after its end."""
+    working.world.now += 2
+    await working.says(HousekeepingState.DONE)
+    assert await working.after(61)
+    assert working.world.provisioner._after == {}
+    await working.says(HousekeepingState.WORKING)
+    assert working.world.provisioner._after == {}
+
+
+async def test_the_work_adds_no_time_to_the_idle_time(working: _Working) -> None:
+    await working.says(HousekeepingState.WORKING)
+    working.world.now += 5
+    await working.says(HousekeepingState.DONE)
+    assert not await working.after(54)
+    assert await working.after(2)
+
+
+async def test_the_change_wakes_the_provisioner(working: _Working) -> None:
+    await working.says(HousekeepingState.WORKING)
+    await working.after(61)
+    working.world.provisioner._wake = anyio.Event()
+    for state in (HousekeepingState.WORKING, HousekeepingState.DONE):
+        assert not working.world.provisioner._wake.is_set()
+        for listener in tuple(working.machine.sample_listeners):
+            listener(SystemHealth(housekeeping=state))
+    assert working.world.provisioner._wake.is_set()
+
+
+async def test_a_word_from_before_the_answer_does_not_count(working: _Working) -> None:
+    """The machine said that it is done, and then a build left a note: the next sample tells."""
+    await working.says(HousekeepingState.DONE)
+    assert not await working.after(61)
+    await working.says(HousekeepingState.DONE)
+    assert working.world.provider.terminated
+
+
+async def test_a_word_counts_a_second_after_the_last_build(working: _Working) -> None:
+    await working.world.provisioner.step()
+    working.world.now += 0.9
+    await working.says(HousekeepingState.DONE)
+    assert not await working.after(61), "it can be from before the note"
+    await working.says(HousekeepingState.DONE)
+    assert working.world.provider.terminated
+
+
+async def test_a_word_a_second_after_the_last_build_is_enough(working: _Working) -> None:
+    await working.world.provisioner.step()
+    working.world.now += 1.0
+    await working.says(HousekeepingState.DONE)
+    assert await working.after(60)
+
+
+async def test_a_build_that_waits_for_a_working_machine_reads_that_the_pool_is_full(working: _Working) -> None:
+    """The machine takes no more builds. Without a word the client would think that one comes."""
+    world = working.world
+    world.provisioner._proofs["arm"].predicted = dataclasses.replace(
+        world.provisioner._proofs["arm"].predicted, max_instances=1
+    )
+    await working.says(HousekeepingState.WORKING)
+    [row] = await world.records.provisioned.live()
+    world.provisioner._retiring.add(row.id)
+    build = await world.want("2", 100, request_id=8)
+    await world.provisioner.step()
+    assert world.provider.launches == 1
+    assert b"it may have 1 at once, and each one is at work" in build.log_bytes()
+
+
+async def test_a_short_build_that_no_step_saw_makes_an_earlier_word_old(working: _Working) -> None:
+    """A step can hang in a launch or a listing while the build starts and ends, or read its clock before the end."""
+    world = working.world
+    world.now += 2
+    await working.says(HousekeepingState.DONE)
+    world.now += 60
+    world.scheduler.pool_build(working.machine.store_id, 1)
+    world.now += 0.5
+    world.scheduler.pool_build(working.machine.store_id, -1)
+    assert not await working.after(1), "the note of that build is lost"
+    world.now += 1
+    await working.says(HousekeepingState.DONE)
+    assert world.provider.terminated
+
+
+async def test_a_build_whose_worker_has_not_ended_keeps_the_machine(working: _Working) -> None:
+    """The queue forgets a build shortly before its worker ends."""
+    world = working.world
+    world.now += 2
+    await working.says(HousekeepingState.DONE)
+    world.scheduler.pool_build(working.machine.store_id, 1)
+    assert not await working.after(61)
+    await working.says(HousekeepingState.DONE)
+    assert not world.provider.terminated
+
+
+async def test_a_new_machine_that_has_not_spoken_yet_counts_as_one_that_works(working: _Working) -> None:
+    """It may upload late as soon as it has its lease, and its first sample can come after its first build."""
+    working.machine.works_after_builds = True
+    builder = SimpleNamespace(
+        store_id=working.machine.store_id, store=working.machine, pool="arm", feature_matrix={"aarch64-linux": set()}
+    )
+    working.world.provisioner._joined_store(cast("Any", builder))
+    assert not await working.after(61)
+    await working.says(HousekeepingState.DONE)
+    assert working.world.provider.terminated
+
+
+async def test_a_pool_whose_machine_works_and_takes_no_build_claims_none(working: _Working) -> None:
+    """The build would wait for a place of the pool while a store outside it is free."""
+    provisioner = working.world.provisioner
+    weighted = dataclasses.replace(provisioner._proofs["arm"].predicted, max_instances=1, claim_weight=1.0)
+    provisioner._proofs["arm"].predicted = weighted
+    provisioner._boots["arm"] = 30.0
+    build = await working.world.want("2", 1000, request_id=8)
+    await working.says(HousekeepingState.WORKING)
+    assert provisioner.claim(build, 1000.0, {}, frozenset()) == "arm"
+    [row] = await working.world.records.provisioned.live()
+    provisioner._retiring.add(row.id)
+    await provisioner.step()
+    assert provisioner.claim(build, 1000.0, {}, frozenset()) is None
+
+
+async def test_the_scheduler_tells_the_start_and_the_end_of_each_worker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[tuple[StoreId, int]] = []
+    world.scheduler.pool_build = lambda store_id, change: told.append((store_id, change))
+    build = await world.want("1", 1)
+    store = StoreId("rented")
+
+    async def fails(*_: object) -> None:
+        assert told == [(store, 1)]
+        raise OSError("the build is lost")
+
+    async def placed(*_: object) -> None:
+        pass
+
+    monkeypatch.setattr(world.scheduler.executor, "run", fails)
+    monkeypatch.setattr(build, "tell_placed", placed)
+    async with world.scheduler.workers():
+        world.scheduler._spawn_worker(build, cast("Any", SimpleNamespace(store_id=store, pool="arm")))
+        with anyio.fail_after(5):
+            while len(told) < 2:
+                await anyio.sleep(0.005)
+    assert told == [(store, 1), (store, -1)]
+
+
+async def test_samples_that_stop_keep_the_machine_for_a_limited_time(working: _Working) -> None:
+    await working.says(HousekeepingState.WORKING)
+    assert not await working.after(590)
+    assert await working.after(11)
+
+
+async def test_a_machine_that_always_works_ends_too(working: _Working) -> None:
+    for _ in range(59):
+        await working.says(HousekeepingState.WORKING)
+        assert not await working.after(10)
+    await working.says(HousekeepingState.WORKING)
+    assert await working.after(11)
+
+
+async def test_an_older_machine_ends_as_before(working: _Working) -> None:
+    await working.says(None)
+    assert await working.after(61)
+
+
+async def test_the_step_comes_back_when_the_time_for_the_work_ends(working: _Working) -> None:
+    await working.says(HousekeepingState.WORKING)
+    working.world.now += 590
+    assert await working.world.provisioner.step() <= 10.1
 
 
 @dataclasses.dataclass

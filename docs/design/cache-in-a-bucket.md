@@ -138,7 +138,7 @@ The prepared source is a result of the pool itself. The controller often does no
 sends the build of it to the new machine. Two small changes make that build a download:
 
 1. **A machine publishes.** When a build passes and an output has at least `publish_from` bytes (1 GB), the builder writes it to its binary cache in the
-   bucket, before it answers. The other outputs of the same build go too, as a machine that lacks one of them has to build. So does each path of their closure that no other cache of the machine has: a machine takes a path only with all its
+   bucket, after it answered: [the housekeeping](shared-pool-store.md#housekeeping) keeps the machine until that is done. Under an older controller, or with `housekeeping_seconds = 0`, it writes before the answer. The other outputs of the same build go too, as a machine that lacks one of them has to build. So does each path of their closure that no other cache of the machine has: a machine takes a path only with all its
    references. The prepared source has 15 such references, 3.3 GB, compilers among them (2026-12-30). For the prepared source this is once for each Chromium version, about a minute.
    An engine build has an output of 0.3 GB, so an edit writes nothing here.
 2. **The controller asks for the result first.** At the start of `prepare_build`, before any input moves, it asks a machine of a pool whether it has the outputs. No other builder is asked: a

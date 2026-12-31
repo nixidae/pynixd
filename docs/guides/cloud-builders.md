@@ -226,7 +226,9 @@ it. A check with `--rebuild` starts none.
 
 - **It is idle.** The limit is the time that the machine took to join, but at least
   `idle_seconds`, 300 by default. `idle_max_seconds` caps it. A machine that holds an
-  output for a request that still runs is not idle. A pool with `min_instances` keeps
+  output for a request that still runs is not idle. A machine that still writes large
+  results or inputs into [the bucket](#keep-large-results-there-too) ends when that is done, and at the latest
+  `housekeeping_seconds` after its last build, 600 by default. A pool with `min_instances` keeps
   that many machines up with no build.
 - **pynixd stops or restarts.** It ends all its machines, and the builds on them stop.
   While a machine runs, or a build waits for one with `pynixd-pool-only` or a rule, an
@@ -469,13 +471,17 @@ bucket = {
 };
 ```
 
-A result of at least that size goes below `results/` in the bucket before the build ends. The
+A result of at least that size goes below `results/` in the bucket when the machine has built
+nothing for 5 seconds. No build waits for it, and the machine ends after it. The
 other outputs of the build go with it, and the paths that they refer to, if no other cache of
 the machine has them. A new machine
 downloads the result in place of a build, and the log of the build says so. This is for a
 large result that other builds of the pool need, such as a prepared source tree.
 
-- **Each large result takes longer to build**, an estimated 1.5 minutes for 17 GB. Five minutes is the most.
+- **The machine runs longer**, an estimated 1.5 minutes for 17 GB. `housekeeping_seconds` of the pool is
+  the most, 600 by default. With 0 a result goes up before its build ends, and the build waits for it.
+- **pynixd's log says what went up**, in `provisioning_housekeeping`.
+- **A machine that AWS takes back in that time loses the upload.** You have the result already.
 - **A bucket that fails costs that result, and no build.** The next machine builds it again.
 - **pynixd deletes nothing here.** Give the bucket a rule that deletes objects below `results/`
   after a time, such as 30 days. A result that is gone is built again.
@@ -494,7 +500,7 @@ inputs_from = 16000000; # 16 MB
 
 - **Only an input that somebody vouches for goes there**: one with a signature or a content
   address. For what you built yourself, set `secret-key-files` in your own pynixd.
-- **The first build with a new input takes up to a minute longer.** The log of the build says so.
+- **An input goes up after the build**, as a large result does.
 - **Each later machine of the pool can take the input, for any client.** Do not set it in a pool
   whose clients may not see each other's inputs.
 
