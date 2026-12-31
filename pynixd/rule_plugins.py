@@ -6,7 +6,7 @@ from itertools import filterfalse
 from typing import TYPE_CHECKING, Final
 
 from pynixd_store.builder.impure_cache import KEY_ATTRIBUTE
-from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE, is_extra
+from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE, SHARED_TREE, is_extra
 
 from .routes import RouteError
 from .system_features import SystemFeature
@@ -14,9 +14,26 @@ from .system_features import SystemFeature
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from pynixd_store.builder.plugin import SavedTree
+
     from .routes import DrvFacts
 
 _BUILT_IN: Final = frozenset({CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE})
+
+
+def check_tree(tree: SavedTree, features: Collection[str], *, offered: bool | None) -> None:
+    """Raises :exc:`RouteError` for a build with *features*, of its derivation and of a rule, that cannot use *tree*.
+
+    *offered*: whether this host, a builder or a pool keeps trees with names, or ``None`` when nobody can tell now.
+    """
+    if IMPURE_CACHE_FEATURE not in features:
+        raise RouteError(
+            f"'sandbox.tree' needs a build with the plugin '{IMPURE_CACHE_FEATURE}', which a rule gives it with 'sandbox.plugins'"
+        )
+    if tree != SHARED_TREE and offered is False:
+        raise RouteError(
+            f"no builder and no pool can give the build {tree.words()}: only a plugin '{IMPURE_CACHE_FEATURE}' with a 'bucket' keeps trees with names"
+        )
 
 
 def added_plugins(

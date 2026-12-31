@@ -31,7 +31,7 @@ from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.cgroup import limits_memory, size_words
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.env import read_builder_attrs
-from pynixd_store.builder.plugin import Lasting, PluginContext, PluginError
+from pynixd_store.builder.plugin import IMPURE_CACHE_FEATURE, SHARED_TREE, Lasting, PluginContext, PluginError
 from pynixd_store.builder.runner import RunnerSandbox
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere, SandboxPath
 from pynixd_store.builder.sibling import SiblingSandbox
@@ -294,7 +294,8 @@ class SandboxBuilder:
             return frozenset()
         memory = {capabilities.MEMORY_LIMIT_FEATURE} if limits_memory() else set[str]()
         plugins = {capabilities.RULE_PLUGINS_FEATURE} if self.plugins.features else set[str]()
-        return frozenset(memory | plugins)
+        trees = {capabilities.TREE_NAMES_FEATURE} if closed_buckets(self.plugins) else set[str]()
+        return frozenset(memory | plugins | trees)
 
     def _with_own_settings(self, settings: BuildSettings) -> BuildSettings:
         """*settings* with what pynixd's own settings say: the features of the plugins, those of the terms and the
@@ -303,7 +304,7 @@ class SandboxBuilder:
         layout = self.target.engine.layout
         if settings.sandbox == "false" and layout.store_dir == layout.real_store_dir:
             # No build here has a place for a plugin. One that a derivation requires may do without the sandbox.
-            granted -= {capabilities.RULE_PLUGINS_FEATURE}
+            granted -= {capabilities.RULE_PLUGINS_FEATURE, capabilities.TREE_NAMES_FEATURE}
         # Nix's settings cannot grant what this sandbox does not hold.
         declared = settings.system_features - TERM_FEATURES
         closed = closed_buckets(self.plugins)
@@ -357,6 +358,11 @@ class SandboxBuilder:
                 )
             if terms.unsigned and any(o.kind in UNKNOWN_PATH_KINDS for o in request.derivation.outputs.values()):
                 return "nobody may sign what a plugin of a rule made, and this needs outputs with paths known before the build"
+        if terms.tree is not None and (
+            capabilities.TREE_NAMES_FEATURE not in self.term_features
+            or all(plugin.feature != IMPURE_CACHE_FEATURE for plugin in plugins)
+        ):
+            return f"a rule gives the build {terms.words()}, and this store cannot do that"
         off = next((plugin for plugin in plugins if plugin.feature not in self.plugin_features), None)
         return None if off is None else f"the plugin {off.name} builds nothing in a pod's container"
 
@@ -530,6 +536,7 @@ class SandboxBuilder:
         if not answers_for(request):
             settings = dataclasses.replace(settings, secret_key_files=(), post_build_hook="")
         own_limit = False
+        tree = terms.tree or SHARED_TREE
         await activity.start()
         self.running += 1
         try:
@@ -555,6 +562,7 @@ class SandboxBuilder:
                         plugins=self.plugins.for_build(request.derivation, terms.plugins),
                         plugins_by_rule=terms.plugins,
                         lasting=lasting,
+                        tree=tree,
                         most_memory=most_memory,
                     )
                     if (
@@ -566,6 +574,7 @@ class SandboxBuilder:
                             request, ((name, info.path) for name, info in built.outputs.items()), settings
                         )
                     lasting.passed = built.status is BuildResultStatus.BUILT
+                    lasting.failed = bool(used) and not lasting.passed
                 own_limit = most_memory is not None and bool(used) and used[-1].own_limit_hits > 0
                 # Under a floor the builds share one limit: again at once beside the others, it would meet the same.
                 shared = self.target.daemon_client.memory_floor is not None and self.running > 1 and not own_limit
@@ -580,6 +589,8 @@ class SandboxBuilder:
                     )
                 )
                 settings = dataclasses.replace(settings, build_cores=cores)
+                # It started from nothing once, and goes on with what it made.
+                tree = dataclasses.replace(tree, empty=False)
             if self.target.daemon_client.memory_floor is not None and not own_limit:
                 built = out_of_room(built, used)
             # Inside `actBuild`, which the goal keeps until it ends (`derivation-building-goal.cc:1079`).

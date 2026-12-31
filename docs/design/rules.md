@@ -147,7 +147,7 @@ no client, asks none. Three kinds of builds never come to a rule, as today:
 - `builtin:fetchurl` and its like.
 
 **One answer from several rules.** pynixd asks the files in their order, and then the client's rule. The keys are in groups: the **place** (`pool` or `builders`), the
-**limits**, the **sandbox**. For the place and the sandbox, the last rule that gives any key of the group decides the whole group. So a place never has halves of two rules. Each [limit](#limits) is decided for itself. `null` is the same as no key.
+**limits**, the **sandbox**. For the place, the last rule that gives any key of the group decides the whole group, so a place never has halves of two rules. Each [limit](#limits) is decided for itself, and so are `sandbox.plugins`, as one list, and each key of [`sandbox.tree`](named-trees.md). `null` is the same as no key.
 pynixd checks a pool after this: one that nobody gets does not fail a build. A rule that raises fails the build, wherever it stands in the order.
 
 **Who wins about the place**: the client's rule, then the client's session (`builders`, `pynixd-pool`, `pynixd-pool-only`), then the host's rules, then pynixd. The nearer

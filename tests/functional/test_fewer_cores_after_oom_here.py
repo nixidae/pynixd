@@ -6,7 +6,9 @@ OOM kill in its cgroup until the build runs on 2 cores, and then a failure of an
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -16,31 +18,48 @@ from pynixd import Server
 from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.serde import BuildResultStatus, LogNext
 from pynixd.store import Store, local_store_for
+from pynixd.system_features import with_terms
 from pynixd.terms import Terms
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
+from pynixd_store.builder.plugin import SavedTree
 from pynixd_store.builder.usage import BuildUsage, UsageSource
 from tests._conftest.execution import request, sandbox_settings
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from nix_daemon_protocol.logs import LogMessage
+    from pynixd_store.builder.plugin import Lasting
     from pynixd_store.builder.settings import BuildSettings
 
 
 TERMS = Terms(memory=100 << 20)
+CLEAN = SavedTree("clean", empty=True)
 
 
 async def test_the_oom_killer_halves_the_cores_until_another_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran_with: list[int] = []
+    trees: list[SavedTree] = []
+    ends: list[tuple[bool, bool]] = []
+
+    @contextlib.asynccontextmanager
+    async def until_the_end(lasting: Lasting) -> AsyncIterator[None]:
+        yield
+        ends.append((lasting.passed, lasting.failed))
 
     async def build(*args: Any, **kwargs: Any) -> LocalBuildResult:
         settings: BuildSettings = args[3]
         ran_with.append(settings.build_cores)
+        trees.append(kwargs["tree"])
+        assert len(ends) == len(ran_with) - 1, (
+            "a lock of a plugin is free before the next start waits for those of the outputs"
+        )
+        await kwargs["lasting"].enter_async_context(until_the_end(kwargs["lasting"]))
         oom = settings.build_cores > 2
         kwargs["on_usage"](
             BuildUsage(
@@ -77,9 +96,12 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
 
     async with Server(stores=stores, ssh_port=None, http_port=None):
         settings = dataclasses.replace(sandbox_settings(), build_cores=8)
-        resp = await sandbox.build_here(request("oom"), settings, on_log, 3, None)
+        asked = with_terms(request("oom"), Terms(tree=CLEAN))
+        resp = await sandbox.build_here(asked, settings, on_log, 3, None)
 
     assert ran_with == [8, 4, 2]
+    assert ends == [(False, True)] * 3
+    assert trees == [CLEAN, replace(CLEAN, empty=False), replace(CLEAN, empty=False)], "it starts from nothing once"
     assert resp.result.status == BuildResultStatus.PERMANENT_FAILURE
     assert resp.result.resources.cores == 2
     assert resp.result.resources.killed_cores == 4

@@ -33,7 +33,7 @@ from pydantic_settings import (
 )
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE
+from pynixd_store.builder.capabilities import MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE, TREE_NAMES_FEATURE
 from pynixd_store.builder.extra import SET_BY_PYNIXD, target_refusal
 from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, EXTRA_PREFIX, IMPURE_CACHE_FEATURE, overlap
 from pynixd_store.builder.settings import UNSANDBOXED_FEATURE, enforcement_error
@@ -2261,12 +2261,13 @@ class ProvisioningPoolSettings(BaseModel):
     @property
     def all_features(self) -> set[str]:
         """`features` and the features of `derivation_plugins` and `allow_no_chroot`, and those of the terms that a machine of
-        this pool can hold: a memory limit on Linux, and the plugins of a rule."""
+        this pool can hold: a memory limit on Linux, the plugins of a rule, and a tree that a rule names."""
         limits = {MEMORY_LIMIT_FEATURE} if any(system.endswith("-linux") for system in self.systems) else set[str]()
         plugins = {spec.feature for spec in self.derivation_plugins}
-        return (
-            set(self.features) | plugins | ({RULE_PLUGINS_FEATURE} if plugins else set()) | self._unsandboxed | limits
-        )
+        by_rule = {RULE_PLUGINS_FEATURE} if plugins else set[str]()
+        if any(isinstance(spec, ImpureCachePluginSpec) and spec.bucket is not None for spec in self.derivation_plugins):
+            by_rule.add(TREE_NAMES_FEATURE)
+        return set(self.features) | plugins | by_rule | self._unsandboxed | limits
 
     @property
     def keeps_results(self) -> bool:

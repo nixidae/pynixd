@@ -74,7 +74,7 @@ from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
 from .system_features import KNOWN_FEATURES, derivation_features, effective_required_features
-from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, Terms
+from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, TREE_NAMES_FEATURE, Terms
 from .unvouched import UnvouchedPaths
 
 if TYPE_CHECKING:
@@ -318,17 +318,34 @@ class Scheduler:
             RULE_PLUGINS_FEATURE in features for features in self.local_store.feature_matrix.values()
         ):
             found |= sandbox.plugin_features
+        for features in self._features_of_builders():
+            if RULE_PLUGINS_FEATURE in features:
+                # A builder names its labels and its plugins alike.
+                found |= features - KNOWN_FEATURES - TERM_FEATURES
+        return None if self._a_builder_is_silent() else frozenset(found)
+
+    def names_trees(self) -> bool | None:
+        """Whether this host, a builder or a pool keeps the trees of ``impure-cache`` by name. ``None`` while a builder that has
+        not said it could be the one."""
+        pools = (pool.all_features for pool in self.ctx.settings.provisioning.pools)
+        here = self.local_store.feature_matrix.values()
+        if any(TREE_NAMES_FEATURE in features for features in (*pools, *here, *self._features_of_builders())):
+            return True
+        return None if self._a_builder_is_silent() else False
+
+    def _features_of_builders(self) -> list[set[str]]:
+        """For each builder and each of its systems. Not this host, and not the pools."""
         matrices = [store.feature_matrix for store_id, store in self.stores.items() if store_id != LOCAL_STORE_ID]
-        for matrix in [*matrices, self.coming.known()]:
-            for features in matrix.values():
-                if RULE_PLUGINS_FEATURE in features:
-                    # A builder names its labels and its plugins alike.
-                    found |= features - KNOWN_FEATURES - TERM_FEATURES
+        return [features for matrix in (*matrices, self.coming.known()) for features in matrix.values()]
+
+    def _a_builder_is_silent(self) -> bool:
+        """A builder of the settings has not said what it has."""
         builders = {
-            StoreId(name) for name, spec in settings.stores.items() if name != LOCAL_STORE_ID and not spec.no_schedule
+            StoreId(name)
+            for name, spec in self.ctx.settings.stores.items()
+            if name != LOCAL_STORE_ID and not spec.no_schedule
         }
-        silent = any(name not in self.stores or not self.stores[name].feature_matrix for name in builders)
-        return None if silent else frozenset(found)
+        return any(name not in self.stores or not self.stores[name].feature_matrix for name in builders)
 
     def builder_for(self, store: ScheduledStore, builds_into: Store) -> Builder:
         """The builder of *store*, made on first sight; another store object under a known id is another builder."""

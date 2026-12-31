@@ -90,7 +90,7 @@ from .outputs import (
     place_outputs,
     scratch_paths,
 )
-from .plugin import PluginBuild, PluginError, SandboxShape
+from .plugin import SHARED_TREE, PluginBuild, PluginError, SandboxShape
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
 from .settings import ENFORCED_RULE, ONLY_NO_CHROOT_RULE, SandboxPath, no_chroot_refusal
@@ -110,7 +110,7 @@ if TYPE_CHECKING:
     from .buildlog import Output
     from .darwin_vm import DarwinBuildVm
     from .outputs import Collected
-    from .plugin import DerivationPlugin, Lasting, SandboxAdditions
+    from .plugin import DerivationPlugin, Lasting, SandboxAdditions, SavedTree
     from .restriction import ActionServer, RecursiveServer
     from .settings import BuildSettings, ExternalBuilder
     from .usage import BuildUsage, UsageSample
@@ -847,6 +847,7 @@ async def build(
     plugins: tuple[DerivationPlugin, ...] = (),
     plugins_by_rule: tuple[str, ...] = (),
     lasting: Lasting | None = None,
+    tree: SavedTree = SHARED_TREE,
     most_memory: int | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
@@ -866,7 +867,8 @@ async def build(
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
     *plugins* are the derivation plugins of the build (``plugin.py``): each may refuse the build, relax the sandbox, and add
     to it. *plugins_by_rule*: the features of those that *drv* does not require itself. *lasting* gets what a plugin holds until the
-    outputs are registered; the caller ends it, and says there whether the build passed.
+    outputs are registered; the caller ends it, and says there whether the build passed. *tree* is what a rule says about the saved
+    tree of ``impure-cache``.
     *most_memory* is the most bytes that the build has together. Only a cgroup of this machine holds a build to it, so a
     build that runs elsewhere, or gets no cgroup, fails.
     """
@@ -1250,9 +1252,11 @@ async def build(
             say=say,
             synced=settings.fsync_store_paths or syncs_each_path(engine, await engine.settings()),
             ca_file=settings.transfer.ssl_cert_file,
+            tree=tree,
         )
         # What a rule asks for is wrong on each machine: a `MiscFailure` would try the next one, and rent it.
-        refused_status = BuildResultStatus.PERMANENT_FAILURE if plugins_by_rule else BuildResultStatus.MISC_FAILURE
+        by_rule = bool(plugins_by_rule) or tree != SHARED_TREE
+        refused_status = BuildResultStatus.PERMANENT_FAILURE if by_rule else BuildResultStatus.MISC_FAILURE
         if plugins_by_rule and (external is not None or not plugin_build.on_host):
             names = " and ".join(f"'{feature}'" for feature in plugins_by_rule)
             return LocalBuildResult(refused_status, show_error(f"{NO_PLUGIN_FROM_A_RULE} {names}"))

@@ -99,7 +99,8 @@ Each of these is a decision with its reason. A report about one needs something 
   address with the credentials of the role. A build itself cannot ask for them: only root reaches the metadata service. So such a role gets one prefix
   of one bucket, and nothing that a client may not read. A bucket that the plugin `impure-cache` keeps its trees in is closed to such a download.
 - *Each machine with the bucket of a pool can write each tree in it* (`bucket` of `impure-cache`). A machine that somebody took over can leave a bad tree, and later builds of the pool
-  use it. That is so with a store volume too. The trees are for trusted clients, and only the machines of the pool read them. A pack is unpacked in a namespace
+  use it. That is so with a store volume too. The trees are for trusted clients, and only the machines of the pool read them. A rule can name a tree (`sandbox.tree`). A name is no
+  permission: each trusted client can start from each tree and replace it, as it can with the shared one. A pack is unpacked in a namespace
   that has nothing but the tree, so it changes no other file. It can fill the disk or the memory of a machine of the pool, whose builds then fail ([the design](design/cache-in-a-bucket.md)).
 - *Each machine with the bucket of a pool can write each large result in it* (`bucket.publish_from`). The other machines of the pool take these paths without a
   signature, for any client's build: a key on each machine would prove nothing about a machine that somebody took over. The controller takes such a path from a

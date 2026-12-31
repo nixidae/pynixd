@@ -10,7 +10,6 @@ import socket
 import stat
 import sys
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,12 +22,12 @@ from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.config import ImpureCacheBucketSpec, ImpureCachePluginSpec, ProvisioningPoolSettings
 from pynixd.plugins import closed_buckets, derivation_plugins
-from pynixd.tree_objects import S3Objects, S3Trees
+from pynixd.tree_objects import S3Objects
 from pynixd_store.builder import impure_cache, tree_bucket, tree_worker
 from pynixd_store.builder.impure_cache import ImpureCachePlugin, caches, close_key, delete_cache, open_key
-from pynixd_store.builder.plugin import Lasting, PluginBuild, PluginContext, PluginError
+from pynixd_store.builder.plugin import PluginBuild, PluginContext, PluginError
 from pynixd_store.builder.tree_bucket import Head, Mark, Programs, TreeBucket, TreeFault, read_mark, write_mark
-from tests._conftest.signed_bucket import signed_bucket
+from tests._conftest.tree_machine import KEY, MARK, machine_at as _machine, tree_bucket_server, tree_url as _url
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -37,80 +36,12 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.skipif(os.uname().sysname != "Linux", reason="the workers live in Linux namespaces")
 
-KEY = "k"
 NOW = time.time()
-MARK = "PYNIXD_TEST_OF_THE_WORKER"
-
-
-def _url(endpoint: str) -> str:
-    return f"s3://cache/pool?region=us-east-1&endpoint={endpoint}"
-
-
-@dataclass
-class Machine:
-    """One machine of a pool: its own trees, and the bucket that it shares with the others."""
-
-    root: Path
-    trees: TreeBucket
-    said: list[str] = field(default_factory=list)
-    system: str = "x86_64-linux"
-
-    @property
-    def here(self) -> Path:
-        return self.root / KEY
-
-    @property
-    def tree(self) -> Path:
-        return self.here / "tree"
-
-    @contextlib.asynccontextmanager
-    async def build(self, *, passed: bool = True, synced: bool = False) -> AsyncIterator[Path]:
-        """A build with the key, as ``sandbox_builder.py`` and ``local.py`` run one."""
-
-        async def say(text: str) -> None:
-            self.said.append(text)
-
-        async with Lasting() as lasting:
-            drv = BasicDerivation(
-                outputs={},
-                input_srcs=set(),
-                platform=self.system,
-                builder="/bin/sh",
-                args=[],
-                env={"impureCacheKey": KEY},
-            )
-            build = PluginBuild(
-                StorePath(f"/nix/store/{'0' * 32}-x.drv"),
-                drv,
-                None,
-                on_host=True,
-                lasting=lasting,
-                say=say,
-                synced=synced,
-            )
-            async with ImpureCachePlugin(self.root, self.trees).prepare(build):
-                yield self.tree
-            assert delete_cache(self.root, KEY) is None, "the lock lasts until the save"
-            lasting.passed = passed
-
-    async def deleted(self) -> None:
-        """The old tree is gone, while the build runs. Another process deletes it, and nothing says when it is done."""
-        with anyio.fail_after(10):
-            while any(name.startswith(".deleting-") for name in self.left()):
-                await anyio.sleep(0.02)
-
-    def left(self) -> list[str]:
-        """What is beside the tree and its lock."""
-        return sorted(p.name for p in self.root.iterdir() if p.name not in {KEY, f"{KEY}.lock", ".mounts"})
 
 
 @pytest.fixture
 async def bucket(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[SignedBucket]:
-    # Only root mounts. `tests/root/test_impure_cache.py` has the mount.
-    monkeypatch.setattr(impure_cache, "mount_clone", lambda *_, **__: tmp_path)
-    monkeypatch.setattr(impure_cache, "unmount", lambda _: None)
-    monkeypatch.setenv(MARK, str(tmp_path))
-    async with signed_bucket(monkeypatch, tmp_path) as server:
+    async with tree_bucket_server(monkeypatch, tmp_path) as server:
         yield server
 
 
@@ -130,12 +61,6 @@ class Together(TreeBucket):
 
     async def _head_or_none(self, objects: tree_bucket.Objects, key: str) -> Head | None:
         return await self._step(objects, key)
-
-
-def _machine(tmp_path: Path, name: str, endpoint: str) -> Machine:
-    root = tmp_path / name
-    root.mkdir()
-    return Machine(root, TreeBucket(S3Trees(_url(endpoint)), Programs.found()))
 
 
 def _listing(tree: Path) -> dict[bytes, tuple[object, ...]]:
@@ -193,7 +118,7 @@ async def test_a_tree_goes_to_another_machine_as_it_is(
     assert (
         read_mark(two.here)
         == read_mark(one.here)
-        == Mark(msgspec.json.decode(one.here.joinpath("tree.json").read_bytes())["generation"])
+        == Mark(msgspec.json.decode(one.here.joinpath("tree.json").read_bytes())["generation"], system="x86_64-linux")
     )
     assert (one.left(), two.left()) == ([], [])
     assert "restore of the tree 'k': from 20" in two.said[0]
@@ -684,8 +609,9 @@ async def test_a_bucket_that_never_answers_ends_at_the_limit(
             async with one.build():
                 pass
     assert ["it took more than 1 s" in said for said in one.said] == [True, True, False, False]
-    assert ["left out" in said for said in one.said] == [False, False, True, True]
-    assert (mark := read_mark(one.here)) == Mark(None, unsaved=True), mark
+    assert [each for each in one.said if "left out" in each] == [one.said[3]]
+    assert "the bucket does not have it" in one.said[2], "a pass that is not saved needs no bucket"
+    assert (mark := read_mark(one.here)) == Mark(None, unsaved=True, system="x86_64-linux"), mark
 
 
 @pytest.mark.parametrize("fault", ["busy", "cut"])
@@ -734,7 +660,7 @@ async def test_a_worker_that_is_killed_fails_no_build(
         (tree / "f").write_text("built")
     assert "the worker ended without an answer" in one.said[-1]
     assert one.left() == []
-    assert read_mark(one.here) == Mark(None, unsaved=True)
+    assert read_mark(one.here) == Mark(None, unsaved=True, system="x86_64-linux")
 
 
 async def test_a_bucket_that_refuses_fails_no_build(

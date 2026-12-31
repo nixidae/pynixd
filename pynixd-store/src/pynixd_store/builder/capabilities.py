@@ -54,7 +54,10 @@ RULE_PLUGINS_FEATURE: Final = "pynixd-rule-plugins"
 """What a sandbox offers that gives a build a derivation plugin its derivation does not require. Beside the plugin's own feature:
 a derivation can require that one too, so it does not say that the builder reads plugins from a rule."""
 
-TERM_FEATURES: Final[frozenset[str]] = frozenset({MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE})
+TREE_NAMES_FEATURE: Final = "pynixd-tree-names"
+"""What a sandbox offers whose ``impure-cache`` keeps its trees in a bucket, so that a rule can name them."""
+
+TERM_FEATURES: Final[frozenset[str]] = frozenset({MEMORY_LIMIT_FEATURE, RULE_PLUGINS_FEATURE, TREE_NAMES_FEATURE})
 """The features that only a term of a build asks for (:mod:`pynixd.terms`). A store offers one only when it says so, and an error
 lists one only to who asked for it: in a derivation it means nothing."""
 

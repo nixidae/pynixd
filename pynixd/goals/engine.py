@@ -18,6 +18,7 @@ from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
 from pynixd_store.build_stats import identity_of
+from pynixd_store.builder.plugin import SHARED_TREE
 from pynixd_store.builder.settings import no_chroot_refusal
 from pynixd_store.drv_parser import drv_bytes, outline
 from pynixd_store.hintfmt import magenta
@@ -32,6 +33,7 @@ from ..limits import SetLimit, limit_words
 from ..machines import MachinesError
 from ..reach import RouteSource
 from ..routes import (
+    NOTHING_OF_A_TREE,
     ClientFacts,
     Facts,
     RequestRule,
@@ -42,10 +44,11 @@ from ..routes import (
     RulesOfRequest,
     Ruling,
     SetPlugins,
+    SetTree,
     facts_of,
     rules_of,
 )
-from ..rule_plugins import added_plugins
+from ..rule_plugins import added_plugins, check_tree
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -75,6 +78,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.ids import BuildId
+    from pynixd_store.builder.plugin import SavedTree
     from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.signing import KeyOverrides
@@ -337,6 +341,7 @@ class GoalEngine:
                 rule=None if reach is None else reach.rule,
                 limits=limit_words(ruling.limits),
                 plugins=None if ruling.plugins is None else f"'{ruling.plugins.rule}' adds {ruling.plugins.words()}",
+                tree=None if ruling.tree is None else f"'{ruling.tree.rule}' uses {ruling.tree.tree.words()}",
             )
         for owner in {rule.owner for rule in rules.in_order}:
             if reach is not None and reach.source is owner:
@@ -349,10 +354,11 @@ class GoalEngine:
         return ruling
 
     async def planned_route(self, rules: RulesOfRequest, facts: Facts) -> Ruling:
-        """What *rules* say about the build that *facts* are about: where it runs, with which limits and which plugins.
+        """What *rules* say about the build that *facts* are about: where it runs, with which limits, plugins and saved tree.
 
         Each rule is asked, also one whose place does not count: it can refuse the build. Raises :exc:`RuleFailure` for a
-        rule that fails or answers nonsense, for a plugin that cannot be added, and for a place that cannot take the build.
+        rule that fails or answers nonsense, for a plugin that cannot be added, for a tree that cannot be named, and for a place
+        that cannot take the build.
         """
         scheduler = self.ctx.scheduler
         if scheduler is None:
@@ -360,6 +366,7 @@ class GoalEngine:
         place: tuple[Rule, Route] | None = None
         limits: dict[Limit, SetLimit] = {}
         wanted: tuple[Rule, list[str]] | None = None
+        tree: tuple[Rule, SavedTree] | None = None
         for rule in rules.in_order:
             route = await self._ask(rule, facts)
             if route.labels:
@@ -370,9 +377,16 @@ class GoalEngine:
                 }
             if route.sandbox is not None and route.sandbox.plugins is not None:
                 wanted = (rule, route.sandbox.plugins)
+            said = None if route.sandbox is None else route.sandbox.tree
+            if said is not None and said != NOTHING_OF_A_TREE:
+                tree = (rule, said.over(SHARED_TREE if tree is None else tree[1]))
             if route.names_a_place and (rules.host_places or rule.owner is not RouteSource.HOST):
                 place = (rule, route)
-        ruling = Ruling(limits=limits, plugins=None if wanted is None else self._added_plugins(*wanted, facts))
+        plugins = None if wanted is None else self._added_plugins(*wanted, facts)
+        features = {*facts.drv.features, *(() if plugins is None else plugins.names)}
+        ruling = Ruling(
+            limits=limits, plugins=plugins, tree=None if tree is None else self._named_tree(*tree, features)
+        )
         if place is None:
             return ruling
         rule, route = place
@@ -397,6 +411,14 @@ class GoalEngine:
         except RouteError as error:
             raise RuleFailure(rule, str(error)) from error
         return SetPlugins(added, rule.source, rule.owner, unsigned) if added else None
+
+    def _named_tree(self, rule: Rule, tree: SavedTree, features: set[str]) -> SetTree:
+        scheduler = self.ctx.scheduler
+        try:
+            check_tree(tree, features, offered=None if scheduler is None else scheduler.names_trees())
+        except RouteError as error:
+            raise RuleFailure(rule, str(error)) from error
+        return SetTree(tree, rule.source, rule.owner)
 
     async def _ask(self, rule: Rule, facts: Facts) -> Route:
         try:

@@ -11,8 +11,10 @@ from pynixd_store.builder.capabilities import (
     MEMORY_LIMIT_FEATURE,
     RULE_PLUGINS_FEATURE as RULE_PLUGINS_FEATURE,
     TERM_FEATURES as TERM_FEATURES,
+    TREE_NAMES_FEATURE as TREE_NAMES_FEATURE,
 )
 from pynixd_store.builder.cgroup import size_words
+from pynixd_store.builder.plugin import SavedTree
 
 LEAST_MEMORY: Final[int] = 64 * 2**20
 """The smallest memory limit, in bytes: below it, the shell of a build may not start."""
@@ -41,17 +43,21 @@ class Terms(BaseModel):
     unsigned: bool = False
     """Nobody answers for an output that :attr:`plugins` can have changed
     (:attr:`~pynixd.config.RulesSettings.sign_plugin_outputs`)."""
+    tree: SavedTree | None = None
+    """Which saved tree of ``impure-cache`` the build uses. ``None`` is the shared one: only a builder with a bucket knows another."""
 
     @property
     def features(self) -> frozenset[str]:
         memory = () if self.memory is None else (MEMORY_LIMIT_FEATURE,)
         plugins = (*self.plugins, RULE_PLUGINS_FEATURE) if self.plugins else ()
-        return frozenset((*memory, *plugins))
+        tree = () if self.tree is None else (TREE_NAMES_FEATURE,)
+        return frozenset((*memory, *plugins, *tree))
 
     def words(self) -> str:
         memory = [] if self.memory is None else [f"a memory limit of {size_words(self.memory)}"]
         plugins = [f"the plugin '{name}'" for name in self.plugins]
-        return " and ".join([*memory, *plugins]) or "no memory limit and no plugin"
+        tree = [] if self.tree is None else [self.tree.words()]
+        return " and ".join([*memory, *plugins, *tree]) or "no memory limit and no plugin"
 
     def to_text(self) -> str:
         """The JSON text that :func:`read_terms` reads. The same terms give the same text.

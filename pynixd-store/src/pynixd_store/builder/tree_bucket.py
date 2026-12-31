@@ -4,9 +4,10 @@
 
     trees/<system>/<key>/head.json                 the generation that counts, and the one before it
     trees/<system>/<key>/<generation>/0000 ...     its packs, each written once
+    trees/<system>/<key>/named/<name>/...          the same for a tree with a name (``docs/design/named-trees.md``)
 
-``tree.json`` beside a tree on this machine says that the tree is whole, which generation it is, and whether a build passed in it that
-the bucket does not have. The caller holds the key's lock. No failure of the bucket fails a build: it gets the tree that is here, or an
+``tree.json`` beside a tree on this machine says that a build may go on with the tree, what the bucket had for its name when the tree was put
+here, and whether a build passed in it that the bucket does not have. The caller holds the lock of the directory. No failure of the bucket fails a build: it gets the tree that is here, or an
 empty one, and its log says why.
 
 This module knows no S3. :class:`Bucket` gives it small objects and signed links, and ``tree_worker.py`` moves the content.
@@ -39,7 +40,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from ..store_layout import DEFAULT_STORE_DIR
 from . import cgroup as build_cgroup
 from .clone_mount import own_thread
-from .plugin import PluginError
+from .plugin import MAIN_TREE, PluginError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -61,6 +62,8 @@ PAUSE_SECONDS: Final = 600.0
 """How long this machine leaves out what failed. A restore and a save of a tree each have a pause of their own: a first request that came
 before the machine had its role must not cost the save, and a tree with a fault of its own must not cost the others theirs."""
 DELETE_SECONDS: Final = 15.0
+HEAD_SECONDS: Final = 10.0
+"""What a build that starts from nothing waits for the bucket: it needs the answer only if it fails."""
 FUTURE_SECONDS: Final = 86400
 """How far ahead the clock of another machine may be."""
 END_SECONDS: Final = 10.0
@@ -120,10 +123,16 @@ class Head(msgspec.Struct, frozen=True, forbid_unknown_fields=False):
 
 
 class Mark(msgspec.Struct, frozen=True):
-    """``tree.json``. That it is there says that the tree is whole."""
+    """``tree.json``. A tree without one was never finished, and any tree of the bucket takes its place."""
 
     generation: str | None = None
+    """What the bucket had for the name of this tree when the tree was put here. ``None``: nothing, as for one that started from
+    another name. The tree here counts for as long as the bucket still has that."""
     unsaved: bool = False
+    """A build passed in the tree, and the bucket does not have it."""
+    system: str = ""
+    """The system of the builds that worked in the tree. The directory does not say it, and two systems can share a key. Empty in the
+    mark of an older pynixd."""
 
 
 # Made here: the first use of a type compiles it, which reads files on the event loop.
@@ -179,80 +188,180 @@ class TreeBucket:
     observe: Observe = _observe_nothing
     now: Callable[[], float] = time.time
     _quiet_until: dict[tuple[str, str], float] = field(default_factory=dict, init=False)
-    """By ``restore`` or ``save``, and the key."""
+    """By ``restore`` or ``save``, and the :func:`tree_directory` of the tree."""
 
     @contextlib.asynccontextmanager
     async def restored(self, cache_root: Path, key: str, build: PluginBuild) -> AsyncIterator[None]:
-        """``<cache_root>/<key>/tree`` is the best tree there is for *build*, or an empty one, when this enters.
+        """The directory of the tree that *build* names has the best tree there is for it, or an empty one, when this enters.
 
         What it put aside is deleted while the build runs. The rest waits for the collector.
         """
+        here = cache_root / tree_directory(key, build.tree.to)
         aside = await anyio.to_thread.run_sync(_left_over, cache_root, limiter=own_thread())
-        await self._try("restore", key, build, lambda: self._restore(cache_root, key, build, aside))
-        await anyio.to_thread.run_sync(_make_tree, cache_root / key, limiter=own_thread())
-        async with _deleting(aside):
+        async with contextlib.AsyncExitStack() as start:
+            if build.tree.empty:
+                await start.enter_async_context(self._from_nothing(here, key, build, aside))
+            else:
+                await self._start(cache_root, key, build, aside)
+            await anyio.to_thread.run_sync(_make_tree, here, limiter=own_thread())
+            async with _deleting(aside):
+                yield
+
+    @contextlib.asynccontextmanager
+    async def _from_nothing(self, here: Path, key: str, build: PluginBuild, aside: list[Path]) -> AsyncIterator[None]:
+        """*here* is gone while this lasts. It comes back unless the builder worked: nothing else may have a tree that is not saved,
+        and a tree of a few seconds must not stand before a whole one."""
+        replaces = await self._mark_now(key, build)
+        # A name that the next build of this directory cleans up, and no other one.
+        old = here.with_name(f"{FILLING}{here.name}-{secrets.token_hex(4)}")
+
+        def end() -> None:
+            lasting = build.lasting
+            passed, failed = (False, False) if lasting is None else (lasting.passed, lasting.failed)
+            if not (passed or (failed and _has_files(here))):
+                _put_aside(here, aside)
+                old.rename(here)
+                return
+            _put_aside(old, aside)
+            if failed and replaces is not None:
+                # Else the next build of the name gets the tree back that this one was to replace.
+                write_mark(here, replaces)
+
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(here.rename, old, limiter=own_thread())
+        try:
+            await build.say(f"pynixd: {_of(key, build.tree.to)} starts from nothing, as a rule says")
             yield
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await anyio.to_thread.run_sync(end, limiter=own_thread())
+                except OSError as e:
+                    # A full disk, most likely. The build has its result.
+                    log.warning("tree_mark_failed", key=key, tree=build.tree.to, error=str(e))
+
+    async def _start(self, cache_root: Path, key: str, build: PluginBuild, aside: list[Path]) -> None:
+        """Put the best tree there is into the directory of *build*, or leave the one that is there."""
+        to = build.tree.to
+        here = cache_root / tree_directory(key, to)
+        mark = await anyio.to_thread.run_sync(_mark_for, here, build, limiter=own_thread())
+        if mark is not None and mark.unsaved:
+            self.observe("restore", Outcome.HERE, 0, 0)
+            await build.say(
+                f"pynixd: restore of {_of(key, to)}: a build passed in the one on this machine, and the bucket does not have it"
+            )
+            return
+        until = anyio.current_time() + LIMIT_SECONDS
+        for name in dict.fromkeys((to, build.tree.seed, MAIN_TREE)):
+            if anyio.current_time() >= until:
+                return
+            take = functools.partial(self._restore, cache_root, key, name, build, aside)
+            outcome = await self._try("restore", key, name, build, take, until)
+            if outcome in {Outcome.DONE, Outcome.HERE}:
+                return
+            if outcome is Outcome.FAILED and name == to and mark is not None:
+                # Nobody knows whether the bucket has a better one. This one has the work of the same name.
+                return
+
+    async def _mark_now(self, key: str, build: PluginBuild) -> Mark | None:
+        """The mark for a tree that takes the place of what the bucket has now for the name of *build*. ``None``: the bucket does not say."""
+        try:
+            with anyio.fail_after(HEAD_SECONDS):
+                async with self.bucket.open() as objects:
+                    head = await self._head(objects, _place(build, key, build.tree.to))
+        except Exception:
+            log.warning("tree_head_unknown", key=key, tree=build.tree.to, exc_info=True)
+            return None
+        return Mark(None if head is None else head.generation, system=build.drv.platform)
 
     async def save(self, cache_root: Path, key: str, build: PluginBuild) -> None:
         """Put the tree in which a build passed into the bucket."""
-        # Also in the pause: the tree has more than the bucket's, so no restore may take its place.
-        try:
-            await anyio.to_thread.run_sync(_mark_unsaved, cache_root / key, limiter=own_thread())
-        except OSError as e:
-            # A full disk, most likely. The outputs are registered, so the build passed.
-            log.warning("tree_mark_failed", key=key, error=str(e))
-        await self._try("save", key, build, lambda: self._save(cache_root, key, build))
+        here = cache_root / tree_directory(key, build.tree.to)
+        # Also in the pause: the tree has more than the bucket's, so no restore may take its place. And also when the client left now.
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(_mark_unsaved, here, build, limiter=own_thread())
+            except OSError as e:
+                # A full disk, most likely. The outputs are registered, so the build passed.
+                log.warning("tree_mark_failed", key=key, tree=build.tree.to, error=str(e))
+        put = functools.partial(self._save, cache_root, key, build)
+        await self._try("save", key, build.tree.to, build, put, anyio.current_time() + LIMIT_SECONDS)
 
-    async def _try(self, what: str, key: str, build: PluginBuild, do: Callable[[], Awaitable[_Done]]) -> None:
-        name = f"pynixd: {what} of the tree '{key}'"
-        if (wait := self._quiet_until.get((what, key), 0) - time.monotonic()) > 0:
+    async def _try(
+        self, what: str, key: str, tree: str, build: PluginBuild, do: Callable[[], Awaitable[_Done]], until: float
+    ) -> Outcome:
+        name = f"pynixd: {what} of {_of(key, tree)}"
+        place = (what, tree_directory(key, tree))
+        if (wait := self._quiet_until.get(place, 0) - time.monotonic()) > 0:
             await build.say(f"{name}: left out, as it failed before. The next try is in {wait:.0f} s")
-            return
+            return Outcome.FAILED
         started = time.monotonic()
+        # An earlier name used the time up. That says nothing about this one.
+        hurried = until - anyio.current_time() < LIMIT_SECONDS * 0.9
+        late = False
         done = _Done(Outcome.FAILED, "")
         try:
-            with anyio.move_on_after(LIMIT_SECONDS) as scope:
+            with anyio.CancelScope(deadline=until) as scope:
                 done = await do()
-            if scope.cancelled_caught:
+            if late := scope.cancelled_caught:
                 done = _Done(Outcome.FAILED, f"it took more than {LIMIT_SECONDS:.0f} s")
         except (TreeFault, OSError) as e:
             done = _Done(Outcome.FAILED, str(e))
         except Exception as e:
             # The build is worth more than its cache, whatever is wrong here.
-            log.exception(f"tree_{what}_broken", key=key)
+            log.exception(f"tree_{what}_broken", key=key, tree=tree)
             done = _Done(Outcome.FAILED, repr(e))
         seconds = time.monotonic() - started
         self.observe(what, done.outcome, seconds, done.moved)
         if done.outcome is Outcome.FAILED:
-            self._quiet_until[what, key] = time.monotonic() + PAUSE_SECONDS
+            if not (late and hurried):
+                self._quiet_until[place] = time.monotonic() + PAUSE_SECONDS
             log.warning(
-                f"tree_{what}_failed", key=key, drv=str(build.drv_path), reason=done.words, seconds=round(seconds, 1)
+                f"tree_{what}_failed",
+                key=key,
+                tree=tree,
+                drv=str(build.drv_path),
+                reason=done.words,
+                seconds=round(seconds, 1),
             )
             await build.say(f"{name} failed, and the build goes on without it: {done.words}")
         else:
-            log.info(f"tree_{what}", key=key, outcome=str(done.outcome), seconds=round(seconds, 1), bytes=done.moved)
+            log.info(
+                f"tree_{what}",
+                key=key,
+                tree=tree,
+                outcome=str(done.outcome),
+                seconds=round(seconds, 1),
+                bytes=done.moved,
+            )
             await build.say(f"{name}: {done.words}, in {seconds:.1f} s")
+        return done.outcome
 
-    async def _restore(self, cache_root: Path, key: str, build: PluginBuild, aside: list[Path]) -> _Done:
+    async def _restore(self, cache_root: Path, key: str, name: str, build: PluginBuild, aside: list[Path]) -> _Done:
+        """Put the tree *name* of the bucket into the directory of *build*, which can have another name."""
         async with self.bucket.open() as objects:
             try:
-                return await self._take(objects, cache_root, key, build, aside)
+                return await self._take(objects, cache_root, key, name, build, aside)
             except TreeFault as e:
                 if not e.gone:
                     raise
             # Two saves of another machine since the head was read delete what it names.
-            return await self._take(objects, cache_root, key, build, aside)
+            return await self._take(objects, cache_root, key, name, build, aside)
 
-    async def _take(self, objects: Objects, cache_root: Path, key: str, build: PluginBuild, aside: list[Path]) -> _Done:
-        head = await self._head(objects, _place(build, key))
+    async def _take(
+        self, objects: Objects, cache_root: Path, key: str, name: str, build: PluginBuild, aside: list[Path]
+    ) -> _Done:
+        head = await self._head(objects, _place(build, key, name))
+        if name == build.tree.to:
+            here = cache_root / tree_directory(key, name)
+            mark = await anyio.to_thread.run_sync(_mark_for, here, build, limiter=own_thread())
+            if mark is not None and mark.generation == (None if head is None else head.generation):
+                if head is not None:
+                    return _Done(Outcome.HERE, "the one on this machine is the bucket's")
+                return _Done(Outcome.HERE, "the bucket has none, and a build worked in the one on this machine")
         if head is None:
             return _Done(Outcome.NONE, "the bucket has none")
-        mark = await anyio.to_thread.run_sync(read_mark, cache_root / key, limiter=own_thread())
-        if mark is not None and mark.unsaved:
-            return _Done(Outcome.HERE, "a build passed in the one on this machine, and the bucket does not have it")
-        if mark is not None and mark.generation == head.generation:
-            return _Done(Outcome.HERE, "the one on this machine is the bucket's")
-        steps = await self._fill(objects, cache_root, key, head, build, aside)
+        steps = await self._fill(objects, cache_root, key, name, head, build, aside)
         saved = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(head.saved))
         return _Done(Outcome.DONE, f"from {saved}, {_amount(head)} ({steps})", head.packed)
 
@@ -273,15 +382,16 @@ class TreeBucket:
             raise TreeFault("the head of the tree has numbers that no pynixd writes")
         return None if self.now() - head.saved > OLDEST_SECONDS else head
 
-    async def _fill(
-        self, objects: Objects, cache_root: Path, key: str, head: Head, build: PluginBuild, aside: list[Path]
+    async def _fill(  # noqa: PLR0913 -- what `_take` got, and the head
+        self, objects: Objects, cache_root: Path, key: str, name: str, head: Head, build: PluginBuild, aside: list[Path]
     ) -> str:
-        """Put the tree of *head* in place, and say where the time went."""
-        links = await objects.links("GET", _packs(_place(build, key), head.generation, head.packs), LINK_SECONDS)
+        """Put the tree of *head*, which is that of *name*, in place, and say where the time went."""
+        directory = tree_directory(key, build.tree.to)
+        links = await objects.links("GET", _packs(_place(build, key, name), head.generation, head.packs), LINK_SECONDS)
         free = (await anyio.to_thread.run_sync(shutil.disk_usage, cache_root, limiter=own_thread())).free
         if head.bytes > free:
             raise TreeFault(f"it has {_amount(head)}, and the disk has {free / 1e9:.1f} GB left")
-        async with _filling(cache_root, key, aside) as filling:
+        async with _filling(cache_root, directory, aside) as filling:
             await (tree := anyio.Path(filling / "tree")).mkdir(mode=0o755)
             async with _worker(self.programs, "restore", Path(tree), filling / "scratch", build, links) as worker:
                 got = await worker.answer()
@@ -294,18 +404,21 @@ class TreeBucket:
             if build.synced:
                 await anyio.to_thread.run_sync(_sync_disk, filling, abandon_on_cancel=True, limiter=own_thread())
             flushed = time.monotonic() - flushing
-            await anyio.to_thread.run_sync(write_mark, filling, Mark(head.generation), limiter=own_thread())
-            place = functools.partial(_put_in_place, cache_root / key, filling, aside)
+            mark = Mark(head.generation if name == build.tree.to else None, system=build.drv.platform)
+            await anyio.to_thread.run_sync(write_mark, filling, mark, limiter=own_thread())
+            place = functools.partial(_put_in_place, cache_root / directory, filling, aside)
             # A cancel between the two renames would leave no tree.
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(place, limiter=own_thread())
         return _steps(got, flushed)
 
     async def _save(self, cache_root: Path, key: str, build: PluginBuild) -> _Done:
-        here = cache_root / key
-        place = _place(build, key)
+        to = build.tree.to
+        here = cache_root / tree_directory(key, to)
         aside: list[Path] = []
-        async with self.bucket.open() as objects, _filling(cache_root, key, aside) as filling:
+        async with self.bucket.open() as objects, _filling(cache_root, here.name, aside) as filling:
+            name = MAIN_TREE if await self._is_first(objects, key, build) else to
+            place = _place(build, key, name)
             generation = secrets.token_hex(8)
             async with _worker(self.programs, "save", here / "tree", filling / "scratch", build, []) as worker:
                 size = await worker.answer()
@@ -323,7 +436,8 @@ class TreeBucket:
                 packed=packed,
             )
             await objects.write(f"{place}/head.json", msgspec.json.encode(head))
-            await anyio.to_thread.run_sync(write_mark, here, Mark(generation), limiter=own_thread())
+            mark = Mark(generation if name == to else None, system=build.drv.platform)
+            await anyio.to_thread.run_sync(write_mark, here, mark, limiter=own_thread())
             if before is not None and before.previous is not None:
                 # The tree is saved. The bucket's rule takes what this leaves.
                 try:
@@ -331,7 +445,21 @@ class TreeBucket:
                         await objects.delete_below(f"{place}/{before.previous}/")
                 except (TreeFault, TimeoutError) as e:
                     log.warning("tree_generation_left", key=key, generation=before.previous, reason=repr(e))
-        return _Done(Outcome.DONE, _amount(head), packed)
+        as_main = "" if name == to else f", as {_of(key, name)}, which all names start from, as there was none"
+        return _Done(Outcome.DONE, f"{_amount(head)}{as_main}", packed)
+
+    async def _is_first(self, objects: Objects, key: str, build: PluginBuild) -> bool:
+        """The bucket says that no name from which *build* can start has a tree. Its tree then serves all of them best."""
+        tree = build.tree
+        if tree.to == MAIN_TREE or tree.empty:
+            return False
+        try:
+            for name in dict.fromkeys((tree.to, tree.seed, MAIN_TREE)):
+                if await self._head(objects, _place(build, key, name)) is not None:
+                    return False
+        except TreeFault:
+            return False
+        return True
 
     async def _head_or_none(self, objects: Objects, place: str) -> Head | None:
         """A broken head goes with the save that replaces it."""
@@ -348,9 +476,19 @@ class _Done:
     moved: int = 0
 
 
-def _place(build: PluginBuild, key: str) -> str:
-    """Where the tree is in the bucket. A key need not name the system, and machines of two systems can share a bucket."""
-    return f"trees/{quote(build.drv.platform, safe='')}/{key}"
+def _of(key: str, name: str) -> str:
+    return f"the tree '{key}'" if name == MAIN_TREE else f"the tree '{name}' of '{key}'"
+
+
+def tree_directory(key: str, name: str) -> str:
+    """The directory, below the cache's root, of the tree *name* of *key*. No key has an ``@``."""
+    return key if name == MAIN_TREE else f"{key}@{name}"
+
+
+def _place(build: PluginBuild, key: str, name: str) -> str:
+    """Where the tree *name* is in the bucket. A key need not name the system, and machines of two systems can share a bucket."""
+    place = f"trees/{quote(build.drv.platform, safe='')}/{key}"
+    return place if name == MAIN_TREE else f"{place}/named/{name}"
 
 
 def _packs(place: str, generation: str, count: int) -> list[str]:
@@ -375,8 +513,19 @@ def read_mark(here: Path) -> Mark | None:
     """What the mark of the tree in *here* says, or ``None`` for a tree that nobody finished."""
     try:
         return _MARK.decode((here / "tree.json").read_bytes())
-    except (FileNotFoundError, msgspec.MsgspecError):
+    except (OSError, msgspec.MsgspecError):
         return None
+
+
+def _mark_for(here: Path, build: PluginBuild) -> Mark | None:
+    """:func:`read_mark`, when the tree is one of the system of *build*."""
+    mark = read_mark(here)
+    return mark if mark is None or mark.system in {"", build.drv.platform} else None
+
+
+def _mark_unsaved(here: Path, build: PluginBuild) -> None:
+    mark = _mark_for(here, build)
+    write_mark(here, Mark(None if mark is None else mark.generation, unsaved=True, system=build.drv.platform))
 
 
 def write_mark(here: Path, mark: Mark) -> None:
@@ -389,14 +538,17 @@ def forget_mark(here: Path) -> None:
     (here / "tree.json").unlink(missing_ok=True)
 
 
-def _mark_unsaved(here: Path) -> None:
-    mark = read_mark(here)
-    write_mark(here, Mark(None if mark is None else mark.generation, unsaved=True))
-
-
 def _left_over(cache_root: Path) -> list[Path]:
     """What no build uses any more. A machine that lives a day has no collector. Two processes that delete one tree do no harm."""
     return [path for path in cache_root.iterdir() if path.name.startswith(DELETING)]
+
+
+def _has_files(here: Path) -> bool:
+    try:
+        with os.scandir(here / "tree") as entries:
+            return any(entries)
+    except FileNotFoundError:
+        return False
 
 
 def _make_tree(here: Path) -> None:
@@ -427,20 +579,20 @@ def _sync_disk(directory: Path) -> None:
         os.close(fd)
 
 
-def filling_key(name: str) -> str | None:
-    """The key that the directory *name* is being filled for, or ``None``."""
+def filling_directory(name: str) -> str | None:
+    """The :func:`tree_directory` that the directory *name* is being filled for, or ``None``."""
     return name.removeprefix(FILLING).rpartition("-")[0] if name.startswith(FILLING) else None
 
 
 @contextlib.asynccontextmanager
-async def _filling(cache_root: Path, key: str, aside: list[Path]) -> AsyncIterator[Path]:
+async def _filling(cache_root: Path, directory: str, aside: list[Path]) -> AsyncIterator[Path]:
     """A new directory with a ``scratch`` for the workers. What is still there at the end is put *aside*."""
 
     def make() -> Path:
-        for left in cache_root.iterdir():  # of a pynixd that was killed: this one has the lock of the key
-            if filling_key(left.name) == key:
+        for left in cache_root.iterdir():  # of a pynixd that was killed: this one has the lock of the directory
+            if filling_directory(left.name) == directory:
                 _put_aside(left, aside)
-        filling = cache_root / f"{FILLING}{key}-{secrets.token_hex(4)}"
+        filling = cache_root / f"{FILLING}{directory}-{secrets.token_hex(4)}"
         (filling / "scratch").mkdir(mode=0o700, parents=True)
         return filling
 

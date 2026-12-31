@@ -25,6 +25,7 @@ collector deletes that state by the rules it deletes store paths by (nixidae/nix
 from __future__ import annotations
 
 import contextlib
+import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
@@ -108,11 +109,53 @@ class SandboxAdditions:
 class Lasting(contextlib.AsyncExitStack[bool | None]):
     """Contexts of plugins that end after the outputs are registered, and before the client has its answer.
 
-    They end too when the build fails, is cancelled, or never starts its builder.
+    They end too when the build fails, is cancelled, or never starts its builder. A build that runs out of memory starts its builder
+    again, with a new one of these: the locks of the outputs are free in between, so a lock that a plugin kept would be taken before
+    them, and two builds could wait for each other.
     """
 
     passed: bool = False
     """The builder ran, and its outputs are registered. A context reads it when it ends."""
+    failed: bool = False
+    """The build failed after its sandbox had started. Not for a build that was cancelled."""
+
+
+MAIN_TREE: Final = "main"
+"""The saved tree that all builds share when nobody names another one."""
+TREE_NAME: Final = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+
+
+def tree_name(name: str) -> str:
+    """*name*, when a tree can have it. Raises :exc:`ValueError`: a name is a part of a path here and in a bucket."""
+    if re.fullmatch(TREE_NAME, name) is None:
+        raise ValueError(
+            "a tree has a name of 1 to 64 letters, digits, '.', '_' and '-', which starts with a letter or a digit"
+        )
+    return name
+
+
+@dataclass(frozen=True, slots=True)
+class SavedTree:
+    """Which saved tree a build starts from, and as which one its own is saved: ``docs/design/named-trees.md``."""
+
+    to: str = MAIN_TREE
+    """The build starts from this one, and is saved as it."""
+    seed: str = MAIN_TREE
+    """Where the build starts while :attr:`to` has no tree."""
+    empty: bool = False
+    """The build starts from nothing."""
+
+    def __post_init__(self) -> None:
+        tree_name(self.to)
+        tree_name(self.seed)
+
+    def words(self) -> str:
+        if self.empty:
+            return f"the tree '{self.to}', from nothing"
+        return f"the tree '{self.to}'" + ("" if self.seed == MAIN_TREE else f", at first from '{self.seed}'")
+
+
+SHARED_TREE: Final = SavedTree()
 
 
 async def _say_nothing(text: str) -> None:
@@ -140,6 +183,8 @@ class PluginBuild:
     """The store flushes each path before it registers it: what the plugin keeps has to survive a crash too."""
     ca_file: str | None = None
     """The certificates that the machine trusts, from ``ssl-cert-file``."""
+    tree: SavedTree = SHARED_TREE
+    """What a rule says about the saved tree. For ``impure-cache`` alone."""
 
 
 @dataclass(frozen=True, slots=True)

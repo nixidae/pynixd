@@ -87,6 +87,8 @@ last one's files as another user's. git, ninja and cargo all set mtimes,
 which only the owner may do. A `chown -R` of a Chromium tree takes minutes;
 the map costs nothing.
 
+With a `bucket`, a key can have several trees, each with a name, and with a directory `<key>@<name>` and a lock of its own ([names](named-trees.md)).
+
 The plugin refuses a derivation with no key or a bad key, and a build that
 does not run in pynixd's namespace sandbox on the host (a build VM, a pod's
 runner).

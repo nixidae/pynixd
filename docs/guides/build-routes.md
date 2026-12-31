@@ -144,6 +144,7 @@ It answers with an attribute set:
 | `limits.memory` | the bytes of memory that the build may use |
 | `labels` | marks for the rules that come after, such as [the one of a command](#build-on-the-rules-of-the-host) |
 | `sandbox.plugins` | plugins that the build gets in its sandbox, such as a cache directory. `rules.sign_plugin_outputs` says whether pynixd signs what it makes |
+| `sandbox.tree` | [which saved tree](#name-the-saved-tree-of-a-build) the build starts from and saves, for the plugin `impure-cache` |
 
 Any other key fails the build, so a spelling mistake does not build Chromium in the wrong
 place. These are all the answers today, with [`throw`](#refuse-a-build). An answer has `pool` or `builders`, not both.
@@ -330,6 +331,33 @@ not set on a machine without a cache. [The cache of a build](../design/impure-ca
 - **With `rules.sign_plugin_outputs = false`, not with a store in a bucket** on this machine: it signs each path.
 - **When another client started the same build before**, without the rule, it goes on without the plugin, and you read a line about it. The other way round, the
   other client gets the output that the plugin may have changed.
+
+### Name the saved tree of a build
+
+With a [`bucket`](cloud-builders.md#keep-build-caches-in-a-bucket), `impure-cache` keeps the tree of a build between machines. All builds with one `impureCacheKey` share one
+tree, `main`. Two people who work on two branches then compile the difference between them again and again. So a rule can give a branch a tree of its own:
+
+```console
+$ pynix build --file . --attr engine --option pynixd-rule '{ labels, ... }: if labels ? engine then { sandbox.tree.to = "phone"; } else { }'
+```
+
+The label `engine` comes from a rule of the host, [as above](#build-on-the-rules-of-the-host), and so does the plugin.
+
+| `sandbox.tree` | The build starts from | and saves its tree as |
+| --- | --- | --- |
+| none | `main` | `main` |
+| `{ to = "phone"; }` | `phone`; the first time, `main` | `phone` |
+| `{ to = "phone"; seed = "laptop"; }` | `phone`; the first time, `laptop` | `phone` |
+| `{ to = "clean"; empty = true; }` | nothing | `clean`, so `main` stays as it is |
+| `{ empty = true; }` | nothing | `main`: this replaces a tree that you do not trust |
+
+- **The path of the output stays the same.** An output that is there already is not built again, whatever the tree.
+- **When no tree is there at all**, the first build saves its tree as `main`, also when it has a name. All names then start from it. A build with `empty` keeps its name.
+- **A new version of the sources or the tools has a new key**, and starts with no tree.
+- **Builds with different names run side by side** on one machine. Those with one name take turns there. On two machines the last save counts.
+- **A name costs space**: two copies of the packed tree. The [bucket's own rule](cloud-builders.md#keep-build-caches-in-a-bucket) deletes a tree that nobody saved for 14 days.
+- **Only machines with a `bucket` know names.** Where no builder and no pool has one, the build fails before its inputs, and no machine starts.
+- **A name is no permission.** Each trusted client can start from each tree, and replace it.
 
 ### Give a build a directory or a variable
 

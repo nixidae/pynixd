@@ -85,6 +85,8 @@ trees/<system>/<key>/<generation>/0001 ...     the packs with the files; the gen
 results/                                       the binary cache for large results
 ```
 
+A tree with a name has the same below `named/<name>/` ([names](named-trees.md)).
+
 Beside each tree, `tree.json` says which generation it is, that it is `complete`, and whether a build passed in it that is not saved yet.
 
 **Restore**, in `prepare`, after the plugin has the lock and before it makes an empty tree:

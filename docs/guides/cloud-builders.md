@@ -366,11 +366,14 @@ services.pynixd.settings.provisioning.ec2.templates.graviton = {
   writes 125 MB/s, and pynixd waits there until a restored cache is on the disk. More than about
   15 GB then does not fit into the two minutes.
 - **The bucket needs a rule that deletes each object below `trees/` after 14 days.** pynixd deletes only
-  the trees that a newer one replaces, and takes no tree that is older than 12 days.
+  the trees that a newer one replaces, and takes no tree that is older than 12 days. Without the rule, each version of your
+  sources and each [name](build-routes.md#name-the-saved-tree-of-a-build) leaves its last two trees there for good.
 - **A bucket that fails costs time, and no build.** The build starts with the cache of the
   machine, or with an empty one, and its log says why. A restore or a save ends after two minutes.
 - **The pool needs an installer that knows the setting.** An older one does not start with it.
-- **To throw a bad cache away**, end the pool's machines, and then delete
+- **To replace a bad cache**, build once with a rule that answers `{ sandbox.tree.empty = true; }` for the
+  builds that have it, and for no other ([names of trees](build-routes.md#name-the-saved-tree-of-a-build)). An output that
+  is there already is not built, and then nothing is replaced. Or end the pool's machines, and then delete
   `trees/SYSTEM/KEY/head.json`.
 
 ### Keep large results there too

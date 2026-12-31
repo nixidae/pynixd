@@ -8,12 +8,15 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from pynixd_store.builder.cgroup import size_words
+from pynixd_store.builder.plugin import SHARED_TREE
 
 from .reach import RouteSource
 from .terms import Terms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
+
+    from pynixd_store.builder.plugin import SavedTree
 
 
 class Limit(enum.StrEnum):
@@ -33,11 +36,22 @@ class SetLimit:
     owner: RouteSource
 
 
-def terms_from(limits: Mapping[Limit, SetLimit], plugins: tuple[str, ...] = (), *, unsigned: bool = False) -> Terms:
+def terms_from(
+    limits: Mapping[Limit, SetLimit],
+    plugins: tuple[str, ...] = (),
+    *,
+    unsigned: bool = False,
+    tree: SavedTree = SHARED_TREE,
+) -> Terms:
     """What of *limits* the builder has to know as a term, as Nix has no setting for it (:mod:`pynixd.terms`), and the
-    *plugins* that a rule adds, with *unsigned* for their outputs."""
+    *plugins* that a rule adds, with *unsigned* for their outputs, and the *tree* that it names."""
     memory = limits.get(Limit.MEMORY)
-    return Terms(memory=None if memory is None else memory.value, plugins=plugins, unsigned=unsigned)
+    return Terms(
+        memory=None if memory is None else memory.value,
+        plugins=plugins,
+        unsigned=unsigned,
+        tree=None if tree == SHARED_TREE else tree,
+    )
 
 
 def _shown(key: Limit, value: int) -> str:

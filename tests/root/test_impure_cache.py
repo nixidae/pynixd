@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd.config import ImpureCacheBucketSpec, ImpureCachePluginSpec
+from pynixd.daemon_extensions import BuildWithTermsRequest
 from pynixd.serde import BuildResultStatus
 from pynixd.store.probe import probe_request
+from pynixd.terms import Terms
 from pynixd.tree_objects import S3Trees
-from pynixd_store.builder.plugin import PluginBuild
+from pynixd_store.builder.plugin import PluginBuild, SavedTree
 from pynixd_store.builder.tree_bucket import Programs, TreeBucket
 from tests._conftest.client_options import set_options
 from tests._conftest.helpers import rmtree_robust
@@ -75,6 +77,45 @@ async def test_the_tree_of_a_build_user_goes_through_a_bucket(tmp_path: Path, mo
     assert made.read_text() == "one-two\n"
     assert (made.stat().st_uid, made.stat().st_gid) == (0, 0)
     assert (HERE / "two/caches/key/tree/run").read_text() == "more\n"
+
+
+async def test_a_name_from_a_rule_reaches_the_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real builds, with the terms as a pynixd in front sends them. ``phone`` starts from ``main`` and does not change it."""
+    rmtree_robust(HERE)
+    async with signed_bucket(monkeypatch, tmp_path) as bucket:
+        url = f"s3://cache/pool?region=us-east-1&endpoint={bucket.endpoint}"
+        plugin = ImpureCachePluginSpec(
+            kind="impure-cache", cache_root=HERE / "caches", bucket=ImpureCacheBucketSpec(url=url)
+        )
+        spec = make_test_spec(store_path=HERE / "store", derivation_plugins=[plugin])
+        of_main, of_phone = (f'read x < $T/f && [ "$x" = {name} ]' for name in ("main", "phone"))
+        builds = [
+            ("first", None, "[ ! -e $T/f ] && echo main > $T/f"),
+            ("second", SavedTree("phone"), f"{of_main} && echo phone > $T/f"),
+            ("third", None, of_main),
+            ("fourth", SavedTree("phone"), of_phone),
+            ("fifth", SavedTree("clean", empty=True), "[ ! -e $T/f ]"),
+        ]
+        async with serve(Side.pynixd, spec, tmp_path / "s"), client(tmp_path / "s", HERE / "store") as peer:
+            assert any(name.endswith(":pynixd-tree-names") for name in peer.features)
+            for name, tree, script in builds:
+                script = script.replace("$T", "$PYNIXD_IMPURE_CACHE") + " && echo done > $out"
+                plain = probe_request(
+                    name, os.uname().machine + "-linux", "", ["-c", script], {"impureCacheKey": "key"}
+                )
+                asked = BuildWithTermsRequest(
+                    drv_path=plain.drv_path,
+                    derivation=plain.derivation,
+                    build_mode=plain.build_mode,
+                    terms=Terms(plugins=("impure-cache",), tree=tree).to_text(),
+                )
+                async with peer.build_conn() as conn:
+                    answer = await conn.call(asked, options=set_options(max_build_jobs=1))
+                assert answer.result.status == BuildResultStatus.BUILT, (name, answer.result.error_msg)
+        heads = {key.partition("/key/")[2] for key in bucket.objects if key.endswith("/head.json")}
+    assert heads == {"head.json", "named/phone/head.json", "named/clean/head.json"}
+    assert (HERE / "caches/key/tree/f").read_text() == "main\n"
+    assert (HERE / "caches/key@phone/tree/f").read_text() == "phone\n"
 
 
 async def test_the_files_of_each_id_keep_their_owner_in_the_bucket(

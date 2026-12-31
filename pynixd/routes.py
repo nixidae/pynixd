@@ -17,10 +17,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, Self,
 
 import anyio
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator, model_validator
 
 from nix_daemon_protocol.basic_derivation import structured_attrs
 from nix_daemon_protocol.build_result import BuildMode
+from pynixd_store.builder.plugin import SHARED_TREE, SavedTree, tree_name
 
 from .command_options import PynixdOption, said_yes
 from .exceptions import error_text
@@ -262,17 +263,50 @@ class Limits(BaseModel):
         return {Limit(name): value for name, value in self.model_dump(exclude_none=True).items()}
 
 
+class TreeRoute(BaseModel):
+    """Which saved tree the build uses, of those with its ``impureCacheKey``. When several rules set a key, the last of them counts, for each key by itself."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    to: str | None = None
+    """The name of the tree: the build starts from it, and saves its own as it. Without it, ``main``, the tree that all builds share. 1 to 64
+    letters, digits, ``.``, ``_`` and ``-``, with a letter or a digit first."""
+    seed: str | None = None
+    """The name of the tree to start from while ``to`` has none. Without it, ``main``. When ``seed`` has none either, it is ``main`` too."""
+    empty: bool | None = None
+    """With ``true`` the build starts from nothing, and saves its tree as ``to``."""
+
+    @field_validator("to", "seed")
+    @classmethod
+    def _is_a_name(cls, name: str | None) -> str | None:
+        return None if name is None else tree_name(name)
+
+    def over(self, before: SavedTree) -> SavedTree:
+        """*before*, with what is set here in its place."""
+        return SavedTree(
+            before.to if self.to is None else self.to,
+            before.seed if self.seed is None else self.seed,
+            before.empty if self.empty is None else self.empty,
+        )
+
+
+NOTHING_OF_A_TREE: Final = TreeRoute()
+
+
 class SandboxRoute(BaseModel):
-    """What the build finds in its sandbox that its derivation does not ask for. When several rules set it, the last of them counts."""
+    """What the build finds in its sandbox that its derivation does not ask for."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     plugins: list[str] | None = None
     """Derivation plugins for this build, by the feature that each one serves: ``impure-cache``, or ``extra-NAME`` for one of the
-    kind ``extra``. One that the derivation requires itself changes nothing. A plugin can change the output, and the path of the output does not say so. With
+    kind ``extra``. When several rules set them, the last list counts. One that the derivation requires itself changes nothing. A plugin can change the output, and the path of the output does not say so. With
     ``rules.sign_plugin_outputs = false``, pynixd does not sign the outputs, and gives them to no hook and no cache. The build runs on a builder that has the plugin in ``derivation_plugins``, in pynixd's own
     sandbox on the host, or fails. It gets one plugin at most, together with that of its derivation, and any number of the kind ``extra``
     beside it."""
+    tree: TreeRoute | None = None
+    """Which saved tree the plugin ``impure-cache`` gives the build. Without it all builds with one ``impureCacheKey`` share one. A build without the plugin
+    fails, and so does one that no builder with a ``bucket`` for its trees can take."""
 
 
 class Route(BaseModel):
@@ -322,6 +356,14 @@ class SetPlugins:
 
 
 @dataclass(frozen=True, slots=True)
+class SetTree:
+    tree: SavedTree
+    rule: str
+    """The last one that said something about the tree."""
+    owner: RouteSource
+
+
+@dataclass(frozen=True, slots=True)
 class Ruling:
     """What all rules together say about one build."""
 
@@ -329,13 +371,15 @@ class Ruling:
     """``None`` leaves the place to the client's options and to pynixd."""
     limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
     plugins: SetPlugins | None = None
+    tree: SetTree | None = None
 
     @property
     def terms(self) -> Terms:
         """What the builder must give the build beside its derivation."""
+        tree = SHARED_TREE if self.tree is None else self.tree.tree
         if self.plugins is None:
-            return terms_from(self.limits)
-        return terms_from(self.limits, self.plugins.names, unsigned=self.plugins.unsigned)
+            return terms_from(self.limits, tree=tree)
+        return terms_from(self.limits, self.plugins.names, unsigned=self.plugins.unsigned, tree=tree)
 
     @property
     def owners(self) -> set[RouteSource]:
@@ -343,6 +387,7 @@ class Ruling:
         others = {
             None if self.place is None else self.place.source,
             None if self.plugins is None else self.plugins.owner,
+            None if self.tree is None else self.tree.owner,
         }
         return {owner for owner in others if owner is not None} | {limit.owner for limit in self.limits.values()}
 

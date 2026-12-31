@@ -1,6 +1,6 @@
 # Name the saved tree of a build
 
-Status (2026-12-30): a proposal, no code. Reviewed twice. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
+Status (2026-12-31): steps 1 to 3 are built. The design was reviewed twice. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
 
 The plugin [`impure-cache`](impure-cache.md) gives a build the tree that the last build left, and
 [a bucket](cache-in-a-bucket.md) keeps it between machines. Today all builds of one `impureCacheKey` share one tree.
@@ -88,8 +88,7 @@ When no name has a tree, the build starts empty: about 15 minutes more on 192 co
 name pays that once for each Chromium version. So such a build saves its tree as `main`, *in place of* `to`. The next build of `phone` finds no `phone` and starts from
 `main`. From then on it saves `phone`.
 
-- Only when the bucket said that no tree is there. A bucket that failed to answer is no such answer. Not with `empty`.
-- The build looks at `main` again before it packs. When one is there now, or the bucket does not answer, it saves as `to`.
+- The build asks as it saves, before it packs, and not as it starts: whether `to`, `seed` or `main` has a tree now. When one has, or the bucket does not answer, it saves as `to`. So does a build with `empty`.
 - Two first builds that end at the same time can both save as `main`. The last one counts. Both trees are whole, so nothing is wrong, and one of them compiles its own changes again.
 
 The same rule repairs a `main` that died of age because builds only read it.
@@ -114,26 +113,32 @@ The rules of the host, then the rule of the client. For each of the three fields
 - **A start from another name reads the bucket**, and not the directory of that name here: another build can be changing it. This costs a restore of about 6 seconds, also
   on a machine that has the tree.
 - **In the bucket**: `trees/<system>/<key>/named/<name>/`, with a head and generations like those of `main`, which keeps its place. The rule for the age is about `trees/`, so it counts there too.
-- **The pause after a failure** is for the place that failed, for a restore and a save each.
+- **The pause after a failure** is for the name that failed, for a restore and a save each. The pause of a save that went to `main` in place of `to` is that of `to`.
 
-**Which tree a build gets.** "Here" is the directory of `to` on this machine. The mark beside a tree gets one more fact, `over`: the generation of `to` that the bucket had when
+**Which tree a build gets.** "Here" is the directory of `to` on this machine. The mark beside a tree, `tree.json`, has the field `generation`: what the bucket had for `to` when
 this tree was put here, or none. In this order:
 
 1. `empty`: nothing. It needs no bucket, so no pause and no fault changes it.
-2. The tree here, when a build passed in it that is not saved, or when `over` is still what the bucket has for `to`. So a failed build goes on with its own tree, also when `main` moved.
+2. The tree here, when a build passed in it that is not saved. This needs no bucket either. Or when `generation` is still what the bucket has for `to`. So a failed build goes on with its own tree, also when `main` moved.
 3. The tree of `to` from the bucket, then that of `seed`, then `main`.
-4. The tree here without a mark. It was started from nothing and never finished, and is better than nothing.
+4. The tree here all the same. It was started from nothing and never finished, or the bucket's one died of age.
 5. Nothing.
 
-*After an empty start.* When the builder ran and failed, the tree gets its mark with `over`. So the next build of the name goes on with it, and does not get the suspect one back.
-After a cancel it gets none: a tree of a few seconds must not stand before a whole one. The same rule again starts from nothing again.
+*After an empty start.* When the builder left files and failed, the tree gets its mark. So the next build of the name goes on with it, and does not get the suspect one back. The build asks the bucket for the
+generation as it starts, for 10 seconds at most. Without an answer there is no mark.
+The same rule again starts from nothing again.
 
-*When the bucket fails*, a head or a pack that cannot be read is left out, and the order goes on. A mark cannot be compared then: the tree here counts, with a mark or without. A tree is put aside only when its replacement
-is complete.
+*When the bucket fails* for `to`, a tree here with a mark counts: nobody knows whether another one is better. Without a mark, the order goes on. So it does when `seed` or `main` fails.
+A tree is put aside only when its replacement is complete. The two minutes of a restore are for all names together, and a name that got only the rest of them is not left alone afterwards.
 
-*Out of memory.* pynixd builds again in the same call with fewer cores. The lock, the tree and the place to save stay the same over all attempts, so `Lasting` goes around the loop in
-`sandbox_builder.py`. Today each attempt takes the lock again, and another build can come between. A build that goes back to the queue for lack of memory (`retry_with_room`, only
-with `memory_floor_mb`) is a new build: with `empty`, it starts from nothing again.
+*Two systems* can share a key, and a machine can build for both. The mark names the system, so neither takes the other one's tree.
+
+*While an empty start runs*, the old tree waits beside it. It comes back when the builder did nothing: after a cancel, or when the sandbox did not start. So a tree that the bucket does not have is not lost,
+and a tree of a few seconds does not stand before a whole one.
+
+*Out of memory.* pynixd builds again in the same call with fewer cores. Each attempt takes the lock again and chooses its tree again, as today, and the marks lead it back to its own. `empty` counts for the
+first attempt alone. When another build of the name saved its tree in between, the next attempt gets that one, which is whole. When the bucket was silent as an empty start began, there is no mark, and the next attempt starts from the bucket's tree.
+A build that goes back to the queue for lack of memory (`retry_with_room`, only with `memory_floor_mb`) is a new build: with `empty`, it starts from nothing again.
 
 **The disk.** A tree is 17 to 25 GB. The rented machines have terabytes of their own and end after minutes without work, so nothing makes room there. A restore that lacks room is
 left out, as today. `caches()` and `delete_cache()` learn the names, for a machine that has a collector.
@@ -182,7 +187,7 @@ can start from and save as each name. [Trust](../trust.md) says so in the same c
 
 - Without a name, nothing new is on the wire, and no place of a tree moves.
 - An older pynixd in front refuses the keys `labels` and `sandbox.tree`, and fails the build with their names. So a host gets its new rules after its new pynixd. A client's rule that asks for `labels` fails there too.
-- `tree.json` gets one more field. An older pynixd ignores it, and a mark without it counts as today.
+- `tree.json` gets one more field, `system`. An older pynixd ignores it, and a mark without it counts for each system, as today.
 - A pool whose machines have an older installer: pynixd expects the feature from the settings, and the machine does not have it. After two machines the build fails with the reason. So update the installer first.
 - The way back: an older pynixd ignores the named trees, and the bucket's rule deletes them. On a machine with a kept disk they stay: delete `<key>@*` by hand.
 
@@ -224,10 +229,10 @@ Two reviews on 2026-12-30, with evidence from the code. The first draft had a li
 
 | Finding | Answer | Reason |
 | --- | --- | --- |
-| A build that runs out of memory starts again in the same call, and would lose its tree each time | accepted | one lock and one tree for all attempts |
+| A build that runs out of memory starts again in the same call, and would lose its tree each time | accepted | the marks, and `empty` counts once. One lock for all attempts was built first, and two builds could wait for each other: below |
 | `from = "main"`, each time, is a full build each time when `main` is not there, and beside a good tree when the bucket fails | accepted | dropped. `seed` counts only while `to` has no tree |
 | `null` and "not named" are the same on the wire | accepted | `empty` is a boolean |
-| A finished build whose save failed is thrown away when `main` moves | accepted | `over` in the mark |
+| A finished build whose save failed is thrown away when `main` moves | accepted | the mark says what the bucket had for `to`, and not which tree this is |
 | A clean build that failed gets the suspect tree back | accepted | the same |
 | A clean build that was cancelled leaves an empty tree that counts as whole | accepted | no mark after a cancel |
 | An answer that replaces the one before as a whole falls back to `main` and overwrites it | accepted | each field by itself |
@@ -242,6 +247,22 @@ After the second review, the maintainer asked for the labels. They took the plac
 the client sent. A client's rule carries all of that by itself. With the option went two findings about it, and the danger that a rule prints an access token from the client's `nix.conf`.
 
 The changes after the second review were not reviewed by a third one. The review of the code compares it with this page.
+
+Two things came out simpler in the code than here before. The mark needs no field `over`: its `generation` can hold the same fact, as for `main` the two are one. And the question for the first tree is asked
+once, at the save, and not at the start and again at the save. So a first tree whose save failed is still saved as `main` later.
+
+A review of the code on 2026-12-31 found these, most of them with a test that showed it. Each one has a test now.
+
+| Finding | Answer |
+| --- | --- |
+| One lock for all attempts of a build that runs out of memory: the next attempt holds the lock of the tree and waits for that of the outputs, and another build has the two the other way round. Both wait for ever | each attempt takes the lock again |
+| A name that is slow leaves `main` a few seconds, and `main` is then left alone for ten minutes | no pause for a name without its full time |
+| An empty start deletes a tree that a build finished and nobody saved, also when it is cancelled | the old tree waits, and comes back |
+| A tree of a second, from an empty start that was cancelled, counts when the bucket fails | the same, and a tree without a mark counts last |
+| Two systems with one key: both start from their `main`, and one gets the tree of the other | the mark names the system |
+| A sandbox that never started leaves an empty tree with a mark | only a tree with files gets one |
+| The client leaves as a build passes, before the tree is marked as not saved | nothing interrupts that step |
+| A disk that cannot read `tree.json` fails a build that passed | the tree counts as one without a mark |
 
 ## Open
 
