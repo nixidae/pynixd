@@ -63,6 +63,9 @@ BUILD_NAME: Final = "nested build"
 AHEAD_NS: Final = 300 * 10**9
 BEHIND_NS: Final = 86_400 * 10**9
 """The collector keeps its data by day, and a wrong clock would open days."""
+DAY_NS: Final = 86_400 * 10**9
+MOST_A_DAY: Final = 500 * 10**6
+"""Bytes of all machines together, in a day of UTC. 38 machines that each send what they may make 170 GB."""
 
 _SCALARS: Final = frozenset({"string_value", "bool_value", "int_value", "double_value"})
 
@@ -184,6 +187,19 @@ class BuilderSpans:
         self._send, self._receive = anyio.create_memory_object_stream[tuple[Machine, bytes]](WAITING_ANSWERS)
         self._paused = False
         """The collector does not answer: no machine that ends waits for it."""
+        self._day = 0
+        self._sent_today = 0
+
+    def _fits_today(self, size: int) -> bool:
+        day = self._clock_ns() // DAY_NS
+        if day != self._day:
+            self._day, self._sent_today = day, 0
+        if self._sent_today >= MOST_A_DAY:
+            return False
+        self._sent_today += size
+        if self._sent_today >= MOST_A_DAY:
+            log.warning("builder_spans_day_is_full", most_bytes=MOST_A_DAY)
+        return True
 
     async def run(self) -> None:
         """Send what the loops bring. What the collector does not take is lost, and nobody is asked for a while."""
@@ -192,6 +208,9 @@ class BuilderSpans:
                 body, lost = await anyio.to_thread.run_sync(rewritten, answer, machine, self._service, self._clock_ns())
                 metrics.BUILDER_SPANS_DROPPED.inc(lost)
                 if not body:
+                    continue
+                if not self._fits_today(len(body)):
+                    metrics.BUILDER_SPANS_DROPPED.inc(await anyio.to_thread.run_sync(_count, body))
                     continue
                 try:
                     async with session.post(self._endpoint, data=body, headers=self._headers) as response:

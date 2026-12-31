@@ -316,6 +316,48 @@ async def test_a_collector_that_refuses_costs_the_spans_and_a_pause() -> None:
         assert machine.asked == asked, "nobody waits for a collector that does not answer"
 
 
+async def test_all_machines_together_have_a_limit_for_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two machines share it, what comes after it is counted, and the next day starts anew."""
+    monkeypatch.setattr(builder_spans, "ASK_SECONDS", 0.01)
+    # One answer is under it, and the second reaches it.
+    monkeypatch.setattr(builder_spans, "MOST_A_DAY", 300)
+    got: list[str] = []
+
+    async def take(request: web.Request) -> web.Response:
+        body = await request.read()
+        assert 150 < len(body) < 300
+        got.extend(span.name for span in _spans(body))
+        return web.Response()
+
+    machine, other = Rented(), Rented()
+    other.store_id = StoreId("provisioned-2")
+    dropped = metrics.BUILDER_SPANS_DROPPED._value.get
+    before = dropped()
+    now = NOW
+    with structlog.testing.capture_logs() as lines:
+        async with _collector(take) as url, _forwarding(url) as (spans, group):
+            spans._clock_ns = lambda: now
+            for one in (machine, other):
+                group.start_soon(spans.follow, _answering(one), "rented")
+            for name, to in (("first", machine), ("second", other)):
+                to.answers.append(_request(name).SerializeToString())
+                while name not in got:
+                    await anyio.sleep(0.01)
+            for to in (machine, other):
+                to.answers.append(_request("too", "much").SerializeToString())
+            while dropped() - before < 4:
+                await anyio.sleep(0.01)
+            now += builder_spans.DAY_NS
+            machine.answers.append(
+                _request("tomorrow", start_time_unix_nano=now, end_time_unix_nano=now).SerializeToString()
+            )
+            while "tomorrow" not in got:
+                await anyio.sleep(0.01)
+    assert got == ["first", "second", "tomorrow"]
+    assert dropped() - before == 4
+    assert [line["event"] for line in lines] == ["builder_spans_day_is_full"], "one line for a day"
+
+
 async def test_an_answer_that_is_too_long_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(builder_spans, "PAUSE_SECONDS", 0)
     machine = Rented(b"x" * (MOST_BYTES + 1), _request("next").SerializeToString())

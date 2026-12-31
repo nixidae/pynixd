@@ -56,6 +56,8 @@ A machine whose controller never asks keeps at most 4 MiB, and drops the rest wi
 
 So one machine sends 50 KiB/s at most, about 170 spans each second. Four answers wait for the collector at most. Then the loops wait too, so a slow collector leaves the spans on the machines, which drop what is too old.
 
+All machines together send 500 MB on a day of UTC, 30 times what a busy day is expected to make. Past it their spans are dropped and counted, and the log says so once (`builder_spans_day_is_full`). The limit for each machine alone would allow 170 GB with 38 machines. A restart of the controller starts a new count.
+
 **The last spans.** When the controller removes a machine, it asks after the last build has ended and before the connection closes, until the machine has no more, for 2 s at most. While the collector does not answer, it does not ask.
 The provisioner ends one machine after the other, so 20 machines that all fall silent hold it for 40 s, and so does a hand-over, which lets each builder go in turn. A machine with a notice is asked every 5 s until it goes, so it loses the last 5 s. A machine that is lost loses the same. After a
 restart of the controller, the machines it finds are ended with nothing asked.
@@ -94,7 +96,7 @@ No build, no client and no launch waits for a span.
 
 ## What a hostile machine can do
 
-It can invent spans, also in a trace that it knows the id of, up to 50 KiB/s. Each carries its pool and its machine, which it cannot change, and a `service.name` that the queries of the guide leave out. It reaches the collector with nothing else, and reads nothing from it.
+It can invent spans, also in a trace that it knows the id of, up to 50 KiB/s and the limit for a day. Then the other machines have no spans until the next day. Each carries its pool and its machine, which it cannot change, and a `service.name` that the queries of the guide leave out. It reaches the collector with nothing else, and reads nothing from it.
 
 ## Refused
 
@@ -116,6 +118,7 @@ It can invent spans, also in a trace that it knows the id of, up to 50 KiB/s. Ea
 | The machine keeps 4 MiB and drops the oldest | no limit |
 | An answer over `max_bytes`, a broken answer, a time far ahead, a long name | each check left out |
 | A collector that never answers: a build goes on, the machine ends in time, the batch is counted | no time limit |
+| Two machines share the limit for a day, and the next day starts anew | no limit. No new day. What is dropped is not counted |
 | The last spans come before the end | the last question left out |
 | The idle guard of the machine sees no client | the operation left out of `WATCHING_OPS` |
 | A machine without the operation, and one with its own endpoint, are not asked | |
