@@ -136,7 +136,7 @@ And this one counts how often each store was left out, and why:
 ```
 _time:1d "resource_attr:service.name":="pynixd" name:="placement"
 | unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"
-| filter -rank:* | stats by (storeId, reason) count() n | sort by (n desc)
+| filter storeId:* -rank:* | stats by (storeId, reason) count() n | sort by (n desc)
 ```
 
 `totalMs` is what pynixd expected of the store. What the build cost is on `attempt`: `pynixd.build_ms`,
