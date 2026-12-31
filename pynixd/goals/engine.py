@@ -283,12 +283,14 @@ class GoalEngine:
         clients: Sequence[ClientConn],
         route: Reach | None = None,
         terms: Terms = NO_TERMS,
-    ) -> bool:
-        """:meth:`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
+        *,
+        tell: Callable[[str], Awaitable[None]],
+    ) -> Callable[[], None] | None:
+        """:meth:`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog, and how to release it."""
         scheduler = self.ctx.scheduler
-        if self.refusal(drv_path, derivation) is not None:
-            return False
-        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients, route, terms)
+        if scheduler is None or self.refusal(drv_path, derivation) is not None:
+            return None
+        return await scheduler.expect(drv_path, derivation, build_mode, clients, route, terms, tell=tell)
 
     def rules_for(self, clients: Sequence[ClientConn]) -> RulesOfRequest:
         """The rules to ask for the builds of *clients*. The host's count for a trusted client that waits, and not for
@@ -474,12 +476,6 @@ class GoalEngine:
         return plugin_refusal(
             drv_path, derivation.required_system_features, features | self._unsandboxed_features, self.role
         )
-
-    def release_expected(self, drv_path: str) -> None:
-        """Release what :meth:`expect` held: the build reached the queue, or its goal ended."""
-        scheduler = self.ctx.scheduler
-        if scheduler is not None:
-            scheduler.ahead.release(drv_path)
 
     async def builds_elsewhere(
         self,

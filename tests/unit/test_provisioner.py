@@ -121,6 +121,7 @@ class _World:
         allow_no_chroot: bool = False,
         slots: int = 1,
         max_instances: int = 2,
+        launch_ahead_seconds: float = 0.0,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -146,6 +147,7 @@ class _World:
                     pressure_wait=60.0,
                     slots=slots,
                     max_instances=max_instances,
+                    launch_ahead_seconds=launch_ahead_seconds,
                     idle_seconds=60.0,
                     launch_timeout=120.0,
                     claim_weight=claim_weight,
@@ -1496,12 +1498,17 @@ async def test_a_machine_that_proves_the_feature_restores_the_prediction(tmp_pat
         assert world.provisioner.pools[0].features == {"kvm", "pynixd-memory-limit"}
 
 
+async def _hears_nothing(line: str) -> None:
+    raise AssertionError(line)
+
+
 async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:
     async with _beside_pods(tmp_path, claim_weight=None) as (world, _):
         assert not world.scheduler.ahead.enabled
         derivation = BasicDerivation(platform="aarch64-linux", builder="")
-        assert not await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [])
+        assert await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [], tell=_hears_nothing) is None
         assert len(world.scheduler.ahead) == 0
+        assert not world.scheduler.ahead.early
 
 
 async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
@@ -1511,7 +1518,8 @@ async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
     derivation = BasicDerivation(
         platform="aarch64-linux", builder="", env={"requiredSystemFeatures": "big-parallel", "preferLocalBuild": "1"}
     )
-    assert await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [], terms=Terms(memory=1 << 30))
+    terms = Terms(memory=1 << 30)
+    release = await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [], terms=terms, tell=_hears_nothing)
     kind = AheadKind(
         "aarch64-linux",
         frozenset({"big-parallel", "pynixd-memory-limit"}),
@@ -1521,6 +1529,9 @@ async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
         pools=(),
     )
     assert world.scheduler.ahead.tallies() == {kind: Tally(builds=1, unknown=1)}
+    assert release is not None
+    release()
+    assert len(world.scheduler.ahead) == 0
 
 
 def test_a_pool_whose_idle_maximum_is_under_its_minimum_is_refused() -> None:

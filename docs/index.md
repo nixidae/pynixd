@@ -111,6 +111,8 @@ design/cache-in-a-bucket
 design/inputs-in-the-bucket
 design/fast-uploads
 design/named-trees
+design/store-by-machine
+design/rent-early
 design/slow-operations
 design/unsynced-paths
 design/waits

@@ -16,6 +16,8 @@ from tests.goal_group import result_of
 from tests.unit.test_ensure_impure_input import FIXED_DRV, FakeChildGoal, FakeEngine
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pynixd.goals.engine import GoalEngine
     from pynixd.serde import BasicDerivation, BuildDerivationRequest
 
@@ -52,14 +54,13 @@ class _Engine(FakeEngine):
         clients: Any,
         route: Any = None,
         terms: Terms = NO_TERMS,
-    ) -> bool:
-        del build_mode, clients, route
+        *,
+        tell: Any,
+    ) -> Callable[[], None]:
+        del build_mode, clients, route, tell
         self.early_features.append(set(terms.features))
         EVENTS.append(("expect", f"{drv_path} {derivation.platform}"))
-        return True
-
-    def release_expected(self, drv_path: str) -> None:
-        EVENTS.append(("release", drv_path))
+        return lambda: EVENTS.append(("release", drv_path))
 
     async def get_build_derivation_goal(self, request: BuildDerivationRequest) -> FakeBuildGoal:
         goal = _Build(request)

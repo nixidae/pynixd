@@ -54,7 +54,7 @@ from .resolution import _nix_drv_name, resolve_derivation, unparse_basic_derivat
 from .results import GoalResult, goal_failure, goal_success
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
@@ -175,7 +175,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     for a goal that waits for that input. Issue nixidae/nixidae#246.
     """
 
-    _ahead: str | None = None
+    _ahead: Callable[[], None] | None = None
+    """Releases what :meth:`_hold_ahead` held."""
     _route: Reach | None = None
     _limits: Mapping[Limit, SetLimit] = field(default_factory=dict)
     _terms: Terms = NO_TERMS
@@ -331,15 +332,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _hold_ahead(self, drv_path: StorePath, parsed: Derivation) -> None:
         """Count the build this goal will run once its inputs exist, so a pool can launch for it early."""
-        if await self.engine.expect(
+        self._ahead = await self.engine.expect(
             str(drv_path),
             outline(parsed),
             self.build_mode,
             list(self._watchers),
             self._route,
             self._terms,
-        ):
-            self._ahead = str(drv_path)
+            tell=self._say,
+        )
 
     async def _ask_for_a_route(self, drv_path: StorePath, parsed: Derivation) -> GoalResult | None:
         """Take where the rules send this build, and its limits; the failure of the build when a rule gives no answer."""
@@ -367,9 +368,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return None
 
     def _release_ahead(self) -> None:
-        if self._ahead is not None:
-            self.engine.release_expected(self._ahead)
-        self._ahead = None
+        release, self._ahead = self._ahead, None
+        if release is not None:
+            release()
 
     def _name_what_really_failed(self, result: GoalResult) -> GoalResult:
         """Record the derivation whose own build started this failure.

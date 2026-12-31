@@ -62,7 +62,17 @@ from .decide import (
     free_slots,
     pool_of,
 )
-from .demand import backlogs, counts, demand_of, launchable, reaches_pools, want_of, wants
+from .demand import (
+    backlogs,
+    counts,
+    demand_of,
+    early_wants,
+    is_between_passes,
+    launchable,
+    reaches_pools,
+    want_of,
+    wants,
+)
 from .proof import PoolProof
 from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError, StillHeld
 from .ticket import JoinTicket, Lease
@@ -247,6 +257,8 @@ class Provisioner:
         weighted = any(pool.claim_weight is not None for pool in self.pools)
         self._scheduler.estimator.needs_build_estimates = weighted
         self._scheduler.ahead.enabled = weighted
+        self._scheduler.ahead.early_pools = frozenset(pool.name for pool in self.pools if pool.launch_ahead_seconds)
+        self._scheduler.ahead.on_early = self.wake
 
     def claim(
         self,
@@ -354,10 +366,18 @@ class Provisioner:
         no_candidate = self._scheduler.no_candidate
         busy = self._scheduler.held_by_pressure - no_candidate
         waiting = wants(
-            (build for build in queue.queue if build.build_id in no_candidate or build.build_id in busy),
+            (
+                build
+                for build in queue.queue
+                if build.build_id in no_candidate or build.build_id in busy or is_between_passes(build)
+            ),
             busy,
             time.monotonic(),
         )
+        if early := self._scheduler.ahead.early:
+            queued = {str(build.request.drv_path) for build in queue.queue if not build.is_done}
+            queued |= {str(build.request.drv_path) for build in queue.building}
+            waiting += early_wants(self.pools, early, queued, time.monotonic())
         cooling = self._cooling(now)
         firsts = list(zip(waiting, assigned(self.pools, waiting, held, now, cooling), strict=True))
         held = [self._retire(row, one, firsts) for row, one in zip(rows, held, strict=True)]
@@ -585,10 +605,11 @@ class Provisioner:
                 deadlines.append(one.launched_at + pool.launch_timeout - now)
             elif one.idle_since is not None and not one.builds:
                 deadlines.append(one.idle_since + pool.idle_limit(one.boot_seconds) - now)
-        # One that is late already gives no deadline: a past one would end every wait at once.
-        deadlines.extend(one.late_at - now for one in self._coming.values() if one.late_at >= now)
+        deadlines.extend(one.late_at - now for one in self._coming.values())
         deadlines.extend(at - now for proof in self._proofs.values() if (at := proof.next_change(now)) is not None)
-        return max(min(deadlines), 0.0) + 0.05
+        # One that is past gives no deadline: it would end every wait at once. A machine that something keeps is past its
+        # idle time at each step.
+        return min(left for left in deadlines if left >= 0) + 0.05
 
     async def _launch(self, pool_name: str, now: float) -> bool:
         if not any(one.pool == pool_name for one in self._coming.values()):
@@ -822,13 +843,15 @@ class Provisioner:
         self._launched_at[store_id] = row.launched_at_ms / 1000
         pool = next((pool for pool in self.pools if pool.name == row.pool), None)
         # A row of a pool the settings no longer name keeps no rule: it builds nothing new for long.
-        idle = (pool or Pool(name=row.pool, systems=frozenset())).idle_limit(boot)
+        pool_or_none = pool or Pool(name=row.pool, systems=frozenset())
+        idle = pool_or_none.idle_limit(boot)
         log.info("provisioning_joined", instance=row.id, store_id=store_id, boot_s=round(boot, 1), idle_s=idle)
         self.wake()
         return Admitted(
             store_id,
             frozenset() if pool is None else pool.mandatory_features,
-            Lease(idle_seconds=idle, boot_seconds=boot),
+            # The machine's own guard must not end it while a build ahead keeps it.
+            Lease(idle_seconds=max(idle, pool_or_none.launch_ahead_seconds), boot_seconds=boot),
             pool=row.pool,
             fetch_fixed_inputs_from=self._fetch_fixed_inputs_from.get(row.pool),
             downloads_results=row.pool in self._keeps_results,

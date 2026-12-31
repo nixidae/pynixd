@@ -17,6 +17,8 @@ from pynixd.routes import RulesOfRequest
 from pynixd.terms import NO_TERMS, Terms
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pynixd.serde import BuildDerivationRequest
     from pynixd_store.store_path import StorePath
 
@@ -113,19 +115,18 @@ class FakeGoalEngine:
         clients: Any,
         route: Any = None,
         terms: Terms = NO_TERMS,
-    ) -> bool:
+        *,
+        tell: Any,
+    ) -> Callable[[], None] | None:
         """No scheduler: nothing counts a build ahead of the queue."""
-        del drv_path, derivation, build_mode, clients, route
+        del drv_path, derivation, build_mode, clients, route, tell
         self.early_features.append(set(terms.features))
-        return False
+        return None
 
     def rules_for(self, clients: Any) -> RulesOfRequest:
         """No rules: each build goes where the queue puts it."""
         del clients
         return RulesOfRequest()
-
-    def release_expected(self, drv_path: str) -> None:
-        del drv_path
 
     async def builds_elsewhere(
         self, platform: str, features: Any, options: Any, clients: Any, *, route: Any = None

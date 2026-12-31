@@ -9,11 +9,12 @@ queue or the goal ends. nixidae/nixidae#1740.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from nix_daemon_protocol.ids import StoreId
 
@@ -43,6 +44,19 @@ class Tally:
     """Builds with no history."""
 
 
+@dataclass(slots=True, eq=False)
+class Early:
+    """A build ahead that only a machine of a pool may take: such a pool may start one now (``docs/design/rent-early.md``)."""
+
+    drv_path: str
+    platform: str
+    features: frozenset[str]
+    pools: tuple[str, ...]
+    alone: bool
+    """It takes a whole machine: its rule says ``share = false``."""
+    since: float = field(default_factory=time.monotonic)
+
+
 class Ahead:
     """Builds ahead of the queue, each counted once however many goals wait for it, summed by kind."""
 
@@ -51,6 +65,15 @@ class Ahead:
         """Set by a provisioner whose pools launch for a backlog; goals hold nothing while it is unset."""
         self._held: dict[str, tuple[AheadKind, float | None, int]] = {}
         self._tallies: dict[AheadKind, Tally] = {}
+        self.early_pools: frozenset[str] = frozenset()
+        """The pools that start a machine for a build ahead (:attr:`~pynixd.config.ProvisioningPoolSettings.launch_ahead_seconds`)."""
+        self.early: list[Early] = []
+        """One for each goal, the oldest first."""
+        self.on_early: Callable[[], None] = lambda: None
+
+    def hold_early(self, early: Early) -> None:
+        self.early.append(early)
+        self.on_early()
 
     def hold(self, drv_path: str, kind: AheadKind, seconds: float | None) -> None:
         held = self._held.get(drv_path)

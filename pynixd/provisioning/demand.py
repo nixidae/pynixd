@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.ids import BuildId, StoreId
 
-    from ..ahead import AheadKind, Tally
+    from ..ahead import AheadKind, Early, Tally
     from ..build_queue import QueuedBuild
 
 
@@ -91,6 +91,28 @@ def demand_of(build: QueuedBuild, held: bool, now: float) -> Want | None:
         held_for=waited if held and not build.not_here else None,
         waited=waited if build.not_here else None,
     )
+
+
+def is_between_passes(build: QueuedBuild) -> bool:
+    """Whether *build* waits for a machine although no pass said so yet: only a pool's machine may take it. Its goal
+    has let go of what it held in :attr:`Scheduler.ahead`, and a machine that waits for it must not end now."""
+    return build.not_here and bool(build.pools) and not build.builders and build.assigned_store_id is None
+
+
+def early_wants(pools: Iterable[Pool], ahead: Iterable[Early], queued: Set[str], now: float) -> list[Want]:
+    """Builds ahead of the queue as demand, for the pools that start a machine that early. *ahead*: the oldest first.
+    *queued*: the derivations that the queue holds, which count there.
+
+    One for each pool: the builds of one request often need each other, so side by side they would rent machines that wait
+    in turn.
+    """
+    limits = {pool.name: pool.launch_ahead_seconds for pool in pools}
+    found: dict[str, Want] = {}
+    for one in ahead:
+        names = tuple(name for name in one.pools if now - one.since < limits.get(name, 0.0))
+        if names and names[0] not in found and one.drv_path not in queued:
+            found[names[0]] = Want(one.platform, one.features, pools=names, alone=one.alone, waited=0.0)
+    return list(found.values())
 
 
 def backlogs(

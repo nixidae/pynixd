@@ -46,6 +46,11 @@ class Reach:
         """Whether only a machine that a pool starts may take the build."""
         return self.not_here and bool(self.pools)
 
+    @property
+    def only_a_pool(self) -> bool:
+        """Whether no store that is up without a pool may take the build: :attr:`only_rented`, and no builder is named."""
+        return self.only_rented and not self.builders
+
     def allows_as(self, other: Reach) -> bool:
         """Whether both let the build run on the same stores."""
         return (self.builders, self.pools, self.not_here) == (other.builders, other.pools, other.not_here)

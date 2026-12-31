@@ -192,6 +192,19 @@ Three limits work without pynixd, so a lost pynixd does not cost money for long:
 A power-off ends the instance, and AWS deletes its disk. Every resource of a launch
 has the tag `pynixd-cloud-builder=true`, so you can look for what is left.
 
+## Start the machine before the inputs are ready
+
+A machine starts when the inputs of a build are there. For a build that a
+[rule](build-routes.md) sends to the pool, it can start as soon as pynixd decides to build:
+
+```nix
+{ name = "graviton"; launch_ahead_seconds = 900; }
+```
+
+The machine is then up when the last input is. When the inputs take longer than these 15
+minutes, the machine ends, and another one starts when they are ready. So a build pays for at most
+15 minutes in which its machine only waits.
+
 ## Run tests that need a virtual machine or a fast disk
 
 Two fields of an EC2 template help a build that runs a virtual machine or measures a

@@ -2174,6 +2174,11 @@ class ProvisioningPoolSettings(BaseModel):
     """The most machines at once."""
     min_instances: int = Field(default=0, ge=0)
     """Machines kept up with no build to do."""
+    launch_ahead_seconds: float = Field(default=0.0, ge=0)
+    """How long before its inputs are ready a build that only a pool may take can have a machine of this pool. The pool
+    starts it as soon as pynixd decides to build, so that it is up when the last input is. For inputs that take longer
+    than this, the machine ends, and another one starts when they are ready: this bounds what a machine costs that
+    waits. 0: a machine starts when the inputs are ready. ``docs/design/rent-early.md``."""
     slots: int = Field(default=1, ge=1)
     """Builds one machine takes at once; its builder declares the same :attr:`max_jobs`."""
     idle_seconds: float = Field(default=300.0, ge=0)

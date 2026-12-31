@@ -98,6 +98,8 @@ class Pool:
     """The boot :attr:`claim_weight` prices before one is measured."""
     unknown_build_seconds: float = 30.0
     """What the backlog counts for a build with no history; :func:`backlog_machines`."""
+    launch_ahead_seconds: float = 0.0
+    """How long a build whose inputs are still to come counts as one that waits; :func:`~pynixd.provisioning.demand.early_wants`."""
 
     def idle_limit(self, boot_seconds: float | None) -> float:
         """How long an instance that took *boot_seconds* to register may idle: its boot, within the pool's bounds."""
@@ -134,6 +136,7 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
         claim_weight=settings.claim_weight,
         boot_seconds=settings.boot_seconds,
         unknown_build_seconds=settings.unknown_build_seconds,
+        launch_ahead_seconds=settings.launch_ahead_seconds,
     )
 
 

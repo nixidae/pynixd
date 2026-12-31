@@ -28,6 +28,7 @@ import structlog
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest, QueryActiveBuildsResponse
+from nix_daemon_protocol.store_path import StorePath
 from pynixd_store import active_builds
 from pynixd_store.build_stats import (
     identity_of,
@@ -35,7 +36,7 @@ from pynixd_store.build_stats import (
 from pynixd_store.hintfmt import magenta
 
 from . import metrics, state
-from .ahead import Ahead, AheadKind
+from .ahead import Ahead, AheadKind, Early
 from .allocator import (
     BuildAllocator,
     TelemetryStoreRanker,
@@ -78,13 +79,12 @@ from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, TREE_NAMES_FEA
 from .unvouched import UnvouchedPaths
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence, Set
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence, Set
 
     from anyio.abc import TaskGroup
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import BuildId, RequestId
-    from nix_daemon_protocol.store_path import StorePath
     from pynixd_store.active_builds import ActiveBuilds
 
     from .answer import Answer
@@ -789,19 +789,35 @@ class Scheduler:
         askers: Sequence[ClientConn],
         route: Reach | None = None,
         terms: Terms = NO_TERMS,
-    ) -> bool:
-        """Hold a build a goal will run once its inputs exist in :attr:`ahead`; whether it did. nixidae/nixidae#1740.
+        *,
+        tell: Callable[[str], Awaitable[None]],
+    ) -> Callable[[], None] | None:
+        """Hold a build a goal will run once its inputs exist in :attr:`ahead`. nixidae/nixidae#1740.
 
-        The goal releases it (:meth:`Ahead.release`) when the build reaches the queue or the goal ends.
+        The goal calls the answer when the build reaches the queue or the goal ends; ``None``: nothing is held. *tell*
+        sends the goal's clients a line.
         """
-        if not self.ahead.enabled:
-            return False
+        if not self.ahead.enabled and not self.ahead.early_pools:
+            return None
         options = next((c.options for c in askers if c.options is not None), None)
         reach = route or await self.reach(options, askers)
+        features = terms.features | derivation_features(derivation)
+        early = None
+        pool = next((name for name in reach.pools if name in self.ahead.early_pools), None)
+        if build_mode == BuildMode.NORMAL and reach.only_a_pool and pool is not None:
+            early = Early(drv_path, derivation.platform, features, reach.pools, alone=reach.share is False)
+            if not any(store.pool in reach.pools for store in self.stores.values()):
+                name = StorePath(drv_path).base_name().removesuffix(".drv")
+                await tell(f"pynixd: asks pool '{pool}' for a machine for '{name}' now, while its inputs come\n")
+        if not self.ahead.enabled:
+            if early is None:
+                return None
+            self.ahead.hold_early(early)
+            return lambda: self.ahead.early.remove(early)
         seconds = await self.expected_seconds(derivation)
         kind = AheadKind(
             platform=derivation.platform,
-            features=terms.features | derivation_features(derivation),
+            features=features,
             build_mode=build_mode,
             build_local=derivation.build_local,
             builders=reach.builders,
@@ -809,7 +825,15 @@ class Scheduler:
             not_here=reach.not_here and build_mode == BuildMode.NORMAL,
         )
         self.ahead.hold(drv_path, kind, seconds)
-        return True
+        if early is not None:
+            self.ahead.hold_early(early)
+
+        def release() -> None:
+            self.ahead.release(drv_path)
+            if early is not None:
+                self.ahead.early.remove(early)
+
+        return release
 
     async def expected_seconds(self, derivation: BasicDerivation) -> float | None:
         """How long the build ran before, or ``None`` with no history."""

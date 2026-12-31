@@ -209,9 +209,10 @@ stores. `not_here` takes out the local one, in one function that `rank_stores`, 
 
 **When the build enters the queue.** At that moment nothing but a machine is missing. A build is known to be needed before
 its inputs are built, and that can take hours. A machine joins in 23 to 41 s on average (nixidae/nixidae#2407), so that is
-all that an early start can win, and an early machine with nothing to do ends as idle before the build comes.
+all that an early start can win. A pool that wants those seconds says how long its machine may wait: `launch_ahead_seconds`
+([](rent-early.md)).
 
-A pool with `claim_weight` is the exception, as today: it starts a machine for a backlog of enough work, and a build with a
+A pool with `claim_weight` is the other exception, as today: it starts a machine for a backlog of enough work, and a build with a
 route counts in the backlog of its own pool only.
 
 ### Others on the machine
