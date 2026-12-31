@@ -863,6 +863,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 )
                 gone = any(isinstance(leaf, (BuilderGone, StoreRefuses)) for leaf in leaves(e))
                 build.reset_for_retry(store.store_id, reason, elsewhere=gone)
+                if any(isinstance(leaf, StoreRefuses) for leaf in leaves(e)):
+                    build.refused_by.add(store.store_id)
             else:
                 log.exception("build_crashed", build_id=build.build_id)
                 await build.post_log_and_fanout(LogNext(text=f"pynixd: internal error, failing build: {reason}\n"))

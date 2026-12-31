@@ -77,6 +77,23 @@ A builder on a [reserved node](reserved-nodes.md) may come only for a build that
 queue's per-build timeouts apply. A build that each connected builder failed, with none away, fails at once with their
 errors.
 
+A build that a builder failed, and that two stores (`COMING_BUILDER_WAITS`) failed or refused, waits for none that
+is away (`QueuedBuild.worth_a_wait`). It fails with their errors once each connected builder that takes builds has
+answered. `Executor.retryable_elsewhere` has the same count for a build that fails, but a refusal does not pass there:
+a build that a builder failed, and that a build pod then refused, waited 885 s on sg1 until its client left (2026-12-25).
+Refusals and a fault of the local store do not count without a builder's: just after central starts, no other
+store can be there. A machine that a pool can
+still rent has a bound of its own (`worth_a_launch`).
+
+What it costs: a build fails when one builder had a full disk, the pods refuse the build, and the others are away
+for a restart. The client reads both errors.
+
+These builds still wait with no end:
+
+- one builder failed it, and another that may come stays away. The build pods can be there too, and find no node;
+- every builder that answered has left, and one that is connected takes no builds, such as one on a cordoned node. The
+  client reads which.
+
 ## Not in scope
 
 - Pool adoption across a takeover (provisioned instances): deferred by the maintainer.

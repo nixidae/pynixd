@@ -290,6 +290,8 @@ class QueuedBuild:
         """The builders that answered this build with a fault of their machine. Such a builder that leaves is no
         builder that may come for it: :meth:`ComingBuilders.coming <pynixd.coming_builders.ComingBuilders.coming>`.
         One that lost its link is not here; the build waits for it to come back."""
+        self.refused_by: set[StoreId] = set()
+        """The stores that refused this build before it ran, such as a build pod with no network."""
         self.unreachable_since: dict[StoreId, float] = {}
         """When each store that no attempt of this build could connect to became unreachable, as
         :func:`time.monotonic`. A store this build reached again since is absent."""
@@ -513,6 +515,14 @@ class QueuedBuild:
         self.store_failures[failed_store_id] = max(failures, MAX_STORE_RETRIES) if elsewhere else failures
         self.store_errors[failed_store_id] = reason
         self.unreachable_since.pop(failed_store_id, None)
+
+    @property
+    def worth_a_wait(self) -> bool:
+        """Whether the build may wait for a builder that is not here: a builder failed it, and
+        :data:`COMING_BUILDER_WAITS` stores failed or refused it, and then it may not. Refusals and the local store say
+        nothing about a builder: just after a start, they can be all there is."""
+        builders = self.machine_faults - {LOCAL_STORE_ID}
+        return not builders or len(self.machine_faults | self.refused_by) < COMING_BUILDER_WAITS
 
     def forget_the_blocked(self) -> None:
         """No builder of this process counts now: the build goes to a hand-off. One that comes back waits anew."""

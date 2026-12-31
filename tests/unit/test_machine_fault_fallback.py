@@ -7,15 +7,28 @@ full-disk failure `TransientFailure` (`derivation-builder.cc:242-250`).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, NoReturn
+
 import pytest
 import structlog
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from pynixd.allocator import BuildAllocator, TelemetryStoreRanker
 from pynixd.build_queue import BuildQueue
+from pynixd.config import PressureSettings, StoreRankingSettings
+from pynixd.exceptions import StoreRefuses
 from pynixd.execution import machine_fault
+from pynixd.placement import StartFailure
+from pynixd.pressure import BuildLimit
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
 from tests._conftest.execution import fake_executor, queued
-from tests._conftest.placement import FakeStore, options
+from tests._conftest.placement import FakeStore, Spawned, fake_placer, options
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd.build_queue import QueuedBuild
 
 FULL = "cp: cannot create symbolic link '/nix/store/x': No space left on device"
 
@@ -140,6 +153,130 @@ async def test_the_store_that_failed_is_not_tried_again() -> None:
     assert build.is_blacklisted(SG1)
     assert not build.is_blacklisted(StoreId("sg1-n2"))
     assert build.machine_faults == {SG1}, "a builder that answered with a fault is no builder that may come"
+
+
+N2, PODS = StoreId("sg1-n2"), StoreId("pods")
+NO_NETWORK = "a build pod without a runner has no network for a fixed-output build"
+
+
+async def _refused(build: QueuedBuild, queue: BuildQueue, pods: FakeStore) -> None:
+    async def refuse(_: WireRequest) -> NoReturn:
+        raise StoreRefuses(NO_NETWORK)
+
+    pods.conn.answer = refuse
+    await fake_executor(queue, {pods.store_id: pods}).run(build, pods)
+    assert build.is_blacklisted(pods.store_id), build.store_errors
+
+
+async def _waits(
+    build: QueuedBuild,
+    queue: BuildQueue,
+    *stores: FakeStore,
+    local: FakeStore | None = None,
+    away: bool = True,
+    starts: Mapping[StoreId, StartFailure[FakeStore]] | None = None,
+) -> bool:
+    """Whether a pass keeps *build* queued. *away*: a builder that is not here may still register for it."""
+    local = local or FakeStore(LOCAL_STORE_ID, systems=set())
+    here = {store.store_id: store for store in (*stores, local)}
+    spawned = Spawned()
+    ranker = BuildAllocator(here, local, TelemetryStoreRanker(StoreRankingSettings()))
+    coming = [{"x86_64-linux": set[str]()}] if away else []
+    placer = fake_placer(queue, ranker, spawned, stores=here, local=local, coming=coming, start_failures=starts)
+    await placer.assign([build], {})
+    assert spawned.stores == []
+    return not build.is_done
+
+
+async def test_a_build_that_a_builder_failed_and_the_pods_refused_waits_for_no_third() -> None:
+    """A fixed-output build failed on sg1's builder, then its build pods refused it: it waited 885 s for a builder that
+    did not come, until its client left (2026-12-25)."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    builder, pods = FakeStore(SG1), FakeStore(PODS)
+    build.reset_for_retry(SG1, "curl: (22) 404", elsewhere=True)
+    build.machine_faults.add(SG1)
+
+    await _refused(build, queue, pods)
+
+    assert not await _waits(build, queue, builder, pods)
+    error = str(build.answer.result().result.error_msg)
+    assert "curl: (22) 404" in error
+    assert NO_NETWORK in error
+
+
+async def test_the_same_once_both_have_left() -> None:
+    queue = BuildQueue()
+    build = await queued(queue)
+    for store_id in (SG1, N2):
+        build.reset_for_retry(store_id, f"404 on {store_id}", elsewhere=True)
+        build.machine_faults.add(store_id)
+
+    assert not await _waits(build, queue)
+    assert "404 on sg1-n1" in str(build.answer.result().result.error_msg)
+
+
+async def test_a_build_that_one_builder_failed_waits_for_one_that_is_away() -> None:
+    queue = BuildQueue()
+    build = await queued(queue)
+    build.reset_for_retry(SG1, FULL, elsewhere=True)
+    build.machine_faults.add(SG1)
+    assert await _waits(build, queue, FakeStore(SG1))
+
+
+async def test_a_build_whose_builders_lost_their_links_waits_for_them() -> None:
+    """A node that drains did nothing wrong to the build (docs/design/node-drain.md)."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    for store_id in (SG1, N2, StoreId("sg1-n3")):
+        build.reset_for_retry(store_id, "builder gone", elsewhere=True)
+    assert await _waits(build, queue)
+
+
+async def test_refusals_alone_do_not_end_the_wait() -> None:
+    """Just after central starts, its build pods are the only stores: their refusal says nothing about a builder."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    stores = [FakeStore(PODS), FakeStore(StoreId("more-pods"))]
+    for store in stores:
+        await _refused(build, queue, store)
+    assert await _waits(build, queue, *stores)
+
+
+async def test_a_fault_of_the_local_store_is_no_answer_of_a_builder() -> None:
+    """Just after central starts: its own disk is full, its pods refuse, and no builder has dialled in yet."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    build.reset_for_retry(LOCAL_STORE_ID, FULL, elsewhere=True)
+    build.machine_faults.add(LOCAL_STORE_ID)
+    pods = FakeStore(PODS)
+    await _refused(build, queue, pods)
+    assert await _waits(build, queue, pods, local=FakeStore(LOCAL_STORE_ID))
+
+
+async def test_a_build_waits_for_a_store_that_still_starts() -> None:
+    """It is untried, and its start has a limit of its own."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    build.reset_for_retry(SG1, FULL, elsewhere=True)
+    build.machine_faults.add(SG1)
+    starts = {N2: StartFailure(FakeStore(N2), "is starting since 3 s", unreachable=True, starting=True)}
+    assert await _waits(build, queue, FakeStore(SG1), away=False, starts=starts)
+    assert not await _waits(build, queue, FakeStore(SG1), away=False)
+
+
+@pytest.mark.parametrize("forbids_local", [True, False])
+async def test_the_local_store_that_the_client_forbids_is_not_waited_for(*, forbids_local: bool) -> None:
+    """With ``--max-jobs 0``, the build waited for the local store, which it may not use."""
+    queue = BuildQueue()
+    build = await queued(queue, options=options(0) if forbids_local else None)
+    build.reset_for_retry(SG1, "404 on sg1-n1", elsewhere=True)
+    build.machine_faults.add(SG1)
+    local = FakeStore(LOCAL_STORE_ID)
+    local.build_limit = BuildLimit(str(LOCAL_STORE_ID), 0, PressureSettings())
+    assert await _waits(build, queue, FakeStore(SG1), local=local, away=False) is not forbids_local
+    if forbids_local:
+        assert "404 on sg1-n1" in str(build.answer.result().result.error_msg)
 
 
 SANDBOX = "error: setting up the sandbox: [Errno 1] Operation not permitted"

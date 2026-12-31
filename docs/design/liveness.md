@@ -4,7 +4,7 @@ Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
 code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
 section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
 changed and in which order the parts ship. Built: the silence check of
-nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A, B, L and E. Nix 2.35.6 is the reference; Nix paths are
+nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A, B, L, E, K and H. Nix 2.35.6 is the reference; Nix paths are
 under `src/libstore/`.
 
 ## The problem
@@ -337,7 +337,8 @@ the last byte on the build's connection (`NixReader.last_read_at`).
 **The rule.** The beat runs in a task group around the handler's work, never
 on a timer of the session. So it stops when the handler ends, the process
 dies or its loop stalls. It does not stop when the build waits for ever
-inside the remote; part J ends those waits there. The handler writes an
+inside the remote; the remote's own placement ends most of those waits
+([](builder-platforms.md), "Wait bound", names the others). The handler writes an
 error of the session only after the beat has ended: nothing may follow it in
 the log stream. A test holds the rule: a session whose handler has ended
 goes silent.
@@ -347,7 +348,7 @@ The beat goes to the session's own client, without a wait for that client
 read.
 
 The beat proves that the handler that waits for the build lives, not that the
-build moves. A queued build that beats for ever is part J's; a running one
+build moves. A queued build that beats for ever is the remote's own to end; a running one
 is parts 1 to 3's (deadlines from history).
 
 **What the client does.** The limit of 180 s holds for a request once its
@@ -662,7 +663,7 @@ same boot is no proof of life.
   client reads nothing. `pynixd state` says `no_store`, and not which builder or
   since when.
 - Nothing can tell "nobody has been able to take this build for 10 minutes" from
-  "the queue is long". Part J needs that.
+  "the queue is long".
 - The clock that lets a build pod take a build (`last_resort_from`) runs on when a
   builder has memory again and is only full. After 10 minutes the whole queue of
   a busy node goes to pods, and those take the memory of the node's other pods.
@@ -725,7 +726,7 @@ looks at the build writes them, before the ranking reads one of them.
 | a build pod takes the build | cleared | runs on: a build that outgrew its pod gets a larger one at once |
 | a hand-off takes the build, or is full | cleared | cleared |
 | a pool may rent a machine for the build | cleared | runs on |
-| read by | the client's text, `pynixd state`, part J | the ranking: a build pod may then take the build |
+| read by | the client's text, `pynixd state` | the ranking: a build pod may then take the build |
 
 An idle last resort that the ranking holds back is no answer "yes".
 
@@ -761,7 +762,7 @@ and `no_candidate_s`.
 | wait | ends when the builder is well | leaves | never comes back | central restarts |
 | --- | --- | --- | --- | --- |
 | a build beside blocked builders and a build pod | the next pass, which the builder's sample triggers | the pod takes it at once | 600 s: the pod takes it | the client sends it again. Until a builder dials in, pods take it at once |
-| the same with no pod | as above | fails when none is declared or seen lately, as now | `unreachable_wait` for a lost connection, when no other builder may still register and no pool may rent one. Else no limit, as now: the client reads why. For a client that is a pynixd: part J | as above |
+| the same with no pod | as above | fails when none is declared or seen lately, as now | `unreachable_wait` for a lost connection, when no other builder may still register and no pool may rent one. Else no limit, as now: the client reads why. The same for a client that is a pynixd (part J) | as above |
 
 **Known limits.**
 
@@ -796,8 +797,7 @@ part belongs in `store-architecture.md`, "The start of the stores".
 
 ### Part J: the remote ends the waits it cannot end otherwise
 
-A build that waits for ever inside the remote keeps beating (part A). The
-remote ends such waits itself.
+A build that waits for ever inside the remote keeps beating (part A).
 
 - **The drain.** A build that has not started goes to the successor, and what
   can keep it from there has a limit or is told to the client.
@@ -805,30 +805,26 @@ remote ends such waits itself.
   the measurement. A running build keeps the 86,400 s drain limit: it has a
   build process, or a store with part A's beat. A draining process that takes
   a new build over a kept SSH transport hands it on the same way.
-- **No place for too long.** A build from a client that names the beat
-  feature, with `no_candidate_since` (part H) older than
-  `remote_queue_limit`, 600 s, ends with `InputRejected` "no builder here
-  can take it now". The client's `found_no_place` (`execution.py:133`)
-  then moves it to another store, never back to this one for that build.
-  A test shows that two pynixds do not pass one build back and forth. A
-  plain Nix client keeps today's wait: it has no other store to try.
-  Before this ships: what each client does with that status, Nix's build
-  hook and `ssh-ng` too, and that pynixd counts it neither as a fault of
-  the build nor against the store's health. A long queue must not fail a
-  build.
+- **No place for too long: not built.** The plan was that a remote gives a queued build
+  back after 600 s with no candidate (`remote_queue_limit`), and the client pynixd
+  places it on another store. That case did not occur. From 24 to 31 December, dynhetz
+  sent 20,302 builds to sg1. 13 of them waited there for more than 60 s with no
+  candidate, 6 of those for more than 600 s, and the longest for 15,658 s. Every one had already
+  failed on the builders that sg1 had then. The 6 had failed on dynhetz before, so no store
+  was left to try. The 2 that dynhetz had not tried waited less than 240 s. So the limit
+  would have helped none.
 
-  The reviews of part H found five more questions:
-  - **A client with no other store.** It ends the build with this status today, so a
-    full disk of 10 minutes would fail a build that waits now. And the status closes the
-    store to that build for good. "Not now" needs a status of its own, or the client
-    says in its request that it has another store.
-  - **A pool that cannot rent.** `launchable` reads the settings alone, and not a
-    quota or a back-off. Such a build has no clock, so it is never ended.
-  - **A shared build.** With a plain Nix client beside, ending the build fails both.
-  - **A cooldown that ends.** A builder counts as well when its cooldown ends, also with no
-    connection since. That may clear the clock again and again: measure it first.
-  - **The end of the 600 s** needs its own `next_wake`, and the decision belongs in the
-    pass that has just looked, not to a reader of the stored time.
+  The 13 waited for a builder that might still come. nixidae/nixidae#2343 ended most such waits on
+  28 December. [](builder-platforms.md), "Wait bound", ends more, and names those that are left. The other
+  long times of a build on sg1 are copies of inputs and outputs, and builders that are full.
+
+  Build it when a build waits on a remote for more than 600 s with no candidate
+  while a store of the client that did not try it has room. The `wait` spans of the remote
+  show it (`pynixd.reason` "no store is a candidate now"). A wait that never ended has no
+  span. Then let the client decide, not the remote: the beat (part A), which has no
+  content today, tells it `no_candidate_s`, and only a client with such a store takes its request back. So a
+  build with no other store waits on, and a build that a plain Nix client shares does not
+  fail.
 
 **What ends each wait of part J.**
 
@@ -838,7 +834,7 @@ remote ends such waits itself.
 | a store of a draining process whose start failed | - | no restart | the store's `unreachable_wait`: the build fails with the store's error | - |
 | the placement of a waiting build in a draining process | the pass ends | the next question, 10 s later, runs another | after 60 s the log and the client say so; the build stays | - |
 | a running build in a draining process | the build ends | the session ends with it | 86,400 s, the drain limit | - |
-| a build with no place on the remote | a place | - | 600 s: `InputRejected` | - |
+| a build with no place on the remote | a place | - | no limit: `remote_queue_limit` is not built | the client sends it again |
 
 ### Part K: a silent connection ends, or its store is asked
 
@@ -975,8 +971,8 @@ Each part ships alone, reviewed, with its fault test seen failing first.
    client with an old remote, and the reverse.
 5. Part L, part E, part K. L comes first: E may need a second session for a
    hold whose first one was cut, and that can be the one that `sshd` refuses.
-6. Part H, with n-1544's and large-drv's callers; then part J's
-   `remote_queue_limit`.
+6. Part H, with n-1544's and large-drv's callers. Part J's `remote_queue_limit` came after it, and is
+   not built.
 7. Part I, after its measurement.
 8. Part G.
 9. Parts 1 to 3 above (probe build, deadlines from history): unchanged.
@@ -986,7 +982,8 @@ Each part ships alone, reviewed, with its fault test seen failing first.
 1. The drain limit stays 86,400 s for running builds. For queued builds the
    measurement of the 27 drains on dynhetz changed the decision: no session
    is ended ([](handover-queue.md), "A hand-off that does not work").
-2. `remote_queue_limit` is 600 s; a build moves only to a store with room.
+2. `remote_queue_limit` is 600 s; a build moves only to a store with room. Not built: the case did not
+   occur (part J).
 3. Any session may receive the beat: `QueryActiveBuilds` has no role check
    either (`proxy.py:823`).
 4. The new feature is protocol between versions: the upgrade job tests

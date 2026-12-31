@@ -1318,7 +1318,13 @@ class Placer[S: PlacedStore]:
             # A builder of a dynamic platform can still register, and its
             # registration runs a pass (`on_store_added`) that places the build.
             dynamic = self.builder_may_come(build, build_features)
-            used_up = None if dynamic else self._used_up_or_unreachable(build, build_features)
+            # A store that still starts is untried, and the wait for it has a limit.
+            start_waits = self._start_waits(build, build_features)
+            used_up = (
+                None
+                if dynamic or start_waits
+                else self._used_up_or_unreachable(build, build_features, local_forbidden=local_forbidden)
+            )
             if used_up:
                 notes.end(Outcome.FAILED, "every capable store failed it too often")
                 await self._fail_all_compatible_blacklisted(build, build_features, used_up)
@@ -1331,7 +1337,6 @@ class Placer[S: PlacedStore]:
                 return False
             if disk is not None:
                 await build.tell_wait(disk.text)
-            start_waits = self._start_waits(build, build_features)
             for failure in start_waits[:1]:
                 await build.tell_wait(
                     f"waits for store '{failure.store.store_id}', which {failure.error}"
@@ -1685,7 +1690,13 @@ class Placer[S: PlacedStore]:
         return [s for s in self.stores().values() if outside_its_reach(s, build, local=s.store_id == local_id) is None]
 
     def _dynamic_supports(self, build: QueuedBuild, features: set[str]) -> bool:
-        """Whether one builder that may still register for *build* supports its system with each of *features*."""
+        """Whether one builder that may still register for *build* supports its system with each of *features*.
+
+        The executor has a bound for a build that fails, and does not see one that a store refuses after another
+        failed it (:attr:`QueuedBuild.worth_a_wait <pynixd.build_queue.QueuedBuild.worth_a_wait>`).
+        """
+        if not build.worth_a_wait:
+            return False
         system = build.request.derivation.platform
         coming = self.dynamic(build.machine_faults, features)
         return any(matrix_supports(matrix, system, features) for matrix in coming)
@@ -1723,9 +1734,12 @@ class Placer[S: PlacedStore]:
             return compatible
         return None
 
-    def _used_up_or_unreachable(self, build: QueuedBuild, build_features: set[str]) -> list[S] | None:
+    def _used_up_or_unreachable(
+        self, build: QueuedBuild, build_features: set[str], *, local_forbidden: bool
+    ) -> list[S] | None:
         """The stores that support *build*, when each failed it too often or stayed unhealthy past its
-        ``unreachable_wait`` while the build waited for it; else ``None``.
+        ``unreachable_wait`` while the build waited for it; else ``None``. Without the local store when the client
+        forbids local builds (*local_forbidden*).
 
         A store in cooldown gets no attempt, and a reconnect that fails renews the cooldown, so the wait is
         measured here: from the first pass that found the store unhealthy. When it ends, the store reconnects at
@@ -1737,6 +1751,7 @@ class Placer[S: PlacedStore]:
             s
             for s in self._stores_of(build)
             if not takes_no_build_now(s)
+            and not (local_forbidden and s.store_id == self.local_id)
             and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
         ]
         if not compatible:
