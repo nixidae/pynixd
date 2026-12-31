@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from nix_daemon_protocol.store_path import StorePath
+from pynixd_store.parts import Kind, timed
 
 from .exceptions import PynixdError
 
@@ -124,7 +125,8 @@ class Staged:
         if not wanted:
             return set()
         if target is not None:
-            held = await target.query_valid_paths(set(wanted))
+            with timed("store answer", Kind.STORE_ANSWER):
+                held = await target.query_valid_paths(set(wanted))
             wanted = {p: d for p, d in wanted.items() if p not in held}
         lacking = set(wanted) - await self.local.query_valid_paths(set(wanted))
         if not lacking:

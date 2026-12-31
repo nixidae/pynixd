@@ -16,6 +16,7 @@ import structlog
 
 from nix_daemon_protocol.build_derivation import BuildDerivationRequest
 from nix_daemon_protocol.build_result import BuildMode
+from pynixd_store.parts import Kind, timed
 from pynixd_store.store_path import StorePath
 
 from . import metrics
@@ -144,7 +145,8 @@ class FixedInputFetch[T: Talks, L: Answers]:
     ) -> list[Fetch]:
         """The fetches that give *target* the fixed-output paths of the closure of *paths* it lacks."""
         infos = await (closures if closures is not None else self.local).query_closure_with_info(paths)
-        held = await target.query_valid_paths({info.path for info in infos}, substitute=True)
+        with timed("store answer", Kind.STORE_ANSWER):
+            held = await target.query_valid_paths({info.path for info in infos}, substitute=True)
         found = candidates(infos, held, min_bytes)
         fetches: list[Fetch] = []
         for info in found:

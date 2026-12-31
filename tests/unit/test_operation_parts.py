@@ -24,7 +24,7 @@ from pynixd_store import sqlite_db
 from pynixd_store.coalesce import CoalescedReads
 from pynixd_store.database import DatabaseBusy
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.parts import Kind, Part, observe, tell
+from pynixd_store.parts import Kind, Part, observe, tell, timed
 from tests._conftest.sqlite import sqlite_backend
 
 if TYPE_CHECKING:
@@ -275,6 +275,18 @@ async def test_a_cancelled_wait_for_a_place_is_told_and_keeps_none(told: list[Pa
         tg.start_soon(ask)
     assert [(part.name, part.error) for part in told] == [("import slot", "CancelledError")]
     assert (limiter.borrowed_tokens, limiter.statistics().tasks_waiting) == (0, 0)
+
+
+async def test_a_timed_body_is_one_wait_well_or_not(told: list[Part]) -> None:
+    with timed("store answer", Kind.STORE_ANSWER):
+        await anyio.sleep(0.03)
+    with pytest.raises(OSError, match="gone"), timed("store answer", Kind.STORE_ANSWER):
+        raise OSError("gone")
+    assert [(part.name, set(part.spent), part.error) for part in told] == [
+        ("store answer", {Kind.STORE_ANSWER}, None),
+        ("store answer", {Kind.STORE_ANSWER}, "OSError"),
+    ]
+    assert told[0].seconds >= 0.03
 
 
 async def test_the_pool_of_this_loop_is_timed() -> None:

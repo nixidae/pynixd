@@ -166,6 +166,9 @@ An operation that is not a build or a transfer gets a trace when it takes
 | `pynixd.parts.import_slot_ms` | too many downloads ran at once |
 | `pynixd.parts.shared_import_ms` | another request downloaded the same path |
 | `pynixd.parts.store_connection_ms` | all connections to a builder or a cache were taken |
+| `pynixd.parts.store_answer_ms` | a builder was slow to say which inputs it has, or loaded them from its caches first |
+| `pynixd.parts.cache_answer_ms` | a cache was slow to say whether it has a path |
+| `pynixd.parts.cache_download_ms` | the download from a cache was slow |
 
 `pynixd.parts.db_uses` counts the uses of the database. Work runs in parallel, so a sum can
 be longer than the operation. The 20 longest parts of 25 ms or more are child spans.

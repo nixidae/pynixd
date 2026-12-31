@@ -6,17 +6,19 @@ observer of the process hears of every :class:`Part`, in the task that waited, a
 
 from __future__ import annotations
 
+import contextlib
+import time
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 import structlog
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["Kind", "Part", "observe", "tell"]
+__all__ = ["Kind", "Part", "observe", "tell", "timed"]
 
 
 class Kind(StrEnum):
@@ -45,6 +47,12 @@ class Kind(StrEnum):
     """The turn to import a path from a cache."""
     SHARED_IMPORT = "shared_import"
     """An import that another caller started."""
+    CACHE_ANSWER = "cache_answer"
+    """The answers of the caches about one path."""
+    CACHE_DOWNLOAD = "cache_download"
+    """The bytes of a path from a cache, without the time to write them."""
+    STORE_ANSWER = "store_answer"
+    """The answer of a builder about paths. It can load them from its caches first."""
 
 
 class Part(NamedTuple):
@@ -77,6 +85,21 @@ def observe(hears: Callable[[Part], None] | None) -> None:
     """*hears* gets each :class:`Part` from now on; ``None`` for nobody."""
     _OBSERVER.hears = hears
     _OBSERVER.failed = False
+
+
+@contextlib.contextmanager
+def timed(name: str, kind: Kind) -> Iterator[None]:
+    """The body is one wait of *kind*, told when it is over, well or not."""
+    asked = time.monotonic()
+    error: str | None = None
+    try:
+        yield
+    except BaseException as e:
+        error = type(e).__name__
+        raise
+    finally:
+        waited = time.monotonic() - asked
+        tell(Part(name, waited, {kind: waited}, error=error))
 
 
 def tell(part: Part) -> None:

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from anyio._backends._asyncio import CapacityLimiter, _default_thread_limiter
 
 from pynixd_store.background import task_name
-from pynixd_store.parts import Kind, Part, tell
+from pynixd_store.parts import Kind, Part, tell, timed
 
 from . import metrics
 
@@ -167,16 +167,8 @@ class TimedLimiter(CapacityLimiter):
         if self.available_tokens > 0:
             await super().acquire_on_behalf_of(borrower)
             return
-        asked = time.monotonic()
-        error: str | None = None
-        try:
+        with timed(self._kind.replace("_", " "), self._kind):
             await super().acquire_on_behalf_of(borrower)
-        except BaseException as e:
-            error = type(e).__name__
-            raise
-        finally:
-            waited = time.monotonic() - asked
-            tell(Part(self._kind.replace("_", " "), waited, {self._kind: waited}, error=error))
 
 
 class ThreadLimiter(TimedLimiter):

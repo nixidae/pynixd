@@ -16,7 +16,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.content_address import content_addressed_path, is_content_addressed, store_path_name
-from pynixd_store.parts import Kind, Part, tell
+from pynixd_store.parts import Kind, Part, tell, timed
 from pynixd_store.source import Pieces
 from pynixd_store.url import display_url
 
@@ -419,16 +419,8 @@ class SubstitutionQueue:
             self._probes.spawn(self._answer_the_import, path, chosen, key, answer, ca, session=NO_SESSION)
             self._active_imports[key] = answer
             return await answer.wait()
-        asked = time.monotonic()
-        error: str | None = None
-        try:
+        with timed("shared import", Kind.SHARED_IMPORT):
             return await answer.wait()
-        except BaseException as e:
-            error = type(e).__name__
-            raise
-        finally:
-            waited = time.monotonic() - asked
-            tell(Part("shared import", waited, {Kind.SHARED_IMPORT: waited}, error=error))
 
     async def _answer_the_import(
         self,
@@ -829,7 +821,8 @@ class SubstitutionQueue:
         checked: bool = False,
     ) -> SubstitutionImportResult:
         started = time.monotonic()
-        candidate = await self.get_substituter(path, stores, ca=ca)
+        with timed("cache answer", Kind.CACHE_ANSWER):
+            candidate = await self.get_substituter(path, stores, ca=ca)
         if candidate is None:
             metrics.SUBSTITUTIONS.labels(result="no_candidate").inc()
             metrics.SUBSTITUTION_DURATION.observe(time.monotonic() - started)
@@ -890,12 +883,18 @@ class SubstitutionQueue:
     async def _nar_pieces(self, path: StorePath, candidate: SubstitutionCandidate) -> AsyncGenerator[bytes]:
         """The NAR of *path* from *candidate*, piece by piece."""
         there = candidate.store_path or path
-        # Closed here, not at garbage collection: the read gives its connection back as it closes (#1604).
-        async with contextlib.aclosing(
-            candidate.substituter.store.read_nar(there, candidate.path_info.info.nar_size)
-        ) as chunks:
-            async for chunk in chunks:
-                yield chunk
+        waited, asked = 0.0, time.monotonic()
+        try:
+            # Closed here, not at garbage collection: the read gives its connection back as it closes (#1604).
+            async with contextlib.aclosing(
+                candidate.substituter.store.read_nar(there, candidate.path_info.info.nar_size)
+            ) as chunks:
+                async for chunk in chunks:
+                    waited += time.monotonic() - asked
+                    yield chunk
+                    asked = time.monotonic()
+        finally:
+            tell(Part("cache download", waited, {Kind.CACHE_DOWNLOAD: waited}))
 
     def _best_candidate_from_cache(self, path: StorePath, stores: list[Substituter]) -> SubstitutionCandidate | None:
         candidates = self._candidates_from_cache(path, stores)

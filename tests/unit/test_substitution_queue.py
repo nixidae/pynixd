@@ -27,6 +27,7 @@ from pynixd.substitution_queue import (
     SubstitutionQueryResult,
     SubstitutionQueue,
 )
+from pynixd_store.parts import Kind, Part, observe
 from pynixd_store.store_path import StorePath
 from tests._conftest.all_of import all_of
 from tests._conftest.bare_store import bare
@@ -479,6 +480,46 @@ async def test_imports_stream_max_substitution_jobs_at_once(monkeypatch: pytest.
     assert peak == 2
     queue.set_import_slots(0)
     assert queue.import_limit.total_tokens == 1
+
+
+@pytest.mark.anyio
+async def test_a_slow_cache_shows_its_answer_and_its_download_apart() -> None:
+    """The time that the import itself takes between two pieces is no time of the cache."""
+    path = StorePath("/nix/store/00000000000000000000000000000000-example")
+
+    async def read_nar(_path: StorePath, _size: int) -> AsyncIterator[bytes]:
+        for piece in (b"a", b"b"):
+            await anyio.sleep(0.03)
+            yield piece
+
+    store = FakeSubstituter("cache", valid=True, delay=0.05)
+    store.read_nar = read_nar  # type: ignore[attr-defined]  # the fake answers queries alone
+    ctx = cast(
+        "PynixdContext",
+        SimpleNamespace(
+            started=lambda store: True,
+            settings=PynixdSettings(),
+            stores={StoreId("local"): SimpleNamespace(no_schedule=False), store.store_id: store},
+        ),
+    )
+    queue = SubstitutionQueue(ctx)
+
+    async def slow_import(path: StorePath, candidate: SubstitutionCandidate, **_: bool) -> None:
+        async for _piece in queue._nar_pieces(path, candidate):
+            await anyio.sleep(0.2)
+
+    told: list[Part] = []
+    observe(told.append)
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(queue, "_import_nar", slow_import)
+            async with queue.running():
+                assert (await queue.substitute(path)).substituted
+    finally:
+        observe(None)
+    seconds = {kind: part.seconds for part in told for kind in part.spent}
+    assert seconds[Kind.CACHE_ANSWER] >= 0.05
+    assert 0.06 <= seconds[Kind.CACHE_DOWNLOAD] < 0.2
 
 
 @pytest.mark.anyio

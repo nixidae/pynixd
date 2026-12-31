@@ -47,6 +47,9 @@ A **part** is one wait or use that is over, well or not, with its name, its leng
 | `import_slot` | the turn to import a path from a cache |
 | `shared_import` | an import that another caller started |
 | `store_connection` | a connection to another store |
+| `store_answer` | a builder's answer which paths it has. It can load them from its caches first |
+| `cache_answer` | the answers of the caches about one path |
+| `cache_download` | the bytes of a path from a cache, without the time to write them |
 
 1. **Who tells.** These places call one function, `tell(part)` in `pynixd_store/parts.py`: `SqliteBackend` for each use of the database,
    also for one that never got its turn or its connection; `CoalescedReads.get`; `SubstitutionQueue.substitute`; the connection pool
