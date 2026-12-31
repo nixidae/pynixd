@@ -84,6 +84,9 @@ class LoggedBuildTrace(BuildTrace):
         self._tell("build_joined")
         self._inner.joined(parent)
 
+    def observed(self, observation: BuildObservation, observation_id: int | None) -> None:
+        self._inner.observed(observation, observation_id)
+
     def attempt_ended(self, ending: Ending, reason: str | None = None) -> None:
         self._tell("build_attempt_ended", ending=str(ending), reason=reason)
         self._inner.attempt_ended(ending, reason)
@@ -95,7 +98,6 @@ class LoggedBuildTrace(BuildTrace):
         status: int | None = None,
         error: str | None = None,
         observation: BuildObservation | None = None,
-        decision_id: int | None = None,
     ) -> None:
         self._tell(
             "build_ended",
@@ -104,7 +106,7 @@ class LoggedBuildTrace(BuildTrace):
             error=error,
             seconds=round(time.monotonic() - self._started, 3),
         )
-        self._inner.ended(ending, status=status, error=error, observation=observation, decision_id=decision_id)
+        self._inner.ended(ending, status=status, error=error, observation=observation)
 
 
 class LoggedTracing(Tracing):

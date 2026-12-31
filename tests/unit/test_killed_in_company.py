@@ -19,12 +19,14 @@ from pynixd.build_queue import BuildQueue
 from pynixd.placement import takes_after_kill
 from pynixd.psi import CgroupMemory, MemInfo, SystemHealth
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
+from pynixd.tracing import BuildTrace
 from tests._conftest.execution import FakeSandbox, fake_executor, queued
 from tests._conftest.placement import FakeMonitor, FakeStore, FixedRanking, Spawned, fake_placer
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import QueuedBuild
+    from pynixd_store.build_stats import BuildObservation
 
 GIB = 2**30
 NODE = StoreId("node")
@@ -36,6 +38,24 @@ def _node(free: int) -> FakeStore:
     """A machine that had 6 GiB for its builds at its best."""
     meminfo = MemInfo(mem_total=8 * GIB // 1024, mem_available=free // 1024)
     return FakeStore(NODE, monitor=FakeMonitor(SystemHealth(meminfo=meminfo), most_room_bytes=6 * GIB))
+
+
+class _Costs(BuildTrace):
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, int | None, int | None]] = []
+
+    def observed(self, observation: BuildObservation, observation_id: int | None) -> None:
+        del observation_id
+        self.seen.append((observation.store_id, observation.peak_memory_bytes, observation.oom_kills))
+
+
+async def test_a_killed_attempt_says_what_it_cost() -> None:
+    """It writes no row in the build history, and its span is all that says so."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    build.trace = costs = _Costs()
+    await _killed(queue, had_company=True, build=build)
+    assert costs.seen == [(str(NODE), GIB, 1)]
 
 
 async def _killed(

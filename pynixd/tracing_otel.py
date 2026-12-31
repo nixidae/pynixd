@@ -53,6 +53,32 @@ _PROPAGATOR = TraceContextTextMapPropagator()
 logging.getLogger("opentelemetry.sdk._shared_internal").setLevel(logging.ERROR)
 
 
+def _figures(observation: BuildObservation) -> dict[str, AttributeValue]:
+    """What an attempt cost, without what nobody measured."""
+
+    def ms(us: int | None) -> int | None:
+        return None if us is None else round(us / 1000)
+
+    figures = {
+        "inputs_ms": observation.inputs_ms,
+        "inputs_bytes": observation.inputs_bytes,
+        "build_ms": observation.build_ms,
+        "pull_ms": observation.pull_ms,
+        "pull_bytes": observation.pull_bytes,
+        "cores": observation.cores,
+        "peak_memory_bytes": observation.peak_memory_bytes,
+        "oom_kills": observation.oom_kills,
+        "cpu_user_ms": ms(observation.cpu_user_us),
+        "cpu_system_ms": ms(observation.cpu_system_us),
+        "io_read_bytes": observation.io_read_bytes,
+        "io_write_bytes": observation.io_write_bytes,
+        "cpu_stall_ms": ms(observation.cpu_stall_us),
+        "memory_stall_ms": ms(observation.memory_stall_us),
+        "io_stall_ms": ms(observation.io_stall_us),
+    }
+    return {f"pynixd.{name}": value for name, value in figures.items() if value is not None}
+
+
 def _context(traceparent: str) -> Context | None:
     return _PROPAGATOR.extract({"traceparent": traceparent}) if traceparent else None
 
@@ -206,11 +232,15 @@ class OtelBuildTrace(BuildTrace):
     def __init__(self, tracing: OtelTracing, build: QueuedBuild, parent: str = "") -> None:
         self._tracing = tracing
         self._tracer = tracing.tracer
+        # On each attempt too: one trace holds every build of a client's request.
+        self._build: dict[str, AttributeValue] = {
+            "pynixd.build.id": int(build.build_id),
+            "pynixd.drv_path": str(build.request.drv_path),
+        }
         self._root: Span = self._tracer.start_span(
             f"build {build.request.drv_path.base_name().removesuffix('.drv')}",
             attributes={
-                "pynixd.build.id": int(build.build_id),
-                "pynixd.drv_path": str(build.request.drv_path),
+                **self._build,
                 "pynixd.system": build.request.derivation.platform,
             },
             context=_context(parent),
@@ -240,7 +270,11 @@ class OtelBuildTrace(BuildTrace):
     ) -> None:
         self._end_wait()
         self.attempt_ended(Ending.RETRIED, "placed again before the last attempt ended")
-        attributes: dict[str, AttributeValue] = {"pynixd.store": store_id, "pynixd.attempt": attempt}
+        attributes: dict[str, AttributeValue] = {
+            **self._build,
+            "pynixd.store": store_id,
+            "pynixd.attempt": attempt,
+        }
         if cores is not None:
             attributes["pynixd.cores"] = cores
         if expected_peak_bytes is not None:
@@ -281,6 +315,14 @@ class OtelBuildTrace(BuildTrace):
             return
         self._root.add_link(trace.get_current_span(context).get_span_context(), {"pynixd.joined": True})
 
+    def observed(self, observation: BuildObservation, observation_id: int | None) -> None:
+        # Never the build's span: the figures are one attempt's.
+        if self._attempt is None:
+            return
+        self._attempt.set_attributes(_figures(observation))
+        if observation_id is not None:
+            self._attempt.set_attribute("pynixd.observation", observation_id)
+
     def attempt_ended(self, ending: Ending, reason: str | None = None) -> None:
         if self._attempt is None:
             return
@@ -298,26 +340,17 @@ class OtelBuildTrace(BuildTrace):
         status: int | None = None,
         error: str | None = None,
         observation: BuildObservation | None = None,
-        decision_id: int | None = None,
     ) -> None:
         if not self._root.is_recording():
             return
         self._end_wait()
-        if self._attempt is not None and observation is not None:
-            for key, value in (
-                ("pynixd.inputs_bytes", observation.inputs_bytes),
-                ("pynixd.pull_bytes", observation.pull_bytes),
-                ("pynixd.peak_memory_bytes", observation.peak_memory_bytes),
-                ("pynixd.oom_kills", observation.oom_kills),
-            ):
-                if value is not None:
-                    self._attempt.set_attribute(key, value)
+        if observation is not None:
+            # A build that failed writes no row, and has no figures yet.
+            self.observed(observation, None)
         self.attempt_ended(ending, error)
         self._root.set_attribute("pynixd.ending", str(ending))
         if status is not None:
             self._root.set_attribute("pynixd.status", status)
-        if decision_id is not None:
-            self._root.set_attribute("pynixd.placement_decision", decision_id)
         if ending is not Ending.BUILT:
             self._root.set_status(Status(StatusCode.ERROR, error))
         self._root.end()

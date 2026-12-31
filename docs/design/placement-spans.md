@@ -58,11 +58,13 @@ the one to look at.
 
 ## What a build cost
 
-The table joins a decision to `PynixdBuildObservation` by `observationId`. A trace joins them by itself: `attempt` is
-beside `placement` under the same build, and its phases have the times.
+The table joins a decision to `PynixdBuildObservation` by `observationId`. In a trace, `attempt` is beside `placement`
+under the same build. One trace holds every build of a client's request, so `trace_id` alone does not join them:
+both have `pynixd.build.id`, `pynixd.drv_path` and `pynixd.attempt`.
 
 `Executor._record_observation` puts the figures on the running attempt when it writes the row, so an attempt that
-the kernel killed has them too: today only the last attempt gets some. New are `pynixd.cores`, `cpu_user_ms`, `cpu_system_ms`, `io_read_bytes`,
+the kernel killed has them too: today only the last attempt gets some. New are `pynixd.build_ms`, `inputs_ms`, `pull_ms`,
+`cpu_user_ms`, `cpu_system_ms`, `io_read_bytes`,
 `io_write_bytes`, `cpu_stall_ms`, `memory_stall_ms`, `io_stall_ms`, and `observation`, the id of the row. The row has no
 derivation path, so the id is the one way to its samples. The attribute `pynixd.placement_decision` goes.
 
@@ -114,7 +116,7 @@ _time:1d name:="placement"
 ```
 
 [](../guides/monitoring.md) gets both. A comparison of the expected with the real time needs two spans of one trace: a
-script asks for both and joins them by `trace_id`.
+script asks for both and joins them by `trace_id`, `pynixd.build.id` and `pynixd.attempt`.
 
 ## The load test
 

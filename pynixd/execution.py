@@ -391,6 +391,37 @@ def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
     return attributes
 
 
+def take_cost(observation: BuildObservation, result: BuildResult) -> None:
+    """Put what the builder measured of the build on *observation*."""
+    observation.cpu_user_us = result.cpu_user.value if result.cpu_user else None
+    observation.cpu_system_us = result.cpu_system.value if result.cpu_system else None
+    if (used := result.resources).measured:
+        if used.cores > 0:
+            observation.cores = used.cores
+        if used.oom_kills:
+            observation.oom_kills = used.oom_kills
+        observation.resource_source = used.source
+        observation.peak_memory_bytes = used.peak_memory_bytes
+        observation.io_read_bytes = used.io_read_bytes
+        observation.io_write_bytes = used.io_write_bytes
+        observation.cpu_stall_us = used.cpu_stall.value
+        observation.memory_stall_us = used.memory_stall.value
+        observation.io_stall_us = used.io_stall.value
+        observation.samples = tuple(used.samples)
+        if used.host_source:
+            observation.host_resource_source = used.host_source
+            observation.host_cpu_user_us = used.host_cpu_user_us
+            observation.host_cpu_system_us = used.host_cpu_system_us
+            observation.host_peak_memory_bytes = used.host_peak_memory_bytes
+
+
+def note_cost(build: QueuedBuild, resp: BuildDerivationResponse) -> None:
+    """Put what the attempt cost on its span, however it ended. One that goes again writes no row for it."""
+    if build.observation is not None:
+        take_cost(build.observation, resp.result)
+        build.trace.observed(build.observation, None)
+
+
 def note_output_times(build: QueuedBuild, resp: BuildDerivationResponse) -> None:
     """Put each step of the builder's output handling on the attempt, and in the log (nixidae/nixidae#2147).
 
@@ -971,6 +1002,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         )
         resp = outcome.response
         note_output_times(build, resp)
+        note_cost(build, resp)
         await self._record_kill(build, resp)
         succeeded = result_succeeded(resp.result)
         if not succeeded:
@@ -1107,6 +1139,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             resp = BuildDerivationResponse(result=failure(f"pynixd's sandbox failed: {error_text(e)}"))
         observation.build_ms = ms_since(build.started_at)
         note_output_times(build, resp)
+        note_cost(build, resp)
         await self._record_kill(build, resp)
         if result_succeeded(resp.result) and roots is not None:
             try:
@@ -1403,28 +1436,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         if records is None or observation is None:
             return
         observation.status = int(resp.result.status)
-        observation.cpu_user_us = resp.result.cpu_user.value if resp.result.cpu_user else None
-        observation.cpu_system_us = resp.result.cpu_system.value if resp.result.cpu_system else None
-        if (used := resp.result.resources).measured:
-            if used.cores > 0:
-                observation.cores = used.cores
-            if used.oom_kills:
-                observation.oom_kills = used.oom_kills
-            observation.resource_source = used.source
-            observation.peak_memory_bytes = used.peak_memory_bytes
-            observation.io_read_bytes = used.io_read_bytes
-            observation.io_write_bytes = used.io_write_bytes
-            observation.cpu_stall_us = used.cpu_stall.value
-            observation.memory_stall_us = used.memory_stall.value
-            observation.io_stall_us = used.io_stall.value
-            observation.samples = tuple(used.samples)
-            if used.host_source:
-                observation.host_resource_source = used.host_source
-                observation.host_cpu_user_us = used.host_cpu_user_us
-                observation.host_cpu_system_us = used.host_cpu_system_us
-                observation.host_peak_memory_bytes = used.host_peak_memory_bytes
+        take_cost(observation, resp.result)
         identity = identity_of(build.request.derivation)
         observation_id = await records.record_build_observation(identity, observation)
+        build.trace.observed(observation, observation_id)
         if build.placement is not None and observation_id is not None:
             self.trace.observed(build.placement, observation_id)
         log.info(

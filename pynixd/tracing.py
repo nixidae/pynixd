@@ -144,6 +144,9 @@ class BuildTrace:
     def joined(self, parent: str) -> None:
         """Another request joined the build; *parent* is the ``traceparent`` of the client that sent it."""
 
+    def observed(self, observation: BuildObservation, observation_id: int | None) -> None:
+        """What the running attempt cost, and the id of its row in the build history; ``None`` when it has none."""
+
     def attempt_ended(self, ending: Ending, reason: str | None = None) -> None:
         """The running attempt ended; the build itself goes on or ends next."""
 
@@ -154,7 +157,6 @@ class BuildTrace:
         status: int | None = None,
         error: str | None = None,
         observation: BuildObservation | None = None,
-        decision_id: int | None = None,
     ) -> None:
         """The build has its answer. Ends every span still open."""
 

@@ -1424,7 +1424,6 @@ class BuildQueue:
                         status=int(response.result.status),
                         error=response.result.error_msg or None,
                         observation=b.observation,
-                        decision_id=b.placement.row_id if b.placement is not None else None,
                     )
                     self._release_nested_locked(b)
 

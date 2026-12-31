@@ -31,6 +31,7 @@ from pynixd.serde import (
 )
 from pynixd.tracing import NO_OP_TRACE, NO_TRACE, NO_TRACING, Ending, Phase, SessionIdentity
 from pynixd.tracing_otel import OtelTracing
+from pynixd_store.build_stats import BuildObservation
 from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_placer
 
 if TYPE_CHECKING:
@@ -163,6 +164,54 @@ async def test_an_attempt_carries_what_the_build_annotated(traced: Traced) -> No
     attempt = _one(await traced.spans(), "attempt")
     assert attempt.attributes is not None
     assert attempt.attributes["pynixd.pod.fixed"] == 19.5
+
+
+async def test_each_attempt_carries_what_it_cost(traced: Traced) -> None:
+    """One that the kernel killed too, and only its own figures."""
+    build = await traced.enqueue()
+    build.trace.assigned("n1", attempt=0, cores=16, expected_peak_bytes=None, reason=None)
+    killed = BuildObservation(store_id="n1", status=3, cores=16, oom_kills=1, peak_memory_bytes=1 << 34)
+    build.trace.observed(killed, 41)
+    build.reset_for_fewer_cores(8)
+    build.trace.assigned("n1", attempt=1, cores=8, expected_peak_bytes=None, reason=None)
+    build.observation = BuildObservation(
+        store_id="n1", status=0, build_ms=9000, cpu_user_us=1_500_400, cpu_system_us=0, io_stall_us=2600
+    )
+    build.trace.observed(build.observation, 42)
+    await traced.queue.complete(build.build_id, _built())
+    build.trace.observed(killed, 43)
+
+    spans = await traced.spans()
+    first, second = (
+        dict(span.attributes or {}) for span in sorted(spans["attempt"], key=lambda span: span.start_time or 0)
+    )
+    identity = {"pynixd.build.id": int(build.build_id), "pynixd.drv_path": str(build.request.drv_path)}
+    assert first == identity | {
+        "pynixd.store": "n1",
+        "pynixd.attempt": 0,
+        "pynixd.cores": 16,
+        "pynixd.oom_kills": 1,
+        "pynixd.peak_memory_bytes": 1 << 34,
+        "pynixd.observation": 41,
+        "pynixd.ending": Ending.RETRIED,
+    }
+    assert second == identity | {
+        "pynixd.store": "n1",
+        "pynixd.attempt": 1,
+        "pynixd.cores": 8,
+        "pynixd.build_ms": 9000,
+        "pynixd.cpu_user_ms": 1500,
+        "pynixd.cpu_system_ms": 0,
+        "pynixd.io_stall_ms": 3,
+        "pynixd.observation": 42,
+        "pynixd.ending": Ending.BUILT,
+    }
+    assert set(_one(spans, "build 1").attributes or {}) == {
+        *identity,
+        "pynixd.system",
+        "pynixd.ending",
+        "pynixd.status",
+    }
 
 
 async def test_close_ends_an_open_build_as_stopped(traced: Traced) -> None:
