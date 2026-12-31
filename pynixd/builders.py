@@ -10,27 +10,33 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import time
-from typing import TYPE_CHECKING
+import weakref
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import structlog
 
+from nix_daemon_protocol.constants import FEATURE_PYNIXD_BUILD_BEAT
 from nix_daemon_protocol.derivation_output import OutputKind
+from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.logs import LogNext, LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
 from nix_daemon_protocol.protocol import ActivityType
 from pynixd_store.build_stats import BuildObservation
+from pynixd_store.drv_hash import basic_output_hashes
 from pynixd_store.store_path import StorePath
 from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from . import metrics
 from .activity import next_activity_id
+from .build_beat import BEAT_SILENCE
 from .build_grant import admitted
-from .build_result import result_succeeded
+from .build_result import already_valid, result_succeeded
 from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .daemon_extensions import BuildWithTermsRequest
 from .deferred import DeferredPath
-from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text
+from .exceptions import BackendError, BuilderGone, BuildLost, InfrastructureError, StoreRefuses, error_text
 from .execution import (
     RemoteOutcome,
     add_temp_roots,
@@ -47,8 +53,9 @@ from .execution import (
 from .input_fetch import FixedInputFetch
 from .placement import ms_since
 from .pod_size import GROWTH, size_pod
-from .serde import BuildMode
+from .serde import BuildDerivationResponse, BuildMode, QueryValidPathsRequest
 from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
+from .store.realisation_query import query_realisation_over_wire
 from .tracing import Phase
 
 if TYPE_CHECKING:
@@ -58,14 +65,15 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from nix_daemon_protocol.wire_ops import WireRequest
 
     from .build_queue import QueuedBuild
-    from .execution import Answers, BuildConn, Placed, Streams, Talks
+    from .execution import Answers, BuildConn, HoldConn, Placed, Streams, Talks
     from .monitor import ResourceMonitor
     from .output_holds import OutputHolds
     from .pressure import BuildLimit
     from .psi import CpuUtil
-    from .serde import BuildDerivationResponse, SetOptionsRequest
+    from .serde import SetOptionsRequest
     from .staging import ClosureReader, Staged
     from .store.base import Store
     from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
@@ -81,10 +89,21 @@ PULL_BACKOFF_SECONDS = 2.0
 """The first wait before a pull again; it doubles. A test passes 0, not a
 patched :func:`anyio.sleep`: nixidae/nixidae#1019."""
 SILENT_BUILD_PROBE = 600.0
-"""How long a build on a builder is silent before pynixd asks its daemon for a fresh handshake."""
+"""How long a build on a builder that sends no beat is silent before pynixd asks its store over a new session."""
 SILENT_BUILD_ANSWER = SSH_NG_BUILDER_CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + 10.0
-"""How long that handshake may take in all. The store's own limits, for the login and for the handshake, end it first
+"""How long that session may take to open. The store's own limits, for the login and for the handshake, end it first
 and count the failure against the store; this one bounds the wait for another caller's dial too, and counts nothing."""
+OUTPUT_CHECK_ANSWER = 60.0
+"""How long the questions about the outputs of a silent build may take in all, over that session."""
+HOOK_PATIENCE = 3600.0
+"""How long a post-build hook on a builder may be silent before the outputs count although it has not ended."""
+_LATE = 5.0
+"""A watch that wakes this much later than it asked for finds its own event loop stopped. What the builder sent
+meanwhile waits unread, so its silence says nothing."""
+_GRACE = 2.0
+"""How long a beat may still be on its way after the builder answered the output check."""
+_CLOSE_LIMIT = 10.0
+"""How long the close of a connection may wait for a peer that reads nothing. The transport closes in any case."""
 _FIXED_WEIGHT = 0.3
 """How far one pod moves a pod builder's fixed cost: the mean follows a cluster whose load changes."""
 
@@ -378,8 +397,15 @@ class _OutputClock:
         of thousands of objects for the garbage collector to walk (nixidae/nixidae#1632)."""
         self.open_activities: set[int] = set()
         """The local ids of the builder's activities that have started and not stopped."""
+        self._post_build_hooks: set[int] = set()
+        """The local ids of the post-build hooks that run on the builder now."""
         self._local_ids: dict[int, int] = {}
         """The builder's activity id, and the id this daemon gave it."""
+
+    @property
+    def hook_runs(self) -> bool:
+        """Whether the builder runs a post-build hook: the outputs are valid there, and the build has not ended."""
+        return bool(self._post_build_hooks)
 
     async def send(self, msg: LogMessage) -> None:
         now = self._build.last_output_at = time.monotonic()
@@ -409,6 +435,8 @@ class _OutputClock:
         if isinstance(msg, (LogStartActivity, LogStartActivityStringly)):
             started = self._local_ids[msg.act_id] = next_activity_id()
             self.open_activities.add(started)
+            if isinstance(msg, LogStartActivity) and msg.type == ActivityType.POST_BUILD_HOOK:
+                self._post_build_hooks.add(started)
             return msg.model_copy(update={"act_id": started, "parent": self._local_ids.get(msg.parent, 0)})
         if isinstance(msg, (LogStopActivity, LogResult)):
             known = self._local_ids.get(msg.act_id)
@@ -417,6 +445,7 @@ class _OutputClock:
             if isinstance(msg, LogStopActivity):
                 del self._local_ids[msg.act_id]
                 self.open_activities.discard(known)
+                self._post_build_hooks.discard(known)
             return msg.model_copy(update={"act_id": known})
         return msg
 
@@ -433,6 +462,57 @@ def fixed_outputs(build: QueuedBuild) -> set[StorePath]:
     """The outputs of *build* whose path its content address gives."""
     outputs = build.request.derivation.outputs.values()
     return {StorePath(o.path).with_store_prefix() for o in outputs if o.kind is OutputKind.CA_FIXED and o.path}
+
+
+class _Questions:
+    """Whose turn it is to ask one store about a silent build, and the newest refusal of a session for that."""
+
+    def __init__(self) -> None:
+        self.lock = anyio.Lock()
+        self.refused_at = -math.inf
+        self.refusal = ""
+
+
+class _Asked:
+    """A connection as a store that answers an operation (:class:`.realisation_query.Answers`)."""
+
+    def __init__(self, conn: BuildConn) -> None:
+        self._conn = conn
+
+    async def execute(self, request: WireRequest) -> Any:
+        return await self._conn.call(request, raise_on_error=True)
+
+
+async def _close(conn: BuildConn) -> None:
+    """Close *conn*, also when this task is cancelled, and whether or not its peer reads."""
+    with anyio.CancelScope(shield=True), anyio.move_on_after(_CLOSE_LIMIT):
+        await conn.close()
+
+
+async def outputs_on(conn: BuildConn, build: QueuedBuild) -> dict[str, StorePath] | None:
+    """The outputs of *build* by name when the store behind *conn* holds each one, rooted there for the life of
+    *conn*; else ``None``.
+
+    ``None`` too when valid outputs would not prove that the build ended: another build mode than the normal one
+    starts with them, and an impure derivation names none. The roots come before the question, so no collection
+    takes a path between the two.
+    """
+    derivation = build.request.derivation
+    if build.request.build_mode != BuildMode.NORMAL or derivation.has_impure or not derivation.outputs:
+        return None
+    outputs = derivation.output_paths()
+    if floating := [name for name, path in outputs.items() if not path]:
+        hashes = await basic_output_hashes(derivation)
+        for name in floating:
+            key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
+            realised = await query_realisation_over_wire(_Asked(conn), key, build.request.drv_path)
+            if realised is None or not realised.out_path:
+                return None
+            outputs[name] = StorePath(str(realised.out_path)).with_store_prefix()
+    paths = set(outputs.values())
+    await add_temp_roots(conn, paths)
+    answer = await conn.call(QueryValidPathsRequest(paths=paths, substitute=0), raise_on_error=True)
+    return outputs if paths <= set(answer.paths) else None
 
 
 class RemoteBuild[T: Talks, L: Answers]:
@@ -452,6 +532,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         strip_handled_features: Callable[[QueuedBuild], None],
         pull_backoff: float = PULL_BACKOFF_SECONDS,
         silent_build_probe: float = SILENT_BUILD_PROBE,
+        beat_silence: float = BEAT_SILENCE,
         handshake_timeout: float = SILENT_BUILD_ANSWER,
         holds: OutputHolds | None = None,
     ) -> None:
@@ -465,6 +546,8 @@ class RemoteBuild[T: Talks, L: Answers]:
         self.strip_handled_features = strip_handled_features
         self.pull_backoff = pull_backoff
         self.silent_build_probe = silent_build_probe
+        self.beat_silence = beat_silence
+        self._questions: weakref.WeakKeyDictionary[T, _Questions] = weakref.WeakKeyDictionary()
         self.handshake_timeout = handshake_timeout
 
     async def build(
@@ -507,7 +590,9 @@ class RemoteBuild[T: Talks, L: Answers]:
                 observation.inputs_ms = ms_since(inputs_started)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
-                    resp, log_file = await self._execute(build, target, options, conn, queues=charged.queues_builds)
+                    resp, log_file, found = await self._execute(
+                        build, target, options, conn, held, queues=charged.queues_builds
+                    )
                 if check is not None:
                     resp = await check(resp)
                 if build.started_at is not None:
@@ -519,10 +604,14 @@ class RemoteBuild[T: Talks, L: Answers]:
                 # until the builder collected it. nixidae/nixidae#998.
                 if not result_succeeded(resp.result):
                     return RemoteOutcome(resp, log_file)
-                # Inside the build connection, whose worker still roots the outputs.
-                if may_defer and self._defers(build) and await self._leave_on_builder(build, target, resp):
-                    return RemoteOutcome(resp, log_file, deferred=True)
-                await self._hold_outputs(held, build, target, resp)
+                # Inside the build connection, whose worker still roots the outputs. Those that were *found* do not
+                # stay on a store that lost an answer.
+                if found:
+                    await self._hold_found(held, build, target, resp)
+                else:
+                    if may_defer and self._defers(build) and await self._leave_on_builder(build, target, resp):
+                        return RemoteOutcome(resp, log_file, deferred=True)
+                    await self._hold_outputs(held, build, target, resp)
             paths = output_paths(build, resp)
             log.info("pulling_paths", store_id=target.store_id, count=len(paths))
             pull_started = time.monotonic()
@@ -539,6 +628,12 @@ class RemoteBuild[T: Talks, L: Answers]:
                     )
                     observation.pull_bytes = await self._pull_with_retries(build, target, paths, admit)
             except Exception as e:
+                if found:
+                    # No answer of the build says that it succeeded, so this ends the attempt and not the build.
+                    raise BuildLost(
+                        f"{target.store_id} holds the outputs of a build it never answered, and did not send them:"
+                        f" {error_text(e)}"
+                    ) from e
                 return RemoteOutcome(resp, log_file, pull_error=e)
             observation.pull_ms = ms_since(pull_started)
         if charged.builds_here and (observation.inputs_bytes or observation.pull_bytes):
@@ -673,9 +768,17 @@ class RemoteBuild[T: Talks, L: Answers]:
         await add_temp_roots(conn, inputs | known.keys())
 
     async def _execute(
-        self, build: QueuedBuild, store: T, options: SetOptionsRequest | None, conn: BuildConn, *, queues: bool = False
-    ) -> tuple[BuildDerivationResponse, bytes | None]:
-        """Call the backend daemon; return the response and the text of the log the local store keeps.
+        self,
+        build: QueuedBuild,
+        store: T,
+        options: SetOptionsRequest | None,
+        conn: BuildConn,
+        held: contextlib.AsyncExitStack,
+        *,
+        queues: bool = False,
+    ) -> tuple[BuildDerivationResponse, bytes | None, bool]:
+        """Call the backend daemon; return the response, the text of the log the local store keeps, and whether the
+        store held the outputs of a build that it never answered (:meth:`_while_the_builder_answers`).
 
         *queues*: the builder is a pynixd with a queue of its own, so the build starts at its first build activity.
 
@@ -700,11 +803,13 @@ class RemoteBuild[T: Talks, L: Answers]:
             options=options,
         )
         try:
-            resp: BuildDerivationResponse = await self._while_the_builder_answers(build, store, call)
+            resp, found = await self._while_the_builder_answers(build, store, conn, clock, held, call)
         except BaseException:
             with anyio.CancelScope(shield=True):
                 await clock.stop_open_activities()
             raise
+        if found:
+            await clock.stop_open_activities()
         resp = marked_raised(without_error_prefix(with_build_times(resp, sent_at, int(time.time()))))
         for msg in resp.logs.messages:
             await build.post_log(msg)
@@ -720,60 +825,141 @@ class RemoteBuild[T: Talks, L: Answers]:
         # does not send, and the client printed the same text twice. Issue
         # nixidae/nixidae#227.
         log.debug("build_executed", build_id=build.build_id, status=resp.result.status, error_msg=resp.result.error_msg)
-        return resp, None if clock.log_file is None else bytes(clock.log_file)
+        return resp, None if clock.log_file is None else bytes(clock.log_file), found
 
-    async def _while_the_builder_answers[R](self, build: QueuedBuild, store: T, call: Callable[[], Awaitable[R]]) -> R:
-        """*call*, or :exc:`BuilderGone` once *build* is silent and *store* does not answer a fresh handshake.
+    async def _while_the_builder_answers(
+        self,
+        build: QueuedBuild,
+        store: T,
+        conn: BuildConn,
+        clock: _OutputClock,
+        held: contextlib.AsyncExitStack,
+        call: Callable[[], Awaitable[BuildDerivationResponse]],
+    ) -> tuple[BuildDerivationResponse, bool]:
+        """The answer of *call*, or, once *conn* is silent, what *store* says about *build* over a new session.
+
+        ``True`` beside a response that *call* did not give: the store holds the outputs, and *held* keeps them rooted
+        there. Raises :exc:`BuilderGone` when the store takes no new session, and :exc:`BuildLost` when it takes one
+        and its work on the build has stopped (``docs/design/liveness.md``, parts A and B).
 
         NIX-DEVIATION (#27): ``Worker::waitForInput`` at ``worker.cc:499-501``
         ends a silent build only at ``max-silent-time``, and then fails it. A
         builder whose SSH answers keepalives while its daemon hangs held 48
         builds for 55 min (nixidae/nixidae#1063). Silence alone is no proof:
         a busy builder compiles for minutes with no output, and its health
-        stream stalls too. So pynixd asks the daemon for a new session, and
-        moves the build to another store only when that fails. To reverse
-        it, measure a build moved off a builder that would have finished it.
+        stream stalls too. So pynixd asks the store over a new session, and
+        moves the build to another store only when that fails, or when the
+        daemon's own beat has stopped. To reverse it, measure a build moved
+        off a builder that would have finished it.
         """
-        gone: list[str] = []
-        result: list[R] = []
+        answers: list[BuildDerivationResponse] = []
+        silent: list[BuildDerivationResponse | BuilderGone | BuildLost] = []
         try:
             async with anyio.create_task_group() as tg:
 
                 async def run() -> None:
-                    result.append(await call())
+                    answers.append(await call())
                     tg.cancel_scope.cancel()
 
-                tg.start_soon(self._watch_silence, build, store, tg.cancel_scope, gone)
+                async def watch() -> None:
+                    silent.append(await self._until_silent_for_good(build, store, conn, clock, held))
+                    tg.cancel_scope.cancel()
+
+                tg.start_soon(watch)
                 tg.start_soon(run)
         except BaseExceptionGroup as group:
             # The watcher never raises: the one error is the call's, and a caller matches it by its class.
             if len(group.exceptions) == 1:
-                raise group.exceptions[0] from None
+                error = group.exceptions[0]
+                raise error from error.__cause__
             raise
-        if gone:
-            log.warning("builder_gone", build_id=build.build_id, store_id=store.store_id, error=gone[0])
-            raise BuilderGone(
-                f"{store.store_id} sent nothing for {self.silent_build_probe:g} s"
-                f" and did not answer a new session: {gone[0]}"
-            )
-        return result[0]
+        if answers:
+            return answers[0], False
+        ended = silent[0]
+        # Its call was cut off. Closed here and under a limit: the pool would wait for a peer that reads nothing.
+        conn.dirty = True
+        await _close(conn)
+        if not isinstance(ended, BuildDerivationResponse):
+            event = "builder_gone" if isinstance(ended, BuilderGone) else "build_lost"
+            log.warning(event, build_id=build.build_id, store_id=store.store_id, error=str(ended))
+            raise ended
+        log.warning("builder_never_answered", build_id=build.build_id, store_id=store.store_id)
+        await build.post_log_and_fanout(
+            LogNext(text=f"pynixd: {store.store_id} has the outputs, but never said that the build ended\n")
+        )
+        return ended, True
 
-    async def _watch_silence(self, build: QueuedBuild, store: T, scope: anyio.CancelScope, gone: list[str]) -> None:
-        """Ask *store* for a handshake each time *build* is silent for :attr:`silent_build_probe`; cancel *scope* when it fails."""
-        answered_at = time.monotonic()
+    async def _until_silent_for_good(
+        self, build: QueuedBuild, store: T, conn: BuildConn, clock: _OutputClock, held: contextlib.AsyncExitStack
+    ) -> BuildDerivationResponse | BuilderGone | BuildLost:
+        """Wait while *conn* gives a sign of life; then the result *store* holds of *build*, or why it is given up there.
+
+        Never raises. A daemon that names no beat proves nothing by its silence when the store answers a new session,
+        so the wait goes on. For one that does, nothing but the end of its work on the request stops the beat.
+
+        One build at a time asks a store: ``sshd`` refuses a session past its limit, and the refusal closes the
+        transport under every build. A refusal answers each build that waits its turn.
+        """
+        since = time.monotonic()
+        named = FEATURE_PYNIXD_BUILD_BEAT in conn.standard_features
+        questions = self._questions.setdefault(store, _Questions())
         while True:
-            heard = max(answered_at, build.last_output_at or answered_at)
-            if (left := heard + self.silent_build_probe - time.monotonic()) > 0:
-                await anyio.sleep(left)
+            heard = max(since, conn.last_read_at)
+            silence = self.silent_build_probe if conn.beat_at is None else self.beat_silence
+            asleep = time.monotonic()
+            if (left := heard + silence - asleep) > 0:
+                # No longer than the shorter limit: the first beat can come while this sleeps.
+                nap = min(left, self.beat_silence)
+                await anyio.sleep(nap)
+                if time.monotonic() - asleep - nap > _LATE:
+                    since = time.monotonic()
                 continue
-            try:
-                with anyio.fail_after(self.handshake_timeout):
-                    await store.answer_handshake()
-            except Exception as e:
-                gone.append(error_text(e))
-                scope.cancel()
-                return
-            answered_at = time.monotonic()
+            # The outputs are valid while a hook uploads them. A hook whose end got lost runs for ever here.
+            in_hook = clock.hook_runs and asleep - conn.last_read_at < HOOK_PATIENCE
+            asked: HoldConn | None = None
+            queued_at = time.monotonic()
+            async with questions.lock:
+                if conn.last_read_at > heard:
+                    continue
+                if questions.refused_at > queued_at:
+                    return BuilderGone(f"{store.store_id} sent nothing for {silence:g} s and {questions.refusal}")
+                try:
+                    with anyio.fail_after(self.handshake_timeout):
+                        asked = await store.open_hold()
+                    outputs = None if in_hook else await self._outputs_on(asked, build, store)
+                    if conn.last_read_at > heard:
+                        continue
+                    if outputs is not None:
+                        held.push_async_callback(_close, asked)
+                        asked = None
+                        return BuildDerivationResponse(result=already_valid(outputs))
+                except Exception as e:  # noqa: BLE001 -- any reason: the store takes no new session
+                    if conn.last_read_at > heard:
+                        continue
+                    questions.refused_at = time.monotonic()
+                    questions.refusal = f"did not answer a new session: {error_text(e)}"
+                    return BuilderGone(f"{store.store_id} sent nothing for {silence:g} s and {questions.refusal}")
+                finally:
+                    if asked is not None:
+                        await _close(asked)
+            if named:
+                # A daemon that stood still wakes and answers the new session first: its beat lingers in its writer.
+                await anyio.sleep(_GRACE)
+                if conn.last_read_at > heard:
+                    continue
+                return BuildLost(
+                    f"{store.store_id} gave no sign of life for {silence:g} s, and is not known to have the outputs"
+                )
+            since = time.monotonic()
+
+    async def _outputs_on(self, conn: HoldConn, build: QueuedBuild, store: T) -> dict[str, StorePath] | None:
+        """:func:`outputs_on` under its limit; ``None`` when the store does not say."""
+        try:
+            with anyio.fail_after(OUTPUT_CHECK_ANSWER):
+                return await outputs_on(conn, build)
+        except Exception as e:  # noqa: BLE001 -- the question only saves a build; the caller decides without it
+            log.warning("output_check_failed", build_id=build.build_id, store_id=store.store_id, error=error_text(e))
+            return None
 
     def _defers(self, build: QueuedBuild) -> bool:
         """Whether the outputs may stay on the builder: no goal needs them here, a request holds the build, and
@@ -839,6 +1025,23 @@ class RemoteBuild[T: Talks, L: Answers]:
         """
         conn = await held.enter_async_context(store.transfer_conn())
         await add_temp_roots(conn, output_paths(build, resp))
+
+    async def _hold_found(
+        self, held: contextlib.AsyncExitStack, build: QueuedBuild, store: T, resp: BuildDerivationResponse
+    ) -> None:
+        """:meth:`_hold_outputs` for outputs that :func:`outputs_on` found, under its limit.
+
+        Their roots hold already. The pull needs the transfer connection all the same: without one it waits for a
+        place in the pool, and requests that hang on such a store may hold them all.
+        """
+        try:
+            with anyio.fail_after(OUTPUT_CHECK_ANSWER):
+                await self._hold_outputs(held, build, store, resp)
+        except Exception as e:
+            raise BuildLost(
+                f"{store.store_id} holds the outputs of a build it never answered, and gave no session for them:"
+                f" {error_text(e)}"
+            ) from e
 
     async def _pull_with_retries(
         self,

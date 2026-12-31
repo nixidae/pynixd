@@ -62,6 +62,7 @@ class MockConnection:
         self.version = 0x125  # Simulates a modern Nix protocol version (e.g. 1.37)
         self.nix_version = store.nix_version
         self.features: set[str] = set()
+        self.standard_features: frozenset[str] = frozenset()
         self.connected = True
         self.dirty = False
         self.ended_by_error = False
@@ -77,6 +78,8 @@ class MockConnection:
         self.applied_options = None
         self.on_close: Callable[[Any], None] | None = None
         self.asked_at = float("-inf")
+        self.beat_at: float | None = None
+        self.last_read_at = float("-inf")
         # `ConnectionPool.waiting_on_upstream` reads it, and a mock call
         # finishes before anything could scrape it.
         self.current_op: tuple[str, float] | None = None

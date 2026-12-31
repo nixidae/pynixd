@@ -405,6 +405,7 @@ def fake_executor(
     logs: Logs | None = None,
     output_locations: dict[str, StoreId] | None = None,
     silent_build_probe: float = 600.0,
+    beat_silence: float = 180.0,
     handshake_timeout: float = 60.0,
     builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
 ) -> Executor[FakeStore, FakeStore, FakeLocal, FakeSandbox]:
@@ -431,6 +432,7 @@ def fake_executor(
             strip_handled_features=lambda _build: None,
             pull_backoff=0.0,
             silent_build_probe=silent_build_probe,
+            beat_silence=beat_silence,
             handshake_timeout=handshake_timeout,
             holds=queue.holds,
         ),

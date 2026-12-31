@@ -100,7 +100,7 @@ nothing of others; the reason says which.
 | the state of a plugin, in a collection | 1 | 600 s | a cache with many files takes minutes to delete. Then the pass goes on without it |
 | the end of a program that pynixd stops | 9 | 5 s, then `SIGKILL`, then 30 s | 5 s is `STOP_GRACE`. A killed process that is not gone after 30 s hangs in the kernel. The build fails, and a log line names what stayed |
 | a virtual machine of a build | 3 | 60 s to start, 30 s to stop | `READY_SECONDS` of the other kind is 60. Hurts a very busy host |
-| a build itself | 3 | none | `max-silent-time` and `timeout` are the user's limits |
+| a build itself | 3 | none; a builder that runs pynixd beats each minute, and after 180 s of silence it is asked for the outputs | `max-silent-time` and `timeout` are the user's limits. The beat is in [](liveness.md), part A |
 | the database | 9 | SQLite 3600 s, PostgreSQL 60 s | the first exists. The second is for a server that is gone and not for a slow query: `tcp_user_timeout`. Owner: nixidae/nixidae#2364 |
 | the stop of the server | 15 | 60 s for all steps together | systemd kills the service after 90 s by default. Clients get their error at the same time, not in turn |
 | the start of the local store | 5 | none, named after 10 s | nothing can be served without it. The service manager's limit ends it |

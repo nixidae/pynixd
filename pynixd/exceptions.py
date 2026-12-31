@@ -115,7 +115,15 @@ class StoreUnreachable(InfrastructureError, ConnectionError):
 
 
 class BuilderGone(InfrastructureError):
-    """A build on a store was silent, and the store's daemon did not answer a fresh handshake."""
+    """A build on a store was silent, and the store took no new session: the build goes to another store."""
+
+
+class BuildLost(InfrastructureError):
+    """A store takes new sessions, and lost the build that this one waits for, or its answer.
+
+    A failed attempt as any other: the build may go back to the store, for one that nobody else can do
+    (``docs/design/liveness.md``, parts A and B).
+    """
 
 
 class StoreRefuses(InfrastructureError):

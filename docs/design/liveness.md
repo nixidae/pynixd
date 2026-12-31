@@ -4,7 +4,7 @@ Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
 code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
 section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
 changed and in which order the parts ship. Built: the silence check of
-nixidae/nixidae#1063, part C, part J's drain, and parts F and D. Nix 2.35.6 is the reference; Nix paths are
+nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A and B. Nix 2.35.6 is the reference; Nix paths are
 under `src/libstore/`.
 
 ## The problem
@@ -309,62 +309,135 @@ one that reaches the process that holds it.
 
 ### Part A: the remote beats on the build's session
 
-**exists:** `_Relay.send` (`builders.py:372`) sets `last_output_at` for
-every log message from the builder, and `_watch_silence` reads it. The
+**existed:** `_OutputClock.send` (`builders.py`) sets `last_output_at` for
+every log message from the builder, and the silence check read it. The
 pynixd operations advertise their class names as features in the handshake
 (`get_extension_features`, `proxy.py:578`). `QueryActiveBuilds` and
 `PynixdState` (op 111, `state.py:143`) answer questions over a new
 session, which finding 2 rules out.
 
-**The beat.** A client that names the feature `pynixd-build-beat` in its
-handshake gets, on each `BuildDerivation` session, one log message every
-`BEAT_INTERVAL` (60 s) for as long as the handler of that request waits for
-the build's answer. The message is a result on an activity that the client
-never saw start, so the client's relay drops it after it set
-`last_output_at` (`builders.py:383`), and no end client sees it. A remote
-names the feature only when the client did.
+**The beat.** Every pynixd names the feature `pynixd-build-beat-1` in the
+handshake, as it names its other features. A client that named it gets, on
+each `BuildDerivation` and `BuildWithTerms`, a beat at once and then one
+every `BEAT_INTERVAL` (60 s), until the handler of that request has its
+answer. A client that did not name it, such as Nix, gets none.
 
-**The rule.** The beat comes from the task that waits for the build's
-answer, never from a timer of the session. So it stops when that task
-stops: the process dies or its loop stalls. It does not stop when the
-build waits for ever inside the remote; part J ends those waits there. A
-test holds the rule: a session whose handler has ended goes silent.
+A beat is a log message: a result on the activity `BEAT_ACTIVITY`, which no
+daemon ever starts. The decoder of the log stream (`WireLogs.from_reader`)
+drops it, and the connection keeps its time (`Connection.beat_at`). So a
+beat never reaches a log sink, and never a Nix client behind a pynixd that
+passes a daemon's log on: such a client aborts on a result of an activity
+that it never saw start.
 
-The beat proves that the task that waits for the build lives, not that the
+A beat is not output of the build. `QueuedBuild.last_output_at` does not
+move: a holder's `max-silent-time` reads it (`limit_reached`), and a beat
+that moved it would turn that limit off. The silence check reads the time of
+the last byte on the build's connection (`NixReader.last_read_at`).
+
+**The rule.** The beat runs in a task group around the handler's work, never
+on a timer of the session. So it stops when the handler ends, the process
+dies or its loop stalls. It does not stop when the build waits for ever
+inside the remote; part J ends those waits there. The handler writes an
+error of the session only after the beat has ended: nothing may follow it in
+the log stream. A test holds the rule: a session whose handler has ended
+goes silent.
+
+The beat goes to the session's own client, without a wait for that client
+(`ClientConn.post`). It never goes into the build's log, which other clients
+read.
+
+The beat proves that the handler that waits for the build lives, not that the
 build moves. A queued build that beats for ever is part J's; a running one
 is parts 1 to 3's (deadlines from history).
 
-**What the client does.** Unchanged for a remote without the feature: the
-silence check and its handshake. With the feature, silence means the
-process that holds the build stopped, because nothing else stops the beat:
+**What the client does.** The limit of 180 s holds for a request once its
+first beat has come. Before it, and for a builder that names no beat, the
+silence check waits 600 s, as before.
 
-| silence on a session with the beat | the client |
+| silence on the build's connection | the client |
 | --- | --- |
-| less than `3 × BEAT_INTERVAL` (180 s) | waits |
-| 180 s | the output check of part B. All outputs valid: takes them. Else `BuilderGone`: the build moves, the store counts one failure |
+| less than `3 × BEAT_INTERVAL` (180 s) after a first beat, or 600 s with none | waits |
+| that long | the output check of part B |
+| all outputs are there | takes them |
+| the store opens no new session in time (`SILENT_BUILD_ANSWER`) | `BuilderGone`: the build goes to another store. The new connection counted the failure (part D) |
+| the store opens one, and does not name every output, or does not say in time; it named the beat | `BuildLost`: one failed attempt. An untried store comes first, and this one may get the build again: it can be the only one that builds it |
+| the same, and it named no beat | waits again: silence proves nothing about such a build, and a question can wait for a collection there |
+
+A lost build counts nothing against the store. The new session that the
+check opened proved that the store works, and it cleared the count of
+failed connections, so a count here would never add up.
+
+**One question at a time.** Builds that started together fall silent
+together, and `sshd` allows ten sessions; a refused one closes the transport
+under every build (part L). So one build at a time asks a store. A store
+that takes no session answers with that for every build that waits its turn.
+
+**The client's own stall.** When this process stands still, its beats wait
+unread, and that looks like silence. So a check that wakes more than 5 s
+late starts the count again, and after the output check the time of the last
+byte is read once more: when a byte came meanwhile, the build stays.
+
+**The builder's own stall.** A builder that wakes from one can answer the new
+session before its beat leaves. So a lost build waits 2 s more (`_GRACE`) for
+a byte.
 
 This adds no session to the remote while the build runs, so finding 11
-does not grow. A build from a plain Nix client gets no beat, and nothing
-changes for it.
+does not grow; the output check is one session, in place of the handshake.
+A build from a plain Nix client gets no beat, and nothing changes for it.
+`upstream_silent` and `silent_s` of `pynixd state` stay below 60 s on a
+connection with the beat, so they no longer show a build that waits for ever
+inside the remote. The remote's own `pynixd state` does.
 
 **What ends each wait of part A.**
 
 | wait | ends when the other side answers | is cancelled, dies or raises | never answers | restarts |
 | --- | --- | --- | --- | --- |
-| the client's wait for the build | the answer | the session's error | 180 s of silence | the session ends with the process: an error, as today |
-| the remote's beat | the build's answer | ends with the waiting task; the client then hears silence | - | - |
+| the client's wait for the build | the answer | the session's error | 180 s of silence (600 s before the first beat), then the output check: at most 130 s for the session and 60 s for the questions, after those of the builds before it. The close of the old session waits 10 s at most | the session ends with the process: an error, as today |
+| the remote's beat | the build's answer | ends with the handler; the client then hears silence | - (it waits for no client) | - |
 
 ### Part B: the output check
 
-At 180 s of silence on a session with the beat, and at the silence check of
-a remote without it: one bounded `QueryValidPaths` of the outputs over a
-new connection, under part C's limit and the read limit. A floating
-content-addressed output has no path before the build; the check asks
-`QueryRealisation` for it. All valid: the build ended and its channel is
-wedged (nixidae/nixidae#1901). The client roots the outputs on the new
-connection, then ends the old session, then takes them, and counts a
-success. A build whose status failed is not a success. Not all valid: as
-today.
+One new connection outside the pools, under part C's limit, and then at most
+`OUTPUT_CHECK_ANSWER` (60 s) for all its questions:
+
+1. The output paths: the derivation's own, and for a floating
+   content-addressed output the one that `QueryRealisation` names. An output
+   with neither path ends the check: not all there.
+2. A temporary root on each. Before the question, so no collection takes a
+   path between the two (`has_the_result` has the same order).
+3. `QueryValidPaths`. All valid: the build ended there and its answer never
+   came (nixidae/nixidae#1901).
+
+Then the client ends the old session and goes on as after an answer. The new
+connection stays open until the pull has ended, because its roots go with
+it. The result names each output with its path. It is `ALREADY_VALID` and not `BUILT`: nothing says who made the
+outputs, how long it took, or what it used. So no estimate learns from it,
+and an output that pynixd does not answer for stays so
+(`Executor._made_again`).
+
+The outputs prove nothing, and are not asked for, with:
+
+- a build mode other than normal: a `--check` build has valid outputs from
+  the start;
+- an impure derivation: its outputs have no name to ask for;
+- a post-build hook that runs on the builder now (an activity
+  `POST_BUILD_HOOK` is open): the outputs are valid while it uploads them,
+  and the end of the session would end the hook. After `HOOK_PATIENCE`
+  (3600 s) of silence they count all the same: the end of the hook can be what
+  got lost.
+
+The rest of the table holds for these builds too: a stopped beat loses them.
+
+Outputs that were found come here at once. They never stay on the builder
+([](deferred-outputs.md)), whose session lost an answer. A pull of them that
+fails is `BuildLost`. After a real answer it fails the build (issue #12).
+The pull takes its connection before the build's own goes back, as after an
+answer: later it would wait for a place in the pool, which hung requests can
+hold for ever. The pull itself has no limit yet: part K.
+
+Nix registers the outputs before the post-build hook, so a build whose hook
+failed, and whose answer got lost, is taken for a success. A second request
+for it would get the same answer.
 
 ### Part C: one limit for a new connection
 
@@ -382,7 +455,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | `setOptions` (`connection.py:356`) | none | after the place | the limit of the request it comes with |
 | a bounded read (`_BOUNDED_READS`, `daemon.py:78`) | 300 s in all (`read_timeout`) | before the place | unchanged; part D |
 | `QueryValidPaths` that substitutes | 300 s of silence | after the place | unchanged; part D |
-| `BuildDerivation` | silence 600 s, then a new handshake: the store's own limits, and 130 s in all (`SILENT_BUILD_ANSWER`, `builders.py`) | after the build connection | part A |
+| `BuildDerivation` | silence: 180 s after a first beat, 600 s with none; then the output check, 130 s for its session (`SILENT_BUILD_ANSWER`, `builders.py`) and 60 s for its questions | after the build connection | parts A, B |
 | writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
 | `OutputHolds.hold` (`output_holds.py:78-89`) | none, under one lock for all stores | outside the pools | part E |
 | `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |

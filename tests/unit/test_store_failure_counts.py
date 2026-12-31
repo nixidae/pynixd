@@ -18,7 +18,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import connection
 from pynixd.build_queue import BuildQueue
-from pynixd.builders import SILENT_BUILD_ANSWER
+from pynixd.builders import SILENT_BUILD_ANSWER, _OutputClock
 from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec, SuccessorStoreSpec
 from pynixd.constants import HANDSHAKE_TIMEOUT
 from pynixd.exceptions import BackendError, BuilderGone, StoreUnreachable
@@ -27,7 +27,7 @@ from pynixd.store import scheduled
 from pynixd.store.external_unix import ExternalUnixStore
 from pynixd.store.ssh import SSHSubprocessStore
 from pynixd.store.successor import SuccessorStore
-from tests._conftest.execution import FakeLocal, fake_executor, queued
+from tests._conftest.execution import FakeConn, FakeLocal, fake_executor, queued
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -247,8 +247,12 @@ async def test_the_silence_check_of_a_build_counts_a_builder_that_does_not_answe
         executor = fake_executor(
             queue, {}, local=FakeLocal(), silent_build_probe=0.05, handshake_timeout=store.handshake_limit * ratio
         )
+        conn = FakeConn()
         with anyio.fail_after(10), pytest.raises(BuilderGone, match="handshake"):
-            await executor.remote._while_the_builder_answers(build, cast("Any", store), anyio.sleep_forever)
+            async with contextlib.AsyncExitStack() as held:
+                await executor.remote._while_the_builder_answers(
+                    build, cast("Any", store), conn, _OutputClock(build), held, cast("Any", anyio.sleep_forever)
+                )
         assert store.consecutive_failures == 1
 
 

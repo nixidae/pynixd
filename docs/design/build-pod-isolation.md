@@ -254,8 +254,8 @@ Paths in this section are under `nixkube/pkgs/nixkube/src/` unless they begin ot
 - **Log:** each STDERR message reaches `_OutputClock.send` and `build.post_log`, which fans it out to the
   client (`execution.py:262-296`; `build_queue.py:370-378`). Structured activities and `BUILD_LOG_LINE`
   results stay whole. The pod path today flattens them to text (`pod_build.py:74-81`; `execution.py:889`).
-- **Liveness:** a handshake probe on silence; a builder that is gone raises `BuilderGone`, and the build
-  is retried elsewhere (`execution.py:1006-1056,750-764`).
+- **Liveness:** the pod's beat, and a question over a new session when it stops ([](liveness.md), parts A and B); a builder
+  that is gone raises `BuilderGone`, and the build is retried elsewhere (`execution.py:1006-1056,750-764`).
 
 ### The pod's side of a reverse build
 
@@ -369,7 +369,7 @@ Failure cases, from the review:
 | Never registers | `PodUnplaced`, or an end with no result | The same watch, and a registration deadline |
 | Registers twice, replayed token | grant revoked in `finally` | the hash is popped at the first join; the second is refused |
 | Forged token | unknown key refused | unknown hash refused; the id comes from central, not `reg["store_id"]` |
-| Pod dies mid-build | log breaks; end status decides | keepalive or `_watch_silence`, retryable; the watch decides disruption |
+| Pod dies mid-build | log breaks; end status decides | keepalive, or the silence of its session, retryable; the watch decides disruption |
 | Central restarts | `sweep` deletes the old run's pods | the same; the new process knows no old token |
 | Cancellation | `finally` terminates the pod | close the `ReverseStore`, drop the claim, terminate |
 

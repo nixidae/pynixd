@@ -38,6 +38,7 @@ from .coming_builders import COMING_BUILDER_WAITS
 from .exceptions import (
     BackendError,
     BuilderGone,
+    BuildLost,
     InfrastructureError,
     StoreRefuses,
     StoreUnreachable,
@@ -169,6 +170,13 @@ class BuildConn(Protocol):
     features: set[str]
     """What the daemon named in the handshake, pynixd's own operations among it."""
     holds_roots: bool
+    dirty: bool
+    """An exchange on it was cut off: nobody may use it again."""
+    beat_at: float | None
+    """When the daemon last said that it still works on the build; ``None``: never for this request."""
+
+    @property
+    def last_read_at(self) -> float: ...
 
     async def call(
         self,
@@ -182,11 +190,11 @@ class BuildConn(Protocol):
         keep_logs: bool = False,
     ) -> Any: ...
 
+    async def close(self) -> None: ...
+
 
 class HoldConn(BuildConn, Protocol):
     """A connection of its own, outside the store's pools, that any task may close."""
-
-    async def close(self) -> None: ...
 
 
 class Talks(Reads, Protocol):
@@ -207,7 +215,6 @@ class Talks(Reads, Protocol):
     def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
     def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...
     async def open_hold(self) -> HoldConn: ...
-    async def answer_handshake(self) -> None: ...
 
 
 class Placed(Named, Protocol):
@@ -846,7 +853,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 await self._wait_for_store(build, store, reason)
             elif all(isinstance(leaf, retryable) for leaf in leaves(e)):
                 log.warning("build_failed_retryable", build_id=build.build_id, error=reason)
-                self.note_disk_full(store, reason)
+                if not any(isinstance(leaf, BuildLost) for leaf in leaves(e)):
+                    # The disk that a pull of found outputs filled is the one here.
+                    self.note_disk_full(store, reason)
                 await build.post_log_and_fanout(
                     LogNext(text=f"pynixd: {build.description} failed on {store.store_id}, retrying: {reason}\n")
                 )

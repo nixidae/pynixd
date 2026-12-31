@@ -160,6 +160,7 @@ broken derivation must not go from machine to machine.
 | The connection breaks during the build | The build goes back to the queue. Other machines come first. After three failures of this build on one machine, pynixd does not try it there again. |
 | pynixd cannot connect to the machine | This counts as no failure. Another machine takes the build. If there is none, the build waits up to `unreachable_wait`, 600 seconds by default, and then fails. |
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
+| A machine that runs pynixd stops its sign of life. It sends one each minute while it works on the build | After 3 minutes, pynixd asks it for the outputs over a new connection. When they are all there, pynixd takes them and the build ends. Otherwise this counts as one failure, and the build goes back to the queue. |
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. A builder on a node that is cordoned or not Ready does not count. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
 | The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, any machine may take it. After 10 such kills, the build goes elsewhere or fails. |
@@ -271,4 +272,6 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Whose fault a failure is | `pynixd/execution.py` | `machine_fault`, `Executor.retryable_elsewhere` |
 | A builder that leaves | `pynixd/instance.py` | `Server.leave` |
 | The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure`, `ScheduledStore.record_silence` |
+| A machine that falls silent | `pynixd/builders.py` | `RemoteBuild`, `outputs_on` |
+| The sign of life | `pynixd/build_beat.py` | `beating` |
 | A client's `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler.handle` |

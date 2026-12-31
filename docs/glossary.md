@@ -182,6 +182,12 @@ A store that no new connection reaches: the connect, the SSH login or the daemon
 ### Silent store
 A store that finishes a handshake and answers no read of its database within `read_timeout` (300 s). The circuit breaker counts it apart from connections (`ScheduledStore.record_silence`), at most once in each `read_timeout`, and only a read that completes clears it. docs/design/liveness.md, part D.
 
+### Beat
+A log message that a pynixd sends another pynixd each minute while it works on a build for it (`BUILD_BEAT`, `pynixd/build_beat.py`, the feature `pynixd-build-beat-1`). The decoder of the log stream drops it, so no Nix client and no build log gets one. After a first beat, 180 s with no byte say that the work stopped. docs/design/liveness.md, part A.
+
+### Output check
+The question to a builder whose build fell silent, over a new session: does it hold every output (`outputs_on`, `pynixd/builders.py`)? If so, the build ended there and its answer got lost, and pynixd takes the outputs as `ALREADY_VALID`. If not, and the builder names the beat, the build is lost there (`BuildLost`): one failed attempt. docs/design/liveness.md, part B.
+
 ### Lease
 The right of one instance to write a store database that several instances share (HA, `pynixd_store/lease.py`). One row in that PostgreSQL database names the holder and its epoch; the server's clock judges expiry. The holder renews it, and stops at its local deadline, which comes before the server's expiry; a standby takes it `grace` after the expiry, or at once after a release. Each write transaction reads the epoch, and a trigger on every table refuses a write outside such a transaction (the fence). A bucket store puts the epoch in each new NAR key. A standby opens no store and answers `/readyz` with 503; a lost lease ends the process with status 75. docs/design/upgrade-handover.md, "The lease".
 

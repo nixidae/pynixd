@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import math
 import random
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -65,6 +66,10 @@ class FakeConn:
         self.standard_features = features
         self.features = set(features)
         self.holds_roots = False
+        self.dirty = False
+        self.closed = False
+        self.beat_at: float | None = None
+        self.last_read_at = -math.inf
         self.calls: list[WireRequest] = []
         self.events = events
         self.answer: Callable[[WireRequest], Awaitable[Any]] | None = None
@@ -84,6 +89,7 @@ class FakeConn:
     ) -> Any:
         del traceparent, suppress_last, options, keep_logs
         self.calls.append(request)
+        self.last_read_at = time.monotonic()
         if isinstance(request, (AddTempRootRequest, AddTempRootsRequest)):
             assert raise_on_error, "a root that did not hold must fail the build"
             if self.events is not None:
@@ -95,7 +101,12 @@ class FakeConn:
             await self.during(sink)
         return await self.answer(request)
 
+    def beat(self) -> None:
+        """The daemon says that it still works on the build."""
+        self.beat_at = self.last_read_at = time.monotonic()
+
     async def close(self) -> None:
+        self.closed = True
         if self.events is not None:
             self.events.append("closed")
 
@@ -168,11 +179,8 @@ class FakeStore:
         self.handshake: Callable[[], Awaitable[None]] | None = None
         """What a fresh session does; `None` answers at once."""
         self.handshakes = 0
-
-    async def answer_handshake(self) -> None:
-        self.handshakes += 1
-        if self.handshake is not None:
-            await self.handshake()
+        self.hold_conns: list[FakeConn] = []
+        """The connections `open_hold` handed out."""
 
     def reach_soon(self) -> None:
         self.reached_for += 1
@@ -219,8 +227,12 @@ class FakeStore:
         """A connection of its own, for an output hold: its events say ``hold conn``, then ``hold``, ``closed``."""
         if self.events is not None:
             self.events.append("hold conn")
+        self.handshakes += 1
+        if self.handshake is not None:
+            await self.handshake()
         conn = FakeConn(self.conn.standard_features, self.events)
         conn.answer = self.conn.answer
+        self.hold_conns.append(conn)
         return conn
 
 

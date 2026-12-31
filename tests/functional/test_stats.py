@@ -94,6 +94,9 @@ class StatsTestStore(LocalStore):
                 def __init__(self, store: StatsTestStore) -> None:
                     self.store = store
                     self.op_log: list[str] = []
+                    self.standard_features: frozenset[str] = frozenset()
+                    self.beat_at: float | None = None
+                    self.last_read_at = float("-inf")
 
                 async def __aenter__(self) -> Self:
                     return self
