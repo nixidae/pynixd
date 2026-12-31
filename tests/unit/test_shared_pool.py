@@ -10,7 +10,7 @@ import functools
 import os
 import random
 import signal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 import anyio
 import psycopg
@@ -19,7 +19,7 @@ import pytest
 from pynixd.exceptions import CacheFault
 from pynixd.store.shared_pool import LISTED_OBJECT, Added, SharedPoolStore, Strays, narinfo_name
 from pynixd_store.bucket_content import ID_OBJECT
-from pynixd_store.errors import ForeignBucket
+from pynixd_store.errors import BucketFault, ForeignBucket
 from pynixd_store.shared_catalog import CatalogGone, CommitUnknown, Limits, SharedCatalog
 from tests._conftest.shared_pool import Catalog, Held, Wire, closure, faults_at_rest, machine, store_path
 
@@ -666,6 +666,74 @@ async def test_an_empty_bucket_is_refused_for_a_catalog_that_wrote_one(postgres_
     with pytest.raises(ForeignBucket):
         async with machine(postgres_conninfo, {}):
             pass
+
+
+class _Ignores(Wire):
+    """A bucket that does not know one of the conditions, and answers as if all were well."""
+
+    ignored = ""
+
+    @override
+    async def put_new(self, name: str, body: bytes, *, content_type: str) -> bool:
+        if self.ignored == "If-None-Match on a PUT":
+            await self.put(name, body, content_type=content_type)
+            return True
+        return await super().put_new(name, body, content_type=content_type)
+
+    @override
+    async def replace(self, name: str, etag: str, body: bytes, *, content_type: str) -> bool:
+        if self.ignored == "If-Match on a PUT":
+            await self.put(name, body, content_type=content_type)
+            return True
+        return self.ignored != "no replace" and await super().replace(name, etag, body, content_type=content_type)
+
+    @override
+    async def delete_version(self, name: str, etag: str) -> None:
+        if self.ignored == "If-Match on a DELETE":
+            await self.remove(name)
+        elif self.ignored != "no delete":
+            await super().delete_version(name, etag)
+
+
+@pytest.mark.parametrize(
+    ("ignored", "said"),
+    [
+        ("If-None-Match on a PUT", "ignores If-None-Match on a PUT"),
+        ("If-Match on a PUT", "ignores If-Match on a PUT"),
+        ("If-Match on a DELETE", "ignores If-Match on a DELETE"),
+        ("no replace", "does not replace"),
+        ("no delete", "does not delete"),
+    ],
+)
+async def test_a_bucket_that_ignores_a_condition_is_refused(postgres_conninfo: str, ignored: str, said: str) -> None:
+    objects: dict[str, Held] = {}
+    bucket = _Ignores(objects)
+    bucket.ignored = ignored
+    async with Catalog(functools.partial(_answers, postgres_conninfo), claim_seconds=900) as catalog:
+        store = SharedPoolStore(catalog, bucket, label="pool", compression="none")
+        for _ in range(2):
+            with pytest.raises(BucketFault, match=said):
+                await store.claim()
+            assert objects == {}
+        # The same database serves once the bucket does.
+        bucket.ignored = ""
+        await store.claim()
+    assert list(objects) == [ID_OBJECT]
+
+
+async def test_the_conditions_are_tried_once_for_each_store(postgres_conninfo: str) -> None:
+    objects: dict[str, Held] = {}
+    tried: list[str] = []
+
+    async def seam(_step: str, name: str, request: Request) -> Any:
+        tried.append(name)
+        return await request()
+
+    for turn in range(2):
+        tried.clear()
+        async with Catalog(functools.partial(_answers, postgres_conninfo), claim_seconds=900) as catalog:
+            await SharedPoolStore(catalog, Wire(objects, seam), label="pool", compression="none").claim()
+        assert any(name.startswith("conditions-") for name in tried) is (turn == 0)
 
 
 async def test_machines_that_start_at_once_agree_on_the_id(postgres_conninfo: str) -> None:

@@ -289,6 +289,9 @@ A model tried each order of up to three adds and two collections of a path and i
 The catalog and the bucket have the same id, as a central store has it (`BucketContent.claim`). It reads the bucket first and the catalog after, as another machine may write both at that moment. Here the rule is stricter: a bucket with an id and a catalog without one do not belong together. Otherwise a new, empty
 database would let the listing delete the whole store.
 
+Before the first machine writes the id, it tries the conditions on an object of its own: a PUT where an object is, and a PUT and a DELETE that name an older version. Each must leave the object, and the ones that name the version of now must work.
+A bucket that ignores one answers with success and deletes, and nothing would show it. So the store refuses that bucket before a path is in it. It costs about 12 small requests, once for each store.
+
 ### Last use
 
 In the housekeeping after a build, and after a result that came from this store, the machine adds the closure of the paths, which touches all of it in one statement, when the last touch in [the record](#the-record-of-the-runs) is a day old. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
@@ -418,7 +421,7 @@ As today, what the machines write has no signature, so stock Nix needs `--no-che
 3. **Built.** The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it goes live before the database. nixidae/nixidae#2461.
 4. **Built.** The option `catalog`, the login, and the writer. Guides, trust, permissions.
 5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
-6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE or a PUT names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
+6. Live: the first machine shows that the real S3 keeps the conditions, or it refuses the bucket. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
 7. Later: the save of the tree goes into the housekeeping too. It took 6 s of an edit. A next build with the same tree then has to wait for it.
 
 ## Findings

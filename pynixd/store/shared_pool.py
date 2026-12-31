@@ -12,6 +12,7 @@ import contextlib
 import secrets
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
@@ -50,7 +51,7 @@ ASK_AGAIN_SECONDS: Final = 5.0
 FAULTS_ALLOWED: Final = 3
 """After so many requests that the bucket did not take, a sweep or a listing ends. The next one goes on."""
 GIVE_BACK_SECONDS: Final = 20.0
-"""What an add that failed, or that is cancelled, may take to give its claims back."""
+"""What an add that failed, or that is cancelled, may take to give its claims back, and a try of the conditions to remove its object."""
 NARINFO_TRIES: Final = 5
 LISTED_OBJECT: Final = "last-listing"
 LISTING_EVERY_SECONDS: Final = 7 * 24 * 3600
@@ -220,6 +221,7 @@ class SharedPoolStore:
             # Another machine wrote both after the first read. The catalog says "written" only when the bucket has it.
             held = await self.held_id()
         if held is None and not known.written:
+            await self._try_the_conditions()
             await self.bucket.put_new(ID_OBJECT, f"{known.bucket_id}\n".encode(), content_type=TEXT_TYPE)
             held = await self.held_id()
         if held is None or foreign(known, held):
@@ -227,6 +229,40 @@ class SharedPoolStore:
         if not known.written:
             await self.catalog.bucket_id_written(known.bucket_id)
         return known.bucket_id
+
+    async def _try_the_conditions(self) -> None:
+        """:exc:`BucketFault` for a bucket that ignores a condition: it would replace or delete an object of a valid path, and say nothing."""
+        # A name of its own: other machines try at the same time.
+        name = f"conditions-{secrets.token_hex(8)}"
+        try:
+            await self.bucket.put_new(name, b"1", content_type=TEXT_TYPE)
+            first = await self.bucket.read(name)
+            if first is None:
+                raise BucketFault(f"{self._label}: the bucket has no object after a PUT of it")
+            await self.bucket.replace(name, first.etag, b"2", content_type=TEXT_TYPE)
+            second = await self.bucket.read(name)
+            if second is None or second.body != b"2":
+                raise BucketFault(f"{self._label}: the bucket does not replace the version that If-Match names")
+            for what, request in (
+                ("If-None-Match on a PUT", partial(self.bucket.put_new, name, b"3", content_type=TEXT_TYPE)),
+                ("If-Match on a PUT", partial(self.bucket.replace, name, first.etag, b"4", content_type=TEXT_TYPE)),
+                ("If-Match on a DELETE", partial(self.bucket.delete_version, name, first.etag)),
+            ):
+                await request()
+                if await self.bucket.read(name) != second:
+                    raise BucketFault(
+                        f"{self._label}: the bucket ignores {what}, so machines cannot share a store in it"
+                    )
+            await self.bucket.delete_version(name, second.etag)
+            if await self.bucket.read(name) is not None:
+                raise BucketFault(f"{self._label}: the bucket does not delete the version that If-Match names")
+        finally:
+            with (
+                anyio.CancelScope(shield=True),
+                anyio.move_on_after(GIVE_BACK_SECONDS),
+                contextlib.suppress(BucketFault),
+            ):
+                await self.bucket.remove(name)
 
     async def held_id(self) -> str | None:
         """The id that the bucket has."""
