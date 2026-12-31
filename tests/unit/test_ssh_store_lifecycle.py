@@ -117,6 +117,41 @@ async def test_an_on_demand_store_does_not_connect_before_it_is_used() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("fields", "dials"),
+    [
+        ({"systems": ["aarch64-linux"]}, 0),
+        ({"systems": ["aarch64-linux"], "probe": True}, 1),
+        ({"probe": False}, 1),
+        ({"systems": ["aarch64-linux"], "persistent_connection": True}, 1),
+    ],
+)
+@pytest.mark.anyio
+async def test_the_probe_of_an_on_demand_store_waits_for_its_first_use(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, object], dials: int
+) -> None:
+    """``start`` deferred the connect, and the probe behind it dialled: the builder started with pynixd."""
+    asked: list[object] = []
+
+    async def refused(**kwargs: object) -> NoReturn:
+        asked.append(kwargs["host"])
+        raise OSError("the builder is asleep")
+
+    monkeypatch.setattr(asyncssh, "connect", refused)
+    spec = SSHSubprocessStoreSpec.model_validate(
+        {"store_id": "vz", "host": "vz", "monitor": False, "persistent_connection": False, "reconnect": False, **fields}
+    )
+    store = SSHSubprocessStore(spec)
+    async with store._background.running():
+        with contextlib.nullcontext() if not dials else pytest.raises(OSError):
+            await store.start(sync_paths=False)
+        assert len(asked) == dials
+
+        with pytest.raises(OSError):
+            await store.probe()
+        assert len(asked) > dials, "the first use asks the builder"
+
+
 @pytest.mark.anyio
 async def test_an_on_demand_transport_is_dropped_once_the_pool_is_empty() -> None:
     """The other half. Without it the first build pins the builder for good."""

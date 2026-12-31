@@ -296,6 +296,14 @@ class SSHStore(DaemonStore):
             )
         await super().start(sync_paths=sync_paths)
 
+    @property
+    def probes_at_start(self) -> bool:
+        """Not for a builder that starts on demand: the probe's handshake would start it.
+
+        Without its systems in the settings nothing else tells them before its first build, so it is asked then too.
+        """
+        return self.persistent_connection or self._probe or self._feature_matrix is None
+
     async def _on_pool_empty(self) -> None:
         """Drop the SSH connection once no channel is left on it.
 

@@ -535,10 +535,16 @@ class ScheduledStore(Store):
         """There is nothing to probe: the spec or nix.conf says what the store builds."""
         self.probe_attempt.end(ProbeState.PROBED)
 
+    @property
+    def probes_at_start(self) -> bool:
+        """Whether the start asks the store what it is. If not, the first request does."""
+        return True
+
     async def start(self, sync_paths: bool = True) -> None:
         if self._started:
             return
-        await self.probe()
+        if self.probes_at_start:
+            await self.probe()
         if self.monitor:
             self.monitor.start(self._background)
         self._started = True

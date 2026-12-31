@@ -2750,6 +2750,8 @@ class SSHStoreSpecBase(StoreSpecBase):
     socket-activated unit, with a watchdog that stops it once the last
     connection closes. pynixd then connects on first use and drops the
     transport once its pool holds nothing, so the builder is free to go away.
+    First use is the start of pynixd for a store whose settings do not name its
+    systems, or that sets :attr:`probe`: pynixd has to ask the builder then.
     The cost is the measurement above: with no connection there is nothing to
     read the store's health from, and pynixd learns a backend is down by
     failing to reach it.
