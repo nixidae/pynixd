@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import time
 from typing import TYPE_CHECKING, ClassVar
 
 import anyio
@@ -84,7 +85,9 @@ class PynixdHostHealthStreamHandler(Handler):
                 own.start(background)
             else:
                 local.sample_listeners.add(listen)
-                listen(monitor.health)
+                # An older one is no sign of life: the monitor hangs, and each new stream would say that it does not.
+                if time.monotonic() - monitor.health.timestamp < interval:
+                    listen(monitor.health)
             try:
                 async with receive:
                     async for health in receive:

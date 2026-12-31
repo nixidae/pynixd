@@ -4,7 +4,7 @@ Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
 code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
 section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
 changed and in which order the parts ship. Built: the silence check of
-nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A, B, L, E, K and H. Nix 2.35.6 is the reference; Nix paths are
+nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A, B, L, E, K, H and G. Nix 2.35.6 is the reference; Nix paths are
 under `src/libstore/`.
 
 ## The problem
@@ -651,9 +651,20 @@ nixidae/nixidae#2388, with the fault review's findings S1, S2 and M6.
 
 ### Part G: a sample proves life only when it is new
 
-Each health sample carries the builder's boot id and a sequence number of
-its stream. A sample whose sequence is not newer than the last one of the
-same boot is no proof of life.
+On a new health stream, a builder sent the last sample of its monitor at
+once, whatever its age. When that monitor hangs, central finds the stream silent after
+three intervals and opens a new one. The old sample then counted as a sign of
+life: the store took builds again, and the clock of part H started again. A rented
+builder under load fell silent again within 13 to 49 s (2026-12-24). That
+fits this cause, and does not prove it.
+
+Now the builder sends its last sample only when it is younger than the interval
+that central asked for. Else central waits for the next one, which a
+builder that lives takes within an interval.
+
+Refused: a boot id and a sequence number in each sample, for central to compare.
+A stream keeps its order, so the last sample at the start of a stream
+is the one way for an old sample to come. An old builder still sends it.
 
 ### Part H: why no builder takes a build, and since when
 

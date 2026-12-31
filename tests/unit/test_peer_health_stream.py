@@ -7,6 +7,7 @@ reaches the controller at once, with nothing but pynixd on the peer.
 from __future__ import annotations
 
 import sys
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -101,6 +102,28 @@ async def test_the_peer_forwards_each_sample_of_its_monitor(tmp_path: Path) -> N
     assert [sample.load1 for sample in client.samples] == [0.1, 0.7]
     assert client.samples[1].disk == DiskSpace(free_bytes=5, total_bytes=9)
     assert local.daemon_client.sample_listeners == set(), "a closed session must stop listening"
+
+
+@pytest.mark.anyio
+async def test_an_old_sample_is_not_sent_again(tmp_path: Path) -> None:
+    """A builder whose sampler hangs: each new stream got its last sample, so central counted it as alive after each
+    reconnect (docs/design/liveness.md, part G)."""
+    old = SystemHealth(load1=0.1, timestamp=time.monotonic() - 2.5)
+    local = _local(SimpleNamespace(interval=1.0, health=old), tmp_path)
+    client = Client(wanted=1)
+    ctx = await _ctx(local, client, interval_ms=2000)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
+        with anyio.fail_after(5):
+            while not local.daemon_client.sample_listeners:
+                await anyio.lowlevel.checkpoint()
+            for listener in tuple(local.daemon_client.sample_listeners):
+                listener(SystemHealth(load1=0.7))
+            await client.done.wait()
+        tg.cancel_scope.cancel()
+
+    assert [sample.load1 for sample in client.samples] == [0.7]
 
 
 @pytest.mark.anyio

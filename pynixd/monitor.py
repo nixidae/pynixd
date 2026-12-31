@@ -266,7 +266,7 @@ class PeerHealthMonitor(ResourceMonitor):
 
     async def _stream(self) -> None:
         """Publish the peer's samples until its session ends or falls silent."""
-        # The peer sends its last sample at once, so the first one needs no grace.
+        # The peer sends its last sample at once when it is fresh, else the next one: the first needs no grace.
         silence = self.interval * 3
         conn = await self.store.create_conn()
         try:
