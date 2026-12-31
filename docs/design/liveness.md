@@ -791,20 +791,21 @@ and `no_candidate_s`.
 builder is lost" in [](builder-jobs-to-node-builders.md). This page names the row: part
 A's silence with no valid outputs is "the builder no longer has this build".
 
-### Part I: a cache question while a cache starts
+### Part I: a cache question while a cache starts (not built)
 
 nixidae/nixidae#2377 answers a cache question without the caches that
 still start, after 30 s. Over HTTP, a `.narinfo` of a path that nobody has
-gets 404 even when a starting cache could have it (`http_server.py:386`).
+gets 404 even when a starting cache could have it (`handle_upstream_narinfo`).
 A Nix client keeps that 404 for `narinfo-cache-negative-ttl`, 3600 s.
 
-The coordinator chose to wait per question: a `.narinfo` question that
-finds the path in no started cache waits for the caches that still start.
-The wait has one limit for all questions, counted from the start of that
-cache, so a thousand questions wait once. Before the number is fixed
-(30 s or 120 s), measure what a Nix client does with a slow answer:
-`filetransfer.cc` and `http-binary-cache-store.cc` set its limits. This
-part belongs in `store-architecture.md`, "The start of the stores".
+The plan was a longer wait for such a question, with one limit for all of them. That case did
+not occur: dynhetz started pynixd 27 times from the evening of 28 December
+to 31 December, and every store was open after 0.6 to 5.6 s. The outage of
+28 December came from an SSH builder, and those no longer hold a cache question.
+
+Build it when `stores_opened_without` names a cache. The limit can then be 120 s: Nix
+gives a silent answer 300 s (`stalled-download-timeout`, as
+`CURLOPT_LOW_SPEED_TIME` in `filetransfer.cc`), and asks up to 5 times.
 
 ### Part J: the remote ends the waits it cannot end otherwise
 
@@ -984,7 +985,7 @@ Each part ships alone, reviewed, with its fault test seen failing first.
    hold whose first one was cut, and that can be the one that `sshd` refuses.
 6. Part H, with n-1544's and large-drv's callers. Part J's `remote_queue_limit` came after it, and is
    not built.
-7. Part I, after its measurement.
+7. Part I, after its measurement: not built, the case did not occur.
 8. Part G.
 9. Parts 1 to 3 above (probe build, deadlines from history): unchanged.
 
