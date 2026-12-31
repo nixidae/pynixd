@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import shutil
-import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -24,6 +23,7 @@ from pynixd_store.builder.plugin import (
     SandboxBind,
     SandboxShape,
 )
+from tests._conftest.postgres import store_rows
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -74,8 +74,10 @@ class MarkingPlugin:
             yield
         finally:
             mark = self.directory(build.drv_path.name)
-            with contextlib.closing(sqlite3.connect(self.state_dir / "db/db.sqlite")) as db:
-                ((there,),) = db.execute("select count(*) from ValidPaths where path = ?", (build.drv.env["out"],))
+            out = build.drv.env["out"]
+            ((there,),) = store_rows(
+                self.state_dir / "db/db.sqlite", f"select count(*) from ValidPaths where path = '{out}'"
+            )
             (mark / "ended").write_text(
                 f"finished={(mark / 'finished').exists()} passed={lasting.passed} there={there}"
             )
