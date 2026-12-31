@@ -69,6 +69,10 @@ class InstanceDB:
     def sql(self) -> Statements:
         return self._backend.sql
 
+    @property
+    def reads_at_once(self) -> int:
+        return self._backend.reads_at_once
+
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Session]:
         async with self._backend.connection() as session:

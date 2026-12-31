@@ -27,7 +27,9 @@ import pynixd_store
 from pynixd_store import nix_tables, sqlite_db
 from pynixd_store.database import DatabaseBusy, DatabaseError
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.sqlite_db import SqliteBackend, TimedConnection
+from pynixd_store.postgres_db import PostgresBackend
+from pynixd_store.sql import POSTGRES
+from pynixd_store.sqlite_db import SQLITE_DEFAULTS, SqliteBackend, SqliteConnections, TimedConnection
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
@@ -40,12 +42,14 @@ pytestmark = pytest.mark.anyio
 class Store:
     """A database with one table, and a connection that sees it as another process does."""
 
-    def __init__(self, where: Path, *, wal: bool = True) -> None:
+    def __init__(self, where: Path, *, wal: bool = True, connections: SqliteConnections = SQLITE_DEFAULTS) -> None:
         self.path = where / "db.sqlite"
         self.other = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=0)
         self.other.execute(f"PRAGMA journal_mode = {'WAL' if wal else 'TRUNCATE'}")
         self.other.execute("CREATE TABLE t (x INTEGER)")
-        self.db = LocalStoreDB(self.path, where, read_only=False, reference_flush_interval=60.0)
+        self.db = LocalStoreDB(
+            self.path, where, read_only=False, reference_flush_interval=60.0, connections=connections
+        )
         self.db.synchronous = "OFF"
         backend = self.db.backend
         assert isinstance(backend, SqliteBackend)
@@ -88,7 +92,7 @@ async def test_reads_go_on_while_many_writers_wait_for_another_process(store: St
             await anyio.sleep(0.01)  # Polled: the first one is in SQLite's thread.
         with anyio.fail_after(10):
             assert await store.db.fetchall("SELECT x FROM t") == []
-        assert store.backend.slots.in_use == 1
+        assert store.backend.slots.in_use == 0
         store.other.execute("ROLLBACK")
     # In the order they came.
     assert store.rows() == list(range(20))
@@ -138,12 +142,13 @@ async def test_a_read_waits_for_a_connection_with_a_limit(store: Store, monkeypa
     assert await store.db.fetchall("SELECT 1") == [(1,)]
 
 
-async def test_the_patience_of_a_writer_covers_the_connection(store: Store) -> None:
+async def test_a_write_goes_on_while_the_readers_have_every_connection(store: Store) -> None:
     taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size)]
     # In a task of its own: this one has the connections.
-    with pytest.raises(DatabaseBusy, match="held by"):
-        await _in_a_task(store.add(1, time.monotonic() + 0.2))
-    assert store.backend.writers.in_use == 0
+    with anyio.fail_after(30):
+        await _in_a_task(store.add(1, time.monotonic() + 10))
+        await _in_a_task(store.add_whole(2, time.monotonic() + 10))
+    assert store.rows() == [1, 2]
     for checkout in taken:
         store.backend.slots.release(checkout)
     assert await store.is_unused()
@@ -165,10 +170,13 @@ async def _in_a_task(work: Any) -> None:  # noqa: ANN401 -- a coroutine
 
 
 async def test_a_write_inside_another_use_of_the_database_is_an_error(store: Store) -> None:
-    """It would wait for itself."""
-    for use in (store.db.connection(), store.db.transaction()):
+    """In a write it would wait for itself. In a read it would keep a reader's place for as long as it waits."""
+    for use, why in (
+        (store.db.connection(), "would keep a reader's connection"),
+        (store.db.transaction(), "would wait for itself"),
+    ):
         async with use:
-            with pytest.raises(DatabaseError, match="would wait for itself"):
+            with pytest.raises(DatabaseError, match=why):
                 await store.add(1)
     assert await store.is_unused()
 
@@ -339,7 +347,8 @@ async def test_a_cancelled_writer_goes_on_when_its_write_is_over(
     async def statements(session: Session) -> None:
         await session.execute("INSERT INTO t VALUES (1)")
         if point in ("rollback", "close"):
-            raise ArithmeticError
+            # After an error of the database, and not after one of its own, a whole write closes its connection.
+            raise DatabaseError if point == "close" else ArithmeticError
 
     trial = Trial(store, 1)
     task = trial.start(partial(_write, store, statements, committed=trial.on_commit, whole=whole))
@@ -377,11 +386,13 @@ async def test_an_error_at_any_point_leaves_no_slot_taken(store: Store, gates: G
     async def statements(session: Session) -> None:
         await session.execute("INSERT INTO t VALUES (1)")
         if point in ("rollback", "close"):
-            raise ArithmeticError
+            raise DatabaseError("its own") if point == "close" else ArithmeticError
 
     gates.failing.add(point)
     # A failed rollback or close does not replace the error of the write.
-    with pytest.raises(ArithmeticError if point in ("rollback", "close") else DatabaseError):
+    with pytest.raises(
+        ArithmeticError if point == "rollback" else DatabaseError, match="its own" if point == "close" else None
+    ):
         await _write(store, statements, committed=lambda _: ran.append(1), whole=whole)
     assert ran == []
     gates.failing.clear()
@@ -553,7 +564,7 @@ async def test_a_whole_write_between_two_tries_ends_with_the_close(store: Store)
                     await store.add_whole(1)
 
             tg.start_soon(write)
-            while not store.backend.slots.in_use:
+            while not store.backend.writers.in_use:
                 await anyio.sleep(0.01)
             await anyio.sleep(0.1)
             await store.backend.close()
@@ -658,7 +669,7 @@ async def test_a_writer_in_the_queue_writes_nothing_after_the_close(store: Store
         go.set()
     # The one that waits hears of the close at once, before the holder's next statement.
     assert (refused, store.rows()) == ([2, 1], [])
-    left = [thread for thread in threading.enumerate() if thread not in threads and "nyio" not in thread.name]
+    left = [thread for thread in threading.enumerate() if thread not in threads and "AnyIO" not in thread.name]
     for thread in left:
         await anyio.to_thread.run_sync(thread.join, 10)
     assert not [thread for thread in left if thread.is_alive()]
@@ -676,7 +687,7 @@ async def test_who_waits_hears_of_the_close_while_a_write_still_runs(store: Stor
     async with anyio.create_task_group() as tg:
         tg.start_soon(store.add_whole, 1)
         assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
-        taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size - 1)]
+        taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size)]
         tg.start_soon(refused, partial(store.add_whole, 2))
         tg.start_soon(refused, partial(store.add, 3))
         tg.start_soon(refused, partial(store.db.fetchall, "SELECT x FROM t"))
@@ -755,6 +766,276 @@ async def test_a_closed_pool_leaves_no_thread(store: Store) -> None:
     await store.db.backend.close()
     assert not store.backend._all_conns
     assert all(conn._connection is None for conn in conns)
+
+
+async def test_every_write_has_the_same_connection_and_no_read_gets_it(store: Store) -> None:
+    """Another connection's commit empties the cache of this one, so a second one that writes would make it useless."""
+    await store.add(0)
+    writer = store.backend._write_conn
+    assert writer is not None
+
+    async def read() -> None:
+        async with store.backend.acquire_conn() as conn:
+            assert conn is not writer
+            await anyio.sleep(0.01)
+
+    # The pool is empty, and the writer has nothing to do.
+    await read()
+    async with anyio.create_task_group() as tg:
+        for x in range(1, 20):
+            tg.start_soon(store.add if x % 2 else store.add_whole, x)
+            tg.start_soon(read)
+    assert store.backend._write_conn is writer
+    assert writer not in store.backend._idle_conns
+    assert len(store.backend._all_conns) <= store.backend.slots.size + 1
+    assert sorted(store.rows()) == list(range(20))
+
+
+@pytest.mark.parametrize("how", ["scope", "once", "twice"])
+async def test_a_write_that_is_over_leaves_its_connection_to_the_next(store: Store, gates: Gates, how: Cancel) -> None:
+    """One whose caller is cancelled during the COMMIT, and one that its own rules refuse."""
+    await store.add(0)
+    writer = store.backend._write_conn
+    gate = gates.closed["commit"] = threading.Event()
+    trial = Trial(store, 1)
+    task = trial.start(partial(store.add_whole, 1))
+    assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+    await trial.cancel(how)
+    gate.set()
+    with anyio.fail_after(30):
+        await asyncio.wait({task})
+    assert (trial.seen, writer is not None, store.backend._write_conn is writer) == (True, True, True)
+
+    async def refuses(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (2)")
+        raise ArithmeticError
+
+    with pytest.raises(ArithmeticError):
+        await store.db.run_write("refuses", refuses)
+    assert store.backend._write_conn is writer
+    assert await store.is_unused()
+    assert store.rows() == [0, 1, -1]
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("point", ["begin", "commit", "rollback"])
+async def test_a_write_with_an_error_of_the_database_closes_its_connection(
+    store: Store, gates: Gates, point: str, whole: bool
+) -> None:
+    async def statements(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        if point == "rollback":
+            raise ArithmeticError
+
+    # On a connection that has done well before.
+    await store.add(0)
+    gates.failing.add(point)
+    with pytest.raises(ArithmeticError if point == "rollback" else DatabaseError):
+        await _write(store, statements, whole=whole)
+    assert (store.backend._write_conn, store.backend._all_conns) == (None, [])
+    gates.failing.clear()
+    assert await store.is_unused()
+    assert store.rows() == [0, -1]
+
+
+@pytest.mark.parametrize("point", ["begin", "rollback"])
+@pytest.mark.parametrize("how", ["scope", "once", "twice"])
+async def test_a_transaction_cancelled_at_its_edges_closes_its_connection(
+    store: Store, gates: Gates, point: str, how: Cancel
+) -> None:
+    """The call that was cut may still run in the thread: a BEGIN that gets the lock then, or a ROLLBACK."""
+
+    async def statements(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        raise ArithmeticError
+
+    # On a connection that has done well before.
+    await store.add(0)
+    gate = gates.closed[point] = threading.Event()
+    trial = Trial(store, 1)
+    task = trial.start(partial(_write, store, statements, whole=False))
+    assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+    await trial.cancel(how)
+    await anyio.sleep(0.05)
+    gate.set()
+    with anyio.fail_after(30):
+        await asyncio.wait({task})
+    assert (store.backend._write_conn, store.backend._all_conns) == (None, [])
+    assert await store.is_unused()
+
+
+@pytest.mark.parametrize("whole", [False, True])
+async def test_nobody_asks_a_cut_connection_for_its_transaction(
+    store: Store, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    """SQLite answers that after the statement that still runs, so the event loop stood for as long: 2.8 s in one trial."""
+    asked: list[bool] = []
+
+    class Asked(TimedConnection):
+        @property
+        def in_transaction(self) -> bool:
+            asked.append(self.write_over)
+            return super().in_transaction
+
+    monkeypatch.setattr(sqlite_db, "TimedConnection", Asked)
+
+    async def statements(session: Session) -> None:
+        await session.execute("INSERT INTO t VALUES (1)")
+        raise DatabaseError("cut")
+
+    with pytest.raises(DatabaseError, match="cut"):
+        await _write(store, statements, whole=whole)
+    assert asked == []
+    await _write(store, _nothing, whole=whole)
+    assert asked == [True]
+
+
+async def _nothing(_session: Session) -> None:
+    pass
+
+
+async def test_a_write_sees_what_another_process_committed(store: Store) -> None:
+    await store.add(1)
+    store.other.execute("INSERT INTO t VALUES (2)")
+
+    async def rows(session: Session) -> list[tuple[Any, ...]]:
+        return await session.fetchall("SELECT x FROM t ORDER BY x")
+
+    assert await store.db.run_write("rows", rows) == [(1,), (2,)]
+
+
+async def test_the_kept_connection_takes_new_settings(store: Store) -> None:
+    async def settings(session: Session) -> list[object]:
+        return [await session.fetchone(f"PRAGMA {name}") for name in ("synchronous", "wal_autocheckpoint")]
+
+    assert await store.db.run_write("settings", settings) == [(0,), (40_000,)]
+    kept = store.backend._write_conn
+    store.db.synchronous = "NORMAL"
+    store.backend.checkpoint_pages = 1234
+    assert await store.db.run_write("settings", settings) == [(1,), (1234,)]
+    assert store.backend._write_conn is kept
+
+
+async def test_a_writers_connection_made_during_the_close_is_closed(store: Store, gates: Gates) -> None:
+    gate = gates.closed["connect"] = threading.Event()
+    threads = set(threading.enumerate())
+
+    async def write() -> None:
+        with pytest.raises(DatabaseError, match="closed"):
+            await store.add_whole(1)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(write)
+        assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+        await store.backend.close()
+        gate.set()
+    assert (store.backend._write_conn, store.backend._all_conns, store.rows()) == (None, [], [])
+    left = [thread for thread in threading.enumerate() if thread not in threads and "AnyIO" not in thread.name]
+    for thread in left:
+        await anyio.to_thread.run_sync(thread.join, 10)
+    assert not [thread for thread in left if thread.is_alive()]
+
+
+async def test_a_write_that_ends_during_the_close_keeps_no_connection(store: Store, gates: Gates) -> None:
+    gate, close = threading.Event(), threading.Event()
+    gates.closed |= {"commit": gate, "close": close}
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(store.add_whole, 1)
+        assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+        tg.start_soon(store.backend.close)
+        await anyio.sleep(0.05)
+        gate.set()
+        # The write is over, and its connection still answers.
+        await anyio.sleep(0.05)
+        close.set()
+    assert (store.backend._write_conn, store.backend._all_conns, store.rows()) == (None, [], [1])
+
+
+async def test_without_a_wal_a_write_goes_on_beside_readers_that_hold_every_place(tmp_path: Path) -> None:
+    store = Store(tmp_path, wal=False)
+    taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size)]
+    with anyio.fail_after(30):
+        await _in_a_task(store.add_whole(1))
+    for checkout in taken:
+        store.backend.slots.release(checkout)
+    assert store.rows() == [1]
+    await store.db.close_db_pool()
+    store.other.close()
+
+
+async def _cache_sizes(store: Store) -> dict[str, object]:
+    """``PRAGMA cache_size`` of each kind of connection: KiB with a minus sign."""
+
+    async def ask(session: Session) -> object:
+        return await session.fetchone("PRAGMA cache_size")
+
+    async with store.db.connection() as session:
+        reader = await session.fetchone("PRAGMA cache_size")
+    with store.backend.database().sync_session(write=True) as thread:
+        of_a_thread = thread.fetchone("PRAGMA cache_size")
+    sync = store.backend.sync_reader()
+    conn = sync._connection()
+    assert conn is not None
+    of_a_client = conn.execute("PRAGMA cache_size").fetchone()
+    sync.close()
+    writer = await store.db.run_write("size", ask)
+    return {"reader": reader, "writer": writer, "thread": of_a_thread, "client": of_a_client}
+
+
+async def test_each_size_reaches_its_own_kind_of_connection(tmp_path: Path) -> None:
+    default = (-2000,)
+    for sizes, reader, writer in (
+        (SQLITE_DEFAULTS, default, default),
+        (SqliteConnections(reader_cache_mib=3), (-3072,), default),
+        (SqliteConnections(writer_cache_mib=5), default, (-5120,)),
+    ):
+        where = tmp_path / f"{sizes.reader_cache_mib}-{sizes.writer_cache_mib}"
+        where.mkdir()
+        store = Store(where, connections=sizes)
+        assert await _cache_sizes(store) == {
+            "reader": reader,
+            "writer": writer,
+            "thread": default,
+            "client": default,
+        }
+        await store.db.close_db_pool()
+        store.other.close()
+
+
+async def test_as_many_reads_at_once_as_there_are_readers(tmp_path: Path) -> None:
+    store = Store(tmp_path, connections=SqliteConnections(readers=2))
+    reading, done = anyio.Semaphore(0), anyio.Event()
+
+    async def read() -> None:
+        async with store.db.connection() as session:
+            await session.fetchall("SELECT x FROM t")
+            reading.release()
+            await done.wait()
+
+    async with anyio.create_task_group() as tg:
+        for _ in range(3):
+            tg.start_soon(read)
+        with anyio.fail_after(30):
+            await reading.acquire()
+            await reading.acquire()
+            while not store.backend.slots.waiting:
+                await anyio.sleep(0)
+            await store.add_whole(1)
+        assert reading.value == 0
+        done.set()
+    assert store.rows() == [1]
+    await store.db.close_db_pool()
+    store.other.close()
+
+
+@pytest.mark.parametrize(("readers", "at_once"), [(1, 1), (2, 1), (3, 1), (4, 2), (8, 6), (64, 6)])
+async def test_one_pass_leaves_two_readers_to_the_others(tmp_path: Path, readers: int, at_once: int) -> None:
+    connections = SqliteConnections(readers=readers)
+    assert SqliteBackend(tmp_path / "db.sqlite", read_only=True, connections=connections).reads_at_once == at_once
+
+
+async def test_postgresql_has_no_such_limit_of_its_own() -> None:
+    assert PostgresBackend("dbname=none", POSTGRES, max_conns=2).reads_at_once == 6
 
 
 def _writes_that_wait(tree: ast.AST) -> list[int]:

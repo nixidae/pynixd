@@ -96,8 +96,6 @@ _MOST_SILENT_SECONDS = 120.0
 """That time doubles with each further silence, up to this."""
 _PRICED_TOGETHER = 64
 """The builds a pass prices together before it places them."""
-_READS_AT_ONCE = 6
-"""The reads of prices at once: the database has 8 connections (``max_conns``), and others read too."""
 _PATHS_A_QUESTION = 4000
 """The most paths in one question to a store about more than one build."""
 EXPLORE_AFTER_SECONDS = 24 * 3600
@@ -367,7 +365,7 @@ class TransferEstimator:
                     work.append(one)
         if not work:
             return errors
-        limit = anyio.CapacityLimiter(_READS_AT_ONCE)
+        limit = anyio.CapacityLimiter(db.reads_at_once)
 
         async def read(one: _Unpriced, step: Callable[[], Awaitable[None]]) -> None:
             async with limit:

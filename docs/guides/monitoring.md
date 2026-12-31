@@ -156,7 +156,7 @@ An operation that is not a build or a transfer gets a trace when it takes
 | --- | --- |
 | `pynixd.parts.write_queue_ms` | other writes of pynixd were in front |
 | `pynixd.parts.write_lock_ms` | another process, such as a Nix command, had the database locked |
-| `pynixd.parts.connection_ms` | all connections to the database were taken |
+| `pynixd.parts.connection_ms` | all connections that read the database were taken |
 | `pynixd.parts.sqlite_ms` | SQLite itself was slow, or the disk |
 | `pynixd.parts.loop_ms` | the event loop was busy |
 | `pynixd.parts.caller_ms` | pynixd did other work while it had a connection |
@@ -255,8 +255,8 @@ For `db_wal_grows`, look for a program outside pynixd that has the database open
 
 ### When reads of the store database wait
 
-All of pynixd shares eight connections to that database. When they are all in use, the next
-caller waits, a client's request too. The event `db_slots_waited_for`, at the level
+All reads of pynixd share eight connections to that database, and the writes have one more. When the eight are all in
+use, the next read waits, a client's request too. The event `db_slots_waited_for`, at the level
 `WARNING`, comes when a caller waited for more than a second, or when many short waits come to more
 than ten seconds together. It covers the time until
 nobody waited, or the last ten seconds when `over` is `false`:
@@ -281,4 +281,27 @@ answers nothing looks the same, but `held_s` never ends, and `waiting` rises.
 
 The metrics `pynixd_store_db_slots_in_use`, `pynixd_store_db_slot_waiters` and
 `pynixd_store_db_slot_wait_seconds_total` show the same with no names. Their label `kind` is `pool` for the
-connections, and `write` for the turn to write: SQLite lets one write at a time.
+connections that read, and `write` for the turn to write: SQLite lets one write at a time.
+
+### Change the connections and their memory
+
+A store that pynixd manages, with its database in SQLite, takes these settings:
+
+```json
+{ "stores": { "local": { "sqlite": { "readers": 16, "writer_cache_mib": 16 } } } }
+```
+
+- `readers` is how many connections read. Add some when `db_slots_waited_for` names many short reads. When it names one long
+  holder, more readers hide it for a while and do not repair it. Each reader is a thread.
+- `writer_cache_mib` is how much of the database the writing connection keeps in memory. It helps when the
+  event `db_crossings`, which the log has once a minute at the level `INFO`, shows a large first number of `read_kib` for `register_valid_paths`: that is what the writes read from the disk before their
+  COMMIT. The second number is what COMMIT reads, and no cache changes it.
+- `reader_cache_mib` is the same for **each** reader. Each write empties it, so it helps inside one long read alone.
+
+The caches take up to `readers` times `reader_cache_mib`, plus `writer_cache_mib`. pynixd keeps that memory when it does
+nothing, and an update has two processes for a while. On a machine whose builds use all the memory, the kernel can
+swap a large cache out, and the slowest writes then get slower. So compare the 95th percentile of `locked_ms` before and
+after, and not the median alone.
+
+Without the block, each connection keeps 2 MB, which is SQLite's own size. A store on [PostgreSQL](postgres.md) refuses the
+block: `postgres.max_conns` is its number of connections, and the server has the cache.

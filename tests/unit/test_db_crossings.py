@@ -65,7 +65,8 @@ async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pyte
 async def test_a_whole_write_is_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = _db(tmp_path)
     # The connection is made here, with its pragmas.
-    await db.fetchall("SELECT x FROM t")
+    async with db.transaction("first"):
+        pass
 
     async def write(session: Session) -> None:
         for _ in range(5):
@@ -94,7 +95,8 @@ async def _one_write(db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch, body: Ca
         await session.execute("INSERT INTO t VALUES (1)")
         body()
 
-    await db.fetchall("SELECT x FROM t")
+    async with db.transaction("first"):
+        pass
     monkeypatch.setattr(crossings, "REPORT_EVERY_S", 0.0)
     with capture_logs() as logs:
         await db.run_write("register_valid_paths", write)

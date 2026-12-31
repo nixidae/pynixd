@@ -184,6 +184,11 @@ From 27 December 2026, pynixd does not start on a bucket that
 not answer. The first start of the new version ties the database to the bucket in its
 settings. So make sure before the update that the settings name the right one.
 
+## When you set the connections of the database
+
+A pynixd from before 1 January 2027 does not know `stores.local.sqlite`
+([what it does](monitoring.md#change-the-connections-and-their-memory)), and does not start with it. Take the block away before you go back.
+
 ## Two pynixd on one store
 
 Two pynixd can share one store, such as one on the host and one in a container. The first one

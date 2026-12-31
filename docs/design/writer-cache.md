@@ -1,6 +1,6 @@
 # Settings for the connections to SQLite, and a connection for the writes
 
-nixidae/nixidae#2364. Status: step 1 is built. Step 2 is a design, reviewed once before it had settings.
+nixidae/nixidae#2364. Status: both steps are built. No larger value is in use yet: see [below](#between-the-steps).
 
 pynixd writes to the store database through one connection at a time. That connection keeps almost nothing in memory, so
 a write reads the same database pages from the disk again and again, while it holds the write lock. This page gives the
@@ -55,7 +55,7 @@ cause is not known. One possible cause: the kernel can swap the cache out, and t
 | The pool, 8 connections, and its slots | `SqliteBackend.acquire_conn`, `slots`, `max_conns` | stays, for the readers alone. `max_conns` gets its value from a setting |
 | Settings of PostgreSQL | `postgres.max_conns` | stay as they are |
 | How many prices are read at once: 6, chosen for 8 connections | `_READS_AT_ONCE` in `placement.py` | follows the number of readers |
-| Pragmas for each connection, once | `_apply_writer_pragmas` | takes the cache size for the writer |
+| Pragmas for each connection, once | `_apply_writer_pragmas` | stays. The cache size is set where the file is opened |
 | A connection that failed is closed and never used again | `_checkin` | stays, for the writer too |
 | Writes of worker threads, on fresh connections | `sync_session(write=True)` | stay |
 
@@ -79,7 +79,7 @@ for each write and a COMMIT of 0.4 ms in place of 0.04 ms.
 
 **Another way, with no code:** `MemoryLow` for the cgroup of pynixd's own process, whose builds are in a cgroup beside it. It could keep the
 kernel's copy of the database, the WAL, and a cache of SQLite in memory. The cgroups above it need the value too. Not
-measured. It is compared with B before B is built.
+measured. It is compared with B before a machine gets a larger cache.
 
 ## Step 1: say what is read, and where
 
@@ -207,7 +207,7 @@ connections"; `pool` has no writes any more), `upgrades.md`, and a guide that sa
 
 ## Between the steps
 
-Step 2 can land before the numbers are there, because its defaults change no size. A larger value on dynhetz waits for both:
+Step 2 landed before the numbers were there, because its defaults change no size. A larger value on dynhetz waits for both:
 
 1. Step 1 runs for a day there. When most of what is read comes in COMMIT, the WAL is the case to solve, and a larger cache is not tried.
 2. The test under a memory limit runs again on a quiet machine, five rounds or more: 2 MB, 64 MB, and `MemoryLow`. The mean and the 95th percentile

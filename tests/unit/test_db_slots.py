@@ -338,7 +338,7 @@ async def test_a_look_goes_on_after_a_log_that_fails(slots: DatabaseSlots, monke
 
 
 async def test_a_write_has_its_own_name(db: LocalStoreDB, held_reports: Reports) -> None:
-    """Of the turn and of its connection, and with the function that wants it."""
+    """With the function that wants it. It takes no place of a reader."""
     done = anyio.Event()
 
     async def a_client() -> None:
@@ -351,7 +351,7 @@ async def test_a_write_has_its_own_name(db: LocalStoreDB, held_reports: Reports)
         with anyio.fail_after(30):
             await held_reports.two.wait()
         assert [who for who, _ in backend.writers.holders()] == ["the_write for " + a_client.__qualname__]
-        assert [who for who, _ in backend.slots.holders()] == ["the_write for " + a_client.__qualname__]
+        assert backend.slots.holders() == []
         done.set()
 
 
@@ -487,9 +487,7 @@ async def test_the_state_names_the_holders_and_needs_no_slot(db: LocalStoreDB, t
     async with anyio.create_task_group() as tg:
         tg.start_soon(a_client)
         await anyio.wait_all_tasks_blocked()
-        while not backend.slots.in_use:
-            await anyio.sleep(0.01)
-        for _ in range(backend.slots.size - 1):
+        for _ in range(backend.slots.size):
             tg.start_soon(a_long_pass, backend.slots, done)
         tg.start_soon(a_short_read, backend.slots)
         while not backend.slots.waiting:
@@ -499,7 +497,7 @@ async def test_the_state_names_the_holders_and_needs_no_slot(db: LocalStoreDB, t
     assert rows is not None
     pool, write = rows
     assert (pool.store, pool.kind, pool.in_use, pool.waiting) == ("local", "pool", pool.slots, 1)
-    assert [row.who for row in pool.holders[1:]] == ["a_long_pass"] * (pool.slots - 1)
+    assert [row.who for row in pool.holders] == ["a_long_pass"] * pool.slots
     assert (write.kind, write.slots, write.in_use, write.waiting) == ("write", 1, 1, 0)
     assert [row.who for row in write.holders] == ["the_write for " + a_client.__qualname__]
 

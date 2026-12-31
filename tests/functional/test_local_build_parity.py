@@ -46,7 +46,6 @@ from tests._conftest.postgres import lane_processes, store_rows
 from tests._conftest.reference_daemon import nix_daemon
 from tests._conftest.rust import BACKENDS
 from tests._conftest.sides import Side
-from tests._conftest.sqlite import sqlite_backend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -1378,8 +1377,8 @@ async def test_fsync_metadata_sets_the_databases_synchronous_mode(
         async with _serve(root, Side.pynixd, settings=settings, postgres=None) as (url, _root):
             (root / "added").write_text("added\n")
             await run_subproc([NIX_BIN, "store", "add-file", "--store", url, str(root / "added")])
-            async with sqlite_backend(opened[-1]).acquire_conn() as conn, conn.execute("PRAGMA synchronous") as cursor:
-                row = await cursor.fetchone()
+            async with opened[-1].transaction("which mode") as session:
+                row = await session.fetchone("PRAGMA synchronous")
         modes[fsync_metadata] = row[0] if row else None
     assert modes == {True: 1, False: 0}, modes
 

@@ -41,7 +41,7 @@ import structlog
 
 from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
-from .database import Backend, DatabaseError, Params, Row, Session
+from .database import READS_AT_ONCE, Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState, apply_migrations
 from .drv_hash_table import CLOSING_S, DrvHashTable
 from .held_by_tables import HeldByTables
@@ -49,7 +49,7 @@ from .links_tables import LinkTables
 from .nix_tables import NixTables
 from .optimise_queue_tables import OptimiseQueueTables
 from .sql import SQLITE
-from .sqlite_db import SqliteBackend, SyncReader as SyncReader
+from .sqlite_db import SQLITE_DEFAULTS, SqliteBackend, SqliteConnections, SyncReader as SyncReader
 from .store_layout import StoreLayout
 from .store_path import StorePath
 from .uncut import cut_after
@@ -173,9 +173,9 @@ class LocalStoreDB:
         store_path: Path | None,
         read_only: bool,
         reference_flush_interval: float,
-        max_conns: int = 8,
         *,
         immutable: bool = False,
+        connections: SqliteConnections = SQLITE_DEFAULTS,
         backend: Backend | None = None,
     ) -> None:
         """*backend* holds a database that is not a file; without it, *db_path* names the SQLite file."""
@@ -184,7 +184,7 @@ class LocalStoreDB:
         self._backend: Backend | None = (
             backend
             if backend is not None or db_path is None
-            else SqliteBackend(db_path, read_only=self.read_only, immutable=immutable, max_conns=max_conns)
+            else SqliteBackend(db_path, read_only=self.read_only, immutable=immutable, connections=connections)
         )
         self._synchronous: str | None = None
         self.reference_flush_interval = reference_flush_interval
@@ -310,6 +310,12 @@ class LocalStoreDB:
         return {"pool": backend.slots, "write": backend.writers} if isinstance(backend, SqliteBackend) else {}
 
     @property
+    def reads_at_once(self) -> int:
+        """How many reads one pass may make at the same time (:attr:`Backend.reads_at_once`)."""
+        # Without a database each read answers at once, and that is no reason to stop a pass.
+        return READS_AT_ONCE if self._backend is None else self._backend.reads_at_once
+
+    @property
     def sql(self) -> Statements:
         """The statements of this database, which the backend picks when it opens."""
         return SQLITE if self._backend is None else self._backend.sql
@@ -348,7 +354,7 @@ class LocalStoreDB:
             yield session
 
     def transaction(self, name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
-        """One write transaction on a pooled connection: committed when the block ends, rolled back when it raises.
+        """One write transaction: committed when the block ends, rolled back when it raises.
 
         *name* as in :meth:`Session.transaction`, and *until* as in :meth:`Backend.transaction`. The caller has no
         connection: it would wait for itself.
@@ -391,6 +397,7 @@ class LocalStoreDB:
         *,
         read_only: bool = False,
         migrate: bool = True,
+        connections: SqliteConnections = SQLITE_DEFAULTS,
     ) -> LocalStoreDB:
         """Open the Nix store database. Returns an instance (possibly with no DB).
 
@@ -417,6 +424,7 @@ class LocalStoreDB:
             read_only=read_only,
             reference_flush_interval=reference_flush_interval,
             immutable=layout.immutable,
+            connections=connections,
         )
         try:
             await instance.backend.probe()

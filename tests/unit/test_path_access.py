@@ -406,12 +406,12 @@ class TestFlushingUnderContention:
             real = SqliteBackend.acquire_conn
 
             @asynccontextmanager
-            async def flaky(self: SqliteBackend, *wait: Any) -> AsyncIterator[aiosqlite.Connection]:
+            async def flaky(self: SqliteBackend, *wait: Any, **turn: Any) -> AsyncIterator[aiosqlite.Connection]:
                 nonlocal calls
                 calls += 1
                 if calls <= 2:
                     raise sqlite3.OperationalError("database is locked")
-                async with real(self, *wait) as conn:
+                async with real(self, *wait, **turn) as conn:
                     yield conn
 
             monkeypatch.setattr(SqliteBackend, "acquire_conn", flaky)
@@ -433,7 +433,7 @@ class TestFlushingUnderContention:
             calls = 0
 
             @asynccontextmanager
-            async def always_locked(self: SqliteBackend, *_wait: float | None) -> AsyncIterator[aiosqlite.Connection]:
+            async def always_locked(self: SqliteBackend, *_: Any, **__: Any) -> AsyncIterator[aiosqlite.Connection]:
                 nonlocal calls
                 calls += 1
                 raise sqlite3.OperationalError("database is locked")

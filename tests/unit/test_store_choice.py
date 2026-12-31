@@ -1047,6 +1047,8 @@ async def test_a_store_that_failed_the_build_is_not_explored() -> None:
 class Records:
     """A history where each store's own estimate has the age that *measured_at* names."""
 
+    reads_at_once = 6
+
     def __init__(self, measured_at: Mapping[str, int]) -> None:
         self.measured_at = measured_at
 

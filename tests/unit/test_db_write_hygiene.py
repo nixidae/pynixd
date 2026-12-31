@@ -236,6 +236,11 @@ async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, m
     try:
         async with sqlite_backend(db).acquire_conn() as conn:
             await conn.set_trace_callback(statements.append)
+        async with db.transaction("opens its connection"):
+            pass
+        writer = sqlite_backend(db)._write_conn
+        assert writer is not None
+        await writer.set_trace_callback(statements.append)
         db.pending_references = {HELLO}
         await db.flush_references()
         assert await _touched(db) == {HELLO, LIBC}

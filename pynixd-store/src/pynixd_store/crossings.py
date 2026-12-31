@@ -1,6 +1,6 @@
 """Where the time of a database call goes: its thread, SQLite, or the way back to the event loop.
 
-Every statement on a pooled connection runs in that connection's thread. The caller waits for the thread to start, for
+Every statement on a connection of :class:`SqliteBackend <pynixd_store.sqlite_db.SqliteBackend>` runs in that connection's thread. The caller waits for the thread to start, for
 SQLite, and for its turn in the event loop; a writer waits for the write lock too. From outside these look the same. On dynhetz a registration took 26 ms,
 and none of the load, the write lock and the disk explained it (nixidae/nixidae#2364). So once a minute one line says,
 for each kind of use of a connection, how long each part took. :func:`pynixd_store.parts.tell` hears of every single use.
@@ -59,12 +59,12 @@ class Spent:
 
 
 class Use(NamedTuple):
-    """One use of a pooled connection, in seconds."""
+    """One use of a reader's connection, or of the one that writes, in seconds."""
 
     queue: float
     """The wait for the turn among this process's writers."""
     slot: float
-    """The wait for a connection."""
+    """The wait for a reader's connection. A write has none."""
     to_thread: float
     sqlite: float
     back: float

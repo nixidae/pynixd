@@ -100,6 +100,8 @@ class Local(FakeStore):
 class Records:
     """Each store builds in 60 s, over a link of 20 MB/s. It notes whose link was read."""
 
+    reads_at_once = 6
+
     def __init__(self) -> None:
         self.links: list[tuple[str, str | None]] = []
 

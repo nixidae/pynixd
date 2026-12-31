@@ -62,7 +62,7 @@ The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pyn
 The part of a `StoreEngine` for a read-only store under it, as Nix's `LocalOverlayStore` holds `lowerStore` (`Lower`, `pynixd-store/src/pynixd_store/lower.py`). It has two kinds: an overlay's lower store, and a build pod's farm. The engine consults it for validity (a miss copies the lower closure up), files, delete and realisations.
 
 ### Database Slot, Episode
-A slot is the right to use one connection of a store database's pool (`DatabaseSlots`, `pynixd-store/src/pynixd_store/db_slots.py`). An episode is the time from the first caller that finds no free slot until nobody waits. An episode with a long wait logs `db_slots_waited_for`, which names who had the slots.
+A slot is the right to use one of the connections that read a store database (`DatabaseSlots`, `pynixd-store/src/pynixd_store/db_slots.py`). The writes have one slot and one connection of their own. An episode is the time from the first caller that finds no free slot until nobody waits. An episode with a long wait logs `db_slots_waited_for`, which names who had the slots.
 
 ### Coalesced Read
 One query that answers every caller who asked before it began (`CoalescedReads`, `pynixd-store/src/pynixd_store/coalesce.py`). The first caller leads: it reads for the others of its batch, and nobody waits for the read of another without a limit. `NixTables` reads validity and realisations so: the goals of a large build then use one database slot for each kind of read, not one for each goal, and clients find a free slot.

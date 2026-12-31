@@ -7,7 +7,7 @@ engine (PostgreSQL, nixidae/nixidae#1209) implements :class:`Session` and raises
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import structlog
 
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 __all__ = [
+    "READS_AT_ONCE",
     "Backend",
     "Database",
     "DatabaseBusy",
@@ -34,6 +35,10 @@ __all__ = [
     "Write",
     "run_committed",
 ]
+
+
+READS_AT_ONCE: Final = 6
+"""The most reads that one pass makes at the same time. Chosen for a pool of 8 connections, which others use too."""
 
 
 class DatabaseError(Exception):
@@ -165,13 +170,18 @@ class Backend(Protocol):
         """The statements of this database. :meth:`probe` may replace them."""
         ...
 
+    @property
+    def reads_at_once(self) -> int:
+        """How many reads one pass may make at the same time, so that the clients still find a connection."""
+        ...
+
     def connection(self) -> AbstractAsyncContextManager[Session]: ...
 
     def transaction(self, name: str, until: float | None = None) -> AbstractAsyncContextManager[Session]:
-        """One write transaction on a connection of the pool. *name* as in :meth:`Session.transaction`.
+        """One write transaction. *name* as in :meth:`Session.transaction`.
 
-        SQLite admits one writer, so the writers of this process wait in one queue, with no connection in hand. The wait for
-        the queue, a connection and the write lock ends at *until*, on the clock of :func:`time.monotonic`, in a
+        SQLite admits one writer, so the writers of this process wait in one queue, and share one connection that no reader
+        gets. The wait for the queue and the write lock ends at *until*, on the clock of :func:`time.monotonic`, in a
         :exc:`DatabaseBusy`; without it after the busy timeout. PostgreSQL queues its writers itself, and ignores *until*.
         """
         ...

@@ -241,6 +241,10 @@ class DatabaseSlots:
             raise DatabaseError(f"{self._db_path} is closed")
 
     @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
     def in_use(self) -> int:
         return len(self._held)
 

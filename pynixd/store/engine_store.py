@@ -42,6 +42,7 @@ from pynixd_store.lower import LowerKind, LowerPathNeedsSync
 from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
+from pynixd_store.sqlite_db import SQLITE_DEFAULTS, SqliteConnections
 
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
@@ -154,6 +155,11 @@ class EngineStore(Store):
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
+        self._connections = (
+            SQLITE_DEFAULTS
+            if spec.sqlite is None
+            else SqliteConnections(spec.sqlite.readers, spec.sqlite.reader_cache_mib, spec.sqlite.writer_cache_mib)
+        )
         #: ``False``: another pynixd makes each schema step of the store database (:attr:`LocalSocketStoreSpec.migrate`).
         self.migrates = spec.migrate
         #: The lease the instance took before it opened this store (:meth:`pynixd.instance.Server.start`).
@@ -1191,7 +1197,9 @@ class EngineStore(Store):
                 if isinstance(self.engine.content, BucketContent):
                     self.engine.content.lease = self.lease
             else:
-                self.engine.db = await LocalStoreDB.open(self.layout, migrate=self.migrates)
+                self.engine.db = await LocalStoreDB.open(
+                    self.layout, migrate=self.migrates, connections=self._connections
+                )
             if self.gc_max_age is not None:
                 # An access time that is 5 % of the age too old is close enough for the age rule.
                 self.engine.db.touch_resolution_s = min(TOUCH_RESOLUTION_S, self.gc_max_age // 20)

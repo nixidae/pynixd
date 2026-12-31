@@ -930,6 +930,26 @@ class LeaseSpec(BaseModel):
         return self
 
 
+class SqliteSpec(BaseModel):
+    """The connections to the store database ``db/db.sqlite``, and their memory. ``docs/design/writer-cache.md``.
+
+    Together they keep at most ``readers`` times ``reader_cache_mib``, and ``writer_cache_mib``. pynixd keeps that memory
+    when it does nothing, and during an update two processes have it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    readers: int = Field(default=8, ge=1, le=64)
+    """The most connections that read at the same time. Each is a thread, and pynixd opens it when it needs one. A read that
+    finds none free waits: the event ``db_slots_waited_for`` says so (``docs/guides/monitoring.md``). SQLite admits one
+    writer, so there is no number of writers."""
+    reader_cache_mib: int | None = Field(default=None, ge=1, le=4096)
+    """How much of the database each reader keeps in memory, in MiB. ``None`` is SQLite's own size, 2,000 KiB. Each write
+    to the database empties it, so it helps inside one long read alone."""
+    writer_cache_mib: int | None = Field(default=None, ge=1, le=4096)
+    """The same for the one connection that writes. Its own writes do not empty it."""
+
+
 class PostgresSpec(BaseModel):
     """The store database on a PostgreSQL server, in place of ``db/db.sqlite``. nixidae/nixidae#1209."""
 
@@ -1498,6 +1518,11 @@ class LocalSocketStoreSpec(StoreSpecBase):
     Only a store pynixd manages takes it, and not with :attr:`enforce_sandbox`, :attr:`derivation_plugins` or a
     container or VM that builds for the store.
     """
+    sqlite: SqliteSpec | None = None
+    """How many connections read ``db/db.sqlite``, and how much of it they keep in memory. ``None`` is the defaults.
+
+    Only a store pynixd manages takes it, and not with :attr:`postgres`: that server has its own cache, and many writers.
+    """
     postgres: Annotated[
         PostgresSpec | None,
         Experiment(
@@ -1567,6 +1592,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "lower_store": self.lower_store is not None,
             "bucket": self.bucket is not None,
             "seed": self.seed is not None,
+            "sqlite": self.sqlite is not None,
             "postgres": self.postgres is not None,
             "roots_host_root": self.roots_host_root is not None,
             "gc_target_usage": self.gc_target_usage is not None,
@@ -1618,6 +1644,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
         if read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
         if self.postgres is not None:
+            if self.sqlite is not None:
+                raise ValueError("postgres takes no sqlite: the store database is on the server (postgres.max_conns)")
             if self.overlay is not None:
                 raise ValueError("postgres takes no overlay: the lower store's database is SQLite")
             if read_only:

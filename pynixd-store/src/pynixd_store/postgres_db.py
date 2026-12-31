@@ -20,7 +20,7 @@ import structlog
 from psycopg_pool import AsyncConnectionPool
 
 from . import postgres_schema
-from .database import DatabaseError, LeaseLost, Params, Row, run_committed
+from .database import READS_AT_ONCE, DatabaseError, LeaseLost, Params, Row, run_committed
 from .postgres_errors import translated
 from .postgres_locks import PostgresSharedLocks
 
@@ -281,6 +281,10 @@ class PostgresBackend:
             reset=_discard_temporary_tables,
         )
         self._shared_locks: PostgresSharedLocks | None = None
+
+    @property
+    def reads_at_once(self) -> int:
+        return READS_AT_ONCE
 
     async def open(self) -> None:
         with translated():

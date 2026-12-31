@@ -127,15 +127,16 @@ This step is safe alone. It comes first: behind one queue, all writers would wai
 
 Four changes, each a commit, each safe alone after step 1. **When it is urgent, step 1 and the first of these are enough.**
 
-**2.1 The writer slot.** Built: `SqliteBackend.transaction` takes `SqliteBackend.writers`, a `DatabaseSlots` of size 1, then a pooled
-connection, then the write lock. So at most one connection of the pool waits for the lock, and reads go on beside a foreign lock.
+**2.1 The writer slot.** Built: `SqliteBackend.transaction` takes `SqliteBackend.writers`, a `DatabaseSlots` of size 1, then the
+connection of the writes, then the write lock. That connection is not one of the pool ([why](writer-cache.md)), so no read waits for a
+write, and reads go on beside a foreign lock.
 
 - BEGIN asks for the lock for 250 ms (`busy_timeout`, which goes back to 30 s for the rest), waits 50 ms in the event loop, and asks
   again, until its patience is over. It **keeps the slot**: while another process has the lock, nobody behind could write either.
   250 ms is how long a cancelled caller waits for SQLite, which does not end such a wait before. 50 ms are there because SQLite can
   refuse at once.
-- The patience counts from the call. It covers the queue, the wait for a connection and the lock: 5 minutes for Nix's own tables, 30 s for
-  all others. Then the caller gets `DatabaseBusy`. The error names the write that had the slot, or who has the connections, and the process that had the lock.
+- The patience counts from the call. It covers the queue and the lock: 5 minutes for Nix's own tables, 30 s for
+  all others. Then the caller gets `DatabaseBusy`. The error names the write that had the slot, or the process that had the lock.
 - A COMMIT that SQLite refuses (without a WAL, beside a reader) is rolled back, and `NixTables._write` runs the function again
   until the patience is over, as it does today for an hour. Writes that are not functions fail then, as today.
 - `flush_references` and `prune_path_access` hold a connection when they begin a transaction. They give it back first. A task that
@@ -256,14 +257,16 @@ question: a COMMIT that a limit cuts can still land later, so the files must sta
 
 | thing | owner | ends |
 | --- | --- | --- |
-| the writer slot | the caller of `transaction` or `run_write` | when its connection is back in the pool or closed; no cancellation cuts that short |
+| the writer slot | the caller of `transaction` or `run_write` | when its connection waits for the next write or is closed; no cancellation cuts that short |
 | a write that runs | the thread of its connection. The caller waits for it always, so nothing outlives its caller | COMMIT, or ROLLBACK |
 | a pooled connection | who has its slot, else the pool | closed after an error or a cancellation, and at `close` |
+| the connection of the writes | who has the writer slot, else `SqliteBackend._write_conn` | closed after an error of the database or a cut call, and at `close`. A cancellation during a COMMIT closes it not: that write is over |
 | the write lock of SQLite | the running write | COMMIT, ROLLBACK, or the end of the connection |
 | the checkpoint loop and its connection | the task group of the store | cancelled at `close` |
 | a batch of the shared read | its leader | the leader's `finally` |
 
-**Order of locks:** temporary root → path lock → writer slot → slot of the pool → write lock of SQLite. Never the other way round. Who
+**Order of locks:** temporary root → path lock → writer slot → write lock of SQLite. A read takes a slot of the pool, and nothing after it. A task with
+a slot of the pool that begins a write gets an error: it would keep a reader's place for as long as it waits. Who
 holds a slot waits for nothing but the database: a check over the syntax tree is a test (`test_writer_queue.py`).
 
 Two writers stay outside the queue: `refresh_roots` and `LinkTables.record_all`, which run in worker threads of the collector with a
@@ -276,12 +279,12 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | who waits, for what | what ends it | the other side is cancelled | raises or dies | never answers | the waiter is cancelled |
 | --- | --- | --- | --- | --- | --- |
 | 1. a write, for the writer slot (`DatabaseSlots.acquire`) | the write before it is over | its clean-up gives the slot back | the same | its patience, then `DatabaseBusy` with the holder's name | leaves the queue; it has written nothing |
-| 2. a write with the writer slot, for a connection of the pool | a read is done | its clean-up gives the slot back | the same | its patience, then `DatabaseBusy` with the readers' names | gives the writer slot back; it has written nothing |
+| 2. a write with the writer slot, for its connection to open. Only the first one, and one after an error | the file is open | gives the writer slot back | the caller gets the error | as 4 | gives the writer slot back; it has written nothing |
 | 3. a write, for the lock of another process (BEGIN) | that process commits | another process: as "dies" | drops | its patience, then `DatabaseBusy` with pid and command | goes on after 250 ms at most. If the lock came in that time, as 4 |
 | 4. a write in step 3, for its function and COMMIT | they are over | the thread is not cancelled | ROLLBACK, and the caller gets the error | a frozen disk: no limit, a person ends it, see [below](#a-wait-without-a-limit) | waits to the end, then goes on; `committed` ran if the rows are there |
 | 5. COMMIT without a WAL, for readers | they are done; new readers are kept out | closes its connection | drops | 30 s, then ROLLBACK and once more, until its patience is over | as 4 |
 | 6. a read, for a slot of the pool | a holder is done | its clean-up gives the slot back | the same | 120 s, then `DatabaseBusy` with the holders | leaves the queue |
-| 7. a read, for its statement | it is over | the thread is not cancelled | the caller gets the error | as 4, for one of 8 connections | the statement is interrupted; goes on when the connection is closed. Without a WAL, behind a COMMIT: up to 30 s |
+| 7. a read, for its statement | it is over | the thread is not cancelled | the caller gets the error | as 4, for one of the readers' connections | the statement is interrupted; goes on when the connection is closed. Without a WAL, behind a COMMIT: up to 30 s |
 | 8. a caller of a shared read, for the leader | the event of the batch | asks again | an error of its own | its own 130 s, then `DatabaseBusy` | leaves; it was promised nothing |
 | 9. a leader, for the leader before it and then for its read | that read is over | gives the lock back | the same | 130 s for each. After the first only it gets an error, after the second its batch does | waits to the end: two reads, or both limits |
 | 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | keeps the files | keeps the files | 130 s, then keeps the files | shielded, so this limit is its end |
@@ -342,7 +345,7 @@ two in a row.
 | waits 1 to 5 | the caller leaves in the queue, in BEGIN, in the function, in COMMIT and after it: rows are there exactly when COMMIT succeeded, they do not change after the caller goes on, `committed` ran exactly then, no slot is lost | the clean-up of today; a shield of `anyio` alone |
 | a wait that nothing cuts short | a long write whose caller left uses no processor time; the event loop ends during a write; a cancellation and an error together end in the cancellation | no shield; an inner task; the error raised first |
 | an error at each point | the connect, BEGIN, the function, COMMIT, ROLLBACK, `committed` and a log line raise: the caller gets an answer, and the next write passes | a slot that is not given back |
-| patience | behind a foreign lock, a write with 0.5 s ends at about 0.5 s, though one with 60 s has the slot. The same when readers hold all connections | no limit on the wait for the slot, or for the connection |
+| patience | behind a foreign lock, a write with 0.5 s ends at about 0.5 s, though one with 60 s has the slot. When readers hold all connections, a write goes on | no limit on the wait for the slot |
 | reads beside a foreign lock | 20 writes wait, and a pooled read answers | the slot after the connection |
 | wait 3 | a second process holds the lock, dies with it, or never lets go: the write lands, lands, ends at its patience | a loop without an end |
 | wait 5 | without a WAL, a reader stays longer than one try of COMMIT: the registration lands | no second try |
@@ -371,7 +374,7 @@ ways, and those that were refused, in whole or in part, or accepted with a chang
 | --- | --- | --- |
 | F1 `Task.cancel()` goes through the shield, and the files of a path go before its COMMIT lands | accepted | measured. It decides against B and E |
 | F14 fair between writes, not between clients; 10,000 paths not measured | accepted in part | measured. Fairness between clients is nixidae/nixidae#2342 |
-| S4 no writer connection by hand: the pool's thread, or a fresh connection in a thread | accepted in part | the pool's thread. The other one fails F1 |
+| S4 no writer connection by hand: the pool's thread, or a fresh connection in a thread | accepted in part | a thread as those of the pool have. The other one fails F1. Since then the writes have [a connection of their own](writer-cache.md), for its cache |
 | S6 a leader for each batch | accepted, with a change | those who wait ask again when a leader is cancelled, and do not get an error |
 | S9 no explicit shield, because `anyio.to_thread.run_sync` has one | refused | that shield does not stop `Task.cancel()` (F1) |
 | S9 no error at run time for a wait inside a held slot | refused | with a queue of one, such a caller waits for itself until its patience is over. The check is one comparison |

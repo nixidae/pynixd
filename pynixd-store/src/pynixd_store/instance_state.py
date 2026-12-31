@@ -93,6 +93,11 @@ class InstanceState:
     def writable(self) -> bool:
         return self.usable and not self._db.read_only
 
+    @property
+    def reads_at_once(self) -> int:
+        """:attr:`Backend.reads_at_once <pynixd_store.database.Backend.reads_at_once>` of the database with the records."""
+        return self._db.reads_at_once
+
     async def record_build_observation(self, identity: DerivationIdentity, observation: BuildObservation) -> int | None:
         """Store one build's cost, and keep the newest :data:`OBSERVATIONS_KEPT` of its identity and store, and its newest ``BUILT``.
 

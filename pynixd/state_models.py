@@ -242,7 +242,7 @@ class DatabaseRow(_Model):
 
     store: str
     kind: str
-    """``pool``: the connections. ``write``: the turn to write."""
+    """``pool``: the connections that read. ``write``: the turn to write."""
     slots: int
     in_use: int
     waiting: int

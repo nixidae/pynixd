@@ -36,7 +36,7 @@ A **part** is one wait or use that is over, well or not, with its name, its leng
 | kind | is the time for |
 | --- | --- |
 | `write_queue` | the turn among the writers of this process |
-| `connection` | one of the 8 connections |
+| `connection` | one of the readers' connections, 8 unless [set](writer-cache.md). A write has its own |
 | `write_lock` | SQLite's lock, which another process has. The pauses between two tries count |
 | `sqlite` | SQLite itself, with the disk sync of a COMMIT and the waits for Python's interpreter lock |
 | `loop` | the way to the connection's thread and back to the event loop |

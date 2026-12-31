@@ -20,10 +20,14 @@ from pynixd.placement import TransferEstimator, in_questions
 from pynixd.placement_trace import PlacementTrace
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd_store.build_stats import BuildEstimate, ExpectedBytes, StoreLink
+from pynixd_store.instance_state import InstanceState
+from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.store_layout import StoreLayout
 from tests._conftest.placement import FakeStore, FixedRanking, FixedRng, Spawned, fake_placer
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
+    from pathlib import Path
 
     from pynixd.build_queue import QueuedBuild
     from pynixd_store.build_stats import DerivationIdentity
@@ -100,8 +104,9 @@ class Local(FakeStore):
 class Records:
     """No history. Reading it for the derivation named *broken* raises."""
 
-    def __init__(self, broken: str | None = None) -> None:
+    def __init__(self, broken: str | None = None, reads_at_once: int = 6) -> None:
         self.broken = broken
+        self.reads_at_once = reads_at_once
         self.reading = 0
         self.most_reading = 0
         self.reads = 0
@@ -115,7 +120,7 @@ class Records:
         self.reads += 1
         self.reading += 1
         self.most_reading = max(self.reading, self.most_reading)
-        await anyio.lowlevel.checkpoint()
+        await anyio.sleep(0.005)
         self.reading -= 1
         if self.broken is not None and self.broken in str(identity):
             raise RuntimeError("a read that raises")
@@ -171,13 +176,26 @@ async def test_a_pass_asks_a_store_once_for_a_group_of_builds() -> None:
 
 
 @pytest.mark.anyio
-async def test_builds_are_read_at_the_same_time_within_a_bound() -> None:
-    records = Records()
+@pytest.mark.parametrize("at_once", [1, 6])
+async def test_builds_are_read_at_the_same_time_within_a_bound(at_once: int) -> None:
+    records = Records(reads_at_once=at_once)
     queue = BuildQueue()
 
     await _estimator(Remote(REMOTE), records=records).price(await _builds(queue, 20))
 
-    assert 1 < records.most_reading <= 6, "the database has 8 connections"
+    assert records.most_reading == at_once, "the clients read from the same database"
+
+
+@pytest.mark.anyio
+async def test_a_store_without_a_database_still_places(tmp_path: Path) -> None:
+    """Its history answers nothing. An error here would end the pass, and place no build."""
+    history = InstanceState(LocalStoreDB.inactive(StoreLayout.chroot(tmp_path)))
+    remote = Remote(REMOTE)
+    queue = BuildQueue()
+
+    stores = await _pass(queue, await _builds(queue, 2), _estimator(remote, records=cast("Any", history)), remote)
+
+    assert stores == [REMOTE, REMOTE]
 
 
 @pytest.mark.anyio
