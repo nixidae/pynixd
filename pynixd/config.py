@@ -2385,7 +2385,9 @@ class Ec2TemplateSettings(InstallerCheckSettings):
     root_gib: int = Field(default=64, ge=8)
     """The size of the root disk, in GiB."""
     subnet_id: str | None = None
-    """``None`` takes the default VPC's subnet in a zone EC2 picks."""
+    """``None`` takes the default VPC, and of its zones the cheapest one with capacity: each of :attr:`instance_types` in
+    its cheapest zone, then each in its next one. The controller's credentials then need
+    ``ec2:DescribeSpotPriceHistory``; without it EC2 picks the zone. ``docs/design/launch-by-price.md``."""
     security_group_ids: list[str] = Field(default_factory=list)
     """A builder only dials out; the default VPC's default group allows that."""
     idle_poweroff: float = Field(default=600.0, gt=0)

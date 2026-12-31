@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import aiohttp
+import anyio
 import pytest
 from aiohttp import web
 from botocore.session import Session
@@ -34,11 +36,14 @@ from pynixd.provisioning.ec2 import (
     STORE_VOLUME_ID_TAG,
     STORE_VOLUME_TAG,
     Ec2Provider,
+    Place,
     bootstrap,
     client_token,
     machine,
+    newest_prices,
     notice_of,
     on_own_disk,
+    places,
     run_params,
     store_device,
 )
@@ -52,8 +57,8 @@ NS = 'xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"'
 TICKET = json.dumps({"token": "secret-token", "system_features": ["big-parallel"], "max_jobs": 4})
 
 
-def _error(code: str) -> web.Response:
-    body = f"<Response><Errors><Error><Code>{code}</Code><Message>m</Message></Error></Errors><RequestID>x</RequestID></Response>"
+def _error(code: str, message: str = "m") -> web.Response:
+    body = f"<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>x</RequestID></Response>"
     return web.Response(status=500 if code.startswith("Insufficient") else 400, text=body, content_type="text/xml")
 
 
@@ -95,6 +100,14 @@ class FakeEc2:
         self.volumes: list[_Volume] = []
         self.disks: dict[str, int] | None = {}
         """By instance type, the GB of its own disks; None: the caller may not ask."""
+        self.prices: dict[tuple[str, str], float] | None = {}
+        """By instance type and zone letter, the spot price; None: the caller may not ask."""
+        self.price_pages = 1
+        self.broken_page: int | None = None
+        self.no_subnet_in: set[str] = set()
+        """Zones that the default VPC does not reach."""
+        self.hang: set[str] = set()
+        """Actions that never answer."""
 
     def _instance_types(self, params: dict[str, str]) -> web.Response:
         if self.disks is None:
@@ -113,6 +126,37 @@ class FakeEc2:
             text=f"<DescribeInstanceTypesResponse {NS}><instanceTypeSet>{items}</instanceTypeSet></DescribeInstanceTypesResponse>",
             content_type="text/xml",
         )
+
+    def _spot_prices(self, params: dict[str, str]) -> web.Response:
+        if self.prices is None:
+            return _error("UnauthorizedOperation")
+        page = int(params.get("NextToken", "0"))
+        if page == self.broken_page:
+            return _error("InternalError")
+        asked = {value for key, value in params.items() if key.startswith("InstanceType.")}
+        rows = [(*at, price) for at, price in self.prices.items() if at[0] in asked]
+        items = "".join(
+            f"<item><instanceType>{name}</instanceType><productDescription>Linux/UNIX</productDescription>"
+            f"<spotPrice>{price}</spotPrice><timestamp>2026-12-31T10:00:00.000Z</timestamp>"
+            f"<availabilityZone>eu-north-1{zone}</availabilityZone></item>"
+            for name, zone, price in rows[page :: self.price_pages]
+        )
+        following = f"<nextToken>{page + 1}</nextToken>" if page + 1 < self.price_pages else "<nextToken/>"
+        return web.Response(
+            text=f"<DescribeSpotPriceHistoryResponse {NS}><spotPriceHistorySet>{items}</spotPriceHistorySet>{following}"
+            "</DescribeSpotPriceHistoryResponse>",
+            content_type="text/xml",
+        )
+
+    def runs(self) -> list[dict[str, str]]:
+        return [call for call in self.calls if call["Action"] == "RunInstances"]
+
+    def tried(self) -> list[tuple[str, str]]:
+        """The type and the zone letter of each launch call."""
+        return [
+            (call["InstanceType"], call.get("Placement.AvailabilityZone", "").removeprefix("eu-north-1"))
+            for call in self.runs()
+        ]
 
     def actions(self) -> list[str]:
         return [call["Action"] for call in self.calls]
@@ -165,6 +209,10 @@ class FakeEc2:
         self.calls.append(params)
         self.signed.append(request.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256"))
         action = params["Action"]
+        if action in self.hang:
+            await anyio.sleep_forever()
+        if action == "DescribeSpotPriceHistory":
+            return self._spot_prices(params)
         if action == "DescribeInstanceTypes":
             return self._instance_types(params)
         if action == "DescribeVolumes":
@@ -184,6 +232,8 @@ class FakeEc2:
                 content_type="text/xml",
             )
         if action == "RunInstances":
+            if (zone := params.get("Placement.AvailabilityZone")) in self.no_subnet_in:
+                return _error("InvalidInput", f"No default subnet for availability zone: '{zone}'.")
             if self.run_errors:
                 return _error(self.run_errors.pop(0))
             body = f"<RunInstancesResponse {NS}><reservationId>r</reservationId><instancesSet>{_instance('i-new', 'pending')}</instancesSet></RunInstancesResponse>"
@@ -213,7 +263,8 @@ async def ec2(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> AsyncIterato
     fake = FakeEc2()
     app = web.Application()
     app.router.add_post("/", fake.handle)
-    runner = web.AppRunner(app)
+    # A call that hangs must not hold the end of its test.
+    runner = web.AppRunner(app, shutdown_timeout=0.1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
@@ -256,8 +307,8 @@ async def test_a_launch_is_a_tagged_spot_instance_that_terminates_on_shutdown(
     machine = await provider.launch("small", {"pynixd-owner": "me", "pynixd-instance": "small-1"}, TICKET)
     assert machine.provider_id == "i-new"
     assert machine.state is MachineState.PENDING
-    call = fake.calls[0]
-    assert fake.signed == [True]
+    [call] = fake.runs()
+    assert all(fake.signed)
     assert call["InstanceType"] == "c7i.xlarge"
     assert call["InstanceInitiatedShutdownBehavior"] == "terminate"
     assert call["InstanceMarketOptions.MarketType"] == "spot"
@@ -276,8 +327,9 @@ async def test_a_type_with_no_capacity_gives_way_to_the_next(ec2: tuple[FakeEc2,
     fake, provider = ec2
     fake.run_errors = ["InsufficientInstanceCapacity"]
     await provider.launch("small", {"pynixd-instance": "small-2"}, TICKET)
-    assert [call["InstanceType"] for call in fake.calls] == ["c7i.xlarge", "m7a.xlarge"]
-    assert fake.calls[0]["ClientToken"] != fake.calls[1]["ClientToken"]
+    first, second = fake.runs()
+    assert [first["InstanceType"], second["InstanceType"]] == ["c7i.xlarge", "m7a.xlarge"]
+    assert first["ClientToken"] != second["ClientToken"]
 
 
 async def test_no_type_with_capacity_is_no_capacity(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
@@ -294,7 +346,7 @@ async def test_another_launch_error_is_a_provider_error_and_tries_no_other_type(
     fake.run_errors = ["UnauthorizedOperation"]
     with pytest.raises(ProviderError, match="UnauthorizedOperation"):
         await provider.launch("small", {"pynixd-instance": "small-4"}, TICKET)
-    assert len(fake.calls) == 1
+    assert len(fake.runs()) == 1
 
 
 async def test_machines_filter_by_tag_and_carry_the_spot_notice(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
@@ -463,8 +515,8 @@ def _instance_disks(call: dict[str, str]) -> dict[str, dict[str, str]]:
 async def test_a_volume_that_is_not_kept_comes_and_goes_with_its_instance(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
     fake, provider = ec2
     await provider.launch("new", {"pynixd-owner": "me", "pynixd-instance": "new-1"}, TICKET)
-    assert [call["Action"] for call in fake.calls] == ["RunInstances"], "no volume is looked for, made or attached"
-    call = fake.calls[0]
+    assert not any("Volume" in action for action in fake.actions()), "no volume is looked for, made or attached"
+    [call] = fake.runs()
     assert _instance_disks(call)["/dev/sdf"] == {
         "VolumeSize": "300",
         "VolumeType": "gp3",
@@ -526,10 +578,173 @@ async def test_no_room_for_a_volume_gives_way_to_a_type_with_a_disk(ec2: tuple[F
 
 
 @pytest.mark.parametrize("template", ["small", "new"])
-async def test_a_template_with_one_place_asks_nothing(ec2: tuple[FakeEc2, Ec2Provider], template: str) -> None:
+async def test_a_template_with_one_place_asks_for_no_disks(ec2: tuple[FakeEc2, Ec2Provider], template: str) -> None:
     fake, provider = ec2
     await provider.launch(template, {"pynixd-instance": "one-1"}, TICKET)
+    assert "DescribeInstanceTypes" not in fake.actions()
+
+
+DEAR_AND_CHEAP = {
+    ("c7i.xlarge", "a"): 3.03,
+    ("c7i.xlarge", "b"): 1.02,
+    ("m7a.xlarge", "a"): 1.21,
+    ("m7a.xlarge", "c"): 2.49,
+}
+IN_ROUNDS = [("c7i.xlarge", "b"), ("m7a.xlarge", "a"), ("c7i.xlarge", "a"), ("m7a.xlarge", "c")]
+NONE_FREE = "InsufficientInstanceCapacity"
+
+
+def test_places_go_in_rounds() -> None:
+    prices = {"x": {"a": 3.0, "b": 1.0, "c": 1.0}, "z": {"a": 2.0}}
+    assert [(one.instance_type, one.zone) for one in places(["x", "y", "z"], prices)] == [
+        ("x", "b"),
+        ("y", None),
+        ("z", "a"),
+        ("x", "c"),
+        ("x", "a"),
+    ]
+    assert places(["x", "y"], {}) == [Place("x"), Place("y")]
+
+
+def test_the_newest_price_of_a_zone_wins() -> None:
+    def row(price: str, hour: int) -> dict[str, object]:
+        at = datetime.datetime(2026, 12, 31, hour, tzinfo=datetime.UTC)
+        return {"InstanceType": "x", "AvailabilityZone": "a", "SpotPrice": price, "Timestamp": at}
+
+    assert newest_prices(["x", "y"], [row("2.5", 9), row("1.5", 10), row("3.5", 8)]) == {"x": {"a": 1.5}, "y": {}}
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+async def test_a_launch_tries_the_cheap_zone_of_each_type_first(ec2: tuple[FakeEc2, Ec2Provider], pages: int) -> None:
+    fake, provider = ec2
+    fake.prices, fake.price_pages = DEAR_AND_CHEAP, pages
+    fake.run_errors = [NONE_FREE] * 3
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == IN_ROUNDS
+    assert len({call["ClientToken"] for call in fake.runs()}) == 4
+    await provider.launch("small", {"pynixd-instance": "small-2"}, TICKET)
+    assert fake.tried()[4:] == IN_ROUNDS[:1]
+    assert fake.actions().count("DescribeSpotPriceHistory") == pages, "the second launch has the prices"
+
+
+@pytest.mark.parametrize("missing", ["right", "answer", "page"])
+async def test_without_prices_ec2_picks_the_zone(
+    ec2: tuple[FakeEc2, Ec2Provider], missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, provider = ec2
+    fake.prices, fake.price_pages = DEAR_AND_CHEAP, 2
+    if missing == "right":
+        fake.prices = None
+    elif missing == "answer":
+        monkeypatch.setattr("pynixd.provisioning.ec2.PRICES_WAIT_SECONDS", 0.05)
+        fake.hang = {"DescribeSpotPriceHistory"}
+    else:
+        fake.broken_page = 1
+    fake.run_errors = [NONE_FREE]
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == [("c7i.xlarge", ""), ("m7a.xlarge", "")]
+    fake.prices, fake.hang, fake.broken_page = DEAR_AND_CHEAP, set(), None
+    await provider.launch("small", {"pynixd-instance": "small-2"}, TICKET)
+    assert fake.tried()[2:] == IN_ROUNDS[:1], "the next launch asks again"
+
+
+async def test_a_zone_without_a_subnet_gives_way(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    fake.no_subnet_in = {"eu-north-1b"}
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == IN_ROUNDS[:2]
+
+
+async def test_no_zone_with_a_subnet_leaves_the_zone_to_ec2(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    fake.no_subnet_in = {f"eu-north-1{letter}" for letter in "abc"}
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == [*IN_ROUNDS, ("c7i.xlarge", "")]
+
+
+async def test_a_limit_of_the_account_skips_the_types_other_zones(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    fake.run_errors = ["VcpuLimitExceeded", NONE_FREE]
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == [IN_ROUNDS[0], IN_ROUNDS[1], IN_ROUNDS[3]]
+
+
+async def test_no_room_for_a_volume_skips_each_place_that_needs_one(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.prices = {(name, zone): 1.0 for name in ("c8gd.48xlarge", "c8g.48xlarge") for zone in "ab"}
+    fake.disks = {"c8gd.48xlarge": 0, "c8g.48xlarge": 1900}
+    fake.run_errors = ["VolumeLimitExceeded", "InsufficientVolumeCapacity"]
+    await provider.launch("either", {"pynixd-instance": "either-1"}, TICKET)
+    assert fake.tried() == [("c8gd.48xlarge", "a"), ("c8g.48xlarge", "a"), ("c8g.48xlarge", "b")]
+
+
+async def test_a_template_that_no_zone_can_launch_is_an_error(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    """The prices name only zones that offer the type, so the settings are wrong and no wait helps."""
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    fake.run_errors = ["Unsupported"] * 4
+    with pytest.raises(ProviderError, match="no zone can launch this template") as raised:
+        await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert not isinstance(raised.value, NoCapacity)
+    fake.run_errors = ["Unsupported"] * 3 + [NONE_FREE]
+    with pytest.raises(NoCapacity):
+        await provider.launch("small", {"pynixd-instance": "small-2"}, TICKET)
+
+
+@pytest.mark.parametrize("failure", ["InternalError", "silence"])
+async def test_a_launch_call_that_may_have_started_a_machine_is_the_last(
+    ec2: tuple[FakeEc2, Ec2Provider], failure: str
+) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    if failure == "silence":
+        provider._http._timeout = aiohttp.ClientTimeout(total=0.3)
+        fake.hang = {"RunInstances"}
+    else:
+        fake.run_errors = [failure]
+    with pytest.raises(ProviderError) as raised:
+        await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert not isinstance(raised.value, NoCapacity)
+    assert fake.tried() == IN_ROUNDS[:1]
+
+
+async def test_a_launch_begins_no_call_when_its_time_is_over(
+    ec2: tuple[FakeEc2, Ec2Provider], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    fake.run_errors = [NONE_FREE] * 4
+    monkeypatch.setattr("pynixd.provisioning.ec2.TRY_SECONDS", 0.0)
+    with pytest.raises(NoCapacity):
+        await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
+    assert fake.tried() == IN_ROUNDS[:1], "one call always"
+
+
+async def test_a_kept_volume_decides_the_zone_until_the_launch_goes_on_without_it(
+    ec2: tuple[FakeEc2, Ec2Provider],
+) -> None:
+    fake, provider = ec2
+    fake.prices = {("c8g.metal-48xl", "a"): 3.0, ("c8g.metal-48xl", "b"): 1.0}
+    tags = {"pynixd-owner": "me", "pynixd-instance": "big-1"}
+    await provider.launch("big", tags, TICKET)
+    assert fake.tried() == [("c8g.metal-48xl", "a")]
+    assert "DescribeSpotPriceHistory" not in fake.actions()
+    fake.volumes[0].state = "available"
+    fake.run_errors = ["Unsupported"]
+    await provider.launch("big", {**tags, "pynixd-instance": "big-2"}, TICKET)
+    assert fake.tried()[1:] == [("c8g.metal-48xl", "a"), ("c8g.metal-48xl", "b")]
+
+
+async def test_a_subnet_decides_the_zone(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.prices = DEAR_AND_CHEAP
+    provider._settings.templates["small"].subnet_id = "subnet-1"
+    await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
     assert fake.actions() == ["RunInstances"]
+    assert fake.tried() == [("c7i.xlarge", "")]
 
 
 def test_the_own_disk_must_hold_the_store() -> None:
@@ -667,11 +882,12 @@ def test_a_running_request_has_no_notice() -> None:
     assert notice_of({"Status": {"Code": "fulfilled"}}) is None
 
 
-def test_the_client_token_is_one_per_launch_and_type() -> None:
+def test_the_client_token_is_one_per_launch_type_and_zone() -> None:
     tags = {"pynixd-instance": "a"}
     assert client_token(tags, "t1") == client_token(dict(tags), "t1")
     assert client_token(tags, "t1") != client_token(tags, "t2")
     assert client_token(tags, "t1") != client_token({"pynixd-instance": "b"}, "t1")
+    assert len({client_token(tags, "t1", zone) for zone in (None, "a", "b")}) == 3
     assert len(client_token(tags, "t1")) <= 64
 
 

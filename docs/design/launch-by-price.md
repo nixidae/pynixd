@@ -1,6 +1,6 @@
 # The zone of a rented machine, by price
 
-Status (2026-12-31): reviewed once. Not built. nixidae/nixidae#2482, nixidae/nixidae#2465.
+Status (2026-12-31): reviewed once. Step 1 is built. nixidae/nixidae#2482, nixidae/nixidae#2465.
 
 A launch on EC2 names a machine type and no zone. EC2 then picks a zone, and it does not pick the cheapest one.
 This page lets pynixd ask for today's spot prices and try the cheapest zones first.
@@ -43,7 +43,7 @@ A type with no known price keeps its position in the first round, without a zone
 
 ### What pynixd asks AWS
 
-`DescribeSpotPriceHistory` for the template's types, `Linux/UNIX`, with now as the start and the end. A start time also gives the last change before it, so this is the price now. pynixd reads all pages and keeps the newest row for each type and zone.
+`DescribeSpotPriceHistory` for the template's types, `Linux/UNIX`, with now as the start. A start time also gives the last change before it, so this is the price now. pynixd reads all pages and keeps the newest row for each type and zone.
 
 - It runs at the same time as the question about the disks. That one is asked once for each process, so a later launch waits for the prices alone, unless they are fresh.
 - pynixd keeps the prices of a type for 10 minutes. An answer with a failed page is no answer.
@@ -66,7 +66,7 @@ A type with no known price keeps its position in the first round, without a zone
 | `VolumeLimitExceeded`, `MaxIOPSLimitExceeded` | skips each place that needs a new volume: the limit belongs to the account |
 | any other code, or no answer | ends the launch with an error, as today |
 
-- **No subnet.** AWS's documentation names no code for it. One report has `InvalidInput` with the words "No default subnet for availability zone". pynixd matches the code and the words together, as `InvalidInput` alone also means a wrong setting. When every place ends this way, the launch tries the types once more with no zone.
+- **No subnet.** AWS's documentation names no code for it. One report has `InvalidInput` with the words "No default subnet for availability zone". pynixd matches the words, as `InvalidInput` alone also means a wrong setting. When every place ends this way, the launch tries the types once more with no zone.
 - **Only `Unsupported`.** The price list names only zones that offer the type. So when each answer is `Unsupported`, a setting is wrong, and the launch fails with that error in place of "none free now".
 - **A limit in time.** The big x86_64 templates have 16 types, so up to 48 places and 38 s. The provisioner waits for a launch before it does anything else for any pool. So a launch begins no new call after 20 s, and never ends one that runs.
 

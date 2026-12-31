@@ -15,11 +15,14 @@ lives until someone deletes it (``docs/design/remembered-store.md``).
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
+import itertools
 import json
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import aiohttp
+import anyio
 import anyio.to_thread
 import structlog
 from botocore.auth import SigV4Auth
@@ -65,14 +68,29 @@ NO_CAPACITY: Final = frozenset(
         "SpotMaxPriceTooLow",
         "VcpuLimitExceeded",
         "InsufficientFreeAddressesInSubnet",
+        # The zone has no room for the new volume.
+        "InsufficientVolumeCapacity",
         # The instance type does not exist in the subnet's zone.
         "Unsupported",
     }
 )
-"""Error codes that say "not this type now": the launch tries the template's next instance type."""
+"""Error codes that say "not this type here now": the launch tries its next :class:`Place`."""
+
+ACCOUNT_LIMIT: Final = frozenset({"MaxSpotInstanceCountExceeded", "VcpuLimitExceeded"})
+"""The codes of :data:`NO_CAPACITY` that another zone does not change."""
 
 NO_VOLUME: Final = frozenset({"VolumeLimitExceeded", "MaxIOPSLimitExceeded"})
 """The account has no room for a new volume: a type with a disk of its own needs none."""
+
+NO_SUBNET: Final = "No default subnet for availability zone"
+"""EC2's words when the default VPC does not reach the zone. AWS documents no code for it."""
+
+PRICES_FRESH_SECONDS: Final = 600.0
+PRICES_WAIT_SECONDS: Final = 5.0
+"""The longest that a launch waits for the prices: an edit of a big build takes about 100 s in all."""
+TRY_SECONDS: Final = 20.0
+"""How long one launch begins new RunInstances calls: the provisioner does nothing else meanwhile, for any pool. A
+refused call takes 0.8 s (2026-12-31)."""
 
 SPOT_NOTICE_SECONDS: Final = 120.0
 """EC2 gives a spot instance two minutes from ``marked-for-termination`` to its end."""
@@ -163,6 +181,48 @@ def on_own_disk(template: Ec2TemplateSettings, largest_disk: int | None) -> bool
     if not template.instance_store or template.store_volume is None:
         return template.instance_store
     return largest_disk is not None and largest_disk >= template.store_volume.size_gib * 2**30
+
+
+class Place(NamedTuple):
+    """Where a launch may start a machine. Without a zone, EC2 picks one."""
+
+    instance_type: str
+    zone: str | None = None
+    price: float | None = None
+    """The spot price in $ an hour, as the last answer said."""
+
+
+class Refusal(NamedTuple):
+    place: Place
+    code: str
+    message: str
+
+    @property
+    def no_subnet(self) -> bool:
+        return NO_SUBNET in self.message
+
+
+def places(types: Sequence[str], prices: Mapping[str, Mapping[str, float]]) -> list[Place]:
+    """Where to try *types*, in rounds: each in its cheapest zone, then each in its second cheapest one, and so on.
+
+    Not all zones of a type at once: its dear zone can cost three times as much as the next type's cheap one. A type with
+    no price keeps its position in the first round. ``docs/design/launch-by-price.md``.
+    """
+    by_type = [
+        [Place(one, zone, price) for zone, price in sorted(prices.get(one, {}).items(), key=lambda at: (at[1], at[0]))]
+        or [Place(one)]
+        for one in types
+    ]
+    return [place for turn in itertools.zip_longest(*by_type) for place in turn if place is not None]
+
+
+def newest_prices(types: Sequence[str], rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, float]]:  # noqa: ANN401 -- botocore's parsed SpotPrice
+    """By type and zone, the price of its newest row, from DescribeSpotPriceHistory's ``SpotPriceHistory``. Each of
+    *types* has an entry, an empty one when no zone offers it."""
+    found: dict[str, dict[str, float]] = {one: {} for one in types}
+    for row in sorted(rows, key=lambda one: one["Timestamp"]):
+        found.setdefault(str(row["InstanceType"]), {})[str(row["AvailabilityZone"])] = float(row["SpotPrice"])
+    return found
 
 
 def largest_disks(types: Sequence[Mapping[str, Any]]) -> dict[str, int]:  # noqa: ANN401 -- botocore's parsed InstanceTypeInfo
@@ -409,12 +469,13 @@ def run_params(
     return params
 
 
-def client_token(tags: Mapping[str, str], instance_type: str) -> str:
+def client_token(tags: Mapping[str, str], instance_type: str, zone: str | None = None) -> str:
     """RunInstances' idempotency token: a launch's tags are unique to it, so a retry starts no second machine.
 
-    One per type: EC2 refuses a token reused with other parameters.
+    One per type and zone: EC2 refuses a token reused with other parameters. It protects within one place only, so a
+    launch goes on to the next place after a refusal, never after a call without an answer.
     """
-    text = json.dumps([sorted(tags.items()), instance_type])
+    text = json.dumps([sorted(tags.items()), instance_type, *([] if zone is None else [zone])])
     return hashlib.sha256(text.encode()).hexdigest()[:64]
 
 
@@ -436,6 +497,10 @@ class Ec2Provider:
         self._http = aiohttp.ClientSession(timeout=_TIMEOUT)
         self._largest_disks: dict[str, int] = {}
         """By instance type (:func:`largest_disks`), what EC2 answered: it does not change."""
+        self._prices: dict[str, dict[str, float]] = {}
+        """By instance type and zone (:func:`newest_prices`), the last answer."""
+        self._prices_at: dict[str, float] = {}
+        """By instance type, when :attr:`_prices` got it, on anyio's clock."""
 
     async def _frozen(self) -> Any:  # noqa: ANN401 -- botocore's ReadOnlyCredentials, untyped in its stubs
         if self._credentials is None:
@@ -491,28 +556,115 @@ class Ec2Provider:
         volume_id: str | None = None,
         zone: str | None = None,
     ) -> Machine:
-        """One instance of the first of *spec*'s types with capacity, in *zone*, set up to mount *volume_id*."""
+        """One instance of *spec*, set up to mount *volume_id*, in *zone*, or at the first of :func:`places` with
+        capacity."""
         launch_tags = dict(tags) if volume_id is None else {**tags, STORE_VOLUME_ID_TAG: volume_id}
+        prices: Mapping[str, Mapping[str, float]] = {}
+
+        async def ask_prices() -> None:
+            nonlocal prices
+            prices = await self._prices_of(spec.instance_types)
+
+        async with anyio.create_task_group() as asking:
+            if zone is None and spec.subnet_id is None:
+                asking.start_soon(ask_prices)
+            disks = await self._disks_of(spec)
+        order = (
+            places(spec.instance_types, prices) if zone is None else [Place(one, zone) for one in spec.instance_types]
+        )
+        found = await self._first_free(spec, order, disks, launch_tags, user_data, volume_id)
+        if not isinstance(found, Machine) and all(one.no_subnet for one in found):
+            order = [Place(one) for one in spec.instance_types]
+            found = await self._first_free(spec, order, disks, launch_tags, user_data, volume_id)
+        if isinstance(found, Machine):
+            return found
+        why = "; ".join(
+            f"{one.place.instance_type}{'' if one.place.zone is None else f' in {one.place.zone}'}: {one.message}"
+            for one in found
+        )
+        # The prices name only zones that offer the type, so there it is not the zone that EC2 refuses.
+        if all(one.place.price is not None and one.code == "Unsupported" for one in found):
+            raise ProviderError(f"ec2: no zone can launch this template: {why}")
+        raise NoCapacity(why)
+
+    async def _first_free(
+        self,
+        spec: Ec2TemplateSettings,
+        order: Sequence[Place],
+        disks: Mapping[str, int],
+        launch_tags: Mapping[str, str],
+        user_data: str,
+        volume_id: str | None,
+    ) -> Machine | list[Refusal]:
+        """The machine that the first of *order* with capacity starts, or why each one that was tried refused."""
         all_tags = {**self._settings.resource_tags, **launch_tags}
-        disks = await self._disks_of(spec)
-        refused: list[str] = []
-        for instance_type in spec.instance_types:
-            own_disk = on_own_disk(spec, disks.get(instance_type))
+        until = anyio.current_time() + TRY_SECONDS
+        refused: list[Refusal] = []
+        full_types: set[str] = set()
+        no_volumes = False
+        for place in order:
+            own_disk = on_own_disk(spec, disks.get(place.instance_type))
+            new_volume = not own_disk and spec.store_volume is not None and not spec.store_volume.keep
+            if place.instance_type in full_types or (no_volumes and new_volume):
+                continue
+            if refused and anyio.current_time() >= until:
+                log.info("ec2_launch_out_of_time", tried=len(refused), places=len(order))
+                break
             script = bootstrap(user_data, spec, volume_id, own_disk=own_disk)
-            token = client_token(launch_tags, instance_type)
-            params = run_params(spec, instance_type, all_tags, script, token, zone, own_disk=own_disk)
+            token = client_token(launch_tags, place.instance_type, place.zone)
+            params = run_params(spec, place.instance_type, all_tags, script, token, place.zone, own_disk=own_disk)
             try:
                 answer = await self.call("RunInstances", params)
             except ApiError as error:
-                if error.code not in NO_CAPACITY | NO_VOLUME:
+                refusal = Refusal(place, error.code, str(error))
+                if error.code not in NO_CAPACITY | NO_VOLUME and not (place.zone is not None and refusal.no_subnet):
                     raise
-                log.info("ec2_no_capacity", instance_type=instance_type, code=error.code, zone=zone)
-                refused.append(f"{instance_type}: {error}")
+                log.info("ec2_no_capacity", instance_type=place.instance_type, code=error.code, zone=place.zone)
+                refused.append(refusal)
+                if error.code in ACCOUNT_LIMIT:
+                    full_types.add(place.instance_type)
+                no_volumes = no_volumes or error.code in NO_VOLUME
                 continue
+            instance = answer["Instances"][0]
+            log.info(
+                "ec2_launched",
+                instance_type=place.instance_type,
+                zone=(instance.get("Placement") or {}).get("AvailabilityZone"),
+                expected_price=place.price,
+            )
             if spec.instance_store and spec.store_volume is not None:
-                log.info("ec2_store_place", instance_type=instance_type, place="disk" if own_disk else "volume")
-            return machine(answer["Instances"][0])
-        raise NoCapacity("; ".join(refused))
+                log.info("ec2_store_place", instance_type=place.instance_type, place="disk" if own_disk else "volume")
+            return machine(instance)
+        return refused
+
+    async def _prices_of(self, types: Sequence[str]) -> Mapping[str, Mapping[str, float]]:
+        """The spot price now of each of *types* in each zone that offers it, or nothing when EC2 does not say: the
+        launch then leaves the zone to EC2."""
+        now = anyio.current_time()
+        if any(now - self._prices_at.get(one, -PRICES_FRESH_SECONDS) >= PRICES_FRESH_SECONDS for one in types):
+            why = f"no answer within {PRICES_WAIT_SECONDS:.0f} s"
+            rows: list[Wire] | None = None
+            # A start time gives the last change before it too, so this is the price now.
+            params: Wire = {
+                "InstanceTypes": sorted(set(types)),
+                "ProductDescriptions": ["Linux/UNIX"],
+                "StartTime": datetime.datetime.now(datetime.UTC),
+            }
+            try:
+                # Before the limit: it may run in a thread, which no limit ends.
+                await self._frozen()
+                with anyio.move_on_after(PRICES_WAIT_SECONDS):
+                    rows = await self._paged(
+                        "DescribeSpotPriceHistory", params, lambda page: list(page.get("SpotPriceHistory") or [])
+                    )
+            except (ProviderError, BotoCoreError) as error:
+                why = str(error)
+            if rows is None:
+                log.warning("ec2_prices_unknown", instance_types=list(types), error=why)
+                return {}
+            self._prices |= newest_prices(types, rows)
+            self._prices_at |= dict.fromkeys(types, now)
+        return {one: self._prices[one] for one in types}
 
     async def _disks_of(self, spec: Ec2TemplateSettings) -> Mapping[str, int]:
         """The largest own disk of each of *spec*'s types, asked only when the store's place depends on it.
