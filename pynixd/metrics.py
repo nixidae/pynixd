@@ -1085,10 +1085,10 @@ REGISTRY.register(STORE_POOLS)
 
 
 class StoreDatabaseCollector:
-    """The connection slots of each store's SQLite database, and its one turn to write, read at a scrape
-    (nixidae/nixidae#2281).
+    """The connection slots of each store's SQLite database, its one turn to write, and the statements behind the other
+    writes, read at a scrape (nixidae/nixidae#2281, nixidae/nixidae#2497).
 
-    The label ``kind`` tells them apart (:attr:`LocalStoreDB.queues`): ``pool`` and ``write``. A store whose database is a server, or that has none, gives no series.
+    The label ``kind`` tells them apart (:attr:`LocalStoreDB.queues`): ``pool`` and ``write``. A store whose database is a server has no series of them, and one with no database has none at all.
     """
 
     def __init__(self) -> None:
@@ -1110,11 +1110,19 @@ class StoreDatabaseCollector:
         waited = CounterMetricFamily("pynixd_store_db_slot_wait_seconds", "Time those checkouts waited", labels=labels)
         # One sample per store: a store that opens its database again leaves the old one here until it is collected,
         # and two samples with the same labels make Prometheus reject the whole scrape.
-        latest = {
-            (store_id, kind): slots
-            for db, store_id in list(self._databases.items())
-            for kind, slots in db.queues.items()
-        }
+        dbs = {store_id: db for db, store_id in list(self._databases.items()) if db.active}
+        soon = GaugeMetricFamily(
+            "pynixd_store_db_soon_waiting", "Statements that let the other writes go first", labels=["store_id"]
+        )
+        dropped = CounterMetricFamily(
+            "pynixd_store_db_soon_dropped",
+            "Such statements that were lost to an error or a full queue",
+            labels=["store_id"],
+        )
+        for store_id, db in dbs.items():
+            soon.add_metric([store_id], db.soon.waiting)
+            dropped.add_metric([store_id], db.soon.dropped)
+        latest = {(store_id, kind): slots for store_id, db in dbs.items() for kind, slots in db.queues.items()}
         for (store_id, kind), slots in latest.items():
             size.add_metric([store_id, kind], slots.size)
             in_use.add_metric([store_id, kind], slots.in_use)
@@ -1122,7 +1130,7 @@ class StoreDatabaseCollector:
             longest.add_metric([store_id, kind], slots.longest_wait_s())
             waits.add_metric([store_id, kind], slots.waits)
             waited.add_metric([store_id, kind], slots.waited_s)
-        yield from (size, in_use, waiting, longest, waits, waited)
+        yield from (size, in_use, waiting, longest, waits, waited, soon, dropped)
 
 
 STORE_DATABASES = StoreDatabaseCollector()

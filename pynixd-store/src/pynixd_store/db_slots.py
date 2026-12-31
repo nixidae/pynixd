@@ -226,6 +226,8 @@ class DatabaseSlots:
         self._next_look: asyncio.TimerHandle | None = None
         """At the holders. One timer for all uses: one for each would cost every read."""
         self._closed = False
+        self._emptied: anyio.Event | None = None
+        """Somebody waits in :meth:`idle`."""
 
     def close(self) -> None:
         """Whoever waits for a slot, or asks for one from now on, gets :exc:`DatabaseError`. The holders keep theirs."""
@@ -235,6 +237,7 @@ class DatabaseSlots:
         # A slot for each that waits, and not a cancellation: that could hide a `Task.cancel()` of the same moment.
         for _ in self._queue:
             self._semaphore.release()
+        self._wake()
 
     def refuse_when_closed(self) -> None:
         if self._closed:
@@ -287,8 +290,29 @@ class DatabaseSlots:
     def release(self, checkout: Checkout) -> None:
         self._semaphore.release()
         self._held.discard(checkout)
+        self._wake()
         if self._episode is not None:
             self._episode.used(checkout, time.monotonic())
+
+    async def idle(self, until: float) -> None:
+        """Wait until nobody has a slot and nobody waits for one; until *until* or :meth:`close` at most.
+
+        It takes nothing, so a caller that is cancelled here has nothing to give back.
+        """
+        while not self._closed and (self._held or self._queue):
+            left = until - time.monotonic()
+            if left <= 0:
+                return
+            if self._emptied is None:
+                self._emptied = anyio.Event()
+            with anyio.move_on_after(left):
+                await self._emptied.wait()
+
+    def _wake(self) -> None:
+        """Can come too early, when the one who left the queue has its slot now: :meth:`idle` looks again."""
+        if self._emptied is not None and (self._closed or not (self._held or self._queue)):
+            self._emptied.set()
+            self._emptied = None
 
     async def _wait(self, checkout: Checkout, until: float | None) -> None:
         self._enqueue(checkout)
@@ -331,6 +355,8 @@ class DatabaseSlots:
     def _dequeue(self, checkout: Checkout, now: float) -> None:
         """*checkout* waits no longer: it has its slot, or it gave up."""
         del self._queue[checkout]
+        # One that gives up hands its slot back inside `anyio`, and never comes to `release`.
+        self._wake()
         self.waits += 1
         self.waited_s += now - checkout.since
         episode = self._episode

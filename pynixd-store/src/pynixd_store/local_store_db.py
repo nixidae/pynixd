@@ -41,13 +41,14 @@ import structlog
 
 from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
-from .database import READS_AT_ONCE, Backend, DatabaseError, Params, Row, Session
+from .database import READS_AT_ONCE, Backend, DatabaseBusy, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState, apply_migrations
 from .drv_hash_table import CLOSING_S, DrvHashTable
 from .held_by_tables import HeldByTables
 from .links_tables import LinkTables
 from .nix_tables import NixTables
 from .optimise_queue_tables import OptimiseQueueTables
+from .soon_writes import SoonWrites
 from .sql import SQLITE
 from .sqlite_db import SQLITE_DEFAULTS, SqliteBackend, SqliteConnections, SyncReader as SyncReader
 from .store_layout import StoreLayout
@@ -232,6 +233,9 @@ class LocalStoreDB:
         that Nix's own tables are readable, which is a different question.
         """
 
+        self.soon = SoonWrites(self)
+        """The statements of :meth:`execute_soon`."""
+
         self.nix = NixTables(self)
         """The queries and writes of Nix's own tables."""
 
@@ -375,6 +379,15 @@ class LocalStoreDB:
     ) -> Coroutine[Any, Any, None]:
         """:meth:`execute` with each of *rows*, all in one transaction."""
         return self.run_write(name or caller(), lambda session: session.executemany(sql, rows), until)
+
+    def execute_soon(self, sql: str, params: Params = (), *, name: str | None = None) -> None:
+        """Run one statement later, behind the writes that somebody waits for. Its loss must be no error, nor a second run.
+
+        It answers nothing, and says no error. The statements run in their order, each in a transaction of its own.
+        *name* as in :meth:`execute`.
+        """
+        if self.active and not self.read_only:
+            self.soon.put(name or caller(), sql, params)
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:
         """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""
@@ -855,34 +868,39 @@ class LocalStoreDB:
         return {str(row[0]) for row in await db.fetchall(query, (self.sql.codec.path_set(sorted(seeds)),))}
 
     def start(self, background: Background) -> None:
-        """Flush the references, and checkpoint SQLite's WAL, in *background*: the loops of the store that owns this database."""
+        """Run the loops of the store that owns this database in *background*: its late writes, and the checkpoint of SQLite's WAL."""
         if not self.active or self.flush_scope is not None or self.read_only:
             return
-        self.flush_scope = background.spawn(self.flush_loop, anyio.Event())
+        self.flush_scope = background.spawn(self._loops, anyio.Event())
         if isinstance(self._backend, SqliteBackend):
             self._checkpoint_scope = background.spawn(self._checkpoints, self._backend, anyio.Event())
 
     async def _checkpoints(self, backend: SqliteBackend, ended: anyio.Event) -> None:
-        self._checkpoint_ended = ended  # Here, as in :meth:`flush_loop`.
+        self._checkpoint_ended = ended  # Here, as in :meth:`_loops`.
         try:
             await backend.checkpoint_loop()
         finally:
             ended.set()
 
-    async def flush_loop(self, ended: anyio.Event) -> None:
-        """Flush every interval. :meth:`close` flushes what is left."""
+    async def _loops(self, ended: anyio.Event) -> None:
+        """The loops that write. :meth:`close` writes what they leave."""
         # Set here, not in `start`: a task cancelled before its first step never runs, and never sets *ended*.
         self._flush_ended = ended
         try:
-            while True:
-                await anyio.sleep(self.reference_flush_interval)
-                try:
-                    await self.flush_references()
-                except DatabaseError:
-                    log.exception("db_flush_loop_iteration_failed")
-                await self.drv_hashes.write()
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(self.soon.run)
+                tg.start_soon(self.flush_loop)
         finally:
             ended.set()
+
+    async def flush_loop(self) -> None:
+        while True:
+            await anyio.sleep(self.reference_flush_interval)
+            try:
+                await self.flush_references()
+            except DatabaseError:
+                log.exception("db_flush_loop_iteration_failed")
+            await self.drv_hashes.write()
 
     # ── Lifecycle ─────────────────────────────────────────────────────
 
@@ -912,19 +930,22 @@ class LocalStoreDB:
         if self._checkpoint_scope is not None:
             self._checkpoint_scope.cancel()
             self._checkpoint_scope = None
-        # The loop may be inside a flush, on a connection the pool closes below.
+        # A loop may be inside a write, on a connection the pool closes below.
         if self._flush_ended is not None:
             await self._flush_ended.wait()
             self._flush_ended = None
         until = time.monotonic() + _LAST_WRITES_S
         try:
             with cut_after(_LAST_FLUSH_S, TimeoutError):
+                with suppress(DatabaseBusy):  # It had all the time there is, and the log names who has the lock.
+                    await self.soon.drain(until)
                 await self.flush_references(until)
                 await self.drv_hashes.write(CLOSING_S, until)
         except TimeoutError:
             log.warning(
                 "db_last_flush_cut",
                 seconds=_LAST_FLUSH_S,
+                soon=self.soon.waiting,
                 references=len(self.pending_references) + len(self.pending_build_references),
                 drv_hashes=self.drv_hashes.pending,
             )

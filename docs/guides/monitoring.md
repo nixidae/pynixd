@@ -286,6 +286,10 @@ The metrics `pynixd_store_db_slots_in_use`, `pynixd_store_db_slot_waiters` and
 `pynixd_store_db_slot_wait_seconds_total` show the same with no names. Their label `kind` is `pool` for the
 connections that read, and `write` for the turn to write: SQLite lets one write at a time.
 
+pynixd writes the time of last use of a path behind all other writes. `pynixd_store_db_soon_waiting` says how
+many such statements wait. `pynixd_store_db_soon_dropped_total` counts those that the database refused. The
+event `db_soon_dropped` has the error, at most once in a minute. pynixd writes these times again later.
+
 ### Change the connections and their memory
 
 A store that pynixd manages, with its database in SQLite, takes these settings:

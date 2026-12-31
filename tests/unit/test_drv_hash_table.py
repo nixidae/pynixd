@@ -442,9 +442,8 @@ async def test_the_flush_loop_writes_with_no_reference_to_write(store_db: LocalS
     paths = await _valid(store_db, range(3))
     _keep(paths)
     store_db.reference_flush_interval = 0.01
-    ended = anyio.Event()
     async with anyio.create_task_group() as group:
-        group.start_soon(store_db.flush_loop, ended)
+        group.start_soon(store_db.flush_loop)
         store_db.drv_hashes.note(paths)
         with anyio.fail_after(10):
             while store_db.drv_hashes._pending:  # noqa: ASYNC110 -- the set tells nobody
