@@ -11,6 +11,7 @@ import math
 import os
 import shlex
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -58,6 +59,8 @@ log = structlog.get_logger(__name__)
 
 _UNREADABLE: Final = (asyncssh.KeyImportError, asyncssh.KeyEncryptionError, asyncssh.ConfigParseError)
 """What :mod:`asyncssh` raises for a key or a config file it cannot read, each a :exc:`ValueError`."""
+_CONNECTION_CLOSED: Final = "SSH connection closed"
+"""The reason :mod:`asyncssh` itself gives a channel whose connection ended while it opened."""
 AGENT_DIR = ".cache/pynixd"
 """Where ``pynixd-agent`` goes on a builder, relative to the login's home."""
 _USER_CONFIG = "~/.ssh/config"
@@ -241,6 +244,10 @@ class SSHStore(DaemonStore):
                 detail="persistent_connection is off but monitor is on; set monitor = false",
             )
         self.conn = None
+        self._opening: Counter[asyncssh.SSHClientConnection] = Counter()
+        """The channels that open now on each connection."""
+        self._open_ended = anyio.Event()
+        """Set, and made anew, each time one of them is open or failed."""
         self.ssh_lock = anyio.Lock()
         self.backoff = self.INITIAL_BACKOFF
         self.max_backoff = self.MAX_BACKOFF
@@ -597,47 +604,86 @@ class SSHStore(DaemonStore):
         A cached connection the far end closed (its pynixd restarted, the link dropped) looks alive until a
         channel fails on it. Failing the operation then failed a client's push for a connection pynixd
         replaced a second later (nixidae/nixidae#1641). A failure on a connection just dialled still raises.
+
+        A connection that is full because it carries others is no failure, however often: each one takes a channel
+        at least, so callers that came together all get theirs.
         """
         reused = self.conn is not None
-        try:
-            return await self._open_once(open_on, clock)
-        except (asyncssh.misc.Error, OSError) as e:
-            # `StoreUnreachable` here: the store closed while the channel opened, and a new dial would outlive it.
-            if not reused or isinstance(e, StoreUnreachable):
-                raise
-            log.info("ssh_reused_connection_closed", store_id=self.store_id, error=str(e))
-        return await self._open_once(open_on, clock)
+        while True:
+            try:
+                return await self._open_once(open_on, clock)
+            except _FullOfOthers:
+                pass
+            except (asyncssh.misc.Error, OSError) as e:
+                # `StoreUnreachable` here: the store closed while the channel opened, and a new dial would outlive it.
+                if not reused or isinstance(e, StoreUnreachable):
+                    raise
+                log.info("ssh_reused_connection_closed", store_id=self.store_id, error=str(e))
+            reused = False
+
+    def carries_others(self, conn: asyncssh.SSHClientConnection) -> bool:
+        """Whether a session is open on *conn*, or opens now, so a refusal of one more says that *conn* is full. Never
+        for a store whose channels are no sessions."""
+        del conn
+        return False
+
+    def retire_ssh(self, conn: asyncssh.SSHClientConnection) -> None:
+        """Take *conn* out of use. A store whose connection can be full lets its channels end first."""
+        del conn
+        self.invalidate_ssh()
 
     async def _open_once[T](
         self,
         open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]],
         clock: tuple[anyio.CancelScope, Callable[[T], object]] | None,
     ) -> T:
-        """*open_on* the SSH connection, which a failure invalidates. The end of *clock* does not: it is a cancel."""
+        """*open_on* the SSH connection, which a failure invalidates. The end of *clock* does not: it is a cancel.
+
+        A full one is retired (:meth:`retire_ssh`): to close it would end every build on it.
+        """
         conn: asyncssh.SSHClientConnection | None = None
         try:
             if clock is None:
                 conn = await self.ensure_ssh()
-                return await open_on(conn)
+                return await self._counted(open_on, conn)
             scope, close = clock
             # A retry dials again: its login is outside the limit too.
             scope.deadline = math.inf
-            conn = await self.ensure_ssh()
+            conn = dialled = await self.ensure_ssh()
             self.start_handshake_clock(scope)
-            return await self.opened_whole(functools.partial(open_on, conn), close)
-        except (asyncssh.misc.Error, OSError):
+            return await self.opened_whole(lambda: self._counted(open_on, dialled), close)
+        except (asyncssh.misc.Error, OSError) as error:
+            full = conn is not None and refused_the_channel(error) and self.carries_others(conn)
             # Another caller may have replaced *conn* since: the new connection carries its work.
             if conn is self.conn:
-                self.invalidate_ssh()
+                if conn is not None and full:
+                    self.retire_ssh(conn)
+                else:
+                    self.invalidate_ssh()
+            if full:
+                raise _FullOfOthers from error
             raise
+
+    async def _counted[T](
+        self, open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]], conn: asyncssh.SSHClientConnection
+    ) -> T:
+        """*open_on* *conn*, which :attr:`_opening` counts until it ends."""
+        self._opening[conn] += 1
+        try:
+            return await open_on(conn)
+        finally:
+            self._opening[conn] -= 1
+            if not self._opening[conn]:
+                del self._opening[conn]
+            self._open_ended.set()
+            self._open_ended = anyio.Event()
 
     async def opened_whole[T](self, open_it: Callable[[], Awaitable[T]], close: Callable[[T], object]) -> T:
         """*open_it*, run to its end in the background even when the caller leaves; *close* takes what comes too late.
 
         asyncssh keeps a channel whose open was cancelled: the remote's late confirmation opens it, and nobody holds
         it (``process_open_confirmation``, asyncssh 2.24.0 ``channel.py:519-539``). Each such channel takes one of
-        ``sshd``'s ten sessions, and a refused session then closes the transport with every build on it. An open
-        that never ends ends with the transport.
+        ``sshd``'s ten sessions. An open that never ends ends with the transport.
         """
         if not self._background.open:
             return await open_it()
@@ -723,6 +769,19 @@ class SSHStore(DaemonStore):
             self.conn = None
 
 
+class _FullOfOthers(Exception):  # noqa: N818 -- not an error of the store: :meth:`SSHStore.open_channel` dials again
+    """The far end refused a channel on a connection that carries others."""
+
+
+def refused_the_channel(error: Exception) -> bool:
+    """Whether *error* says that the far end refused one channel, and the connection itself goes on.
+
+    asyncssh raises the same class with a reason of its own when the connection ends under the channel, and may do so
+    before :meth:`~asyncssh.SSHClientConnection.is_closed` says it (``channel.py:491``, ``connection.py:1463``, 2.24.0).
+    """
+    return isinstance(error, asyncssh.ChannelOpenError) and error.reason != _CONNECTION_CLOSED
+
+
 def close_process(proc: asyncssh.SSHClientProcess[bytes]) -> None:
     proc.close()
 
@@ -747,9 +806,8 @@ class SSHSubprocessStore(SSHStore):
     channel, and ``sshd`` permits ten of those per network connection.
 
     The inherited 64 let six times that through, and ``sshd`` does not queue the
-    extra ones -- it refuses them with :data:`OPEN_REQUEST_SESSION_FAILED`, which
-    :meth:`_send_probe` does not catch, so the store goes into a 300 second
-    cooldown. Issue #43, found while bounding the probe in #15.
+    extra ones -- it refuses them, and each refusal costs another login
+    (:meth:`retire_ssh`). Issue #43, found while bounding the probe in #15.
 
     Two below the ceiling: the monitor holds one session (``pynixd-agent``,
     or the SFTP poller), and one stays free for a session somebody else
@@ -766,6 +824,8 @@ class SSHSubprocessStore(SSHStore):
         self.remote_command = spec.remote_command
         self.expand_program = spec.expand_program
         self.ssh_processes: list[asyncssh.SSHClientProcess[bytes]] = []
+        self._retired: set[asyncssh.SSHClientConnection] = set()
+        """Connections that ``sshd`` gives no more sessions. Each ends with its last one."""
 
     def command_line(self) -> str:
         """What the remote shell runs."""
@@ -789,10 +849,14 @@ class SSHSubprocessStore(SSHStore):
             conn_id=conn_id,
         )
         with self.handshake_deadline(starts=False) as clock:
-            proc = await self.open_channel(
-                lambda ssh_conn: ssh_conn.create_process(cmd, encoding=None), (clock, close_process)
-            )
-            self.track_process(proc)
+
+            async def spawn(ssh_conn: asyncssh.SSHClientConnection) -> asyncssh.SSHClientProcess[bytes]:
+                process: asyncssh.SSHClientProcess[bytes] = await ssh_conn.create_process(cmd, encoding=None)
+                # Before anything else runs: a full connection closes once it has no session in the list.
+                self.track_process(process)
+                return process
+
+            proc = await self.open_channel(spawn, (clock, close_process))
             proc.channel.set_write_buffer_limits(
                 high=wire._SSH_WINDOW_SIZE,
                 low=wire._SSH_WINDOW_SIZE // 4,
@@ -809,6 +873,41 @@ class SSHSubprocessStore(SSHStore):
                 self._background.spawn(stderr.follow, proc.stderr, conn_id)
             await self.greet(conn, proc, stderr)
         return conn
+
+    def retire_ssh(self, conn: asyncssh.SSHClientConnection) -> None:
+        """Open every new session on another connection, and close this one when its last session ends."""
+        log.info("ssh_connection_full", store_id=self.store_id, sessions=len(self._sessions_on(conn)))
+        self.stop_psi_polling()
+        self.conn = None
+        self._retired.add(conn)
+        if self._background.open:
+            self._background.spawn(self._close_when_unused, conn)
+
+    def _sessions_on(self, conn: asyncssh.SSHClientConnection) -> list[asyncssh.SSHClientChannel[bytes]]:
+        return [
+            process.channel
+            for process in self.ssh_processes
+            if not process.is_closing() and process.channel.get_connection() is conn
+        ]
+
+    def carries_others(self, conn: asyncssh.SSHClientConnection) -> bool:
+        return bool(self._opening[conn] or self._sessions_on(conn))
+
+    async def _close_when_unused(self, conn: asyncssh.SSHClientConnection) -> None:
+        # No new one starts. One that never gets an answer is given up at that limit.
+        with anyio.move_on_after(self.handshake_limit):
+            while self._opening[conn]:
+                await self._open_ended.wait()
+        for session in self._sessions_on(conn):
+            await session.wait_closed()
+        conn.close()
+        self._retired.discard(conn)
+
+    async def close_ssh(self) -> None:
+        for conn in self._retired:
+            conn.close()
+        self._retired.clear()
+        await super().close_ssh()
 
     def track_process(self, proc: asyncssh.SSHClientProcess[bytes]) -> None:
         """Keep *proc* for :meth:`close`, and drop each process whose channel has closed.

@@ -363,7 +363,7 @@ async def test_outputs_that_were_found_do_not_stay_on_the_builder() -> None:
 
 
 async def test_one_build_at_a_time_asks_a_store_and_a_refusal_answers_all() -> None:
-    """`sshd` allows ten sessions, and one refused closes the transport under every build."""
+    """`sshd` allows ten sessions, and few are left for a question."""
     queue = BuildQueue()
     remote = Remote()
     asking: list[int] = [0, 0]

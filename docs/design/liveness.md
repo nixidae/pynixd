@@ -368,9 +368,9 @@ check opened proved that the store works, and it cleared the count of
 failed connections, so a count here would never add up.
 
 **One question at a time.** Builds that started together fall silent
-together, and `sshd` allows ten sessions; a refused one closes the transport
-under every build (part L). So one build at a time asks a store. A store
-that takes no session answers with that for every build that waits its turn.
+together, and `sshd` allows ten sessions. So one build at a time asks a store. A
+store that takes no session answers with that for every build that waits its
+turn.
 
 **The client's own stall.** When this process stands still, its beats wait
 unread, and that looks like silence. So a check that wakes more than 5 s
@@ -656,9 +656,33 @@ the holders do. gc's page owns the number.
 
 ### Part L: a refused channel keeps the transport
 
-A channel that the remote refuses (`MaxSessions`) does not close the
-transport and the builds on it (`_open_once`, `ssh.py:580-626`). The
-caller gets `StoreUnreachable` for that session only.
+`sshd` refuses each session past its `MaxSessions` (10) and keeps the
+connection. pynixd closed the whole transport for that, with every build on
+it, and dialled again. A store over session channels (`SSHSubprocessStore`) has
+room for 8 pool connections, the monitor, and one more. A hold, an output
+check, and a copy inside a build each take a session outside the pool's limit.
+
+`MaxSessions` is a limit for each connection. So pynixd still dials again, and
+does not close the old connection (`retire_ssh`, `ssh.py`). Every new session
+opens on the new one. The sessions on the old one go on, and it closes when the
+last of them ends. The caller that was refused gets its session on the new
+connection, or on the one after it when others filled that one first. So no
+other part has a new case: nothing waits for a place, and nothing counts as a
+failure.
+
+A refusal on a connection that carries no other session is no question of
+room: the remote refuses every session, or takes the channel and refuses the
+command. That connection closes at once. After an old one pynixd dials once
+more. After a new one the caller gets the error, and it counts as any failed
+connection (part D). A remote that limits the logins of a user refuses the new dial. That
+counts too, and the builds on the old connection go on.
+
+A tunnel to a daemon's socket (`SSHSocketStore`) is no session and has no such
+limit. A refusal there says that the socket is gone, and closes the connection
+as before.
+
+asyncssh says that a connection ended under a channel with the class that it
+uses for a refusal. The two differ in the reason (`refused_the_channel`).
 
 A channel whose open part C cuts before the remote confirms it is opened by
 the late confirmation (`process_open_confirmation`, asyncssh 2.24.0
