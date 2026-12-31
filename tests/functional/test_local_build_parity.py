@@ -44,6 +44,7 @@ from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import lane_processes, store_rows
 from tests._conftest.reference_daemon import nix_daemon
+from tests._conftest.rust import BACKENDS
 from tests._conftest.sides import Side
 from tests._conftest.sqlite import sqlite_backend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -1261,7 +1262,7 @@ async def _synced_writes(tmp_path: Path, route: Side) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("backend", ["python", "native"])
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:

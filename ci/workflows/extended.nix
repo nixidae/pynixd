@@ -123,6 +123,15 @@ let
       timeoutMinutes = 90;
     };
 
+    # pynixd does all of its work without its own Rust (`pynixd_store/native.py`).
+    without-rust = guest.suites {
+      name = "Tests without pynixd's own Rust";
+      arguments = "--only unit --only functional --only differential --only root";
+      env.PYNIXD_NATIVE = "0";
+      artifact = "pynixd-without-rust";
+      timeoutMinutes = 90;
+    };
+
     extended = pinned.divertedJob {
       runs-on = "ubuntu-latest";
       timeout-minutes = 120;

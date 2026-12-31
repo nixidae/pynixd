@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd_store import native, optimise
+from tests._conftest.rust import BACKENDS, NEEDS_RUST
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,13 +72,14 @@ def source(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture(params=["native", "python"])
+@pytest.fixture(params=BACKENDS)
 def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "python":
         monkeypatch.setattr(native, "module", None)
     return str(request.param)
 
 
+@NEEDS_RUST
 def test_the_native_backend_is_built() -> None:
     """The package carries the extension; a build that lost it would pass every other test on the fallback."""
     assert native.backend() == "native"

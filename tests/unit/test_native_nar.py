@@ -23,6 +23,7 @@ from pynixd_store.nar_fs import MAX_DEPTH, dump_path
 from pynixd_store.source import CHUNK
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import NIX32_CHARS
+from tests._conftest.rust import BACKENDS, NEEDS_RUST
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,6 +66,7 @@ def _candidates(hashes: set[str]) -> list[StorePath]:
     return [StorePath(f"/nix/store/{h}-x") for h in hashes]
 
 
+@NEEDS_RUST
 def test_the_native_module_is_built() -> None:
     assert native.backend() == "native"
 
@@ -99,7 +101,7 @@ def test_the_nar_hash_is_python_s(tmp_path: Path, seed: int, monkeypatch: pytest
     assert fast == _nar_hash(root)
 
 
-@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("seed", range(3))
 async def test_the_stream_of_a_tree_is_python_s(
     tmp_path: Path, seed: int, backend: str, monkeypatch: pytest.MonkeyPatch
@@ -119,6 +121,7 @@ async def test_the_stream_of_a_tree_is_python_s(
     assert max(map(len, pieces)) <= CHUNK + 65536
 
 
+@NEEDS_RUST
 @pytest.mark.parametrize("size", [1, 7, 100, 4096])
 def test_a_dump_in_small_pieces_is_the_same(tmp_path: Path, size: int) -> None:
     root = tmp_path / "out"
@@ -144,7 +147,7 @@ async def test_the_stream_of_one_file_or_link(tmp_path: Path, kind: str) -> None
     assert b"".join([piece async for piece in dump_tree(root)]) == b"".join(dump_path(root))
 
 
-@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_tree_that_cannot_be_dumped(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if backend == "python":
         monkeypatch.setattr(native, "module", None)
@@ -155,7 +158,7 @@ async def test_a_tree_that_cannot_be_dumped(tmp_path: Path, backend: str, monkey
         [piece async for piece in dump_tree(tmp_path)]
 
 
-@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_tree_that_is_too_deep(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if backend == "python":
         monkeypatch.setattr(native, "module", None)
@@ -177,6 +180,7 @@ async def test_a_file_that_shrinks_ends_the_dump(tmp_path: Path) -> None:
         [piece async for piece in stream]
 
 
+@NEEDS_RUST
 def test_a_busy_thread_does_not_slow_the_dump(tmp_path: Path) -> None:
     """Python takes the GIL five times for each file, and waits up to 5 ms each time: 2,000 files take 5 s."""
     root = tmp_path / "out"
@@ -218,7 +222,7 @@ def test_a_fifo_is_refused_by_both(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             _nar_hash(root)
 
 
-@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_the_sync_reaches_every_file_and_directory(
     tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -233,7 +237,7 @@ def test_the_sync_reaches_every_file_and_directory(
     assert recursive_sync(root) == (files, directories)
 
 
-@pytest.mark.parametrize("backend", ["native", "python"])
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_the_sync_raises_on_a_missing_path(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if backend == "python":
         monkeypatch.setattr(native, "module", None)

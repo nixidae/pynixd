@@ -16,6 +16,7 @@ import pytest
 from pynixd_store import native
 from pynixd_store.add import AddError, canonicalise
 from pynixd_store.utils import MTIME_STORE
+from tests._conftest.rust import BACKENDS, NEEDS_RUST
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -60,13 +61,14 @@ def _state(root: Path) -> dict[str, tuple[int, int, int, list[str]]]:
     return result
 
 
-@pytest.fixture(params=["native", "python"])
+@pytest.fixture(params=BACKENDS)
 def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "python":
         monkeypatch.setattr(native, "module", None)
     return str(request.param)
 
 
+@NEEDS_RUST
 def test_both_backends_leave_the_same_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "source"
     _tree(source)
@@ -119,6 +121,7 @@ def test_the_seen_set_grows_with_every_inode(tmp_path: Path, backend: str) -> No
     assert native.backend() == backend
 
 
+@NEEDS_RUST
 def test_the_native_walk_does_the_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     built = native.module
     assert built is not None

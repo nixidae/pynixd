@@ -9,6 +9,7 @@ import pytest
 
 from pynixd_store import native
 from pynixd_store.add import InvalidOwnership, canonicalise
+from tests._conftest.rust import BACKENDS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
 BUILD_UID = 30001
 
 
-@pytest.fixture(autouse=True, params=["native", "python"])
+@pytest.fixture(autouse=True, params=BACKENDS)
 def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """Both: the native walk checks ownership over the whole tree before it changes an entry."""
     if request.param == "python":
