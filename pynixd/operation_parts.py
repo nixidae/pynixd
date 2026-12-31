@@ -13,7 +13,6 @@ import itertools
 import sys
 import time
 from collections import defaultdict
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from anyio._backends._asyncio import CapacityLimiter, _default_thread_limiter
@@ -22,6 +21,7 @@ from pynixd_store.background import task_name
 from pynixd_store.parts import Kind, Part, tell, timed
 
 from . import metrics
+from .tracing import OPEN_PARTS
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -29,7 +29,15 @@ if TYPE_CHECKING:
 
     from .tracing import AttributeValue, Tracing
 
-__all__ = ["Parts", "PartsObserver", "Shown", "TimedLimiter", "current", "opened", "time_the_worker_threads"]
+__all__ = [
+    "Parts",
+    "PartsObserver",
+    "Shown",
+    "TimedLimiter",
+    "current",
+    "opened",
+    "time_the_worker_threads",
+]
 
 ANYIO_CALL: Final = "run_sync_in_worker_thread"
 SHOWN_SECONDS: Final = 0.025
@@ -49,14 +57,15 @@ class Shown(NamedTuple):
 
 
 class Parts:
-    """The parts of one span: the sums of all, and the longest."""
+    """The parts of one span: the sums of all, and the longest. *traceparent* names the span to another machine."""
 
-    __slots__ = ("_ended", "_longest", "_parent", "_spent", "_uses")
+    __slots__ = ("_ended", "_longest", "_parent", "_spent", "_traceparent", "_uses")
 
     _order = itertools.count()
 
-    def __init__(self, parent: Parts | None = None) -> None:
+    def __init__(self, parent: Parts | None = None, traceparent: str = "") -> None:
         self._parent = parent
+        self._traceparent = traceparent
         self._spent: defaultdict[Kind, float] = defaultdict(float)
         self._uses = 0
         self._longest: list[tuple[float, int, int, Part]] = []
@@ -79,6 +88,13 @@ class Parts:
                 heapq.heappushpop(self._longest, entry)
         return True
 
+    @property
+    def traceparent(self) -> str:
+        """Of this span while it is open, else of the parent."""
+        if self._traceparent and not self._ended:
+            return self._traceparent
+        return self._parent.traceparent if self._parent is not None else ""
+
     def sums(self) -> dict[str, AttributeValue]:
         """The attributes of the span. Parts can overlap, so a sum can be longer than the span."""
         sums: dict[str, AttributeValue] = {
@@ -95,21 +111,18 @@ class Parts:
         return [shown(part, ended_ns) for _, _, ended_ns, part in sorted(longest, key=lambda entry: entry[2])]
 
 
-_OPEN: ContextVar[Parts | None] = ContextVar("pynixd_parts", default=None)
-
-
 def current() -> Parts | None:
-    return _OPEN.get()
+    return OPEN_PARTS.get()
 
 
 @contextlib.contextmanager
 def opened(parts: Parts) -> Iterator[Parts]:
     """The waits of the body, and of the tasks it starts, are parts of *parts*."""
-    token = _OPEN.set(parts)
+    token = OPEN_PARTS.set(parts)
     try:
         yield parts
     finally:
-        _OPEN.reset(token)
+        OPEN_PARTS.reset(token)
 
 
 def _ms(seconds: float) -> float:
@@ -136,7 +149,7 @@ class PartsObserver:
     def __call__(self, part: Part) -> None:
         if part.db is not None:
             metrics.count_db_use(part, part.db)
-        into = _OPEN.get()
+        into = OPEN_PARTS.get()
         if (into is not None and into.take(part)) or part.seconds < max(self._slow_seconds, SHOWN_SECONDS):
             return
         if Kind.IN_THREAD in part.spent:

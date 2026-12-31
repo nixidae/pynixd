@@ -31,7 +31,7 @@ from pynixd.serde import (
     BuildResultStatus,
     StorePath,
 )
-from pynixd.tracing import NO_OP_TRACE, NO_TRACE, NO_TRACING, Ending, Phase, SessionIdentity
+from pynixd.tracing import NO_OP_TRACE, NO_TRACE, NO_TRACING, Ending, Phase, SessionIdentity, open_traceparent
 from pynixd.tracing_otel import OtelTracing, _Drops
 from pynixd_store.build_stats import BuildObservation
 from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_placer
@@ -259,6 +259,8 @@ async def test_the_builder_gets_the_span_of_the_build_phase(traced: Traced) -> N
     build.trace.assigned("sg1-n1", attempt=0, cores=8, expected_peak_bytes=None, reason=None)
     with build.trace.phase(Phase.BUILD):
         sent = build.trace.traceparent()
+        assert open_traceparent() == sent, "so do the transfers of the phase"
+    assert open_traceparent() == ""
     await traced.queue.fail(build.build_id, "x")
 
     phase = _one(await traced.spans(), "build")

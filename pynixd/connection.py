@@ -31,7 +31,7 @@ from . import handshake, metrics, wire
 from .exceptions import InfrastructureError
 from .protocol import DELEGATION_FEATURE, get_extension_features
 from .serde.context import ReadContext, WriteContext
-from .tracing import NO_OP_TRACE
+from .tracing import NO_OP_TRACE, open_traceparent
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -467,12 +467,12 @@ class Connection:
 
         Every op pynixd sends to a store goes through here, so :attr:`op_log` and
         ``pynixd_upstream_ops_total`` see all of them. The caller drains, and
-        sends what the op streams after its fields.
+        sends what the op streams after its fields. Without a *traceparent*, the request belongs to the span that is open.
         """
         self.op_log.append(type(request).__name__)
         if self.store_id is not None:
             metrics.UPSTREAM_OPS.labels(store_id=self.store_id, op=request.name).inc()
-        await request.to_writer(WriteContext.from_conn(self, traceparent))
+        await request.to_writer(WriteContext.from_conn(self, traceparent or open_traceparent()))
 
     async def call(
         self,

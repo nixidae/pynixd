@@ -320,4 +320,8 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
     assert _parent(op_b) in phases, "B's operation nests under A's build phase"
     assert _parent(build_b) == op_b["spanID"]
     assert _tags(op_b)["pynixd.transport"] == "ssh"
+    pulls = {s["spanID"] for s in spans if s["operationName"] == "outputs"}
+    assert any(s["operationName"] == "NarFromPath" and _parent(s) in pulls for s in spans), (
+        "so does the read of its output"
+    )
     assert _parent(op_a) is None

@@ -121,7 +121,7 @@ class OtelOpTrace(OpTrace):
         self._span = tracer.start_span(name, _context(parent), attributes=identity.attributes())
         self._context = trace.set_span_in_context(self._span)
         self._traceparent = _traceparent(self._context)
-        self._parts = Parts()
+        self._parts = Parts(traceparent=self._traceparent)
 
     def traceparent(self) -> str:
         return self._traceparent
@@ -310,7 +310,7 @@ class OtelBuildTrace(BuildTrace):
     def phase(self, phase: Phase) -> Iterator[None]:
         span = self._tracer.start_span(str(phase), self._attempt_context)
         context = self._phase_context = trace.set_span_in_context(span)
-        parts = Parts()
+        parts = Parts(traceparent=_traceparent(context))
         try:
             with opened(parts):
                 yield

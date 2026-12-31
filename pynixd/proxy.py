@@ -113,6 +113,7 @@ _TRACED_OPS = frozenset(
         BuildPathsRequest.op,
         BuildPathsWithResultsRequest.op,
         BuildDerivationHandler.op,
+        BuildWithTermsRequest.op,
         AddToStoreHandler.op,
         AddToStoreNarHandler.op,
         AddMultipleToStoreHandler.op,

@@ -20,6 +20,7 @@ queries, and each span costs the loop about 35 us.
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -30,9 +31,20 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildObservation
 
     from .build_queue import QueuedBuild
+    from .operation_parts import Parts
     from .placement_trace import PlacementDecision
 
 type AttributeValue = str | int | float | bool
+
+OPEN_PARTS: ContextVar[Parts | None] = ContextVar("pynixd_parts", default=None)
+"""The parts of the span that runs (:func:`operation_parts.opened`). Here, as a client command loads :mod:`connection`, and
+not what the daemon counts."""
+
+
+def open_traceparent() -> str:
+    """The open span that a request to another machine belongs to; empty when none is open."""
+    parts = OPEN_PARTS.get()
+    return "" if parts is None else parts.traceparent
 
 
 class Phase(StrEnum):

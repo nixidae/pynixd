@@ -286,7 +286,8 @@ async def test_a_timed_body_is_one_wait_well_or_not(told: list[Part]) -> None:
         ("store answer", {Kind.STORE_ANSWER}, None),
         ("store answer", {Kind.STORE_ANSWER}, "OSError"),
     ]
-    assert told[0].seconds >= 0.03
+    # uvloop counts whole milliseconds, so a sleep can end one early.
+    assert told[0].seconds >= 0.02
 
 
 async def test_the_pool_of_this_loop_is_timed() -> None:
