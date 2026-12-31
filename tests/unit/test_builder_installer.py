@@ -87,6 +87,16 @@ def test_a_ticket_s_enforce_sandbox_reaches_the_store_and_nix_conf(*, darwin: bo
         assert named[-1] == ("sandbox = true" if enforce else "sandbox = false")
 
 
+def test_the_pool_turns_a_builder_s_links_off() -> None:
+    """``provisioning/ec2.py`` does it for a store that ends with its machine: its line is the last one."""
+    bundle = install.Bundle(*[Path("/nix/store/x")] * len(dataclasses.fields(install.Bundle)))
+    text = install.nix_conf(
+        bundle, [], "auto-optimise-store = false\n", darwin=False, case_sensitive=True, builder=True
+    )
+    named = [line for line in text.splitlines() if line.startswith("auto-optimise-store")]
+    assert named == ["auto-optimise-store = true", "auto-optimise-store = false"]
+
+
 def test_a_ticket_s_only_no_chroot_reaches_the_store() -> None:
     for only in (True, False):
         settings = install.builder_settings(JoinTicket(token="t", only_no_chroot=only))

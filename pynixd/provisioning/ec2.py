@@ -291,6 +291,9 @@ try:
         if STORE_ENDS:
             # The store ends with this machine, so a flush protects nothing, and each path would wait for the disk.
             out.write("fsync-metadata = false\\n")
+            # Nor does shared disk space pay: 538 inputs took 12 s with it and 6.6 s without (nixidae/nixidae#2478).
+            # A later line wins over the installer's own.
+            out.write("auto-optimise-store = false\\n")
     # Only with plugins: an installer older than `--derivation-plugins` still sets up a pool without them.
     plugins = []
     if ticket.get("derivation_plugins"):

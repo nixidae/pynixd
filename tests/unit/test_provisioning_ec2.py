@@ -598,12 +598,17 @@ def test_two_empty_disks_are_no_choice(tmp_path: Path) -> None:
         names["mount_store"](_disks(tmp_path, "vol1", "vol2"))
 
 
-def test_only_a_store_that_ends_with_its_machine_skips_the_flush() -> None:
+def test_only_a_store_that_ends_with_its_machine_skips_the_flush_and_the_links() -> None:
     assert _bootstrap_names(NEW)["NEW_VOLUME"] is True
     kept = Ec2TemplateSettings(instance_types=["x"], store_volume=Ec2StoreVolumeSettings(size_gib=300))
     assert _bootstrap_names(kept)["NEW_VOLUME"] is False
     script = bootstrap(TICKET, kept)
-    assert script.index("if STORE_ENDS:\n            # The store ends") < script.index("fsync-metadata = false")
+    ends_at, plugins_at = (
+        script.index("if STORE_ENDS:\n            # The store ends"),
+        script.index("    # Only with plugins"),
+    )
+    for line in ("fsync-metadata = false", "auto-optimise-store = false"):
+        assert ends_at < script.index(line) < plugins_at
     own = Ec2TemplateSettings(instance_types=["c8gd.metal-48xl"], instance_store=True)
     ends = [_bootstrap_names(template)["STORE_ENDS"] for template in (NEW, kept, own)]
     assert ends == [True, False, True]

@@ -328,8 +328,14 @@ services.pynixd.settings.provisioning.ec2.templates.graviton.store_volume = {
 AWS makes the disk with the machine and deletes it with the machine. So the pool may
 have several machines, each in any zone, and you pay for the disk only while a machine
 runs. The rules above for a kept volume do not count, and the credentials need none of
-the four rights. pynixd turns `fsync-metadata` off there, because a store that ends with
-its machine gains nothing from a flush.
+the four rights.
+
+pynixd turns two settings off on such a machine, and on one with `instance_store`:
+
+- `fsync-metadata`: a store that ends with its machine gains nothing from a flush.
+- `auto-optimise-store`: it saves disk space, and it doubled the time in which a new
+  machine got its inputs. Without it, a result comes back whole, and not only the files
+  that changed.
 
 ## Give a machine AWS credentials
 

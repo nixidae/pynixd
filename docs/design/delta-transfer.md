@@ -99,6 +99,11 @@ The Chromium tree goes from dynhetz to provisioned AWS builders, which
 start with a store remembered from earlier instances. That store must
 keep `.links`, so the builder needs `auto-optimise-store`.
 
+A provisioned machine whose store ends with it (`instance_store`, or a
+`store_volume` with `keep = false`) has the setting off. It takes and gives
+no deltas, and the pool's `deferred_optimise` does nothing there. Its first build waited 12 s for 538 inputs with the setting and
+6.6 s without (nixidae/nixidae#2478).
+
 ## The shape
 
 ### The ops
