@@ -179,6 +179,9 @@ class SharedPoolStore:
             if held is not None:
                 raise self._foreign(held, None)
             known = await self.catalog.propose_bucket_id(secrets.token_hex(16))
+        if held is None and known.written:
+            # Another machine wrote both after the first read. The catalog says "written" only when the bucket has it.
+            held = await self._held_id()
         if held is None and not known.written:
             await self.bucket.put_new(ID_OBJECT, f"{known.bucket_id}\n".encode(), content_type=TEXT_TYPE)
             held = await self._held_id()

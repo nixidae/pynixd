@@ -21,7 +21,7 @@ from pynixd.store.shared_pool import LISTED_OBJECT, Added, SharedPoolStore, Stra
 from pynixd_store.bucket_content import ID_OBJECT
 from pynixd_store.errors import ForeignBucket
 from pynixd_store.shared_catalog import CatalogGone, CommitUnknown, Limits, SharedCatalog
-from tests._conftest.shared_pool import Held, Wire, age, closure, faults_at_rest, machine, store_path
+from tests._conftest.shared_pool import Catalog, Held, Wire, age, closure, faults_at_rest, machine, store_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -558,6 +558,31 @@ async def test_an_empty_database_is_refused_for_a_bucket_that_has_an_id(postgres
     # It may be the database of another pool: nothing is written there.
     async with await psycopg.AsyncConnection.connect(postgres_conninfo) as conn:
         assert await (await conn.execute("SELECT * FROM PynixdBucketId")).fetchall() == []
+
+
+async def _answers(conninfo: str) -> str:
+    return conninfo
+
+
+async def test_two_machines_start_on_an_empty_pool_at_once(postgres_conninfo: str) -> None:
+    """The other one writes the catalog and the bucket between this one's two questions."""
+    objects: dict[str, Held] = {}
+    others: list[None] = []
+
+    async def seam(step: str, _name: str, request: Request) -> Any:
+        answer = await request()
+        if step == "read" and not others:
+            others.append(None)
+            async with machine(postgres_conninfo, objects):
+                pass
+        return answer
+
+    async with Catalog(functools.partial(_answers, postgres_conninfo), claim_seconds=900) as catalog:
+        store = SharedPoolStore(catalog, Wire(objects, seam), label="pool", compression="none")
+        await store.claim()
+        await _add(store, LIBC)
+    assert others == [None]
+    await _rest(postgres_conninfo, objects)
 
 
 async def test_an_empty_bucket_is_refused_for_a_catalog_that_wrote_one(postgres_conninfo: str) -> None:
