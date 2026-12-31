@@ -66,3 +66,14 @@ async def reinstall(vms: Machines) -> None:
     if (await vm.files.read_text(out)).strip() != "built":
         raise AssertionError(f"{out} holds the wrong text")
     print(f"[test] built {out} on the remembered store")
+
+    # Asked, not done: the guest's own system is in no database here, and a collection would delete it too.
+    dead = set((await vm.succeed(f"{NIX}-store --gc --print-dead", timeout=300)).stdout.split())
+    assert out in dead, f"nothing holds {out}, and a collection would keep it"
+    # A record's paths are its own and its references; a `.drv` is the deriver, which the tarball lacks.
+    records = (await vm.files.read_text("/nix/.pynixd/reginfo")).splitlines()
+    brought = {line for line in records if line.startswith("/nix/store/") and not line.endswith(".drv")}
+    assert brought, "the tarball's registration names no path"
+    if lost := sorted(brought & dead):
+        raise AssertionError(f"a collection would delete {len(lost)} of pynixd's own paths: {lost[:5]}")
+    print(f"[test] a garbage collection keeps the {len(brought)} paths of the tarball")

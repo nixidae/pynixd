@@ -33,6 +33,8 @@ from pynixd.provisioning.ticket import JoinTicket, SealError, ticket_key, unseal
 ROOT: Final = Path("/nix/.pynixd")
 DAEMON_SOCKET: Final = Path("/nix/var/nix/daemon-socket/socket")
 PROFILE: Final = Path("/nix/var/nix/profiles/default")
+GC_ROOT: Final = Path("/nix/var/nix/gcroots/pynixd")
+"""Holds what the profile does not: the units, this program and its helpers."""
 NIX_CONF: Final = Path("/etc/nix/nix.conf")
 PYNIXD_CONF: Final = Path("/etc/pynixd/pynixd.json")
 GHA_CACHE_CREDENTIALS: Final = Path("/etc/pynixd/gha-cache.json")
@@ -79,6 +81,7 @@ class Bundle:
     idle_guard: Path
     spot_notice: Path
     record_built: Path
+    roots: Path
 
     @classmethod
     def read(cls, root: Path) -> Bundle:
@@ -91,6 +94,7 @@ class Bundle:
             idle_guard=Path(data["idle_guard"]),
             spot_notice=Path(data["spot_notice"]),
             record_built=Path(data["record_built"]),
+            roots=Path(data["roots"]),
         )
 
 
@@ -316,6 +320,18 @@ def _write(path: Path, text: str) -> None:
     print(f"pynixd-install: wrote {path}", file=sys.stderr)
 
 
+def hold(link: Path, target: Path) -> None:
+    """Make *link* a root of the garbage collector for *target*, in place of what it held.
+
+    A rename, so a pynixd that collects during a second install sees the old root or the new one, never neither.
+    """
+    link.parent.mkdir(parents=True, exist_ok=True)
+    fresh = link.with_name(f"{link.name}.new")
+    fresh.unlink(missing_ok=True)
+    fresh.symlink_to(target)
+    fresh.replace(link)
+
+
 def case_sensitive(directory: Path) -> bool:
     """Whether the file system of *directory* tells `probe` from `PROBE`."""
     probe = directory / ".case-probe"
@@ -463,6 +479,7 @@ def install(
     elif only_no_chroot:
         linux_build_group()
     _run([str(bundle.nix / "bin" / "nix-store"), "--load-db"], stdin=ROOT / "reginfo")
+    hold(GC_ROOT, bundle.roots)
     _run([str(bundle.nix / "bin" / "nix-env"), "--profile", str(PROFILE), "--set", str(bundle.profile)])
     _write(
         NIX_CONF,

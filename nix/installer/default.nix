@@ -161,8 +161,26 @@ let
     chmod +x $out/bin/pynixd-push
   '';
 
+  # Everything the tarball brings, as one path that `install.py` makes a garbage collector root.
+  roots = pkgs.linkFarm "pynixd-installed" {
+    inherit
+      installer
+      profile
+      push
+      units
+      ;
+    idle-guard = idleGuard;
+    record-built = recordBuilt;
+    spot-notice = spotNotice;
+  };
+
   manifest = builtins.toJSON {
-    inherit nix profile units;
+    inherit
+      nix
+      profile
+      units
+      roots
+      ;
     idle_guard = "${idleGuard}/bin/pynixd-idle-guard";
     spot_notice = "${spotNotice}/bin/pynixd-spot-notice";
     record_built = "${recordBuilt}/bin/pynixd-record-built";
@@ -172,15 +190,7 @@ let
   };
 
   closure = pkgs.closureInfo {
-    rootPaths = [
-      installer
-      idleGuard
-      spotNotice
-      recordBuilt
-      push
-      profile
-      units
-    ];
+    rootPaths = [ roots ];
   };
 
   compression =

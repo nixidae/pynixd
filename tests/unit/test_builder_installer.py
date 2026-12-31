@@ -187,10 +187,20 @@ def test_only_a_builder_install_lifts_the_restriction(
     monkeypatch.setattr(install, "start_systemd", lambda *_a, **_k: None)
     monkeypatch.setattr(install, "DAEMON_SOCKET", tmp_path / "daemon-socket" / "socket")
     bundle = install.Bundle(
-        *(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot", "record"))
+        *(tmp_path / name for name in ("nix", "profile", "cacert", "units", "guard", "spot", "record", "roots"))
     )
+    monkeypatch.setattr(install, "GC_ROOT", tmp_path / "gcroots" / "pynixd")
     install.install(bundle, [], "", reverse_initiator=initiator)
     assert (knob.read_text().strip() == "0") == lifted
+
+
+def test_a_second_install_moves_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "gcroots" / "pynixd"
+    (tmp_path / "old").mkdir()
+    for target in (tmp_path / "old", tmp_path / "new"):
+        install.hold(root, target)
+        assert root.readlink() == target
+    assert list(root.parent.iterdir()) == [root]
 
 
 def test_a_remembered_store_collects_by_age_and_pressure() -> None:
