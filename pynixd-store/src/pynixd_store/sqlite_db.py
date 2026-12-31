@@ -52,6 +52,8 @@ _AIOSQLITE_CLOSED = frozenset({"no active connection", "Connection closed"})
 # five seconds is too short.
 _POOL_BUSY_S = 30.0
 """Also how long a write waits by default: for its turn, a connection and the write lock together."""
+_READ_PATIENCE_S = 120.0
+"""How long a read waits for a connection. Readers that never end then give it an error with their names."""
 _BEGIN_BUSY_S = 0.25
 """One try to take the write lock. SQLite does not end the wait before, so a cancelled caller waits for it too."""
 _BEGIN_PAUSE_S = 0.05
@@ -802,6 +804,8 @@ class SqliteBackend:
     ) -> AsyncIterator[TimedConnection]:
         """Acquire a connection from the pool, or raise :exc:`DatabaseBusy` at *until* (:meth:`DatabaseSlots.acquire`).
 
+        Without *until*, after :data:`_READ_PATIENCE_S`.
+
         A connection goes back to the pool only from a clean exit with no
         transaction open. Every other connection is interrupted and closed:
         this file is Nix's own database, and a pooled connection that kept a
@@ -812,7 +816,7 @@ class SqliteBackend:
         turn = turn or _Turn()
         asked = time.monotonic()
         try:
-            checkout = await self.slots.acquire(until)
+            checkout = await self.slots.acquire(asked + _READ_PATIENCE_S if until is None else until)
         except BaseException as error:
             use = Use.of(Spent(), queue_s=turn.waited_s, slot_s=time.monotonic() - asked, held_s=0.0)
             self._crossings.add(turn.write or running_query(), use, behind=turn.behind, error=error)

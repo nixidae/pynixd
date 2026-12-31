@@ -128,6 +128,16 @@ async def test_the_patience_of_a_writer_covers_the_lock_and_names_its_process(st
     assert store.rows() == [2]
 
 
+async def test_a_read_waits_for_a_connection_with_a_limit(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size)]
+    monkeypatch.setattr(sqlite_db, "_READ_PATIENCE_S", 0.1)
+    with pytest.raises(DatabaseBusy, match="held by"), anyio.fail_after(30):
+        await _in_a_task(store.db.fetchall("SELECT 1"))
+    for checkout in taken:
+        store.backend.slots.release(checkout)
+    assert await store.db.fetchall("SELECT 1") == [(1,)]
+
+
 async def test_the_patience_of_a_writer_covers_the_connection(store: Store) -> None:
     taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size)]
     # In a task of its own: this one has the connections.

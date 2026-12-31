@@ -149,7 +149,7 @@ connection, then the write lock. So at most one connection of the pool waits for
 - `.links` rows go in transactions of 1,000 rows, not 50,000, so that others get in between.
 - The `RESTART` of step 1 takes the writer slot. So it does not fight with pynixd's own writers, and the queue shows it.
 
-**2.2 Limits and reports.** 120 s for a read's slot. The timer for a slot that is held for long, the label `kind`, and the holders in
+**2.2 Limits and reports.** Built: 120 s for a read's slot. Not built: the timer for a slot that is held for long, the label `kind`, and the holders in
 `pynixd state`. `close` gives an error at once to all who wait for a slot. The last flush has 30 s in all, not 30 s for each of three tries; the
 rows of nixidae/nixidae#2371 are in it.
 
