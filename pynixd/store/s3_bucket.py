@@ -11,7 +11,7 @@ import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
@@ -59,6 +59,9 @@ log = structlog.get_logger(__name__)
 _UPLOAD_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=300)
 """A stall, not a total. ``CompleteMultipartUpload`` answers only once the bucket joined the parts."""
 
+_SMALL_TIMEOUT: Final = aiohttp.ClientTimeout(total=10)
+"""For the small objects that several machines write, where a request without an answer must not hold the others up."""
+
 _ABORT_TIMEOUT_S: Final = 30
 
 _SIGNERS: Final = 16
@@ -82,6 +85,19 @@ _WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
 
 _GATES_KEPT: Final = 1024
 """Gates past this many are pruned of the idle ones whose interval has run out."""
+
+
+class _Answer(NamedTuple):
+    status: int
+    body: bytes
+    etag: str | None
+
+
+class Version(NamedTuple):
+    """What an object holds, and the ``ETag`` that names this version of it."""
+
+    body: bytes
+    etag: str
 
 
 @dataclass
@@ -221,14 +237,25 @@ class S3Bucket:
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
     ) -> tuple[int, bytes]:
         """One signed request on object *name*: the status and the body."""
-        return await self._request(method, urljoin(self.url, name), body, query=query, content_type=content_type)
+        answer = await self._request(method, urljoin(self.url, name), body, query=query, content_type=content_type)
+        return answer.status, answer.body
 
     async def _request(
-        self, method: str, url: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
-    ) -> tuple[int, bytes]:
+        self,
+        method: str,
+        url: str,
+        body: bytes = b"",
+        *,
+        query: str = "",
+        content_type: str | None = None,
+        condition: Mapping[str, str] | None = None,
+        timeout: aiohttp.ClientTimeout = _UPLOAD_TIMEOUT,  # noqa: ASYNC109 -- aiohttp's own, for one request
+    ) -> _Answer:
         """*query* is already encoded; yarl keeps a valid ``%XX`` as it is, so the signature covers the sent string."""
         url += f"?{query}" if query else ""
-        headers = {"Content-Type": content_type} if content_type is not None else {}
+        headers = dict(condition or {})
+        if content_type is not None:
+            headers["Content-Type"] = content_type
         signed = await self.signed(method, url, body, headers)
         try:
             async with self._session().request(
@@ -238,9 +265,9 @@ class S3Bucket:
                 headers=signed,
                 skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
                 raise_for_status=False,
-                timeout=_UPLOAD_TIMEOUT,
+                timeout=timeout,
             ) as response:
-                return response.status, await response.read()
+                return _Answer(response.status, await response.read(), response.headers.get("ETag"))
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
             raise CacheFault(f"{method} {display_url(url)}: {e!r}") from e
 
@@ -313,6 +340,74 @@ class S3Bucket:
         """Remove object *name*. S3 answers 204 whether or not it was there; :exc:`CacheFault` when it refuses."""
         await self.expect("DELETE", name)
 
+    async def _small(
+        self,
+        method: str,
+        name: str,
+        body: bytes = b"",
+        *,
+        outcomes: frozenset[int],
+        condition: Mapping[str, str] | None = None,
+        content_type: str | None = None,
+    ) -> _Answer:
+        """A request on a small object, sent again after a failure that can pass. A status of *outcomes* is an answer, no failure."""
+
+        async def ask() -> _Answer:
+            async with self.writing(name) if method in _WRITES else contextlib.nullcontext():
+                answer = await self._request(
+                    method,
+                    urljoin(self.url, name),
+                    body,
+                    content_type=content_type,
+                    condition=condition,
+                    timeout=_SMALL_TIMEOUT,
+                )
+            if answer.status in outcomes:
+                return answer
+            if answer.status == 409:
+                # Another request on the object won. S3 documents it as one to send again.
+                raise CacheFault(f"{method} {name} in '{self.label}': HTTP 409", status=503)
+            self._checked(method, name, answer.status, answer.body)
+            return answer
+
+        return await self._again(ask)
+
+    async def read(self, name: str) -> Version | None:
+        """Object *name* and its version now, or ``None`` when the bucket has none."""
+        answer = await self._small("GET", name, outcomes=frozenset({404}))
+        if answer.status == 404:
+            return None
+        if answer.etag is None:
+            raise CacheFault(f"GET {name} in '{self.label}' has no ETag")
+        return Version(answer.body, answer.etag)
+
+    async def put_new(self, name: str, body: bytes, *, content_type: str) -> bool:
+        """Put object *name* unless the bucket has one, and whether it did.
+
+        ``False`` can also mean this very request, sent twice after an answer that was lost: :meth:`read` tells.
+        """
+        answer = await self._small(
+            "PUT",
+            name,
+            body,
+            outcomes=frozenset({412}),
+            condition={"If-None-Match": "*"},
+            content_type=content_type,
+        )
+        return answer.status != 412
+
+    async def delete_version(self, name: str, etag: str) -> None:
+        """Remove object *name* if it is still the version *etag*. One that is gone, or another version, is no error."""
+        await self._small("DELETE", name, outcomes=frozenset({404, 412}), condition={"If-Match": etag})
+
+    async def remove(self, name: str) -> None:
+        """:meth:`delete`, sent again after a failure that can pass."""
+        await self._small("DELETE", name, outcomes=frozenset({404}))
+
+    async def put(self, name: str, body: bytes, *, content_type: str) -> None:
+        """Put the small object *name* in place of any other."""
+        await self._small("PUT", name, body, outcomes=frozenset(), content_type=content_type)
+
     async def names(self, prefix: str = "", *, page_size: int | None = None) -> AsyncIterator[str]:
         """The name of every object whose name starts with *prefix*, in key order (:meth:`listing`)."""
         async with contextlib.aclosing(self.listing(prefix, page_size=page_size)) as objects:
@@ -331,7 +426,7 @@ class S3Bucket:
                 query = f"max-keys={page_size}&{query}"
             if token is not None:
                 query = f"continuation-token={quote(token, safe='')}&{query}"
-            status, answer = await self._request("GET", self.root, query=query)
+            status, answer, _ = await self._request("GET", self.root, query=query)
             page = self._checked("GET", f"?{query}", status, answer)
             try:
                 keys, token = list_page(page)
