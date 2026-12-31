@@ -197,6 +197,16 @@ async def test_the_link_reads_the_time_of_the_sending_alone(store_db: LocalStore
     assert (await records.store_link("remote")).send_bytes_per_s == pytest.approx(27 * MB)
 
 
+async def test_a_pull_is_not_slowed_by_the_import_before_it(store_db: LocalStoreDB) -> None:
+    records = InstanceState(store_db)
+    pulled = BuildObservation(
+        store_id="remote", status=BUILT, pull_bytes=295 * MB, pull_ms=60_000, receive_ms=5000, wait_ms=0
+    )
+    await records.record_build_observation(HELLO, pulled)
+
+    assert (await records.store_link("remote")).receive_bytes_per_s == pytest.approx(59 * MB)
+
+
 async def test_a_delta_says_nothing_about_the_link(store_db: LocalStoreDB) -> None:
     """Its row has the bytes of the whole path and no time of a sending. It is no old row either."""
     records = InstanceState(store_db)
@@ -222,11 +232,15 @@ async def test_a_new_machine_has_the_link_of_its_pool(store_db: LocalStoreDB) ->
 async def test_a_large_transfer_counts_after_many_small_ones(store_db: LocalStoreDB) -> None:
     """60 builds that pulled 1 kB each in 2 s, after one that pulled 1 GB in 12 s. nixidae/nixidae#2337."""
     records = InstanceState(store_db)
-    large = BuildObservation(store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000 * MB, pull_ms=12_000)
+    large = BuildObservation(
+        store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000 * MB, receive_ms=12_000, wait_ms=0
+    )
     await records.record_build_observation(HELLO, large)
     for number in range(DISPATCH_ROWS + 10):
         identity = DerivationIdentity(name=f"small-{number}", system="x86_64-linux", shape="s", keys=(), features=())
-        small = BuildObservation(store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000, pull_ms=2000)
+        small = BuildObservation(
+            store_id="remote", status=BUILT, build_ms=5, pull_bytes=1000, receive_ms=2000, wait_ms=0
+        )
         await records.record_build_observation(identity, small)
 
     link = await records.store_link("remote")

@@ -21,7 +21,6 @@ from .build_stats import (
     ExpectedBytes,
     StoreLink,
     link_speed,
-    measured_speed,
 )
 from .builder.usage import UsageSource
 from .builder_platform_tables import BuilderPlatformTables
@@ -274,7 +273,10 @@ class InstanceState:
             timed=((int(r[1]), int(r[6])) for r in rows if r[1] and r[6]),
             whole=((int(r[1]), int(r[2])) for r in rows if r[1] and r[2] and r[8] is None),
         )
-        receive_start_ms, receive_bytes_per_s = measured_speed((int(r[3]), int(r[4])) for r in rows if r[3] and r[4])
+        receive_start_ms, receive_bytes_per_s = link_speed(
+            timed=((int(r[3]), int(r[7])) for r in rows if r[3] and r[7]),
+            whole=((int(r[3]), int(r[4])) for r in rows if r[3] and r[4] and r[8] is None),
+        )
         round_trips = [int(r[5]) for r in rows[:DISPATCH_ROWS] if r[0] != 0 and r[5] is not None]
         return StoreLink(
             send_bytes_per_s=send_bytes_per_s,
