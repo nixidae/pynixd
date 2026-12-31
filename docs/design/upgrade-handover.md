@@ -314,8 +314,9 @@ Mechanics, as measured above:
 GC and the cold tier across a hand-over:
 
 - A drain stops a singleton loop between two passes, never inside one. A GC pass cut short leaves its deletes
-  half recorded. A pass in flight runs to its end.
-- A drain cancels the cold tier's uploader at once, inside an upload too. A cut upload leaves a NAR without its
+  half recorded. A pass in flight runs to its end. A drive to the target is many runs of the collector: it ends
+  after the run in progress, and its wait for the cold tier ends with the next upload.
+- A drain cancels the cold tier's uploader at once, inside an upload too; with a pass in flight, when that ends. A cut upload leaves a NAR without its
   narinfo, which no client sees, and no `PynixdHeldBy` row, so the successor queues the path again.
 - A collector runs only in a pynixd that manages its store. A draining process starts no pass, but its pass in
   flight can meet the successor's first one. The GC lock orders the two.

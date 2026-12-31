@@ -1381,7 +1381,8 @@ class Server:
         A run passes until the disk reaches the target or a pass frees nothing on disk
         (:meth:`Collector.run`), so the drive starts another only once the world changed: the cold tier
         covered what the next run would delete (:meth:`_wait_for_cover`). Without a tier the drive ends.
-        At most :attr:`gc_drive_max_runs` runs. nixidae/nixidae#1600.
+        At most :attr:`gc_drive_max_runs` runs. nixidae/nixidae#1600. A drain ends the drive after the run in
+        progress: the successor drives too.
         """
         cap = self.ctx.settings.gc_drive_max_runs
         if not await self._over_gc_target():
@@ -1390,7 +1391,7 @@ class Server:
             await self._gc_pass("watermark")
             if not await self._over_gc_target():
                 return True
-            if self.cold_uploader is None or not await self._wait_for_cover(self.cold_uploader):
+            if self.draining or self.cold_uploader is None or not await self._wait_for_cover(self.cold_uploader):
                 return False
         log.info("gc_drive_capped", cap=cap)
         return False
@@ -1426,9 +1427,12 @@ class Server:
             return False
         goal = len(pending) - len(pending) // 2
         log.info("gc_waits_for_cover", window=len(window.uncovered), covered=window.covered, pending=len(pending))
-        while uploader.queue.seen_covered(pending) < goal and uploader.queue.awaited(pending) and not uploader.stopped:
+        while uploader.queue.seen_covered(pending) < goal and uploader.queue.awaited(pending):
+            if uploader.stopped or self.draining:
+                break
             await uploader.progress()
-        return bool(window.covered or uploader.queue.seen_covered(pending)) and not uploader.stopped
+        covered = window.covered or uploader.queue.seen_covered(pending)
+        return bool(covered) and not uploader.stopped and not self.draining
 
     async def _over_gc_target(self) -> bool:
         """Continue an active drive until the local store reaches its target."""

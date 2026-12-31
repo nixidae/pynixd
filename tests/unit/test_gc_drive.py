@@ -32,6 +32,9 @@ class FakeDrive:
     ) -> None:
         self.ctx = SimpleNamespace(settings=SimpleNamespace(gc_drive_max_runs=cap))
         self.cold_uploader = None if covers is None else object()
+        self.draining = False
+        self.drains_in_run = 0
+        """The run in which a drain begins."""
         self._pressured = pressured
         self._freed = freed
         self._covers = covers or []
@@ -44,6 +47,7 @@ class FakeDrive:
     async def _gc_pass(self, reason: str) -> Any | None:
         assert reason == "watermark"
         self.runs += 1
+        self.draining = self.draining or self.runs == self.drains_in_run
         count = self._freed.pop(0)
         if count < 0:
             return None
@@ -97,6 +101,46 @@ async def test_drive_stops_at_the_cap() -> None:
     assert fake.runs == 3
 
 
+async def test_a_drain_ends_the_drive_after_the_run_in_progress() -> None:
+    """One drive went on for four runs beside the successor's, on the same paths, and held the drain for 131 s."""
+    fake = FakeDrive(pressured=[True] * 10, freed=[10] * 10, covers=[True] * 10)
+    fake.drains_in_run = 2
+    assert not await _drive(fake)
+    assert (fake.runs, fake.waits) == (2, 1)
+
+
+async def test_a_drain_ends_the_wait_for_the_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def cold_window(_self: Collector, _tier: object, _budget: int) -> ColdWindow:
+        return ColdWindow(uncovered=["a", "b", "c", "d", "e", "f"], covered=3)
+
+    monkeypatch.setattr(Collector, "cold_window", cold_window)
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (90, 100))
+    server = _over_its_target()
+    uploads = 0
+
+    class Uploader:
+        tier = object()
+        stopped = False
+
+        def __init__(self) -> None:
+            self.queue = UploadQueue()
+
+        async def urge(self, paths: list[str]) -> set[str]:
+            self.queue.add(paths)
+            return self.queue.pending(paths)
+
+        async def progress(self) -> None:
+            nonlocal uploads
+            uploads += 1
+            work = self.queue.take()
+            assert work is not None
+            self.queue.covered(work.path)
+            server.draining = True
+
+    assert not await _wait(Uploader(), server)
+    assert uploads == 1
+
+
 @pytest.mark.parametrize(("covered", "expected"), [(4, True), (0, False)])
 async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
     monkeypatch: pytest.MonkeyPatch, covered: int, expected: bool
@@ -126,13 +170,7 @@ async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
             assert paths == []
             return set()
 
-    server = SimpleNamespace(
-        ctx=SimpleNamespace(
-            settings=SimpleNamespace(gc_high_watermark=0.9, gc_cold_ahead=None),
-            local_store=_Planned(gc_target_usage=0.5),
-        )
-    )
-    assert await Server._wait_for_cover(cast(Server, server), cast("Any", Uploader())) is expected
+    assert await _wait(Uploader()) is expected
 
 
 @pytest.mark.parametrize("covers", [True, False])
@@ -180,14 +218,19 @@ async def test_an_error_in_the_cold_window_ends_the_drive_and_not_the_daemon(mon
     assert not await _wait(SimpleNamespace(tier=object()))
 
 
-async def _wait(uploader: object) -> bool:
-    server = SimpleNamespace(
+def _over_its_target() -> SimpleNamespace:
+    """What the wait for the cold tier reads of a server whose store is over its target."""
+    return SimpleNamespace(
+        draining=False,
         ctx=SimpleNamespace(
             settings=SimpleNamespace(gc_high_watermark=0.9, gc_cold_ahead=None),
             local_store=_Planned(gc_target_usage=0.5),
-        )
+        ),
     )
-    return await Server._wait_for_cover(cast(Server, server), cast("Any", uploader))
+
+
+async def _wait(uploader: object, server: SimpleNamespace | None = None) -> bool:
+    return await Server._wait_for_cover(cast(Server, server or _over_its_target()), cast("Any", uploader))
 
 
 class _Polled(Exception):
