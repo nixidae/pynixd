@@ -23,6 +23,7 @@ part with `--section`, which you can repeat:
 | `provisioning` | the machines that pynixd started |
 | `gc` | the collector: how full the store is, its limits, and its last pass |
 | `loop` | the longest time that pynixd answered nobody: lately, and since the start |
+| `database` | who has a connection of the store database now, or the turn to write (`kind` is `write`), and how many wait |
 | `benchmark` | the memory of the pynixd process |
 
 `--federated` also asks the other pynixd instances. Only a user that Nix trusts

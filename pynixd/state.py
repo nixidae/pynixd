@@ -29,11 +29,13 @@ from .state_models import (
     Benchmark,
     BuildRow,
     ClientRow,
+    DatabaseRow,
     DeferredOptimiseRow,
     ExperimentRow,
     GCLastRow,
     GCRunRow,
     GCSection,
+    HolderRow,
     LimitRow,
     LoopRow,
     PoolRow,
@@ -81,6 +83,7 @@ def collect(ctx: PynixdContext, wants: list[str] | None = None) -> StateReport:
         provisioning=_provisioning_section(ctx) if "provisioning" in wanted else None,
         gc=_gc_section(ctx) if "gc" in wanted else None,
         loop=_loop_section(ctx) if "loop" in wanted else None,
+        database=_database_section(ctx) if "database" in wanted else None,
     )
 
 
@@ -342,6 +345,23 @@ def _loop_section(ctx: PynixdContext) -> LoopRow:
         lifetime_max_s=round(monitor.lifetime_max, 3),
         lifetime_max_at=monitor.lifetime_max_at,
     )
+
+
+def _database_section(ctx: PynixdContext) -> list[DatabaseRow]:
+    """Who has the connections of each store's database, and the turn to write. It asks the database nothing."""
+    return [
+        DatabaseRow(
+            store=str(store_id),
+            kind=kind,
+            slots=slots.size,
+            in_use=slots.in_use,
+            waiting=slots.waiting,
+            longest_wait_s=round(slots.longest_wait_s(), 1),
+            holders=[HolderRow(who=who, held_s=round(held_s, 1)) for who, held_s in slots.holders()],
+        )
+        for store_id, store in ctx.stores.items()
+        for kind, slots in store.database_queues.items()
+    ]
 
 
 def _experiments_section(ctx: PynixdContext) -> list[ExperimentRow]:

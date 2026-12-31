@@ -25,6 +25,7 @@ KNOWN_SECTIONS: tuple[str, ...] = (
     "provisioning",
     "gc",
     "loop",
+    "database",
 )
 """Section names :func:`pynixd.state.collect` answers. New sections extend this tuple."""
 
@@ -225,6 +226,26 @@ class LoopRow(_Model):
     """When that stall ended, wall clock."""
 
 
+class HolderRow(_Model):
+    who: str
+    """The write or the read, and the function that wants it."""
+    held_s: float
+
+
+class DatabaseRow(_Model):
+    """One queue of a store's SQLite database (:attr:`LocalStoreDB.queues <pynixd_store.local_store_db.LocalStoreDB.queues>`)."""
+
+    store: str
+    kind: str
+    """``pool``: the connections. ``write``: the turn to write."""
+    slots: int
+    in_use: int
+    waiting: int
+    longest_wait_s: float
+    holders: list[HolderRow] = []
+    """Who has a slot now, the longest first."""
+
+
 class ExperimentRow(_Model):
     """One experiment a store has turned on (``pynixd/experiments.py``)."""
 
@@ -372,6 +393,7 @@ class StateReport(_Model):
     provisioning: list[ProvisionedRow] | None = None
     gc: GCSection | None = None
     loop: LoopRow | None = None
+    database: list[DatabaseRow] | None = None
     federated: dict[str, FederatedError | StateReport] | None = None
     """Each other store's answer. :class:`FederatedError` first: with unknown keys
     ignored, ``{"error": ...}`` would also parse as an empty report."""

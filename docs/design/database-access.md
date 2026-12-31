@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28. Steps 1, 2.1, 2.4 and 3 are built, and the first limit of 2.2. The rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1, 2.1, 2.2, 2.4 and 3 are built. 2.3 and 4 are not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -150,7 +150,7 @@ connection, then the write lock. So at most one connection of the pool waits for
 
 **2.2 Limits and reports.** Built: 120 s for a read's slot, and `close` gives an error at once to all who wait for a slot (`DatabaseSlots.close`).
 A slot that is held for over 10 s gets the log line `db_slots_held` every 10 s, also when nobody waits. A write has its own name there, in
-`db_slots_waited_for` and in each error. Not built: the holders in `pynixd state`.
+`db_slots_waited_for` and in each error. `pynixd state --section database` shows the holders of this moment, and asks the database nothing for it.
 
 Built: the last flush has 30 s in all, not 30 s for each of three tries, and the rows of nixidae/nixidae#2371 are in it
 (`LocalStoreDB.close`). Its writes give up after 28 s, so their error still names who has the lock. When the 30 s are over, the log says

@@ -14,6 +14,7 @@ from pynixd_store.content import dump_tree
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import DatabaseError, LocalStoreDB
 
+from .. import metrics
 from ..exceptions import BackendError, CacheFault
 from ..serde import Realisation, StorePath
 from .abilities import LocalFSStore
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.db_slots import DatabaseSlots
     from pynixd_store.drv_parser import Derivation
 
     from ..config import LocalStoreSubstituterSpec
@@ -60,7 +62,12 @@ class LocalStoreSubstituter(NativeStore, LocalFSStore):
         if not db.active:
             raise BackendError(f"pynixd: store {self.store_id} has no database that pynixd can read")
         self.engine.db = db
+        metrics.STORE_DATABASES.register(self.store_id, db)
         self._started = True
+
+    @property
+    def database_queues(self) -> dict[str, DatabaseSlots]:
+        return self.engine.db.queues
 
     async def close(self) -> None:
         await self.engine.db.close()

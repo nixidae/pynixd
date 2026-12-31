@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.background_sync import SyncState
+    from pynixd_store.db_slots import DatabaseSlots
     from pynixd_store.deferred_optimise import OptimiseProgress
     from pynixd_store.drv_hash import OutputHashes
     from pynixd_store.drv_parser import Derivation
@@ -258,6 +259,11 @@ class Store(ABC):
     def sync_state(self) -> SyncState | None:
         """How the store syncs its new paths; ``None`` for a store that writes no files here."""
         return None
+
+    @property
+    def database_queues(self) -> dict[str, DatabaseSlots]:
+        """What callers of the store's SQLite database wait for, by kind; empty for a store that pynixd reads no such file of."""
+        return {}
 
     @property
     def features(self) -> AbstractSet[str]:

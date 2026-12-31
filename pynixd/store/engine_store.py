@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
     from pynixd_store.collect import OnDelete
+    from pynixd_store.db_slots import DatabaseSlots
     from pynixd_store.deferred_optimise import OptimiseProgress
     from pynixd_store.drv_hash import OutputHashes
     from pynixd_store.drv_parser import Derivation
@@ -245,6 +246,10 @@ class EngineStore(Store):
         if not self.engine.keeps_files:
             return None
         return SyncState(configured=self._sync, steps=self.engine.background_sync)
+
+    @property
+    def database_queues(self) -> dict[str, DatabaseSlots]:
+        return self.engine.db.queues
 
     @property
     def local_builder(self) -> NoDaemonStore | None:

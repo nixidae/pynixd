@@ -27,6 +27,7 @@ from pynixd.config import LocalSocketStoreSpec
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde import BuildMode, BuildPathsRequest
 from pynixd.serde.auth import Role
+from pynixd.state import collect
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store import db_slots
 from pynixd_store.database import DatabaseBusy, DatabaseError
@@ -470,6 +471,37 @@ async def test_the_pool_counts_a_real_read(db: LocalStoreDB) -> None:
         assert slots.in_use == 1
         assert await session.fetchone("SELECT 1") is not None
     assert await _is_unused(slots)
+
+
+async def test_the_state_names_the_holders_and_needs_no_slot(db: LocalStoreDB, tmp_path: Path) -> None:
+    store = LocalEngineStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path))
+    store.engine.db = db
+    ctx = cast("PynixdContext", SimpleNamespace(stores={store.store_id: store}))
+    backend = sqlite_backend(db)
+    done = anyio.Event()
+
+    async def a_client() -> None:
+        async with db.transaction("the_write"):
+            await done.wait()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(a_client)
+        await anyio.wait_all_tasks_blocked()
+        while not backend.slots.in_use:
+            await anyio.sleep(0.01)
+        for _ in range(backend.slots.size - 1):
+            tg.start_soon(a_long_pass, backend.slots, done)
+        tg.start_soon(a_short_read, backend.slots)
+        while not backend.slots.waiting:
+            await anyio.sleep(0.01)
+        rows = collect(ctx, ["database"]).database
+        done.set()
+    assert rows is not None
+    pool, write = rows
+    assert (pool.store, pool.kind, pool.in_use, pool.waiting) == ("local", "pool", pool.slots, 1)
+    assert [row.who for row in pool.holders[1:]] == ["a_long_pass"] * (pool.slots - 1)
+    assert (write.kind, write.slots, write.in_use, write.waiting) == ("write", 1, 1, 0)
+    assert [row.who for row in write.holders] == ["the_write for " + a_client.__qualname__]
 
 
 @pytest.mark.parametrize("kind", ["pool", "write"])
