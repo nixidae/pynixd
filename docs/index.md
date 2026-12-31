@@ -105,6 +105,7 @@ design/builder-version
 design/derivation-hash-table
 design/liveness
 design/placement-spans
+design/writer-cache
 design/plugins
 design/rules
 design/build-terms
