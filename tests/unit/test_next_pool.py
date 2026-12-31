@@ -263,7 +263,7 @@ class World:
         )
         self.provisioner.attach()
 
-    async def _remove(self, store_id: StoreId) -> None:
+    async def _remove(self, store_id: StoreId, _drain_timeout: float) -> None:
         del store_id
 
     async def want(

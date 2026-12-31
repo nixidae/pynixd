@@ -139,6 +139,8 @@ class Builder:
         self.builds_here = builds_here
         self.draining = False
         """No new build goes here: a drain before removal, or a single-use machine after its build."""
+        self.used = False
+        """A single-use machine that got its build."""
         self.disk_full_until = 0.0
         """Until when a build failed here for want of disk; read when no disk sample is known."""
         self.setup_seconds: float | None = None
@@ -669,8 +671,9 @@ class RemoteBuild[T: Talks, L: Answers]:
                         f" {error_text(e)}"
                     ) from e
                 if target.link_lost:
-                    # The outputs are gone with the machine, so another one builds them.
-                    raise BuilderGone(
+                    # The outputs are gone with the machine, so another one builds them. Not `BuilderGone`, which rules the
+                    # store out for the build: this can be one of many pods, or a builder that comes back.
+                    raise InfrastructureError(
                         f"{target.store_id} went away before pynixd had the outputs of the build: {error_text(e)}"
                     ) from e
                 return RemoteOutcome(resp, log_file, pull_error=e)

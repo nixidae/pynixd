@@ -1,6 +1,6 @@
 # A rented machine learns that it ends
 
-Status (2026-12-31): reviewed twice. Steps 1 and 2 are built. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
+Status (2026-12-31): reviewed twice, and all three steps are built. No real notice of AWS has reached it yet. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
 
 AWS takes a spot machine back when it wants to, and says so two minutes before. This page says what the machine and its controller do in these two minutes,
 and what happens when nobody said anything.
@@ -52,7 +52,7 @@ So a chain of lost outputs repairs itself from the bottom, and what is still the
 
 - **Only for a path that a machine held** (`DeferredPath.held_by`). A path that a cache no longer serves fails as today.
 - **Three times at most** for each goal. Then it fails as today, with the reason.
-- **The client reads why**: `pynixd: aws-arm-big-s3-1a2b is gone, and with it the output of 'engine'; building it again`.
+- **The client reads why**: `pynixd: aws-arm-big-s3-1a2b went away with outputs of 'engine'; building them again`.
 - The second build does not join the first one: `BuildQueue.enqueue` joins no build that has ended.
 - No goal waits for a build slot while it repairs: the failed build has given its slot back.
 - The failure of the first try does not stop the request. The queue ends a request without `keep-going` at its first failed build, and would cancel the repair.
@@ -88,11 +88,12 @@ A small task on the machine, `EndNotice` (`pynixd/end_notice.py`), reads the met
 - It keeps the first notice. AWS says a wall-clock time, and the task turns it into the seconds that are left. When the time is not readable, it counts as 120 s from now.
 - When the metadata service does not answer, it logs that once and goes on. The controller still asks AWS, as today.
 - pynixd runs as root there, and only root reaches the metadata service.
-- The address is a setting of the builder, `end_notice_url`, so a test can give another one.
+- The address is a setting of the builder, `end_notice_url`, so a test can give another one. A builder with the setting looks without a lease.
+- A notice never says more than 120 s, as AWS gives no more: the clock of the machine may be wrong.
 
 **Each health sample gets `ends_in`**: the seconds that are left, or nothing. A sample goes every 2 s, so the controller knows after about 4 s. Seconds and not a time, so the two clocks need not agree.
 
-**The uploads start at once.** `Housekeeping.turn` waits for nothing once there is a notice: not for the 5 s, and not for a build. Under a notice the outputs of all builds go before the inputs of any. An upload that the end cuts
+**The uploads start at once.** `Housekeeping.turn` waits for nothing once there is a notice: not for the 5 s, and not for a build. Under a notice the outputs of all builds go before the inputs of any: inputs that are on their way stop for them, and start again after. An upload that the end cuts
 leaves nothing that counts: a multipart upload that did not end is no object, and the bucket deletes its parts after a day. A collection or a listing, which step 2 of [](shared-pool-store.md) brings, does not start.
 
 **A pool with a kept volume** stays as it is: its watcher powers off within 5 s, so that `/nix` is clean at the next start. It gets section 1, and what the controller can do in that time.
@@ -166,7 +167,7 @@ Each step is of use alone.
 
 ## Findings
 
-Two reviews on 2026-12-31, both with evidence from the code: one by a reader who was new to it, one by the session that works on the scheduler.
+Two reviews of the design on 2026-12-31, both with evidence from the code: one by a reader who was new to it, one by the session that works on the scheduler. A third one read the code of steps 2 and 3.
 
 | Finding | Answer |
 | --- | --- |
@@ -183,4 +184,6 @@ Two reviews on 2026-12-31, both with evidence from the code: one by a reader who
 | Kubernetes and NoMac have notices, and there nothing is free | a property of the provider |
 | The estimate from AWS can be later than the real end | the earliest counts |
 | The unfinished tree costs more than it gives | left out |
+| Code: a lost pull ruled out all build pods for the build; a small output of a large library stayed behind; a single-use machine that was only draining counted as used, so its pool had no pause; a machine that joined with a notice got builds; one list that failed made pynixd end a free machine; a step waited for a machine that was gone | fixed, each with a test |
+| Code: a machine whose clock runs ahead ends its builds early | accepted. It costs a build that runs again, and AWS gives its machines the time |
 | AWS can refuse the next machine while the old one counts against the account's limit | open: read the limit for the large types. Nothing here depends on it |

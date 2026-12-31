@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
 
     from .config import PynixdSettings
+    from .end_notice import EndNotice
     from .health import LoopLagMonitor
     from .housekeeping import Housekeeping
     from .placement import StartFailure
@@ -134,6 +135,8 @@ class PynixdContext:
     """Set by :meth:`Server.leave`: this process takes no new work and ends."""
     housekeeping: Housekeeping | None = None
     """What this machine does for its pool after its builds; :class:`Server` sets it on a machine with a bucket."""
+    end_notice: EndNotice | None = None
+    """When the provider of this machine ends it; :class:`Server` sets it on a machine that dials a controller."""
     gc_activity: GCActivity = field(default_factory=GCActivity)
     """What the collector does now and did last, for ``pynixd state``."""
     loop_lag: LoopLagMonitor | None = None

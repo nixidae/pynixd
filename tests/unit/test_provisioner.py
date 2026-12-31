@@ -132,6 +132,8 @@ class _World:
         self.provider = provider
         self.now = 1000.0
         self.removed: list[StoreId] = []
+        self.waits: list[float] = []
+        """How long each removal waits for the builds there."""
         settings = ProvisioningSettings(
             owner="controller",
             acceptor_host="10.0.0.1",
@@ -171,8 +173,9 @@ class _World:
             enforce_sandbox=enforce_sandbox,
         )
 
-    async def _remove(self, store_id: StoreId) -> None:
+    async def _remove(self, store_id: StoreId, drain_timeout: float) -> None:
         self.removed.append(store_id)
+        self.waits.append(drain_timeout)
 
     async def wait_for(self, name: str, features: str = "", request_id: int = 7) -> None:
         request = BuildDerivationRequest(
@@ -896,9 +899,31 @@ async def test_a_machine_whose_notice_comes_as_it_registers_drains_once_it_has_a
         await world.provisioner.step()
         assert case.drains == []
         case.adds_its_store()
+        builder = world.scheduler.stores[case.store_id]
+        assert not builder.draining
+        world.provisioner._joined_store(builder)
+        assert builder.draining, "before the first pass"
         await world.provisioner.step()
         assert world.scheduler.stores[case.store_id].draining
     assert len(case.drains) == 1
+
+
+async def test_a_single_use_machine_that_only_drains_did_not_do_its_job(world: _World) -> None:
+    """Else its end would count as a good one, and a pool whose machines all go would never pause."""
+    world.scheduler.single_use = lambda store: store.pool == "arm"
+    case = await _Noticed.of(world)
+    case.is_told(120)
+    async with world.provisioner.tasks():
+        await world.provisioner.step()
+    builder = world.scheduler.stores[case.store_id]
+    assert builder.draining
+    assert not world.provisioner._used(case.store_id)
+
+    async with anyio.create_task_group() as workers:
+        world.scheduler._workers = workers
+        world.scheduler._spawn_worker(await world.want("3", seconds=1), builder)
+        workers.cancel_scope.cancel()
+    assert world.provisioner._used(case.store_id)
 
 
 async def test_the_pool_s_large_results_are_left_to_its_bucket(working: _Working) -> None:
@@ -912,6 +937,52 @@ async def test_the_pool_s_large_results_are_left_to_its_bucket(working: _Working
     assert case.brings == [(case.store_id, 1000)]
 
 
+@pytest.mark.parametrize("state", list(HousekeepingState))
+async def test_the_word_of_the_machine_drains_it_at_once(working: _Working, state: HousekeepingState) -> None:
+    """Also while it works: that sample says no news of the work. And the provider's list has no notice yet."""
+    world = working.world
+    [machine] = world.provider.machines_.values()
+    case = _Noticed(world, machine, working.machine.store_id)
+    case.records()
+    case.adds_its_store()
+
+    def says(ends_in: float | None) -> None:
+        for listener in tuple(working.machine.sample_listeners):
+            listener(SystemHealth(housekeeping=state, ends_in=ends_in))
+
+    says(100)
+    assert world.scheduler.stores[case.store_id].draining
+    async with world.provisioner.tasks():
+        await world.provisioner.step()
+        case.is_told(120)
+        await world.provisioner.step()
+        says(None)
+        await world.provisioner.step()
+    [(_, until)] = case.drains
+    assert until.deadline == pytest.approx(anyio.current_time() + 90, abs=5)
+    [shown] = [row for row in world.provisioner.report() if row.store == case.store_id]
+    assert shown.notice_s == 100
+
+
+@pytest.mark.parametrize("looks", [None, "ec2"])
+async def test_the_lease_says_where_the_machine_finds_its_notice(
+    world: _World, monkeypatch: pytest.MonkeyPatch, looks: str | None
+) -> None:
+    launch = world.provider.launch
+
+    async def launched(template: str, tags: Mapping[str, str], user_data: str) -> Machine:
+        return dataclasses.replace(await launch(template, tags, user_data), end_notice=looks)
+
+    monkeypatch.setattr(world.provider, "launch", launched)
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [machine] = world.provider.machines_.values()
+    joined = await world.provisioner.join(world.ticket(machine.provider_id).token)
+    assert joined is not None
+    assert joined.lease is not None
+    assert joined.lease.end_notice == looks
+
+
 async def test_the_first_machine_that_is_taken_back_gives_the_pool_no_pause(world: _World) -> None:
     case = await _Noticed.of(world)
     world.now += 1
@@ -923,6 +994,7 @@ async def test_the_first_machine_that_is_taken_back_gives_the_pool_no_pause(worl
         case.is_told(0, state=MachineState.ENDED)
         await world.provisioner.step()
         assert await case.reasons() == ["interrupted"]
+        assert world.waits == [0.0], "the step waits for a machine that is gone"
         assert not world.provisioner._cooling(world.now)
 
 
@@ -956,14 +1028,24 @@ async def test_a_pool_whose_machines_are_all_taken_back_pauses(world: _World) ->
                 world.now += 5
 
 
+async def _refuses(_tags: Mapping[str, str]) -> list[Machine]:
+    raise ProviderError("throttled")
+
+
+@pytest.mark.parametrize("list_fails", [False, True])
 @pytest.mark.parametrize(("told", "free", "ends"), [(True, True, False), (True, False, True), (False, True, True)])
 async def test_a_lost_line_ends_no_machine_that_aws_ends_for_nothing(
-    world: _World, told: bool, free: bool, ends: bool
+    world: _World, monkeypatch: pytest.MonkeyPatch, told: bool, free: bool, ends: bool, list_fails: bool
 ) -> None:
     case = await _Noticed.of(world)
     case.is_told(120 if told else None, free=free)
     async with world.provisioner.tasks():
         await world.provisioner.step()
+        if list_fails:
+            monkeypatch.setattr(world.provider, "machines", _refuses)
+            await world.provisioner.step()
+            [held] = [one for _, one in world.provisioner._seen if one.store_id == case.store_id]
+            assert held.free_when_interrupted is free, "`decide` reads it"
         await world.provisioner.left(case.store_id)
         assert (world.provider.terminated == [case.machine.provider_id]) is ends
         if ends:

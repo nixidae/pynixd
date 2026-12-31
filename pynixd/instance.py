@@ -58,6 +58,7 @@ from .config import (
 )
 from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT, STORE_START_LIMIT
 from .context import PynixdContext, StoreStart
+from .end_notice import EndNotice
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import vouched_outputs
 from .gc import Collector, cold_tier_of, store_usage
@@ -1832,6 +1833,11 @@ class Server:
                 )
             for registration in s.reverse_initiators:
                 sandbox.register_labels(registration.offered_features)
+        if dials := [one for one in s.reverse_initiators if one.enabled]:
+            url = next((one.end_notice_url for one in dials if one.end_notice_url is not None), None)
+            self.ctx.end_notice = EndNotice(url)
+            if self.ctx.housekeeping is not None:
+                self.ctx.end_notice.listeners.append(self.ctx.housekeeping.machine_ends)
         if isinstance(local_store, EngineStore):
             if local_store.postgres is not None:
                 # psycopg takes 0.14 s to load, which the event loop would wait for.
@@ -1950,6 +1956,8 @@ class Server:
         if self.ctx.housekeeping is not None:
             # Ends before the database closes, and after the builds.
             self._singleton_loops.spawn(self.ctx.housekeeping.run)
+        if self.ctx.end_notice is not None:
+            self._singleton_loops.spawn(self.ctx.end_notice.run)
         self._spawn(self.loop_lag.run)
         self._spawn(self.worker_threads.run)
         self._spawn(self.worker_thread_use.run)

@@ -137,6 +137,12 @@ def _held_there(build: QueuedBuild, store_id: StoreId) -> dict[StorePath, int]:
     }
 
 
+def _largest_output(build: QueuedBuild, held: Mapping[StorePath, int]) -> int:
+    """The size of the largest of *held* that *build* made: the others are what its outputs refer to."""
+    made = {StorePath(str(path)) for path in build.request.derivation.output_paths().values() if path}
+    return max((size for path, size in held.items() if path in made), default=0)
+
+
 def waits_on_nested(builds: Iterable[QueuedBuild]) -> set[BuildId]:
     """The running builds that wait on a nested build not yet done: their slot is free (nixidae/nixidae#1576).
 
@@ -708,7 +714,7 @@ class Scheduler:
     async def bring_held(self, store_id: StoreId, smaller_than: int | None) -> None:
         """Pull what builds left on *store_id*, whose machine goes soon, and hold it here until no request needs it.
 
-        The smallest first, and what a build leaves there later too. *smaller_than*: not the outputs of a build with a path
+        The smallest first, and what a build leaves there later too. *smaller_than*: not the outputs of a build with one
         of this many bytes or more, which the machine puts into the bucket of its pool. A failed pull is only logged: a
         request that then misses an output builds it again (``docs/design/end-notice.md``). Returns once the store is gone
         and no request needs what it held.
@@ -725,7 +731,7 @@ class Scheduler:
                     for build in self.queue.queue
                     if build.build_id not in tried
                     and (held := _held_there(build, store_id))
-                    and (smaller_than is None or max(held.values()) < smaller_than)
+                    and (smaller_than is None or _largest_output(build, held) < smaller_than)
                 ]
                 if not there:
                     await changed.wait()
@@ -1015,7 +1021,7 @@ class Scheduler:
             raise RuntimeError("builds run only inside Scheduler.workers")
         if self.single_use(store):
             # Here, with no await since the placer chose it: the next placement in this pass skips the store.
-            store.draining = True
+            store.draining = store.used = True
         scope = anyio.CancelScope()
         build.worker = scope
         self.pool_build(store.store_id, 1)

@@ -15,6 +15,7 @@ lives until someone deletes it (``docs/design/remembered-store.md``).
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import itertools
@@ -32,6 +33,7 @@ from botocore.parsers import create_parser
 from botocore.serialize import create_serializer
 from botocore.session import Session
 
+from ..end_notice import EC2
 from .provider import OWNER_TAG, Machine, MachineState, NoCapacity, NotFound, ProviderError, StillHeld
 
 if TYPE_CHECKING:
@@ -541,14 +543,15 @@ class Ec2Provider:
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
         spec = self._template(template)
         if spec.store_volume is None or not spec.store_volume.keep:
-            return await self._run(spec, tags, user_data)
+            return dataclasses.replace(await self._run(spec, tags, user_data), end_notice=EC2)
+        # One with a kept volume powers off at the notice (:func:`store_install_flags`), and says nothing before.
         volume_id, zone = await self._store_volume(template, spec, tags)
         try:
             return await self._run(spec, tags, user_data, volume_id, zone)
         except NoCapacity as error:
             # Version 1: no wait for the volume's zone. A fresh store builds; it only lacks what the volume keeps.
             log.info("store_volume_skipped", template=template, volume=volume_id, zone=zone, error=str(error))
-            return await self._run(spec, tags, user_data)
+            return dataclasses.replace(await self._run(spec, tags, user_data), end_notice=EC2)
 
     async def _run(
         self,

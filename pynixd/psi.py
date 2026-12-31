@@ -218,6 +218,8 @@ class SystemHealth:
     """Whether the host still works for its pool after its builds; ``None``: its controller does not wait for that."""
     housekeeping_said: str = ""
     """What the last housekeeping did, for the log of the controller."""
+    ends_in: float | None = None
+    """The seconds until the host's provider ends it (:mod:`pynixd.end_notice`). Not a time: two clocks need not agree."""
     timestamp: float = field(default_factory=time.monotonic)
 
     @property

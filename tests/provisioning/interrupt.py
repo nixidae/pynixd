@@ -52,6 +52,6 @@ async def test(vms: Machines) -> None:
     states = {one["id"]: one["state"] for one in await pool_instances(controller)}
     assert states[first["id"]] == "terminated", states
     *_, interrupted, replacement = await rows(controller)
-    assert interrupted["endReason"] in ("gone", "disconnected"), interrupted
+    assert interrupted["endReason"] == "interrupted", interrupted
     assert replacement["storeId"] is not None, replacement
     print(f"[test] {interrupted['id']} ended as {interrupted['endReason']}; {replacement['id']} built it")

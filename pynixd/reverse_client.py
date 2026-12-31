@@ -25,6 +25,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 
 from . import wire
 from .config import ReverseInitiatorSettings, ScheduleMode
+from .end_notice import EC2
 from .hangup import ssh_hangup
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
@@ -331,9 +332,12 @@ class ReverseInitiator:
             idle_seconds=lease.idle_seconds,
             boot_seconds=lease.boot_seconds,
             housekeeping_seconds=lease.housekeeping_seconds,
+            end_notice=lease.end_notice,
         )
         if self._ctx.housekeeping is not None:
             self._ctx.housekeeping.allowed = bool(lease.housekeeping_seconds)
+        if self._ctx.end_notice is not None and lease.end_notice == EC2:
+            self._ctx.end_notice.look()
         if self._settings.idle_lease is not None:
             try:
                 await write_lease(anyio.Path(self._settings.idle_lease), lease)

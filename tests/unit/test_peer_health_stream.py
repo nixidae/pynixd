@@ -51,7 +51,7 @@ async def _ctx(local: Any, client: Client, interval_ms: int) -> Any:
     request = PynixdHostHealthStreamRequest(interval_ms=interval_ms)
     await request.to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION))
     proxy = SimpleNamespace(
-        ctx=SimpleNamespace(leaving=anyio.Event(), housekeeping=None),
+        ctx=SimpleNamespace(leaving=anyio.Event(), housekeeping=None, end_notice=None),
         r=BytesReader(writer.get_bytes()[8:], "test"),
         version=PROTOCOL_VERSION,
         standard_features=frozenset(),
@@ -164,8 +164,24 @@ async def test_a_machine_says_what_it_does_after_its_builds(tmp_path: Path) -> N
     ]
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("ends_in", [None, 97.5])
+async def test_a_machine_says_when_its_provider_ends_it(tmp_path: Path, ends_in: float | None) -> None:
+    local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
+    client = Client(wanted=1)
+    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx.proxy.ctx.end_notice = SimpleNamespace(ends_in=ends_in)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
+        with anyio.fail_after(5):
+            await client.done.wait()
+        tg.cancel_scope.cancel()
+    assert client.samples[0].ends_in == ends_in
+
+
 def test_an_older_controller_reads_the_sample_of_a_newer_machine() -> None:
-    assert HEALTH_JSON.validate_json('{"load1": 0.5, "a_later_field": "x"}').housekeeping is None
+    older = HEALTH_JSON.validate_json('{"load1": 0.5, "a_later_field": "x"}')
+    assert (older.housekeeping, older.ends_in) == (None, None)
 
 
 @pytest.mark.anyio

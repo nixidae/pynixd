@@ -2110,6 +2110,9 @@ class ReverseInitiatorSettings(BaseModel):
     docs/design/reserved-nodes.md."""
     idle_lease: Path | None = None
     """Where the :class:`Lease` a controller sends at registration goes, for the idle guard. ``None``: nowhere."""
+    end_notice_url: str | None = None
+    """An EC2 metadata service that says when this machine ends (:mod:`pynixd.end_notice`). ``None``: EC2's own, once the
+    controller says in the lease that this is a machine of EC2."""
     keepalive_interval: float = Field(default=SSH_KEEPALIVE_INTERVAL, gt=0)
     """Seconds between two SSH keepalives on the link to the controller."""
     keepalive_count_max: int = Field(default=SSH_KEEPALIVE_COUNT_MAX, ge=1)

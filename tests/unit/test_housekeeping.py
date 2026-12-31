@@ -137,6 +137,51 @@ async def test_the_work_goes_aside_for_a_new_build(monkeypatch: pytest.MonkeyPat
     assert rented.machine.cache.events == [*_written("libc"), *_written("rust")]
 
 
+async def test_a_machine_that_ends_waits_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(housekeeping, "START_SECONDS", 3600.0)
+    rented = _Rented(_Machine(monkeypatch, CLOSURE, there={"libc", "tool"}))
+    async with _running(rented):
+        await rented.build("big")
+        rented.work.build_began()
+        await anyio.wait_all_tasks_blocked()
+        assert rented.machine.cache.events == []
+        rented.work.machine_ends()
+        await rented.done()
+    assert rented.machine.cache.events == _written("big"), "beside the build that runs"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["the results wait", "the results come later"])
+async def test_on_a_machine_that_ends_the_results_go_before_all_inputs(
+    monkeypatch: pytest.MonkeyPatch, later: bool
+) -> None:
+    """The notice comes, or the build ends, while the inputs of another build are on their way. They start again."""
+    rented = _Rented(_Machine(monkeypatch, [*INPUTS, _info("big", LARGE), _info("big2", LARGE)]))
+    reached, first = anyio.Event(), True
+
+    async def slow(name: str) -> None:
+        nonlocal first
+        if name == "source" and first:
+            first = False
+            reached.set()
+            await anyio.sleep_forever()
+
+    rented.machine.cache.slow = slow
+    async with _running(rented):
+        await rented.build("big", inputs=("source",))
+        if later:
+            rented.work.machine_ends()
+        else:
+            await rented.build("big2")
+        with anyio.fail_after(10):
+            await reached.wait()
+        if later:
+            await rented.build("big2")
+        else:
+            rented.work.machine_ends()
+        await rented.done()
+    assert rented.machine.cache.events == [*_written("big"), *_written("big2"), *_written("source")]
+
+
 async def test_the_results_of_one_build_go_aside_too(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(large_results, "UPLOADS_AT_ONCE", 1)
     rented = _Rented(_Machine(monkeypatch, CLOSURE[:3]))

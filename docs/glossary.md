@@ -164,6 +164,9 @@ An instance's boot time is the time from its launch to its registration, as the 
 ### Housekeeping
 What a rented machine does for its pool after its builds: today it writes large results and inputs into the bucket (`pynixd/housekeeping.py`). It starts 5 seconds after the last build and goes aside for a new one, so no build waits for it. The machine's health samples say `working` or `done`, and the provisioner keeps the machine until it is done, for at most the pool's `housekeeping_seconds` (`Held.works_until`). `docs/design/shared-pool-store.md`.
 
+### End notice
+What the provider of a rented machine says before it takes the machine back: on EC2 two minutes before, in the metadata service of the machine, which reads it every 2 seconds (`pynixd/end_notice.py`). The machine passes it on in each health sample (`ends_in`), and starts its uploads at once. The provisioner gives the machine no new build, and brings here the outputs that only it holds. `docs/design/end-notice.md`.
+
 ### Idle guard
 The program on a builder that ends it when its controller does not (`nix/installer/idle_guard.py`). A systemd timer runs it each minute, and it powers the machine off after a quiet spell. In a GitHub Actions job it ends the job instead. A builder is quiet when no build process runs, its pynixd serves no operation, no session holds a temporary root, and the store database does not change. An operation that only watches the machine, such as the controller's health stream, does not count (`watching` in `pynixd state --section clients`). Before a lease arrives, the limit is the template's `idle_poweroff`, or `idle_seconds` for GitHub Actions.
 

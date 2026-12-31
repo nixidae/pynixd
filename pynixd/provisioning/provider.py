@@ -37,6 +37,9 @@ class Machine:
     """When an interruption ends it, in seconds since the epoch."""
     free_when_interrupted: bool = False
     """The provider takes less, or nothing, for a machine that it ends itself: with a notice, leave the end to it."""
+    end_notice: str | None = None
+    """What a launch answers: where the machine itself finds its notice (:attr:`Lease.end_notice
+    <pynixd.provisioning.ticket.Lease.end_notice>`)."""
     error: str | None = None
     billed: bool = False
     """Ended for builds, and still costing: a stopped EC2 instance keeps its root volume until it is terminated."""

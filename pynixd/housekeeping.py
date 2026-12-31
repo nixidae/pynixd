@@ -8,7 +8,7 @@ aside for a new build, and the controller keeps the machine until a sample of it
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -36,7 +36,7 @@ NOTE_SECONDS: Final = 10.0
 """What the note of a build may take. The build waits for it, and a temporary root waits for a collector that runs."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True, eq=False)
 class _Note:
     """What one build left."""
 
@@ -44,6 +44,8 @@ class _Note:
     inputs: set[StorePath]
     roots: TempRoots
     """Holds both until the work is done."""
+    outputs_done: bool = False
+    said: list[str] = field(default_factory=list)
 
 
 class Housekeeping:
@@ -61,6 +63,19 @@ class Housekeeping:
         self._builds = 0
         self._last_end = -START_SECONDS
         self._changed = anyio.Event()
+        self._ends = False
+        """The machine goes soon: nothing waits, and the results of all builds go before the inputs of any."""
+        self._inputs_at_work: anyio.CancelScope | None = None
+
+    def machine_ends(self) -> None:
+        self._ends = True
+        self._results_first()
+        self._tell()
+
+    def _results_first(self) -> None:
+        """On a machine that ends, results that wait stop an upload of inputs. It starts again after them."""
+        if self._ends and self._inputs_at_work is not None and any(not note.outputs_done for note in self._notes):
+            self._inputs_at_work.cancel()
 
     @property
     def state(self) -> HousekeepingState | None:
@@ -102,6 +117,7 @@ class Housekeeping:
                 self.said = ""
             self._notes.append(_Note(outputs, inputs, roots))
             noted = True
+            self._results_first()
             self._tell()
         finally:
             if not noted:
@@ -113,29 +129,41 @@ class Housekeeping:
             while True:
                 while not self._notes:
                     await self._changed.wait()
-                await self._work(self._notes[0])
+                await self.turn()
+                await self._work(self._next())
         finally:
             while self._notes:
                 await _release(self._notes.popleft().roots)
 
+    def _next(self) -> _Note:
+        waiting = (note for note in self._notes if not note.outputs_done)
+        return next(waiting, self._notes[0]) if self._ends else self._notes[0]
+
     async def _work(self, note: _Note) -> None:
-        said: list[str] = []
+        """Upload the results that *note* names, or its inputs once those are done."""
 
         async def say(text: str) -> None:
-            said.append(text.removeprefix("pynixd: ").strip())
+            note.said.append(text.removeprefix("pynixd: ").strip())
 
-        await self.turn()
-        await self._results.publish(note.outputs, say, self.turn)
-        if note.inputs:
-            await self._results.publish_inputs(note.inputs, say, self.turn)
+        if not note.outputs_done:
+            await self._results.publish(note.outputs, say, self.turn)
+            note.outputs_done = True
+            if note.inputs:
+                return
+        else:
+            with anyio.CancelScope() as self._inputs_at_work:
+                await self._results.publish_inputs(note.inputs, say, self.turn)
+            stopped, self._inputs_at_work = self._inputs_at_work.cancelled_caught, None
+            if stopped:
+                return
         await _release(note.roots)
-        self.said = "; ".join(filter(None, [self.said, *said]))[:SAID_CHARACTERS]
-        self._notes.popleft()
-        log.info("housekeeping_note_done", said=said, left=len(self._notes))
+        self.said = "; ".join(filter(None, [self.said, *note.said]))[:SAID_CHARACTERS]
+        self._notes.remove(note)
+        log.info("housekeeping_note_done", said=note.said, left=len(self._notes))
 
     async def turn(self) -> None:
-        """Return when this machine has built nothing for :data:`START_SECONDS`."""
-        while True:
+        """Return when this machine has built nothing for :data:`START_SECONDS`, or at once when it goes soon."""
+        while not self._ends:
             left = self._last_end + START_SECONDS - anyio.current_time()
             if not self._builds and left <= 0:
                 return

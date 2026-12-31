@@ -140,7 +140,7 @@ async def test_a_machine_that_goes_with_the_outputs_of_a_build_costs_an_attempt(
 
     if link_lost:
         assert build.is_pending
-        assert build.is_blacklisted(BUILDER)
+        assert build.store_failures == {BUILDER: 1}, "a pod that is gone rules out no other pod"
     else:
         assert build.answer.result().result.status == BuildResultStatus.MISC_FAILURE
 

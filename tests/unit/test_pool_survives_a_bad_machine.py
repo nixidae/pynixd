@@ -130,7 +130,7 @@ async def _pool(
             single_use=single_use,
         )
 
-        async def remove(store_id: StoreId) -> None:
+        async def remove(store_id: StoreId, _drain_timeout: float) -> None:
             world.removed.append(store_id)
             with contextlib.suppress(KeyError):  # the machine never joined
                 del scheduler.ctx.stores[store_id]  # type: ignore[attr-defined]  # as the server's remove_store

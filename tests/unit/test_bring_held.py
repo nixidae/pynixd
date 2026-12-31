@@ -16,7 +16,7 @@ from pynixd.context import PynixdContext
 from pynixd.deferred import DeferredPath
 from pynixd.exceptions import BackendError
 from pynixd.scheduler import Scheduler
-from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse
+from pynixd.serde import DerivationOutput, QueryValidPathsRequest, QueryValidPathsResponse
 from tests._conftest.probe import info
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import _options, _request
@@ -61,13 +61,17 @@ class _Case:
     during: Callable[[], None] = lambda: None
     fails: set[str] = field(default_factory=set)
 
-    async def held(self, name: str, *sizes: int, request_id: int = 7) -> None:
-        """A build that ended, and left one path of each of *sizes* on the machine."""
+    async def held(self, name: str, *sizes: int, request_id: int = 7, refers_to: int | None = None) -> None:
+        """A build that ended, and left one output of each of *sizes* on the machine. *refers_to*: and one more path of this
+        size, which it did not make."""
         build_id, _ = await self.scheduler.queue.enqueue(
             _request(name), from_goal_path=True, goal_request_id=RequestId(request_id), options=_options(1)
         )
         build = self.scheduler.queue.by_id[build_id]
         paths = {StorePath(f"/nix/store/{name * 32}-{index}"): size for index, size in enumerate(sizes)}
+        build.request.derivation.outputs = {str(path): DerivationOutput(path=str(path)) for path in paths}
+        if refers_to is not None:
+            paths[StorePath(f"/nix/store/{name * 32}-lib")] = refers_to
         build.held_outputs = {
             path: DeferredPath(info(str(path), nar_size=size), (), held_by=MACHINE) for path, size in paths.items()
         }
@@ -144,6 +148,16 @@ async def test_what_the_bucket_gets_stays_there(case: _Case) -> None:
         tg.cancel_scope.cancel()
 
     assert case.pulled == [{_path("3")}]
+
+
+async def test_a_small_output_of_a_large_library_comes_here(case: _Case) -> None:
+    """The machine puts only the results of builds with a large output into the bucket."""
+    await case.held("1", 10, refers_to=2 * GB)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(case.scheduler.bring_held, MACHINE, GB)
+        await anyio.wait_all_tasks_blocked()
+        tg.cancel_scope.cancel()
+    assert case.pulled == [{_path("1"), f"/nix/store/{'1' * 32}-lib"}]
 
 
 async def test_a_pull_that_fails_leaves_the_others(case: _Case) -> None:

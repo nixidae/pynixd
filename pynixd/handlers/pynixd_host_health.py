@@ -91,12 +91,13 @@ class PynixdHostHealthStreamHandler(Handler):
             try:
                 async with receive:
                     async for health in receive:
-                        work = ctx.proxy.ctx.housekeeping
+                        work, notice = ctx.proxy.ctx.housekeeping, ctx.proxy.ctx.end_notice
                         said = dataclasses.replace(
                             health,
                             leaving=ctx.proxy.ctx.leaving.is_set(),
                             housekeeping=None if work is None else work.state,
                             housekeeping_said="" if work is None else work.said,
+                            ends_in=None if notice is None else notice.ends_in,
                         )
                         await ctx.proxy.client.send(LogNext(text=HEALTH_JSON.dump_json(said).decode()))
             finally:

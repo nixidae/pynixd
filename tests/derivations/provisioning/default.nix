@@ -20,6 +20,11 @@ let
   # that needs only it may neither launch a builder nor run on one (nixidae/nixidae#1425).
   spare = "spare";
   acceptorPort = 2235;
+  # EC2's metadata service, as far as a builder reads it: a token, and the notice that a phase writes.
+  metadataPort = 8181;
+  metadata = pkgs.writers.writePython3Bin "fake-metadata" {
+    doCheck = false;
+  } ../../provisioning/fake_metadata.py;
 
   # Both guests: pynixd in front of the guest's nix-daemon, with no network
   # to substitute from.
@@ -62,6 +67,7 @@ let
           max_jobs = 1;
           reconnect_min_delay = 1.0;
           reconnect_max_delay = 5.0;
+          end_notice_url = "http://10.9.0.1:${toString metadataPort}/latest";
         };
       })
     ];
@@ -153,7 +159,15 @@ vivariumLib.mkTest {
       segment = "fleet";
       addresses = [ "10.9.0.1/24" ];
     };
-    networking.firewall.allowedTCPPorts = [ acceptorPort ];
+    networking.firewall.allowedTCPPorts = [
+      acceptorPort
+      metadataPort
+    ];
+    systemd.services.fake-metadata = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${lib.getExe metadata} ${toString metadataPort}";
+      serviceConfig.RuntimeDirectory = "metadata";
+    };
     environment.systemPackages = [
       pkgs.curl
       pkgs.openssh
@@ -194,9 +208,13 @@ vivariumLib.mkTest {
     script = ../../provisioning/interrupt.py;
     after = [ "nel" ];
   };
+  phases.end-notice = {
+    script = ../../provisioning/end_notice.py;
+    after = [ "interrupt" ];
+  };
   phases.crash = {
     script = ../../provisioning/crash.py;
-    after = [ "interrupt" ];
+    after = [ "end-notice" ];
   };
   phases.restart = {
     script = ../../provisioning/restart.py;

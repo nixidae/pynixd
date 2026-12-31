@@ -307,6 +307,8 @@ async def test_a_launch_is_a_tagged_spot_instance_that_terminates_on_shutdown(
     machine = await provider.launch("small", {"pynixd-owner": "me", "pynixd-instance": "small-1"}, TICKET)
     assert machine.provider_id == "i-new"
     assert machine.state is MachineState.PENDING
+    assert machine.end_notice == "ec2"
+    assert machine.free_when_interrupted
     [call] = fake.runs()
     assert all(fake.signed)
     assert call["InstanceType"] == "c7i.xlarge"
@@ -368,8 +370,9 @@ BIG_TAGS = {"pynixd-owner": "me", "pynixd-instance": "big-1"}
 async def test_a_first_launch_makes_the_store_volume_and_starts_in_its_zone(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
     fake, provider = ec2
 
-    await provider.launch("big", BIG_TAGS, TICKET)
+    machine = await provider.launch("big", BIG_TAGS, TICKET)
 
+    assert machine.end_notice is None, "it powers off at the notice, and does nothing else"
     [volume] = fake.volumes
     assert volume.zone == "eu-north-1a", "the region's first zone, sorted"
     assert volume.tags == {"pynixd-cloud-builder": "true", STORE_VOLUME_TAG: "me/big"}
@@ -430,8 +433,9 @@ async def test_no_capacity_in_the_volumes_zone_launches_a_fresh_store(ec2: tuple
     fake.volumes.append(_Volume("vol-old", "eu-north-1c", {STORE_VOLUME_TAG: "me/big"}))
     fake.run_errors = ["InsufficientInstanceCapacity"]
 
-    await provider.launch("big", BIG_TAGS, TICKET)
+    machine = await provider.launch("big", BIG_TAGS, TICKET)
 
+    assert machine.end_notice == "ec2"
     first, second = [call for call in fake.calls if call["Action"] == "RunInstances"]
     assert first["Placement.AvailabilityZone"] == "eu-north-1c"
     assert "Placement.AvailabilityZone" not in second

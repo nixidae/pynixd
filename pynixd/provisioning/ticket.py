@@ -88,6 +88,9 @@ class Lease(BaseModel):
     housekeeping_seconds: float | None = None
     """How long after its last build the controller waits for the machine's housekeeping (:mod:`pynixd.housekeeping`).
     ``None``: not at all, as an older controller says it, and the machine uploads before it answers a build."""
+    end_notice: str | None = None
+    """Where the machine finds the notice of its end: ``ec2`` for the metadata service of EC2 (:mod:`pynixd.end_notice`).
+    A builder ignores a word that it does not know, and so does not look."""
 
 
 class SealError(ValueError):

@@ -506,12 +506,12 @@ inputs_from = 16000000; # 16 MB
 
 ## When AWS takes a machine back
 
-AWS can take a spot machine back at any time. Mostly it says so two minutes before. pynixd then
-does this:
+AWS can take a spot machine back at any time. Mostly it says so two minutes before. The machine
+looks for that every two seconds, and tells pynixd. pynixd then does this:
 
 - It gives the machine no new build, and starts another one for the builds that wait.
 - It copies the outputs that only this machine has. Large results go into the bucket of the pool,
-  when there is one.
+  when there is one, and the machine no longer waits for its builds to do so.
 - A build that still runs 10 seconds before the end goes back to the queue, and starts again on
   another machine.
 - It does not end the machine itself. AWS takes no money for a Linux machine that it takes back in
@@ -538,7 +538,7 @@ $ journalctl --unit pynixd --grep 'provisioning_|store_volume_|reverse_builder_r
 | `provisioning_ending`, `launch-timeout` | the machine did not join in `launch_timeout`, 180 seconds by default | check `acceptor_host`, the firewall and the way out |
 | `provisioning_ending`, `gone` | the machine ended by itself, often because its set-up failed | read the console output of the instance in AWS |
 | `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network |
-| `provisioning_ending`, `interrupted` | AWS took the machine back | nothing: see [below](#when-aws-takes-a-machine-back) |
+| `provisioning_ending`, `interrupted` | AWS took the machine back | nothing: see [above](#when-aws-takes-a-machine-back) |
 | `reverse_builder_refused` | the machine joined, and pynixd refused it: `reason` says why | when it names `enforce_sandbox`, use an installer of the same pynixd version, or set `enforce_sandbox` in the pod's own settings; the same for `allow_no_chroot`, with `only_no_chroot` in the pod's settings |
 | `provisioning_machine_lacks` | a machine joined without a system or feature that the pool names | nothing for one machine: pynixd ends it when a waiting build needs what it lacks, and starts another |
 | `provisioning_ending`, `lacking` | that machine ended, or the pool was full and the waiting build had failed on that machine too often | nothing for one machine: pynixd starts another. When it repeats, read why the build failed there |

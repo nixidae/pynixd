@@ -14,6 +14,7 @@ import pytest
 
 from pynixd.config import PynixdSettings, ReverseInitiatorSettings
 from pynixd.context import PynixdContext
+from pynixd.end_notice import EndNotice
 from pynixd.housekeeping import Housekeeping
 from pynixd.provisioning.ticket import LEASE_COMMAND, Lease
 from pynixd.reverse_client import ReverseInitiator, _ReverseSSHServer
@@ -76,6 +77,15 @@ async def test_a_builder_with_no_lease_path_takes_the_lease_and_writes_nothing(t
     async with _builder(_initiator(None)._handle_request) as conn:
         assert await send_lease(conn, "provisioned-p1", LEASE)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("said", "looks"), [("ec2", True), (None, False), ("another-cloud", False)])
+async def test_the_controller_says_where_the_machine_finds_its_notice(said: str | None, looks: bool) -> None:
+    initiator = _initiator(None)
+    notice = initiator._ctx.end_notice = EndNotice()
+    async with _builder(initiator._handle_request) as conn:
+        assert await send_lease(conn, "provisioned-p1", LEASE.model_copy(update={"end_notice": said}))
+    assert notice._looks.is_set() is looks
 
 
 async def test_only_a_controller_that_waits_lets_the_machine_upload_after_its_answer() -> None:
