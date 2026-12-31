@@ -359,6 +359,31 @@ async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.M
     assert _left_behind(lab) == (set(), [])
 
 
+async def test_an_abort_that_the_bucket_refuses_is_sent_again(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """moto once answered 500 to the abort. The log said "aborted", and the bucket kept the open upload."""
+    async with _stores(lab) as (local, cold):
+        ask = cold.bucket.send
+        aborts: list[str] = []
+
+        async def refuse_first(method: str, name: str, body: bytes = b"", **how: str) -> tuple[int, bytes]:
+            if method == "DELETE" and "uploadId" in how.get("query", ""):
+                aborts.append(name)
+                if len(aborts) == 1:
+                    return 500, b""
+            return await ask(method, name, body, **how)
+
+        async def refuse_part(name: str, _multipart: str, number: int, _part: bytes) -> str:
+            raise CacheFault(f"part {number} of {name}: refused by the test", status=403)
+
+        monkeypatch.setattr(cold.bucket, "send", refuse_first)
+        monkeypatch.setattr(cold.bucket, "put_part", refuse_part)
+        with structlog.testing.capture_logs() as logs, pytest.raises(CacheFault, match="refused by the test"):
+            await ColdTier(cold, [], local).upload_closure({StorePath(lab.big)})
+    assert len(aborts) == 2
+    assert [entry["event"] for entry in logs if "multipart_abort" in entry["event"]] == ["s3_multipart_aborted"]
+    assert _left_behind(lab) == (set(), [])
+
+
 _WRITE_INTERVAL_S: Final = 0.3
 """The test's `key_write_interval`: R2's is a second (its limits page), which would only slow the test."""
 

@@ -7,6 +7,7 @@ live in a bucket. botocore resolves the credentials and signs; aiohttp carries t
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import os
 import time
@@ -549,16 +550,22 @@ class S3Bucket:
                 }
                 with anyio.CancelScope(shield=True), anyio.move_on_after(_ABORT_TIMEOUT_S):
                     try:
-                        async with self.writing(name):
-                            status, _ = await self.send("DELETE", name, query=f"uploadId={multipart}")
+                        await self._again(functools.partial(self._abort, name, multipart))
                     except (CacheFault, RuntimeError):
                         # The bucket keeps the parts until its lifecycle rule ends the upload. RuntimeError: a
                         # shutdown closed the owner's session under the cancelled upload.
                         log.warning("s3_multipart_abort_failed", store_id=self.label, object=name, exc_info=True, **why)
                     else:
-                        log.warning("s3_multipart_aborted", store_id=self.label, object=name, status=status, **why)
+                        log.warning("s3_multipart_aborted", store_id=self.label, object=name, **why)
             raise
         return digest
+
+    async def _abort(self, name: str, multipart: str) -> None:
+        """One ``AbortMultipartUpload``. 404: an earlier one, whose answer was lost, ended it."""
+        async with self.writing(name):
+            status, answer = await self.send("DELETE", name, query=f"uploadId={multipart}")
+        if status != 404:
+            self._checked("DELETE", name, status, answer)
 
     async def put_part(self, name: str, multipart: str, number: int, part: bytes) -> str:
         """One ``UploadPart``; its ETag, which ``CompleteMultipartUpload`` names it by."""
