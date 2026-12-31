@@ -15,7 +15,14 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .build_stats import BuildEstimate, BuildEstimateSource, ExpectedBytes, StoreLink, measured_speed
+from .build_stats import (
+    BuildEstimate,
+    BuildEstimateSource,
+    ExpectedBytes,
+    StoreLink,
+    link_speed,
+    measured_speed,
+)
 from .builder.usage import UsageSource
 from .builder_platform_tables import BuilderPlatformTables
 from .database import DatabaseError
@@ -41,6 +48,8 @@ cannot move, and few enough that a store's history stays a few MB."""
 LINK_ROWS = 1000
 """A store's newest rows that its transfer speed reads. Most builds move little: with 50 rows, no large transfer
 was among them for hours. nixidae/nixidae#2337."""
+LINK_MACHINES = 50
+"""The newest machines of a pool whose rows give its speed."""
 DISPATCH_ROWS = 50
 """The newest of them that the dispatch round trip reads."""
 
@@ -242,19 +251,29 @@ class InstanceState:
             log.debug("expected_build_ms_on_failed", name=identity.name, exc_info=True)
         return BuildEstimate()
 
-    async def store_link(self, store_id: str) -> StoreLink:
+    async def store_link(self, store_id: str, *, pool: str | None = None) -> StoreLink:
         """The store's transfer speed each way and its dispatch round trip, from its newest rows.
+
+        A machine of *pool* reads the rows of the pool: it has none of its own when the first builds choose.
 
         The round trip is the median build time of the successes that built nothing: their whole time is delegation.
         """
         if not self.usable:
             return StoreLink()
         try:
-            rows = await self._db.fetchall(self._db.sql.observations.store_link, (store_id, LINK_ROWS))
+            sql = self._db.sql.observations
+            rows = (
+                await self._db.fetchall(sql.store_link, (store_id, LINK_ROWS))
+                if pool is None
+                else await self._db.fetchall(sql.store_link_of_pool, (pool, LINK_MACHINES, LINK_ROWS))
+            )
         except DatabaseError:
             log.debug("store_link_failed", store_id=store_id, exc_info=True)
             return StoreLink()
-        send_start_ms, send_bytes_per_s = measured_speed((int(r[1]), int(r[2])) for r in rows if r[1] and r[2])
+        send_start_ms, send_bytes_per_s = link_speed(
+            timed=((int(r[1]), int(r[6])) for r in rows if r[1] and r[6]),
+            whole=((int(r[1]), int(r[2])) for r in rows if r[1] and r[2] and r[8] is None),
+        )
         receive_start_ms, receive_bytes_per_s = measured_speed((int(r[3]), int(r[4])) for r in rows if r[3] and r[4])
         round_trips = [int(r[5]) for r in rows[:DISPATCH_ROWS] if r[0] != 0 and r[5] is not None]
         return StoreLink(

@@ -164,6 +164,23 @@ def measured_speed(transfers: Iterable[tuple[int, int]]) -> tuple[float | None, 
     return start_ms, sum(size for size, _ in largest) * 1000 / flow_ms if flow_ms else None
 
 
+def link_speed(timed: Iterable[tuple[int, int]], whole: Iterable[tuple[int, int]]) -> tuple[float | None, float | None]:
+    """:func:`measured_speed` of the transfers whose bytes had a clock of their own, *timed*.
+
+    The time of *whole* also has the builder's downloads in it, and more: a row of an older pynixd. So its bytes over
+    its time are less than the speed, and hold only as a floor until there are :data:`SPEED_TRANSFERS` large timed
+    transfers. One of 1 MB alone is a bad teacher, and no speed at all ranks as free.
+    ``docs/design/link-speed.md``.
+    """
+    timed = list(timed)
+    start_ms, rate = measured_speed(timed)
+    if sum(size >= SMALL_TRANSFER_BYTES for size, _ in timed) >= SPEED_TRANSFERS:
+        return start_ms, rate
+    # With no start taken off: in such a row the start has downloads in it too.
+    _, floor = measured_speed(pair for pair in whole if pair[0] >= SMALL_TRANSFER_BYTES)
+    return start_ms, max((each for each in (rate, floor) if each is not None), default=None)
+
+
 def _seconds_for(size: int, start_ms: float | None, bytes_per_s: float | None) -> float | None:
     """``None`` when nothing measured a transfer of this size: the start alone gave 0.6 s for sends that took 10 s.
 

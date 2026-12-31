@@ -168,6 +168,57 @@ async def test_the_link_and_the_bytes_read_the_store_s_rows(store_db: LocalStore
     assert (expected.inputs, expected.pull) == (1000 * MB, 4000 * MB)
 
 
+OLD_INSERT = f"""
+INSERT INTO {BUILD_OBSERVATION_TABLE} (name, system, shape, storeId, status, inputsMs, inputsBytes, finishedAt)
+VALUES ('hello', 'x86_64-linux', 's1', '{{store}}', 0, {{ms}}, {{size}}, 1)
+"""
+"""What a pynixd that does not know the parts writes, also beside a newer one during a hand-over."""
+
+
+async def _old_row(db: LocalStoreDB, store: str, size: int, ms: int) -> None:
+    async with db.transaction() as session:
+        await session.execute(OLD_INSERT.format(store=store, size=size, ms=ms), ())
+
+
+def _sent(store: str, size: int, send_ms: int | None, inputs_ms: int = 60_000) -> BuildObservation:
+    return BuildObservation(
+        store_id=store, status=BUILT, inputs_bytes=size, inputs_ms=inputs_ms, send_ms=send_ms, wait_ms=0
+    )
+
+
+async def test_the_link_reads_the_time_of_the_sending_alone(store_db: LocalStoreDB) -> None:
+    """The builder downloaded for a minute, and was sent 27 MB in a second. nixidae/nixidae#2492."""
+    records = InstanceState(store_db)
+    await _old_row(store_db, "remote", 27 * MB, 60_000)
+    assert (await records.store_link("remote")).send_bytes_per_s == pytest.approx(27 * MB / 60)
+    await records.record_build_observation(HELLO, _sent("remote", 27 * MB, 1000))
+    await _old_row(store_db, "remote", 27 * MB, 60_000)
+
+    assert (await records.store_link("remote")).send_bytes_per_s == pytest.approx(27 * MB)
+
+
+async def test_a_delta_says_nothing_about_the_link(store_db: LocalStoreDB) -> None:
+    """Its row has the bytes of the whole path and no time of a sending. It is no old row either."""
+    records = InstanceState(store_db)
+    await records.record_build_observation(HELLO, _sent("remote", 6800 * MB, None, inputs_ms=7000))
+
+    assert (await records.store_link("remote")).send_bytes_per_s is None
+
+
+async def test_a_new_machine_has_the_link_of_its_pool(store_db: LocalStoreDB) -> None:
+    records = InstanceState(store_db)
+    for at_ms, (id_, pool) in enumerate((("a", "arm"), ("b", "arm"), ("c", "arm-s3"))):
+        await records.provisioned.record_launch(id_, pool, "ec2", f"token-{id_}", at_ms)
+        await records.provisioned.registered(id_, f"provisioned-{id_}", at_ms)
+    await records.provisioned.ended("a", "idle", 9)
+    await records.record_build_observation(HELLO, _sent("provisioned-a", 100 * MB, 5000))
+    await records.record_build_observation(HELLO, _sent("provisioned-c", 100 * MB, 1000))
+
+    assert (await records.store_link("provisioned-b", pool="arm")).send_bytes_per_s == pytest.approx(20 * MB)
+    assert (await records.store_link("provisioned-c", pool="arm-s3")).send_bytes_per_s == pytest.approx(100 * MB)
+    assert await records.store_link("provisioned-d", pool="none") == StoreLink()
+
+
 async def test_a_large_transfer_counts_after_many_small_ones(store_db: LocalStoreDB) -> None:
     """60 builds that pulled 1 kB each in 2 s, after one that pulled 1 GB in 12 s. nixidae/nixidae#2337."""
     records = InstanceState(store_db)

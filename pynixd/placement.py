@@ -210,6 +210,14 @@ def store_setup_seconds(store: SetsUp, settings: StoreRankingSettings) -> float:
     return settings.remote_setup_seconds if store.setup_seconds is None else store.setup_seconds
 
 
+def shared_id(store: Builder) -> str:
+    """Whose link and caches *store* has: those of its pool, as each machine of one has the same, or its own.
+
+    Most machines of a pool build a few builds and end, so none learns enough alone. ``docs/design/link-speed.md``.
+    """
+    return str(store.store_id) if store.pool is None else f"pool:{store.pool}"
+
+
 def in_questions[T](items: Iterable[T], paths_of: Callable[[T], Collection[StorePath]], most: int) -> Iterator[list[T]]:
     """*items* in groups whose paths together are at most *most*; one item with more is a group of its own."""
     group: list[T] = []
@@ -303,8 +311,8 @@ class TransferEstimator:
         """The stores a build may go to, read on each call: a builder can join or leave between passes."""
         self.settings = settings
         self.trace = trace
-        self._links: dict[StoreId, tuple[float, StoreLink]] = {}
-        """Each store's measured link, and when it was read."""
+        self._links: dict[str, tuple[float, StoreLink]] = {}
+        """The measured link of each store, and of each pool (:func:`shared_id`), and when it was read."""
         self._silent: dict[StoreId, _Silence] = {}
         """The stores whose last question got no answer in time, and until when nothing asks them for a price."""
         self.needs_build_estimates = False
@@ -416,10 +424,11 @@ class TransferEstimator:
         async def closure() -> None:
             one.sizes = await self._input_closure(one.build, self.local_store)
 
-        async def history(store_id: StoreId) -> None:
+        async def history(store: Builder) -> None:
+            store_id = store.store_id
             one.history[store_id] = (
                 await db.expected_bytes(identity, str(store_id), local_id=str(local_id)),
-                await self._link(store_id),
+                await self._link(store),
                 await build_estimate(store_id),
             )
 
@@ -436,7 +445,7 @@ class TransferEstimator:
         if one.stores:
             yield closure
         for store in one.stores:
-            yield functools.partial(history, store.store_id)
+            yield functools.partial(history, store)
         if one.local:
             yield local
 
@@ -558,15 +567,16 @@ class TransferEstimator:
                 build.input_closure = await local.query_closure_sizes(inputs)
         return build.input_closure
 
-    async def _link(self, store_id: StoreId) -> StoreLink:
+    async def _link(self, store: Builder) -> StoreLink:
         db = self.records()
         if db is None:
             return StoreLink()
-        cached = self._links.get(store_id)
+        shared = shared_id(store)
+        cached = self._links.get(shared)
         if cached is not None and time.monotonic() - cached[0] < _LINK_REREAD_SECONDS:
             return cached[1]
-        link = await db.store_link(str(store_id))
-        self._links[store_id] = (time.monotonic(), link)
+        link = await db.store_link(str(store.store_id), pool=store.pool)
+        self._links[shared] = (time.monotonic(), link)
         return link
 
 

@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE, DERIVATION_SHAPE_TABLE
+from ..db_migrations import (
+    BUILD_OBSERVATION_SAMPLE_TABLE,
+    BUILD_OBSERVATION_TABLE,
+    DERIVATION_SHAPE_TABLE,
+    PROVISIONED_INSTANCE_TABLE,
+)
+
+_LINK_COLUMNS = "status, inputsBytes, inputsMs, pullBytes, pullMs, buildMs, sendMs, receiveMs, waitMs"
+"""``waitMs`` is empty in a row of an older pynixd alone; ``sendMs`` is also empty where a delta went."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +37,8 @@ class ObservationSql:
     """The CPU time and build time of the identity's ``BUILT`` builds, newest first."""
     cpu_of_name: str
     store_link: str
+    store_link_of_pool: str
+    """The same over the newest machines of a pool: each of them has few rows, and most have none of a large send."""
     inputs_bytes: str
     pull_bytes: str
     """Not the local store's rows: a local build pulls from itself and records 0 bytes. 40 local builds of a
@@ -111,9 +121,18 @@ WHERE name = ? AND system = ? AND status = 0 AND cpuUserUs IS NOT NULL AND build
 ORDER BY id DESC LIMIT ?
 """,
     store_link=f"""
-SELECT status, inputsBytes, inputsMs, pullBytes, pullMs, buildMs FROM {BUILD_OBSERVATION_TABLE}
+SELECT {_LINK_COLUMNS} FROM {BUILD_OBSERVATION_TABLE}
 WHERE storeId = ?
 ORDER BY id DESC LIMIT ?
+""",
+    # `+id`: with `id` SQLite could walk the whole table backwards for a pool with few rows.
+    store_link_of_pool=f"""
+SELECT {_LINK_COLUMNS} FROM {BUILD_OBSERVATION_TABLE}
+WHERE storeId IN (
+    SELECT storeId FROM {PROVISIONED_INSTANCE_TABLE} WHERE pool = ? AND storeId IS NOT NULL
+    ORDER BY launchedAtMs DESC LIMIT ?
+)
+ORDER BY +id DESC LIMIT ?
 """,
     inputs_bytes=f"""
 SELECT inputsBytes FROM {BUILD_OBSERVATION_TABLE}
@@ -205,9 +224,17 @@ WHERE name = %s AND system = %s AND status = 0 AND cpuUserUs IS NOT NULL AND bui
 ORDER BY id DESC LIMIT %s
 """,
     store_link=f"""
-SELECT status, inputsBytes, inputsMs, pullBytes, pullMs, buildMs FROM {BUILD_OBSERVATION_TABLE}
+SELECT {_LINK_COLUMNS} FROM {BUILD_OBSERVATION_TABLE}
 WHERE storeId = %s
 ORDER BY id DESC LIMIT %s
+""",
+    store_link_of_pool=f"""
+SELECT {_LINK_COLUMNS} FROM {BUILD_OBSERVATION_TABLE}
+WHERE storeId IN (
+    SELECT storeId FROM {PROVISIONED_INSTANCE_TABLE} WHERE pool = %s AND storeId IS NOT NULL
+    ORDER BY launchedAtMs DESC LIMIT %s
+)
+ORDER BY id + 0 DESC LIMIT %s
 """,
     inputs_bytes=f"""
 SELECT inputsBytes FROM {BUILD_OBSERVATION_TABLE}

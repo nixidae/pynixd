@@ -117,8 +117,8 @@ class Records:
             raise RuntimeError("a read that raises")
         return ExpectedBytes()
 
-    async def store_link(self, store_id: str) -> StoreLink:
-        del store_id
+    async def store_link(self, store_id: str, *, pool: str | None = None) -> StoreLink:
+        del store_id, pool
         return StoreLink(send_bytes_per_s=1000)
 
 

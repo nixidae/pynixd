@@ -51,6 +51,7 @@ from pynixd_store.build_stats import (
     ExpectedBytes,
     StoreEstimate,
     StoreLink,
+    link_speed,
     measured_speed,
     slot_wait_seconds,
     transfer_seconds,
@@ -113,6 +114,40 @@ class TestTheTransferCost:
         assert transfer_seconds(ExpectedBytes(inputs=10 * MB), link, 1.0) == pytest.approx(2.0)
         assert transfer_seconds(ExpectedBytes(), StoreLink(), 1.0) == pytest.approx(1.0)
         assert StoreEstimate(build_ms=230, setup_seconds=1.0).total_seconds() == pytest.approx(1.23)
+
+
+class TestTheSpeedOfALink:
+    """Rows whose bytes had a clock, and older ones whose time has downloads in it. nixidae/nixidae#2492."""
+
+    OLD = ((27 * MB, 62_000), (1000, 60_000))
+    """0.43 MB/s, and a small one that looks like a start of a minute."""
+
+    def test_a_download_before_the_send_does_not_slow_the_link(self) -> None:
+        _, rate = link_speed(timed=[(27 * MB, 1000)], whole=self.OLD)
+        assert rate == pytest.approx(27 * MB)
+
+    def test_old_rows_alone_give_their_floor(self) -> None:
+        """Never unknown: that ranks as free, and once sent 9.3 GB for a build of 0.3 s."""
+        start_ms, rate = link_speed(timed=[], whole=self.OLD)
+        assert start_ms is None
+        assert rate == pytest.approx(27 * MB / 62)
+
+    def test_one_small_row_does_not_slow_a_link_that_old_rows_know(self) -> None:
+        _, rate = link_speed(timed=[(MB, 1000)], whole=[(300 * MB, 30_000)])
+        assert rate == pytest.approx(10 * MB)
+
+    def test_enough_timed_rows_leave_the_old_ones_out(self) -> None:
+        whole = [(300 * MB, 30_000)]
+        _, few = link_speed(timed=[(MB, 1000)] * (SPEED_TRANSFERS - 1), whole=whole)
+        _, enough = link_speed(timed=[(MB, 1000)] * SPEED_TRANSFERS, whole=whole)
+        assert (few, enough) == (pytest.approx(10 * MB), pytest.approx(MB))
+
+    def test_small_timed_rows_are_not_enough(self) -> None:
+        _, rate = link_speed(timed=[(1000, 5)] * 100, whole=[(300 * MB, 30_000)])
+        assert rate == pytest.approx(10 * MB)
+
+    def test_no_row_leaves_it_unknown(self) -> None:
+        assert link_speed(timed=[], whole=[]) == (None, None)
 
 
 class TestTheSpeedOfTransfers:
@@ -1022,7 +1057,8 @@ class Records:
         del identity, store_id, local_id
         return ExpectedBytes()
 
-    async def store_link(self, store_id: str) -> StoreLink:
+    async def store_link(self, store_id: str, *, pool: str | None = None) -> StoreLink:
+        del pool
         del store_id
         return StoreLink()
 
