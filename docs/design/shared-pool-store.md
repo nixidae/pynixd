@@ -1,0 +1,379 @@
+# Machines of a pool share one managed store
+
+Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Nothing built. nixidae/nixidae#2444, nixidae/nixidae#2465.
+
+Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
+its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
+
+*Catalog*: the database, on PostgreSQL. *Row*: the line of `PynixdBucketNar` that names the object of a path. *Sweep*: the clean-up of an add or a delete that stopped part way.
+
+## Wanted
+
+By the maintainer, 2026-12-30 and 2026-12-31:
+
+- S3 is the store beside the builders on AWS, and a PostgreSQL there manages it.
+- Many machines write. No machine holds a lease. What ends up in S3 is consistent.
+- Two machines may build the same thing twice.
+- A machine collects garbage before it ends, one machine at a time.
+- The database is Aurora. Its cold start is acceptable.
+- As little work with the database as possible until the machine has finished building. Housekeeping starts when the building is finished and the transfer of the results to the client has begun. Where possible, it blocks nothing.
+- When the housekeeping is done, the machine ends, unless it has new builds.
+- Stock Nix can still read the bucket.
+
+**Consistent** means, at rest: each narinfo names an object that exists, each path that it refers to has a narinfo, and each valid path of the catalog has both.
+*At rest*: nobody writes, and the sweep and the listing ran since. One checker says so (`check_shared_store`), and each fault test ends with it.
+In between, a download can fail. The machine then builds the path or takes it elsewhere, as today.
+
+## What it buys
+
+| | today | with the catalog |
+| --- | --- | --- |
+| a path that is used each day | gone 30 days after its write, then written again | stays |
+| a path that nobody uses | stays 30 days | goes when the space is needed |
+| the size | no bound | a bound that what was used lately may pass for a time |
+| a reference that goes before the path that needs it | possible: the rule looks at each object alone | not possible |
+| what is in it, and why | a listing | a query |
+
+It does not make an edit faster. An edit writes nothing here today, and one statement tomorrow, after its answer.
+
+## What exists
+
+| Part | Where | Here |
+| --- | --- | --- |
+| PostgreSQL as the database of a store, with Nix's tables | `LocalStoreDB`, `PostgresBackend` | the catalog. New: the login and the limits below |
+| The checks and the rows of a registration | `register.prepare`, `register_valid_paths` | as they are |
+| A NAR that is checked while it streams | `CheckedSource` | as it is |
+| Requests to S3 | `S3Bucket` | new: conditions on a PUT and a DELETE |
+| A store with its NARs in a bucket | `BucketContent` | not this: it shares objects between paths and needs locks that hold |
+| Last use of each path | `PynixdPathAccess`, its statement `touch` | the statement. `flush_references` waits, cuts and leaves out derivations |
+| What a machine writes, and when | `LargeResults` | gets another place to write to |
+| Reading on a machine, with limits of time | `PoolResultsStore` | as it is, at another prefix |
+| Collections of a whole store | `Collector` | not this: it belongs to the local store of a pynixd, its roots and its disk |
+
+Searched for a catalog of a shared cache: catalog, lease, last use, multi-writer, in the code, the settings and the issues. None found but the above.
+
+### Two machines on it today
+
+A probe on 2026-12-31: two engines, each with its own state directory, on one PostgreSQL 18 and one cache in a directory. Step 1 makes tests of it.
+The first three are gaps that nixidae/nixidae#2444 names. The last two are new.
+
+| What happens | Result |
+| --- | --- |
+| both add one path | good: the second waits for the lock, then finds the path valid |
+| one starts while the other uploads | the start waits for the whole upload. It then logs the path as removed, although it is valid |
+| one collects while the other uploads | the collection waits for the whole upload. It deletes a path that the upload refers to: roots are files of one machine |
+| a delete is on its way to the bucket when its lock breaks, and another machine adds the path | **the path is valid, and its object is gone** |
+| the COMMIT of a registration arrives after another machine swept that add | **the path is valid, and has no row and no object** |
+
+So locks alone do not do it: a session can break while a request of it is still under way.
+
+## Options
+
+| Option | | Gain | Cost and risk |
+| --- | --- | --- | --- |
+| **Each machine writes the bucket and the catalog; all read the bucket as a plain cache** | chosen | reads need no database, and go on without it | the two faults above need a change of the writes |
+| One machine holds a lease, the others copy to it | refused by the maintainer | no new write rules | a second copy, and a new holder each time that machine ends |
+| Reads go through the catalog too | refused | the reader is known at once | a root for each reader, which must end with a dead machine; no reads without the database |
+| A new small table, not Nix's tables | refused | references may point out of the store | a second collector, a second sweep, and the references are checked by nobody |
+| No database: each use copies the object onto itself, which renews its age | the reserve | no server | no bound of the size, and a request for each path and use |
+| Aurora DSQL | refused | no server to size | no triggers, which the tables need |
+
+## Design
+
+```nix
+bucket = {
+  url = "s3://NAME/PREFIX?region=eu-north-1";
+  publish_from = 1000000000;
+  inputs_from = 16000000;
+  catalog = {
+    host = "NAME.eu-north-1.rds.amazonaws.com";
+    database = "pynixd";
+    user = "pynixd";
+    capacity = "200GB";
+    keep_days = 3;
+  };
+};
+```
+
+Without `catalog`, all is as today. With it, the machines write below `store/` in place of `results/`, and read there. No rule of the bucket may delete below `store/`.
+The trees of builds stay below `trees/` with their rule.
+
+### Whole closures
+
+The store is a Nix store, so a path needs all its references there. A machine writes the large paths that it writes today, and with them their whole closures, also what a public cache has.
+S3 costs $0.023 for a GB in a month, so 200 GB cost about $4.60. In return the store needs no other cache to be of use.
+
+### Housekeeping
+
+Today a build waits until its large results and inputs are in the bucket. Now it answers as soon as its outputs are registered, and the machine notes the paths.
+
+**It starts** 5 s after the last answer, when no build runs on the machine. The controller reads the results by then. Only now does the machine connect to the database.
+
+**In this order:** the uploads, the last use, the sweep and the collection when the store is too large, the listing when it is due.
+
+**A new build** goes first. The housekeeping ends the path that it is at, stops, and goes on after the build. So nothing that a build does waits for it.
+
+**The notes** are in memory. The machine takes a temporary root for the outputs and the inputs before the build gives up its own. A build that failed or was cancelled leaves no note. An upload that fails loses its note and its root. When pynixd stops, it ends the
+housekeeping before it closes the database.
+
+**The controller** has to know that the machine still works. Each machine sends it a sample of its health every 2 s (`PynixdHostHealthStream`), which already says `leaving`. It gets a field `housekeeping`: absent, working or done, and one line about what was done, for the
+log of the controller, as the machine's own log ends with it. The machine says "working" before it answers a build that left a note. The field is set when the sample is sent.
+
+**The rule is one condition more:** *a machine that works is not at its end.* It counts for each reason to end a machine without a build: idle, used (`single_use`), and one that lacks what the builds need. Such a machine still counts for `max_instances`.
+
+- `idle_seconds` stays, and counts from the last build, beside the housekeeping. So the time is not added. The large pools get 10 s, today 30. It covers the gap between two builds of one command.
+- The machine ends when that time is over and a sample *after* it says done. The provisioner wakes at the change, and does not wait for its next round.
+- After `housekeeping_seconds` (600) without a build it ends in any case. This is a time of its own, as a guest of another pool does not renew the idle time.
+- Without samples the last known state counts, up to the same limit.
+- `min_instances` and machines that are paid for stay, as today.
+
+**Old and new together.** The controller allows the late uploads when the machine joins (`Lease`). An older controller does not, and the machine then uploads before its answer, as today. The same field gives the guard on the machine its longer limit.
+An older machine has no field, and ends as today.
+
+**What is at risk**, as an upload is no longer done before the answer:
+
+- a machine that AWS takes back, or whose connection to the controller is lost, takes its notes with it. So does a stop of the controller, which ends its machines. The client has its result, and the next machine builds what is missing;
+- a build of several steps on one machine runs longer without a copy, as nothing goes up before the last one ends;
+- a second machine that asks for a result in that time does not find it, and builds it again. A pool with one machine does not meet this.
+
+exists: `idle_seconds`, `decide.py` (each reason to end a machine), `SystemHealth.leaving`, `idle_guard.py`. None of them knows of work after the answer.
+
+### An add
+
+The writer is new and small: `SharedPoolStore`, with the catalog and the bucket and no store directory. Each upload gets a name that no other upload has:
+`nar/<start>-<random>-<NAR hash>.nar.zst`, with the start by the clock of the database. Two paths never share an object here.
+
+1. Touch the path's closure, so that no collection takes it now.
+2. **Insert** the row with that name. There is a row already:
+   - its path is valid: done;
+   - it is younger than 15 minutes: another machine uploads the path. Leave it out for now;
+   - else: do the delete below on that row, and insert again.
+3. Upload the object.
+4. PUT the narinfo, on the condition that none is there (`If-None-Match: *`). One is there: **first read it, then ask whether the row still has our name, then** delete the version that was read (`If-Match`), and try
+   again. When it is our own, go on.
+5. In one transaction: write the file hash into the row **where it has our name**, and register the path. The foreign key refuses it when a reference is gone. A path may refer to itself.
+
+What a failure does:
+
+- *A certain one*, at any step (a damaged source, S3 refuses, no row has our name, a reference is gone, the database refuses): the clean-up below, with our name.
+- *No answer*: the path may be valid. Do nothing. The sweep looks later.
+
+At the end, the machine asks again for the paths that it left out. What refers to them is uploaded in the meantime, and gets its narinfo and its registration when they are valid. The limit is the one of the housekeeping.
+
+Up to 4 uploads run at once. Steps 4 and 5 go in the order of the references.
+
+### A delete, and the clean-up
+
+A delete is one transaction and then the clean-up. The transaction locks the row, then the path in `ValidPaths`, then its time of last use, in this order. No row: stop. Then, in statements of their own, it looks again: is the path valid, when
+was it used, does *another* path refer to it? If it may go, it removes the path from `ValidPaths` and **marks** the row: its name gets the prefix `deleting:`, which no step of an add matches.
+
+**The clean-up of a name** serves the delete, the sweep and a failed add:
+
+1. Read the narinfo. If it names this object, delete the version that was read (`If-Match`).
+2. Delete the object.
+3. Delete the row that has this name, marked or not.
+
+Each step can be done again, by any machine.
+
+### Who cleans up what
+
+- **The sweep** takes each row whose path is not valid and that is marked or older than 15 minutes. It runs before a collection and at step 2 of an add. It waits for no upload.
+- **The listing** compares the bucket with the catalog. It reads the names in S3 first and the rows after: a name whose row is gone never comes back. It looks only at `nar/` and `*.narinfo`, and runs when the object `last-listing` is older than
+  7 days, whether the store is full or not.
+  - An object that no row names goes. So does a narinfo whose path has no row.
+  - A valid path, older than the listing, whose object or narinfo is not there: it goes, after all that refers to it. A rule of the bucket, a delete by hand or an old copy of the database can cause that. Otherwise the path would stay broken for
+    ever, as each add takes it for done.
+
+### Why no lock is needed
+
+A lock belongs to a session, and a session can break while a request of it is still under way. The database cannot call such a request back. So nothing here depends on a lock between machines:
+
+- a late **delete** names an object, or a version of a narinfo, that no later add uses;
+- a late **narinfo** meets another one and is refused, or stands alone until the next add or the listing removes it;
+- a late **COMMIT** holds the row, so a delete waits for it and then sees a valid path. When the delete was first, step 5 finds no row of its name.
+
+A model tried each order of up to three adds and two collections of a path and its reference, with requests that arrive late or twice and up to two machines that die: 1.9 million states in the largest run, no fault. Without any one of the rules
+(insert only, the mark, the condition of the PUT, the listing, the foreign key of `Refs`, the look at the referrers, the order of step 4) it finds one.
+
+### The right bucket
+
+The catalog and the bucket have the same id, as a central store has it (`BucketContent.claim`). It reads the bucket first and the catalog after, as another machine may write both at that moment. Here the rule is stricter: a bucket with an id and a catalog without one do not belong together. Otherwise a new, empty
+database would let the listing delete the whole store.
+
+### Last use
+
+In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement. Paths that the catalog lacks are left out. Another machine can delete one in the same moment,
+and the statement then fails: it is tried once more.
+
+A new path starts with the time of its add by the clock of the database, not with the age that it had on the machine.
+
+### A collection
+
+**When.** In the housekeeping. One query says whether it is due: the store is larger than `capacity`. `keep_days` protects what was used
+lately, also when the store is too large; the log then says so. The sum costs one query, so no size is recorded after each build.
+
+**Who.** One machine at a time, by an advisory lock of the session. It only saves work: two at once leave a consistent store.
+
+**What.** The least lately used paths, until the store is 10 % below `capacity`; among equal times the newest row first (`id DESC`), as a reference has the smaller id. A path is refused while another refers to it, and can be
+older than that one when its closure was added and never touched after. So when a round has ended, the query runs again, until the store is small enough or a round frees nothing. The size comes from the table each time.
+
+A machine of a `single_use` pool does its housekeeping too, and ends after it.
+
+**A reader** can lose a path during its download, when nobody used that path for `keep_days` and the store is full. So no roots are in the database.
+
+### The database
+
+| | Aurora Serverless v2, 0 to 1 units | RDS `db.t4g.micro` | RDS `db.t4g.small` |
+| --- | --- | --- | --- |
+| while machines run | $0.07 an hour at half a unit | $0.016 | $0.033 |
+| while none runs | nothing | $0.016 | $0.033 |
+| a month, with 35 hours in use (a guess) | **about $2.50** | about $14 | about $26 |
+| after a pause | about 15 s until it answers, 30 s or more after a day | none | none |
+
+Prices for Stockholm from the price list of AWS, 2026-12-31. Aurora adds $0.11 for each GB in a month, RDS $0.12 for at least 20 GB.
+[Aurora pauses](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html) 5 minutes after the last connection closes.
+
+**Decided: Aurora.** The pause costs no build any time: the machine connects after its answer. No other program holds a connection, so the controller has none.
+
+**The login** is the role of the machine ([IAM authentication](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.html)): a token for each new connection, signed as a request to S3 is.
+A token lasts 15 minutes, so each connection asks for its own. No password is on the machine or in its user data. The role gets one right more, `rds-db:connect` for this one user. Builds cannot get the role: the address that gives it is closed for them.
+TLS is always on, with AWS's root certificate.
+
+**The tables** are those of a store on PostgreSQL. No new table, no new column. The first machine makes them, and a second one waits for it. A machine whose pynixd is older than the tables does not use the store, and builds go on.
+
+**The set-up** is done once by the administrator of the database: the user, its right to log in by a role (`rds_iam`), and a database that it owns. The guide has the statements.
+
+## Waits
+
+Each connection has 60 s to open, as the database may have to wake. It sets `statement_timeout` 10 s, `lock_timeout` 5 s, `idle_in_transaction_session_timeout` 15 s, keepalives, and
+`tcp_user_timeout` 25 s, as keepalives stop while an answer is not confirmed.
+The client has a limit of its own: 15 s for a statement, a COMMIT and a ROLLBACK. Then it closes the connection, and the result counts as unknown. This is for these connections only; the general question stays nixidae/nixidae#2400.
+
+| Who waits, for what | What ends it | It never answers | The one who waits is cancelled |
+| --- | --- | --- | --- |
+| A build | for nothing here | – | – |
+| The housekeeping, for the catalog | connected: 15 s, or 30 s and more, after a pause | 60 s. Then nothing is written | the paths stay on the machine |
+| The housekeeping, for its uploads, and for paths of another machine | they end | 60 s without a byte, and 600 s in all | the row stays for the sweep |
+| The housekeeping, for its last use | one statement | 15 s, then it is left out | – |
+| The controller, for the housekeeping | a sample that says done, after the idle time | 600 s after the last build | the machine ends as today |
+| A delete, for a row that a registration holds | the COMMIT | 5 s, then the next sweep | the transaction ends |
+| A collection or a listing, for S3 | the answer | 10 s for a request. After 3 failures it ends | the next one goes on |
+
+After a failure of the catalog, the housekeeping says done, and the controller logs why. Reads go on: they ask S3 only.
+
+**The worst case:** a build waits for none of it; today it can wait 390 s. The machine can live 10 minutes longer, about $0.20.
+
+## Harm to others
+
+- **A build** gets less of the network and the processor when it starts while the housekeeping ends a path. An upload has the weight of a build, as the save of a tree has.
+- **The transfer to the client** shares the network of the machine with the uploads. A large machine has far more than the line to the controller takes. Step 3 measures it.
+- **The first builds after the switch** write whole closures. Step 3 measures it with a real closure.
+- **Trust.** A machine that was taken over can write any path and any row, for each pool that uses the store. It can also drop the tables. Today it can write any path of the bucket. [Trust](../trust.md) says so in the same commit.
+- **Other stores.** Nothing changes in `BucketContent`. A central store in a bucket keeps its lease and its shared objects.
+
+## Seen from outside
+
+| What | What says it |
+| --- | --- |
+| written, or not, and why | `provisioning_housekeeping` in the log of the controller, with the line of the machine. The log of the build has ended by then |
+| a collection | `pool_store_collected`: paths, bytes, seconds, size before and after |
+| the catalog is out of reach | `pool_store_closed`, with the reason and the next try |
+| an add that lost its row, or whose result is unknown | `pool_store_add_lost` |
+| the listing found something | `pool_store_strays`: objects, narinfos, bytes. More than a few point to a fault |
+
+## Upgrade and the way back
+
+- An installer from before this refuses the option `catalog` and does not start. So the installer goes first, as for `bucket`.
+- The machines go on reading `results/` until its rule has emptied it, so nothing is built again because of the switch.
+- The bucket keeps its rule that ends incomplete uploads. Only a rule that deletes objects must not reach `store/`.
+- Back: remove `catalog`. The machines write below `results/` again. Then delete `store/` and the database.
+
+## Tests
+
+All with a real PostgreSQL. Each one ends with the checker.
+
+| What | Without the change |
+| --- | --- |
+| the model of the interleavings, as a test | – |
+| a build answers while S3 and the database are out of reach | it waits |
+| a build that starts during the housekeeping; one that is on its way when the machine says done | the machine ends with a build on it |
+| a sample that is older than the answer; samples that stop; a machine that always says working; a `single_use` machine | ended too early, or never |
+| an older controller with a new machine, and the reverse | the uploads are lost |
+| a failed upload in a pool with `min_instances`; a stop of pynixd in the middle | roots that stay for ever; a write to a closed database |
+| a path that names itself; a damaged source; a refused transaction | uploaded for ever, or blocked for 15 minutes each time |
+| an object that is deleted by hand, then a listing | the path is broken for ever |
+| two machines that write two results with one common reference | one result is never written |
+| a delete, a narinfo and a COMMIT that arrive late, each before and after the other machine's step | valid with no object; valid with no row (both seen) |
+| a start and a collection during an upload | they wait (seen) |
+| a collection of a path that an add refers to, at each step of the add | a narinfo that points to nothing |
+| a machine is killed at each step of an add and a delete, then another one sweeps and lists | an object, a narinfo or a row that stays |
+| an answer that is lost after the COMMIT | the object of a valid path is deleted |
+| a path is used between plan and delete | deleted although used |
+| an empty database beside a full bucket | all is deleted |
+| the server stops (`SIGSTOP`), refuses, or ends the sessions, at each step | the build waits past its limit, or fails |
+| a connection that opens after 15 minutes | the login fails |
+| a PUT that is sent twice, and S3 answers 412, 409 and 404 | the add fails, or goes round |
+| `nix copy --from` of a whole closure, with stock Nix, no other cache and `--no-check-sigs` | – |
+
+As today, what the machines write has no signature, so stock Nix needs `--no-check-sigs` or `trusted=1`.
+
+## Steps
+
+1. Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
+2. Last use and the collection.
+3. The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it can go live before the database. `cache-in-a-bucket.md` and `inputs-in-the-bucket.md` say the old order and change with it. nixidae/nixidae#2461.
+4. The option `catalog`, the login, and the writer in `LargeResults`. Guides, trust, permissions.
+5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
+6. Live: an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
+7. Later: the save of the tree goes into the housekeeping too. It took 6 s of an edit. A next build with the same tree then has to wait for it.
+
+## Findings
+
+The first review, 2026-12-31. It wrote the model.
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A narinfo that arrives late stays for ever, or replaces the right one | accepted | true. The condition of the PUT, and the listing of narinfos |
+| "No file hash" means both "uploading" and "being deleted" | accepted | the mark |
+| The upsert of the row can overwrite the row of a valid path | accepted | insert only |
+| The shared locks can go | accepted | the model needs none. With them go two connections, a listener and three waits |
+| The hash belongs into the registration | accepted | one state less. The model was run again for it |
+| A lost answer is not "no row" | accepted | an unknown result leaves all to the sweep |
+| An empty database lets the listing delete the store | accepted | the id, with a stricter rule |
+| A touch does not stop a delete that has started | accepted | the order of locks in the delete, and `FOR KEY SHARE` |
+| The limits of the server do not bound the client; keepalives do not find each dead machine | accepted | both limits are listed |
+| Oldest first is not referrers first at equal times | accepted | `id DESC` |
+| Results that are only downloaded are never touched | accepted | they are |
+| The parts named "as it is" need code | accepted | the table says which. A writer of its own is smaller than a second mode of `BucketContent` |
+| The switch stops reading `results/` | accepted | both are read until it is empty |
+
+The second review, on the same day. It put a path and its reference into the model, and ran the statements on PostgreSQL 18.
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| Step 4 must read the narinfo before it asks for the row; the clean-up needs a condition | accepted | the order and one clean-up for all are written down |
+| A path that names itself can never be registered | accepted | "another", and the foreign key in place of a lock of our own |
+| A valid path that lost its object stays broken | accepted | the listing takes it |
+| What refers to another machine's upload is lost, and glibc is in each closure | accepted | asked again at the end. The housekeeping has the time, as no build waits |
+| A certain failure had no rule | accepted | it cleans up |
+| An old closure that was never touched makes a round delete the wrong paths | accepted in part | the rounds. The first round can still take a younger path before an older one that something refers to |
+| A lock of a transaction ends after 15 s without a statement | accepted | a lock of the session |
+| Locks in the wrong order gave deadlocks | accepted | the row first |
+| The listing would delete the id of the bucket | accepted | only two kinds of names |
+| Two machines at the first start can refuse a good bucket | accepted | the bucket first, then the catalog |
+| The bound of the size is soft | accepted | the table says so |
+| No age is needed in the listing | accepted | S3 first, the rows after |
+
+The third review, on the same day, of the housekeeping:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| Two more reasons end a machine, and it stops to count for `max_instances` | accepted | one condition for all |
+| A gap in the samples ends a machine that works | accepted | the last known state counts |
+| A new machine under an older controller loses its uploads | accepted | the controller allows them |
+| A machine that ends at once can miss the next build of one command | accepted | `idle_seconds` stays as the least time. With it goes the rule of two samples |
+| The start needs no "has begun to read" | accepted | 5 s after the answer |
+| The warning of AWS does not reach the machine | accepted | the promise is gone. The controller alone sees it on these pools |
+| A stop of the controller or a lost connection loses uploads | accepted | listed as a risk. The client has its result |
+| When the roots are taken, and what ends them | accepted | "The notes" |
+| A hand-over is refused while a machine lives, now up to 10 minutes longer | accepted | as with each build today; the restart then takes the machine down |

@@ -115,6 +115,7 @@ design/native-unpack
 design/named-trees
 design/store-by-machine
 design/launch-by-price
+design/shared-pool-store
 design/rent-early
 design/slow-operations
 design/unsynced-paths
