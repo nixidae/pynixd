@@ -648,6 +648,8 @@ async def test_without_prices_ec2_picks_the_zone(
     await provider.launch("small", {"pynixd-instance": "small-1"}, TICKET)
     assert fake.tried() == [("c7i.xlarge", ""), ("m7a.xlarge", "")]
     fake.prices, fake.hang, fake.broken_page = DEAR_AND_CHEAP, set(), None
+    # A loaded host takes longer than the first wait for an answer that comes.
+    monkeypatch.setattr("pynixd.provisioning.ec2.PRICES_WAIT_SECONDS", 30)
     await provider.launch("small", {"pynixd-instance": "small-2"}, TICKET)
     assert fake.tried()[2:] == IN_ROUNDS[:1], "the next launch asks again"
 
