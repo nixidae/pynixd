@@ -23,12 +23,14 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
 from . import register
+from .bucket_nar_tables import stored_row
 from .coalesce import CoalescedReads
 from .database import DatabaseBusy
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Collection, Iterable
+    from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
 
+    from .bucket_nar_tables import BucketNar
     from .database import Params, Row, Session, Write
     from .local_store_db import LocalStoreDB
     from .sql import Codec
@@ -203,9 +205,10 @@ class NixTables:
         optimise: Collection[str] = (),
         unsynced: Collection[str] = (),
         committed: Callable[[None], None] | None = None,
+        moved: Mapping[str, BucketNar] | None = None,
     ) -> None:
         """*optimise* names the paths the deferred optimise pass links later, and *unsynced* the ones whose files a
-        later ``syncfs`` covers: a crash keeps both."""
+        later ``syncfs`` covers: a crash keeps both. *moved* is the new object of each path a bucket's repair moved."""
 
         async def body(session: Session) -> None:
             await register.register_valid_paths(session, registrations)
@@ -216,6 +219,10 @@ class NixTables:
                 )
             if unsynced:
                 await session.executemany(session.sql.unsynced.add, [{"path": path} for path in unsynced])
+            if moved:
+                await session.executemany(
+                    session.sql.bucket_nar.stored, [stored_row(path, nar) for path, nar in moved.items()]
+                )
 
         await self._write("register_valid_paths", body, committed)
 

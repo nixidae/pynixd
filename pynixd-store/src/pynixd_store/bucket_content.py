@@ -78,6 +78,9 @@ log = structlog.get_logger(__name__)
 ID_OBJECT: Final = "pynixd-store-id"
 """The bucket's object that holds the id its catalog keeps in ``PynixdBucketId`` (nixidae/nixidae#1923)."""
 
+_AFTER_REPAIR_S: Final = 30.0
+"""How long a repair tidies the bucket after its registration, or after its failure, also for a client that left."""
+
 
 @dataclass(frozen=True, slots=True)
 class StoredFile:
@@ -453,6 +456,9 @@ class BucketContent(Attached):
         url = self._key(info)
         positions = engine.hashes_self_reference_positions
         old = await db.bucket_nar.find(path) if valid else None
+        before = await db.nix.path_info(path) if valid else None
+        # Not the keys of the objects: one epoch's key is not another's, for the same bytes.
+        other_bytes = before is not None and self.bucket.nar_object(before) != self.bucket.nar_object(info)
         async with self.locks.hold(url):
             if not valid:
                 await db.bucket_nar.intend(path, url, self.bucket.compression)
@@ -483,18 +489,47 @@ class BucketContent(Attached):
                         if await self.locks.holds(path) and await self.locks.holds(url):
                             await db.bucket_nar.forget(path)
                 raise
-            await db.bucket_nar.stored(path, nar)
+            # The row of a valid path may not name other bytes while the path has the hash of the old ones.
+            moved = nar if other_bytes else None
+            if moved is None:
+                await db.bucket_nar.stored(path, nar)
             added = {path: checked.drv} if checked.drv is not None else {}
-            yield Placed(info, register.with_added(added, str(self.layout.store_dir), engine.read_derivation))
+            read = register.with_added(added, str(self.layout.store_dir), engine.read_derivation)
+            try:
+                yield Placed(info, read, moved=moved)
+            except BaseException:
+                if moved is not None and before is not None:
+                    await self._show_again(before, old)
+                raise
         if old is not None and old.url != url:
-            async with self.locks.hold(old.url):
-                if not await db.bucket_nar.sharers(old.url, path):
-                    try:
-                        async with self._fenced("an object delete", old.url):
-                            await self.bucket.delete_file(old.url)
-                    except SharedLockLost:
-                        # The path is registered: the add stands, and the old object stays as a stray.
-                        log.warning("bucket_old_object_kept", store_id=self._name, url=old.url, exc_info=True)
+            # No later add or delete finds this object: no row names it.
+            with anyio.move_on_after(_AFTER_REPAIR_S, shield=True) as limit:
+                async with self.locks.hold(old.url):
+                    if not await db.bucket_nar.sharers(old.url, path):
+                        try:
+                            async with self._fenced("an object delete", old.url):
+                                await self.bucket.delete_file(old.url)
+                        except SharedLockLost:
+                            # The path is registered: the add stands, and the old object stays as a stray.
+                            log.warning("bucket_old_object_kept", store_id=self._name, url=old.url, exc_info=True)
+            if limit.cancelled_caught:
+                log.warning("bucket_old_object_kept", store_id=self._name, url=old.url, limit_s=_AFTER_REPAIR_S)
+
+    async def _show_again(self, info: ValidPathInfo, nar: BucketNar | None) -> None:
+        """The narinfo of *info* as it was, after a repair that did not register.
+
+        The narinfo of the repair may be in the bucket. It names an object with no row, which the next delete of a path that
+        shares it removes.
+        """
+        path = str(info.path)
+        try:
+            with anyio.move_on_after(_AFTER_REPAIR_S, shield=True) as limit:
+                if await self.engine.db.bucket_nar.find(path) == nar:
+                    await self._publish(info, nar)
+            if limit.cancelled_caught:
+                log.warning("bucket_narinfo_not_restored", store_id=self._name, path=path, limit_s=_AFTER_REPAIR_S)
+        except (BucketFault, DatabaseError):
+            log.warning("bucket_narinfo_not_restored", store_id=self._name, path=path, exc_info=True)
 
     async def _check_references(self, info: ValidPathInfo) -> None:
         """Each reference but the path itself is valid. Registration refuses it in the same words, but later."""
@@ -505,9 +540,11 @@ class BucketContent(Attached):
             if reference not in valid:
                 raise register.RegistrationError(f"path '{magenta(reference)}' is not valid")
 
-    async def publish(self, info: ValidPathInfo) -> None:
-        """The narinfo of *info*, naming the object its row names."""
-        nar = await self.stored(str(info.path))
+    async def publish(self, placed: Placed) -> None:
+        await self._publish(placed.info, placed.moved or await self.stored(str(placed.info.path)))
+
+    async def _publish(self, info: ValidPathInfo, nar: BucketNar | None) -> None:
+        """The narinfo of *info*, naming *nar*."""
         if nar is None:
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
         async with self._fenced("a narinfo put", str(info.path)):
@@ -528,7 +565,7 @@ class BucketContent(Attached):
             if info is None:
                 return False
             merged = info.info.model_copy(update={"sigs": info.info.sigs | set(sigs)})
-            await self.publish(info.model_copy(update={"info": merged}))
+            await self._publish(info.model_copy(update={"info": merged}), await self.stored(path))
             return await merge()
 
     async def present(self) -> set[str]:

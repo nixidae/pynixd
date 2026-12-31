@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from .background_sync import BackgroundSync
+    from .bucket_nar_tables import BucketNar
     from .content import Content, Progress
     from .content_address import Method
     from .deferred_optimise import DeferredOptimiser
@@ -560,10 +561,11 @@ class StoreEngine:
             with anyio.CancelScope(shield=valid):
                 await self._register_lower_first([placed.info])
                 registrations = await self.prepare_registrations([placed.info], report, placed.read)
-                await self.content.publish(placed.info)
+                await self.content.publish(placed)
                 # The readers of a bucket see a published path, valid or not.
                 with anyio.CancelScope(shield=not self.keeps_files):
-                    await self._register(registrations, synced=placed.synced)
+                    moved = None if placed.moved is None else {str(placed.info.path): placed.moved}
+                    await self._register(registrations, synced=placed.synced, moved=moved)
 
     async def import_nar(
         self,
@@ -737,7 +739,12 @@ class StoreEngine:
             raise
 
     async def _register(
-        self, registrations: list[register.Registration], optimise: Sequence[str] = (), *, synced: bool
+        self,
+        registrations: list[register.Registration],
+        optimise: Sequence[str] = (),
+        *,
+        synced: bool,
+        moved: Mapping[str, BucketNar] | None = None,
     ) -> None:
         settings = await self.settings()
         # With `fsync-metadata = false` a crash can damage the database itself, so no row in it proves anything.
@@ -758,7 +765,7 @@ class StoreEngine:
                 self.optimiser.wake()
             self.db.drv_hashes.note(register.remember_hashes(registrations))
 
-        await self.db.nix.register_valid_paths(registrations, optimise, unsynced, committed)
+        await self.db.nix.register_valid_paths(registrations, optimise, unsynced, committed, moved)
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> None:
         """``LocalStore::addSignatures`` (``local-store.cc:1583``): merge *sigs* into the path's signature set.

@@ -6,6 +6,8 @@ cache: the NAR object, the narinfo and its signature.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -15,6 +17,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 import pytest
 
@@ -40,7 +43,7 @@ from pynixd_store.bucket_content import (
 from pynixd_store.bucket_id_tables import CatalogId
 from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
-from pynixd_store.content import PutOptions
+from pynixd_store.content import Placed, PutOptions
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError, SharedLockLost
@@ -522,8 +525,8 @@ async def test_a_published_path_gets_its_row_though_its_client_leaves(tmp_path: 
         publish = content.publish
         published, go = anyio.Event(), anyio.Event()
 
-        async def then_wait(info: ValidPathInfo) -> None:
-            await publish(info)
+        async def then_wait(placed: Placed) -> None:
+            await publish(placed)
             published.set()
             await go.wait()
 
@@ -748,6 +751,131 @@ async def test_a_repair_puts_the_object_again_and_a_refused_one_keeps_the_path(t
         assert await _read(engine, HELLO) == nar
 
 
+class _Cut(_Failing):
+    """A bucket whose narinfo put ends in an error, or cancels the task that asks for it."""
+
+    def __init__(self, cache: LocalBinaryCacheStore, how: str, scope: anyio.CancelScope) -> None:
+        super().__init__(cache, "publish_narinfo" if how == "fault" else "")
+        self._how = how
+        self._scope = scope
+
+    async def publish_narinfo(self, info: ValidPathInfo, nar: BucketNar) -> None:
+        if self._how == "scope":
+            self._scope.cancel()
+        elif self._how == "task":
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+        await anyio.lowlevel.checkpoint()
+        await super().publish_narinfo(info, nar)
+        if self._how == "lost answer":
+            self._how = ""
+            self._scope.cancel()  # Its client leaves too.
+            raise BucketFault("the narinfo is there, and its answer is not")
+        self._how = ""
+
+
+@pytest.mark.parametrize(
+    ("how", "repaired"),
+    [
+        ("fault", False),
+        ("lost answer", False),
+        ("task", False),
+        ("scope", True),
+        ("late scope", True),
+        ("late task", True),
+    ],
+)
+async def test_a_repair_that_ends_early_leaves_bytes_that_match_the_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, *, repaired: bool
+) -> None:
+    """A build that is not reproducible brings other bytes. Their row and their hash change together, or not at all."""
+    first, other = _nar(b"first bytes\n"), _nar(b"other bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, first), first)
+        before = await engine.db.bucket_nar.find(HELLO)
+        info = await _info(HELLO, other)
+
+        register = engine._register  # noqa: SLF001 -- the last step of the repair
+
+        async def then_cancelled(*args: Any, **kwargs: Any) -> None:
+            await register(*args, **kwargs)
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await anyio.lowlevel.checkpoint()
+
+        async def repair() -> None:
+            with anyio.CancelScope() as scope, contextlib.suppress(BucketFault):
+                if how == "late scope":
+                    # Every write of the database has its COMMIT behind it when this is called.
+                    monkeypatch.setattr(engine, "_on_change", lambda _path: scope.cancel())
+                elif how == "late task":
+                    monkeypatch.setattr(engine, "_register", then_cancelled)
+                _content(engine).bucket = _Cut(cache, how, scope)
+                await engine.add_to_store(info, Nar(Pieces(_pieces(other))), repair=True)
+
+        # A task of its own: `Task.cancel()` would stay with the test's.
+        await asyncio.wait([asyncio.create_task(repair())])  # noqa: TID251 -- `Task.cancel()` is the subject
+        assert await _read(engine, HELLO) == (other if repaired else first)
+        assert await engine.contents_good(HELLO)
+        assert (await engine.db.bucket_nar.find(HELLO) == before) is not repaired
+
+        narinfo = await cache.get_narinfo(StorePath(path=HELLO))
+        now = await engine.db.bucket_nar.find(HELLO)
+        assert narinfo is not None
+        assert now is not None
+        assert narinfo.url == now.url, "the narinfo names an object that no row names"
+
+        # The next one ends well, and no object of the first bytes stays, but the one that `Task.cancel()` left behind.
+        monkeypatch.undo()
+        _content(engine).bucket = cache
+        await engine.add_to_store(info, Nar(Pieces(_pieces(other))), repair=True)
+        after = await engine.db.bucket_nar.find(HELLO)
+        assert after is not None
+        assert await _read(engine, HELLO) == other
+        assert await engine.contents_good(HELLO)
+        narinfo = await cache.get_narinfo(StorePath(path=HELLO))
+        assert narinfo is not None
+        assert narinfo.url == after.url
+        assert before is not None
+        left = [before.url] if how == "late task" else []
+        assert [name for name in _objects(cache) if name.startswith("nar/")] == sorted([*left, after.url])
+
+
+async def test_a_repair_with_the_same_bytes_under_a_new_epoch_serves_at_once(tmp_path: Path) -> None:
+    """The object is lost, and the narinfo of its repair fails: the path reads again all the same."""
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        content.lease = _Lease(taken=1)
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        lost = await engine.db.bucket_nar.find(HELLO)
+        assert lost is not None
+        await cache.delete_file(lost.url)
+        content.lease = _Lease(taken=2)
+        content.bucket = _Failing(cache, "publish_narinfo")
+        with pytest.raises(BucketFault):
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=True)
+        assert await _read(engine, HELLO) == nar
+
+
+async def test_a_repair_of_the_same_object_writes_its_row_at_once(tmp_path: Path) -> None:
+    """The object has other compressed bytes from then on, whether the repair ends or not."""
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        right = await engine.db.bucket_nar.find(HELLO)
+        assert right is not None
+        await engine.db.bucket_nar.stored(HELLO, dataclasses.replace(right, file_size=1))
+        _content(engine).bucket = _Failing(cache, "publish_narinfo")
+        with pytest.raises(BucketFault):
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=True)
+        assert await engine.db.bucket_nar.find(HELLO) == right
+
+
 async def test_a_repair_under_another_name_keeps_the_object_that_others_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -920,7 +1048,7 @@ async def test_a_narinfo_goes_only_under_the_lock_of_its_path(tmp_path: Path) ->
             assert locks is not None
             await locks.close()
             with pytest.raises(SharedLockLost):
-                await _content(first).publish(info)
+                await _content(first).publish(Placed(info))
         assert published == []
 
 

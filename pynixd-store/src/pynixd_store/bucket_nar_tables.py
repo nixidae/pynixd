@@ -30,6 +30,17 @@ class HeldObject:
     paths: int
 
 
+def stored_row(path: str, nar: BucketNar) -> dict[str, object]:
+    """What the statement ``bucket_nar.stored`` binds."""
+    return {
+        "path": path,
+        "url": nar.url,
+        "compression": nar.compression,
+        "file_hash": nar.file_hash,
+        "file_size": nar.file_size,
+    }
+
+
 class BucketNarTables:
     """No read here takes a transaction: on SQLite it would wait behind every writer, and hold the write lock. On PostgreSQL a
     read then does not check the lease. :class:`~pynixd_store.bucket_content.BucketContent` does so before it touches the
@@ -44,14 +55,7 @@ class BucketNarTables:
 
     async def stored(self, path: str, nar: BucketNar) -> None:
         """*path*'s row names *nar*, whose file is in the bucket now."""
-        params = {
-            "path": path,
-            "url": nar.url,
-            "compression": nar.compression,
-            "file_hash": nar.file_hash,
-            "file_size": nar.file_size,
-        }
-        await self._db.execute(self._db.sql.bucket_nar.stored, params)
+        await self._db.execute(self._db.sql.bucket_nar.stored, stored_row(path, nar))
 
     async def find(self, path: str) -> BucketNar | None:
         row = await self._db.fetchone(self._db.sql.bucket_nar.find, {"path": path})

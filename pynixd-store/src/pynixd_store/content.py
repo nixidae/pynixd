@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.store_path import StorePath
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
+    from .bucket_nar_tables import BucketNar
     from .drv_parser import Derivation
     from .engine import Report, StoreEngine
     from .payload import Payload
@@ -60,6 +61,9 @@ class Placed:
     read: DrvReader | None = None
     synced: bool = False
     """The files are on the disk already."""
+    moved: BucketNar | None = None
+    """The object of a repair that has another name than the one before. The registration writes it to the path's row, in
+    its own transaction: the row and the hash of the path change together."""
 
 
 class Content(Protocol):
@@ -86,8 +90,8 @@ class Content(Protocol):
         """
         ...
 
-    async def publish(self, info: ValidPathInfo) -> None:
-        """Show *info* to the content's own readers, after its registration is ready and before it commits."""
+    async def publish(self, placed: Placed) -> None:
+        """Show *placed* to the content's own readers, after its registration is ready and before it commits."""
         ...
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
@@ -243,8 +247,8 @@ class DiskContent(Attached):
             await add.stage_into_place(engine, info, real, stage, placement)
             yield Placed(info, synced=placement.fsync)
 
-    async def publish(self, info: ValidPathInfo) -> None:
-        del info
+    async def publish(self, placed: Placed) -> None:
+        del placed
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
         """The merge alone: Nix's ``addSignatures`` takes no path lock (``local-store.cc:1583``)."""
