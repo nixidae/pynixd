@@ -91,6 +91,12 @@ KEEP_LOGGERS = frozenset(
         # `staging_imported`: at most one line per build with deferred inputs, the only record of which ones the
         # local store downloaded after all (nixidae/nixidae#2022).
         "pynixd.staging",
+        # `outputs_held` and `outputs_released`: a rented machine that keeps an output for a later build ran for six
+        # minutes with no build, and no line said why (nixidae/nixidae#2461).
+        "pynixd.output_holds",
+        # What a machine puts into the bucket of its pool, and when: a few lines per large build.
+        "pynixd.large_results",
+        "pynixd.housekeeping",
         # The background sync's start, its failure, and the start check after a crash: rare lines, and the only
         # record of whether new paths skipped their own sync (nixidae/nixidae#1080).
         "pynixd.store.engine_store",
