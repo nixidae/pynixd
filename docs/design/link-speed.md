@@ -77,13 +77,14 @@ counts as free, which once sent 9.3 GB in 648 s for a build of 0.3 s.
 A rented machine is new for nearly each build: 57 of 140 were never sent 1 MB. The bytes leave through the same uplink of
 the same host, and the machines of a pool have one image and one configuration.
 
-- **The speed.** `store_link` of a pool's machine reads the newest rows of all machines of the pool.
+- **The speed.** `store_link` of a pool's machine reads the newest rows of the newest 50 machines of the pool.
   `PynixdProvisionedInstance` has the pool of each machine, also of ended ones. The estimator keeps the answer for the
   pool, so a pass reads it once.
 - **What the caches hold.** `Substitutes` keeps the answers for the pool. What belongs to one ask stays with the
   machine: whom to ask, what to ask, and when an ask failed. So a machine that ends in the middle of an ask does not take
   the questions of the next one with it.
-- "A cache holds it" lasts for ever today, because the answer ended with the machine. For a pool it lasts a day.
+- "A cache holds it" lasted for ever, because the answer ended with the machine. Now pynixd asks again after a day. The old
+  answer counts until the new one is there.
 
 ## A path nobody has asked about yet
 

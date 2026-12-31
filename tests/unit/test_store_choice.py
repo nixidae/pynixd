@@ -140,7 +140,8 @@ class TestTheSpeedOfALink:
         whole = [(300 * MB, 30_000)]
         _, few = link_speed(timed=[(MB, 1000)] * (SPEED_TRANSFERS - 1), whole=whole)
         _, enough = link_speed(timed=[(MB, 1000)] * SPEED_TRANSFERS, whole=whole)
-        assert (few, enough) == (pytest.approx(10 * MB), pytest.approx(MB))
+        assert few == pytest.approx(10 * MB)
+        assert enough == pytest.approx(MB)
 
     def test_small_timed_rows_are_not_enough(self) -> None:
         _, rate = link_speed(timed=[(1000, 5)] * 100, whole=[(300 * MB, 30_000)])
@@ -1314,7 +1315,7 @@ async def _missing(
     store: ValidityStore, sizes: dict[StorePath, int], substitutes: Substitutes | None = None
 ) -> MissingInputs:
     valid = await store.query_valid_paths(sizes)
-    return missing_inputs(REMOTE, store, sizes, valid, substitutes or Substitutes())
+    return missing_inputs(REMOTE, REMOTE, store, sizes, valid, substitutes or Substitutes())
 
 
 class TestTheMissingInputBytes:
@@ -1398,5 +1399,17 @@ def test_an_absent_path_is_asked_about_again_later() -> None:
     path = StorePath(A_PATH)
     substitutes.record(REMOTE, {path}, set(), now=0.0)
 
-    assert substitutes.split(REMOTE, {path}, now=1.0) == (set(), set())
-    assert substitutes.split(REMOTE, {path}, now=601.0) == (set(), {path})
+    assert substitutes.split(REMOTE, {path}, now=1.0) == (set(), set(), set())
+    assert substitutes.split(REMOTE, {path}, now=601.0) == (set(), {path}, {path})
+
+
+def test_a_held_path_is_asked_about_again_after_a_day_and_counts_until_then() -> None:
+    """A pool lives as long as pynixd, and a cache can drop a path."""
+    substitutes = Substitutes()
+    path = StorePath(A_PATH)
+    substitutes.record("pool:arm", {path}, {path}, now=0.0)
+
+    assert substitutes.split("pool:arm", {path}, now=80_000.0) == ({path}, set(), set())
+    assert substitutes.split("pool:arm", {path}, now=90_000.0) == ({path}, set(), {path})
+    substitutes.record("pool:arm", {path}, set(), now=90_000.0)
+    assert substitutes.split("pool:arm", {path}, now=90_001.0) == (set(), set(), set())

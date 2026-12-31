@@ -64,7 +64,7 @@ from .serde import BuildMode, BuildResultStatus, LogNext
 from .sharing import Sharing
 from .small_lane import holds_the_lane, in_the_lane, is_small, lane_takes
 from .staging import InputView
-from .substitutes import Substitutes
+from .substitutes import PUBLIC_CACHE_KEY, Substitutes
 from .system_features import effective_required_features, terms_of
 from .terms import TERM_FEATURES
 
@@ -238,17 +238,19 @@ class MissingInputs:
     """What a delegation sends of the input closure."""
 
     sent_bytes: int
-    """The NAR bytes the store lacks and its substituters do not hold; a path not yet asked about counts."""
+    """The NAR bytes the store lacks and its substituters do not hold, by its answers or by the guess."""
     settled: bool
     """Whether the store answered for every lacking path; else :class:`Substitutes` asks, and a later pass prices again."""
 
 
 def missing_inputs(
     store_id: StoreId,
+    caches: str,
     answering: AnswersSubstitutes,
     sizes: Mapping[StorePath, int],
     valid: Set[StorePath],
     substitutes: Substitutes,
+    published: Set[StorePath] = frozenset(),
 ) -> MissingInputs:
     """The NAR bytes of the input closure that delegating to a store that holds *valid* sends.
 
@@ -258,12 +260,15 @@ def missing_inputs(
     under a second, and it sent 9.3 GB in 648 s for a 0.3 s build.
     The transfer asks the store to substitute first, so a path its
     substituters hold is not sent (:class:`Substitutes`).
+
+    *published* are the paths of cache.nixos.org. Until the store answers for one, it counts as held: "sent" was
+    wrong for 9 of 10 bytes, and a new machine lost the build whose input it held. ``docs/design/link-speed.md``.
     """
     lacking = sizes.keys() - valid
-    held, unknown = substitutes.split(store_id, lacking, time.monotonic())
-    if unknown:
-        substitutes.want(store_id, answering, unknown)
-    return MissingInputs(sum(sizes[path] for path in lacking - held), settled=not unknown)
+    known = substitutes.split(caches, lacking, time.monotonic())
+    substitutes.want(store_id, caches, answering, known.ask)
+    sent = lacking - known.held - (known.unknown & published)
+    return MissingInputs(sum(sizes[path] for path in sent), settled=not known.unknown)
 
 
 @dataclass(slots=True, eq=False)
@@ -399,7 +404,7 @@ class TransferEstimator:
             and (
                 store_id not in build.transfer_seconds
                 or (
-                    (store_id in build.unanswered or self._substitutes_learned(build, store_id))
+                    (store_id in build.unanswered or self._substitutes_learned(build, store))
                     and not self._is_silent(store)
                 )
             )
@@ -452,19 +457,36 @@ class TransferEstimator:
     async def _price_on(self, store: Builder, asked: Sequence[_Unpriced]) -> None:
         """Ask *store* what it holds of the inputs of the *asked* builds, and price each of them on it."""
         for group in in_questions(asked, lambda one: one.sizes.keys(), _PATHS_A_QUESTION):
-            generation = self.substitutes.generation(store.store_id)
+            generation = self.substitutes.generation(shared_id(store))
             paths = set[StorePath]().union(*(one.sizes for one in group))
             answered = True
             try:
                 valid = await self._held_by(store, paths) if paths else set[StorePath]()
             except _NoAnswer:
                 valid, answered = None, False
+            published = set[StorePath]() if valid is None else await self._published(store, group, paths - valid)
             for one in group:
                 if answered:
                     one.build.unanswered.discard(store.store_id)
                 else:
                     one.build.unanswered.add(store.store_id)
-                self._write_price(store, one, valid, generation)
+                self._write_price(store, one, valid, generation, published)
+
+    async def _published(self, store: Builder, group: Sequence[_Unpriced], lacking: Set[StorePath]) -> set[StorePath]:
+        """The paths of *lacking* that cache.nixos.org signed, of those that *store* has not answered for.
+
+        None for a store that refuses to answer: no answer would ever correct the guess.
+        """
+        unknown = self.substitutes.split(shared_id(store), lacking, time.monotonic()).unknown
+        if not unknown or self.substitutes.refuses(store.store_id):
+            return set()
+        absent = {path: deferred for one in group for path, deferred in one.build.absent_inputs.items()}
+        signed = {
+            path
+            for path in unknown & absent.keys()
+            if any(sig.name == PUBLIC_CACHE_KEY for sig in absent[path].info.info.sigs)
+        }
+        return signed | await self.local_store.signed_by(PUBLIC_CACHE_KEY, unknown - absent.keys())
 
     async def _held_by(self, store: Builder, paths: Set[StorePath]) -> set[StorePath] | None:
         """Which of *paths* the store holds; ``None`` when it says that it cannot tell, as a farm pod's store does.
@@ -493,10 +515,21 @@ class TransferEstimator:
         self._silent.pop(store.store_id, None)
         return valid
 
-    def _write_price(self, store: Builder, one: _Unpriced, valid: set[StorePath] | None, generation: int) -> None:
+    def _write_price(
+        self,
+        store: Builder,
+        one: _Unpriced,
+        valid: set[StorePath] | None,
+        generation: int,
+        published: Set[StorePath],
+    ) -> None:
         build, store_id = one.build, store.store_id
         inputs = (
-            None if valid is None else missing_inputs(store_id, store.builds_into, one.sizes, valid, self.substitutes)
+            None
+            if valid is None
+            else missing_inputs(
+                store_id, shared_id(store), store.builds_into, one.sizes, valid, self.substitutes, published
+            )
         )
         if inputs is None or inputs.settled:
             build.substitutes_pending.pop(store_id, None)
@@ -545,10 +578,10 @@ class TransferEstimator:
             or ranking.cpu_reference_seconds is not None
         )
 
-    def _substitutes_learned(self, build: QueuedBuild, store_id: StoreId) -> bool:
-        """Whether answers arrived since *build* was priced on *store_id* with unknown paths."""
-        priced_at = build.substitutes_pending.get(store_id)
-        return priced_at is not None and self.substitutes.generation(store_id) > priced_at
+    def _substitutes_learned(self, build: QueuedBuild, store: Builder) -> bool:
+        """Whether answers arrived since *build* was priced on *store* with unknown paths."""
+        priced_at = build.substitutes_pending.get(store.store_id)
+        return priced_at is not None and self.substitutes.generation(shared_id(store)) > priced_at
 
     @staticmethod
     async def _input_closure(build: QueuedBuild, local: Store) -> dict[StorePath, int]:

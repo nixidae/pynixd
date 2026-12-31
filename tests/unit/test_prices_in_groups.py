@@ -23,7 +23,7 @@ from pynixd_store.build_stats import BuildEstimate, ExpectedBytes, StoreLink
 from tests._conftest.placement import FakeStore, FixedRanking, FixedRng, Spawned, fake_placer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from pynixd.build_queue import QueuedBuild
     from pynixd_store.build_stats import DerivationIdentity
@@ -91,6 +91,10 @@ class Local(FakeStore):
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         await anyio.lowlevel.checkpoint()
         return dict.fromkeys(paths, 1000)
+
+    async def signed_by(self, key: str, paths: Collection[StorePath]) -> set[StorePath]:
+        del key, paths
+        return set()
 
 
 class Records:

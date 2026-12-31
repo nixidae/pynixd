@@ -469,6 +469,11 @@ class Store(ABC):
         """The closure of *paths*, each with its NAR size."""
         return {info.path: info.info.nar_size for info in await self.query_closure_with_info(paths)}
 
+    async def signed_by(self, key: str, paths: Collection[StorePath]) -> set[StorePath]:
+        """Those of *paths* with a signature that names *key*. The signature is not checked: a guess reads this."""
+        del key, paths
+        return set()
+
     async def hold(self, paths: Collection[str], holder: Hashable) -> None:
         """Keep *paths* from a collection until *holder* is released, as :func:`for_client` does for a request it answers."""
         del paths, holder

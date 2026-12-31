@@ -411,6 +411,12 @@ class EngineStore(Store):
                 infos.extend(await self.engine.query_path_infos(sorted(taken)))
         return infos
 
+    async def signed_by(self, key: str, paths: Collection[StorePath]) -> set[StorePath]:
+        if not paths:
+            return set()
+        infos = await self.engine.query_path_infos([str(path) for path in paths])
+        return {info.path for info in infos if any(sig.name == key for sig in info.info.sigs)}
+
     async def _from_seed(self, paths: Iterable[str]) -> set[str]:
         """Of *paths*, which the store lacks, those its seed holds, taken in now; none without a seed."""
         if self.seed is None:
