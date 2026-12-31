@@ -71,6 +71,7 @@ from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import CHUNK, BlockingReader, Prefixed, read_up_to
+from .threads import own_thread
 from .uncut import cut_after, until_done
 from .utils import MTIME_STORE
 
@@ -691,7 +692,7 @@ async def stage_into_place(
     try:
         staged = temp.path / "x"
         try:
-            done = await anyio.to_thread.run_sync(stage, staged, placement.inline_links_dir)
+            done = await anyio.to_thread.run_sync(stage, staged, placement.inline_links_dir, limiter=own_thread())
         except (ArchiveError, ManifestError) as error:
             raise AddError(str(error)) from error
         refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), done.nar_hash, done.nar_size, info.info.nar_size)
@@ -798,7 +799,7 @@ async def add_dump(
         # A Git dump comes as a NAR (`daemon.cc:430`).
         restore = _restore_flat if method in (Method.FLAT, Method.TEXT) else restore_path
         try:
-            await anyio.to_thread.run_sync(restore, staged, reader)
+            await anyio.to_thread.run_sync(restore, staged, reader, limiter=own_thread())
         except ArchiveError as error:
             raise AddError(str(error)) from error
         if method is Method.GIT:

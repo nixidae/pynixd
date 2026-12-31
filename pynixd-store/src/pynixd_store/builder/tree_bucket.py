@@ -38,8 +38,8 @@ import structlog
 from anyio.streams.buffered import BufferedByteReceiveStream
 
 from ..store_layout import DEFAULT_STORE_DIR
+from ..threads import own_thread
 from . import cgroup as build_cgroup
-from .clone_mount import own_thread
 from .plugin import MAIN_TREE, PluginError
 
 if TYPE_CHECKING:

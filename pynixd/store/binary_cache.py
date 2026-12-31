@@ -45,6 +45,7 @@ from pynixd_store.signing import PublicKey, SecretKey, nar_hash_for_a_fingerprin
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 from pynixd_store.text_add import text_path
+from pynixd_store.threads import own_thread
 from pynixd_store.utils import nix32_encode
 
 from .. import metrics
@@ -734,8 +735,9 @@ async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
     GIL: four xz streams on four threads ran 3.8x faster than in turn
     (dynhetz, 2026-10-30).
     """
+    place = own_thread()
     try:
-        while piece := await anyio.to_thread.run_sync(codec.read, NAR_PIECE):
+        while piece := await anyio.to_thread.run_sync(codec.read, NAR_PIECE, limiter=place):
             yield piece
     except _DAMAGED as ex:
         raise BucketObjectDamaged(str(ex)) from ex

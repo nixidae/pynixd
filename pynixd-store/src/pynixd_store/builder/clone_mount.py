@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-import anyio
-
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -51,15 +49,6 @@ class _MountAttr(ctypes.Structure):
         ("propagation", ctypes.c_uint64),
         ("userns_fd", ctypes.c_uint64),
     )
-
-
-def own_thread() -> anyio.CapacityLimiter:
-    """A place for one call of a plugin in a worker thread, beside the shared pool.
-
-    The pool can be full of builds that wait, for the lock that the one that wants to end holds too. A deadline counts the wait for a
-    place, so a clone would stay for ever and a lock with it.
-    """
-    return anyio.CapacityLimiter(1)
 
 
 class Held[T]:

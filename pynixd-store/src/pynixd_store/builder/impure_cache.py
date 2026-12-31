@@ -32,7 +32,8 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import anyio.to_thread
 
-from .clone_mount import MOUNTS, Held, Owner, mount_clone, own_thread, unmount
+from ..threads import own_thread
+from .clone_mount import MOUNTS, Held, Owner, mount_clone, unmount
 from .env import SANDBOX_BUILD_DIR
 from .plugin import (
     IMPURE_CACHE_FEATURE,

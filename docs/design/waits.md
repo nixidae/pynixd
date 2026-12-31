@@ -1,6 +1,7 @@
 # Waits: nobody can stop the others
 
-**Status:** proposed, 2026-12-28, version 4. Change 1 is built for builds, and the metric of change 2; nothing else is. The issues are named with each
+**Status:** proposed, 2026-12-28, version 4. Change 1 is built for builds, the metric of change 2, and of change 3 the threads that read a peer's
+bytes; nothing else is. The issues are named with each
 change. Those in nixidae/security are private until their fix is live, and this page then gets their measurements.
 
 One pynixd process serves every client of a machine. On 2026-12-28 two waits with no end stopped a whole machine. The way chosen
@@ -31,7 +32,7 @@ adds that metric.
 
 ## What exists
 
-- `anyio.to_thread.run_sync(limiter=...)` takes a limiter for each use. pynixd gives none today.
+- `anyio.to_thread.run_sync(limiter=...)` takes a limiter for each use. `own_thread()` (`pynixd_store/threads.py`) makes one for one call.
 - `shared_locks.py` asks for a file lock with `LOCK_NB`, and asks again after 50 ms. No thread waits.
 - `Answer`, `Goal`, `Memo` and the import of `SubstitutionQueue` give one result to many. They are right today.
 - `_Sender` (`build_queue.py`) writes a build's log to one client, at that client's speed.
@@ -135,8 +136,10 @@ threads were used, by `use`, and the seconds that calls waited. `use` is one of 
 than the gauges: a full pool of two seconds is lost between two scrapes. A task samples anyio's limiter four times a second, so none of
 the 286 calls changes. The log line `worker_threads_full` comes when calls have waited for 1 s.
 
-**Threads (3).** A thread that waits for the bytes of a peer gets `CapacityLimiter(1)` of its own: at `add.py:640`, `add.py:728` and
-`binary_cache.py:727`. Such a thread costs about 100 KiB (measured). Their number is bounded by the sessions. When the
+**Threads (3).** A thread that waits for the bytes of a peer gets `CapacityLimiter(1)` of its own, `own_thread()`: in
+`stage_into_place` and `add_dump` (`add.py`), and in `pull` (`binary_cache.py`). Built on 2026-12-31, because two such threads also waited for
+each other: with 40 substitutions at once, 40 unpacks held every place, and each waited for a decompression that needed one
+(nixidae/nixidae#2479). Such a thread costs about 100 KiB (measured). Their number is bounded by the sessions. When the
 service's `TasksMax` is reached, no thread starts, that operation fails, and a log line says it. These wait in a shared thread too, by reading, and
 get one limiter for each kind, with 8 places: the credential helpers (`s3_bucket.py:163`, `ec2.py:341`, `local.py:1021`), and the lookup of
 users (`unix_server.py:181`, `builder/users.py:73`). The locks at `cgroup.py:220`, `swap_hold.py:143` and `ssh_known_hosts.py:104` are asked for as below.

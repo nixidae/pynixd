@@ -20,7 +20,8 @@ import anyio.to_thread
 
 from nix_daemon_protocol.derivation_env import STRUCTURED_ATTRS, off_loop, text_size
 
-from .clone_mount import Held, Owner, mount_clone, own_thread, unmount
+from ..threads import own_thread
+from .clone_mount import Held, Owner, mount_clone, unmount
 from .env import SANDBOX_BUILD_DIR, parse_structured_attrs
 from .plugin import (
     EXTRA_PREFIX,
