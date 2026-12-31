@@ -88,43 +88,72 @@ measured. It is compared with B before B is built.
 
 ## Step 2: the settings, and the writer's connection
 
-```toml
-[local_store.sqlite]
-readers = 8            # connections that read
-reader_cache_mb = 2    # for each of them
-writer_cache_mb = 2    # the one connection that writes
+```json
+{"stores": {"local": {"sqlite": {"readers": 8, "reader_cache_mib": 2, "writer_cache_mib": 2}}}}
 ```
 
-- **They are for SQLite alone.** PostgreSQL has many readers and many writers at once, and its server has the cache. A store with `sqlite` and
-  `postgres` does not start, and the message says why. `LocalStoreDB` hands the block to `SqliteBackend`, and the backend of PostgreSQL never sees it.
+| Setting | Meaning | Default | Limits |
+| --- | --- | --- | --- |
+| `readers` | connections that read, opened when needed | 8 | 1 to 64: each one is a thread |
+| `reader_cache_mib` | the cache of **each** reader | none set: SQLite's 2,000 KiB | 1 to 4,096 |
+| `writer_cache_mib` | the cache of the one connection that writes | the same | the same |
+
+- **They are for SQLite alone.** PostgreSQL has many readers and many writers at once, and its server has the cache. Nothing changes for
+  it. A store with `sqlite` and `postgres` does not start, and the message says why.
 - **There is no number of writers.** SQLite admits one.
-- **`reader_cache_mb` counts for each reader**, so its memory is `readers` times that. Each commit empties it, and dynhetz makes about 270 a minute.
-  So it can help inside one long read, such as a closure, and hardly between two reads. Not measured.
-- **What keeps SQLite's default:** the reader of each client session (`SyncReader`), or the memory would grow with the clients; the connections
-  of worker threads (`sync_session`), of the checkpointer and of snapshots, which are few or short.
-- **The database of a relay** (`instance_db.py`) is another file, with few rows. It keeps the defaults.
-- `placement.py` reads at most `readers - 2` prices at once, and at least 1. With PostgreSQL it counts `max_conns`, so 8 gives 6 as today.
-- The start takes the values once. Another value needs a new process.
+- **Each commit empties a reader's cache**, and dynhetz makes about 270 a minute. So `reader_cache_mib` can help inside one long read, such as a
+  closure, and hardly between two reads. Not measured. With `readers = 1`, one long read stops all others.
+- **The start takes the values once.** They are no reason for a restart in `handover.py`: the next process has them.
 
-**The connection of the writer:**
+**Which databases get them**
 
-`SqliteBackend` gets one field, `_write_conn`: the connection of the last write that ended well, or `None`.
+| Who opens | Gets the block |
+| --- | --- |
+| a managed store, relocated or of a bucket (`EngineStore`) | yes |
+| the same, `read_only` or `immutable` | yes; `writer_cache_mib` has no effect |
+| a relay | no. The block is refused, as each setting that a relay cannot serve (`_check_the_cell`), and its own small database keeps the defaults |
+| the lower store of an overlay, a substituter that is a local store | no, defaults |
+| migrations, the move to PostgreSQL, the checkpointer, `checkpoint_wal`, snapshots, worker threads (`sync_session`) | no, defaults: few or short |
+| the reader of each client session (`SyncReader`) | no: the memory would grow with the clients |
 
-1. **Take.** A write has its turn (`writers`), and takes `_write_conn`, or opens a new connection when the field is `None`. It takes no slot of the
-   pool, and never an idle connection of the readers. A read never takes `_write_conn`.
-2. **Set up.** A connection gets the `cache_size` of its kind when it is opened. This does not go into `_writer_pragmas`: each
-   connection of the pool gets those, and `sync_session(write=True)` too.
-3. **Give back.** `_checkin` puts the connection into `_write_conn` when the whole write is over, no transaction is open, and the
-   connection is still in `_all_conns`. `close` empties that list before its first `await`, so a connection that comes back later is
-   closed. Whether the connection still answers is no test for that: in 28 of 60 runs of the review it did.
-4. **A write that is over keeps its connection**, also when its caller was cancelled or the write's own rules refused it (`RegistrationError`): the
-   thread has done COMMIT or ROLLBACK, and the state is known. Today both close it. In each other case it is closed, and the next write
-   opens a new one.
-5. **Close.** `_close_connections` ends every connection in `_all_conns`, and the writer's is one of them. It clears `_write_conn` too.
+**How many prices are read at once.** `placement.py` reads 6, whatever the database is. On SQLite it becomes `readers - 2`, at least 1 and at most 6. On PostgreSQL it
+stays 6. The number comes from the records database (`RecordsDB.reads_at_once`).
 
-**What changes in who waits for whom:** a write no longer waits for a reader that is slow to give its connection back, and a reader no longer waits
-because a write has a connection. A task that has a reader's connection and begins a write is refused, as today: it would hold an old
-state of the database during its own write. At most `readers + 1` connections are open.
+**The connection of the writer**
+
+`SqliteBackend` gets the field `_write_conn`: the connection of the last write that is over, or `None`.
+
+1. **Take.** A write has its turn (`writers`) and takes `_write_conn`, or opens a new connection. It takes no slot of the pool, and never a
+   reader's connection. A read never takes `_write_conn`. Else a write does what `acquire_conn` does today:
+   - it asks `writers.refuse_when_closed()` before it opens a connection and after it. Without the second one, a connection that opens during
+     `close` keeps its thread for ever;
+   - it sets the clocks back (`begin`), and reports the use to `db_crossings`, an error too;
+   - it applies the writer's pragmas each time: the limit of the checkpoint moves, and `synchronous` arrives after the first use.
+2. **Set the cache size** in the function that opens the file, in the same call of the thread. A second call could be cancelled, and nobody would know the
+   connection.
+3. **Say that a write is over.** The write marks its connection, because `_checkin` sees only "ended well" or "did not":
+
+   | End | Mark |
+   | --- | --- |
+   | `run_write`: COMMIT answered, also when the caller was cancelled | over |
+   | `run_write`: refused by its own rules, and ROLLBACK went well | over |
+   | `run_write`: an error of the database, or ROLLBACK failed | none |
+   | `transaction`: COMMIT answered | over |
+   | `transaction`: any other end | none: a cancelled BEGIN can still get the lock, and a cancelled ROLLBACK can still run |
+
+4. **Give back.** With the mark, no open transaction, and `writers` not closed, the connection goes into `_write_conn`. In each other case it is
+   closed, as today, and the next write opens a new one. `in_transaction` is read only with the mark: after a cut call it would stop
+   the event loop until the statement ends (measured: 2.8 s).
+5. **Close.** `_close_connections` ends every connection in `_all_conns`, the writer's too, and clears `_write_conn`.
+
+**What changes in who waits for whom:** a write no longer waits for a reader that is slow to give its connection back, and a write
+takes no place of a reader. At most `readers + 1` connections are open for each database.
+
+A task that has a reader's connection and begins a write is refused, as today. It would keep the place of a reader for as long as it waits
+for its turn, up to 5 minutes, and a few of these stop all reads. The message says that.
+
+**Without a WAL** a reader and a writer keep each other out, as today, and SQLite's lock keeps them from a deadlock. The size counts there in one more way: a write
+that outgrows its cache keeps the readers out before its COMMIT. With 64 MiB that begins later.
 
 SQLite takes the memory of a cache page by page, so a small database takes little.
 
@@ -145,9 +174,10 @@ another connection but TRUNCATE, RESTART too. dynhetz makes about 270 writes a m
 - **`close` while a write runs**: see 3.
 - **A wrong page in the cache**: SQLite checks before each transaction whether another connection committed. pynixd adds no rule
   of its own.
-- **Memory**: up to `readers * reader_cache_mb + writer_cache_mb` for each process, and an idle pynixd keeps it. During a hand-over two
+- **Memory**: up to `readers * reader_cache_mib + writer_cache_mib` for each process, and an idle pynixd keeps it. During a hand-over two
   processes have it. The kernel can swap it out. The guide says so beside the settings.
-- **`readers = 1`**: allowed only when no code reads inside another read. To check in the code; else the least is 2.
+- **A read inside another read** in one task would wait for itself with `readers = 1`. The review found none.
+- **The way back**: a pynixd that does not know `sqlite` refuses to start with it. Take the block away first (`upgrades.md`).
 
 ## Tests
 
@@ -156,12 +186,24 @@ another connection but TRUNCATE, RESTART too. dynhetz makes about 270 writes a m
 - After a cancelled `run_write` whose COMMIT went through, and after a refused registration: the same connection serves the next write.
 - After a failed COMMIT and after a write that left a transaction open: the connection is closed, and the next write works on a new one.
 - A commit of another connection between two writes: the second write sees it.
-- `close` during a write, and after one: no connection and no thread is left.
+- `close` during a write, after one, and while the writer's connection opens: no connection and no thread is left.
+- A `transaction` cancelled in BEGIN, and cancelled twice in ROLLBACK: its connection is closed. The event loop does not stop when a write is
+  cut in a long statement.
+- A kept connection gets a changed checkpoint limit and a changed `synchronous`.
+- Without a WAL: a write beside readers that are all in use.
+- One run of the unit suite with `readers = 1`.
 - Each setting reaches its own kind of connection and no other: writer, reader, `SyncReader`, `sync_session`.
 - `readers` reads run at once and one more waits. A write goes on while all readers are in use, and a read while a write runs.
-- `sqlite` beside `postgres` is refused. Without `sqlite`, all is as today. An unknown name in the block is refused.
-- The prices read at once follow `readers`, and `max_conns` with PostgreSQL.
+- `sqlite` beside `postgres`, and on a relay, is refused. An unknown name and a value outside the limits too. Without `sqlite`, no pragma is set.
+- The prices read at once: 1, 1, 6 and 6 for 1, 3, 8 and 64 readers, and 6 on PostgreSQL.
+- Tests that change: `test_writer_queue.py` (four count the writer among the slots, two of them would then never end), and `test_local_build_parity.py`,
+  which must read `synchronous` from the writer's connection.
 - Planted faults: a reader takes `_write_conn`; the field keeps a closed connection; the pragma is missing.
+
+## Pages that change with the code
+
+`database-access.md` (the order of locks, the owners, wait row 2, finding S4), `slow-operations.md`, the glossary's "Database Slot", `monitoring.md` ("eight
+connections"; `pool` has no writes any more), `upgrades.md`, and a guide that says what the memory adds up to.
 
 ## Between the steps
 
