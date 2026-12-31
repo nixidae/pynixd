@@ -70,8 +70,12 @@ A run defers only when all of these hold; otherwise it pulls as today:
   each built output once it is here (`PostBuildHook.configured`);
 - the hold roots the outputs. A hold that fails (a reverse builder that came
   back on a new connection) logs `outputs_hold_failed`, and the run pulls.
+  So does a builder that does not say what the closure of the outputs is.
 
 ### 2. A later valid-wanter pulls
+
+A client's `BuildDerivation` that joined the build too late to make it pull does
+so when the build ends (`_brought_here`, `handlers/build_derivation.py`).
 
 A goal that asks for valid after the build ended deferred (a root request for
 the same output, a sandbox build of a parent) pulls it then
@@ -115,6 +119,10 @@ a whole request starves the pulls and pushes that share the pool, and a
 pooled connection's context ends in the task that opened it. The hold
 connection is rooted while the build connection still roots the outputs, so
 no collection runs between the two.
+
+A connection that broke, or that a limit cut, is replaced by the next hold on
+its store, which roots every output held there again
+([](liveness.md), part E).
 
 Temporary roots end only with their connection, so a released output stays
 rooted until every hold on its store ends. A request lives minutes, so that

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -921,6 +922,17 @@ def _dedup_key(request: BuildDerivationRequest) -> tuple[str, int]:
     return (str(request.drv_path), int(request.build_mode))
 
 
+_REQUEST_IDS = itertools.count(1)
+
+
+def new_request_id() -> RequestId:
+    """A name for something that holds builds or their outputs: a goal system, or one client's direct build.
+
+    No two in a process are the same. Issue nixidae/nixidae#325.
+    """
+    return RequestId(next(_REQUEST_IDS))
+
+
 class BuildQueue:
     """Global queue for build operations with deduplication."""
 
@@ -1277,6 +1289,21 @@ class BuildQueue:
     def _hold_locked(self, build: QueuedBuild, request_id: RequestId) -> None:
         build.holders.add(request_id)
         self._held.setdefault(request_id, set()).add(build.build_id)
+        # The outputs stay on their builder already, and the hold there knows only the requests from before.
+        for deferred in build.held_outputs.values():
+            if deferred.held_by is not None:
+                self.holds.join(deferred.held_by, request_id)
+
+    def claim_held(self, build: QueuedBuild) -> RequestId | None:
+        """A claim on the outputs that *build* left on its builder, for a caller that is no goal request; ``None`` when
+        they are not there. The caller gives it to :meth:`OutputHolds.release`."""
+        stores = {deferred.held_by for deferred in build.held_outputs.values() if deferred.held_by is not None}
+        if not stores:
+            return None
+        claim = new_request_id()
+        for store_id in stores:
+            self.holds.join(store_id, claim)
+        return claim
 
     def holds_builds(self, request_id: RequestId) -> bool:
         """Whether a goal request holds a build, or held one that it has not released."""
@@ -1327,7 +1354,7 @@ class BuildQueue:
             self._given_up.discard(request_id)
             self._max_jobs.pop(request_id, None)
             self._keeps_going.pop(request_id, None)
-        # Outside the lock: the close may wait for a builder that is gone.
+        # Outside the lock: the close may wait a moment for a builder that reads nothing.
         await self.holds.release(request_id)
         await self.prune()
 

@@ -9,15 +9,18 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import anyio
 import pytest
 
 from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
 from nix_daemon_protocol.store_path import StorePath
-from pynixd.build_queue import BuildQueue, QueuedBuild
+from pynixd import builders
+from pynixd.build_queue import BuildQueue, QueuedBuild, new_request_id
 from pynixd.deferred import DeferredPath
 from pynixd.exceptions import BackendError
 from pynixd.execution import Executor
 from pynixd.goals.build_derivation import BuildDerivationGoal
+from pynixd.handlers.build_derivation import _brought_here
 from pynixd.output_holds import OutputHolds
 from pynixd.serde import (
     BasicDerivation,
@@ -28,6 +31,7 @@ from pynixd.serde import (
     BuildResultStatus,
     DerivationOutput,
 )
+from pynixd.staging import InputsUnavailable
 from tests._conftest.execution import (
     FakeConn,
     FakeLocal,
@@ -387,6 +391,178 @@ async def test_a_hold_that_fails_pulls_as_before() -> None:
     await world.executor.run(world.build, world.store)
 
     _pulled_as_before(world)
+
+
+@pytest.mark.anyio
+async def test_a_builder_that_does_not_tell_the_closure_of_the_outputs_pulls_as_before() -> None:
+    """The build succeeded, so a question about its outputs that fails must not end it."""
+    world = await _deferring()
+
+    async def silent(paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        raise TimeoutError(f"no answer about {len(list(paths))} paths")
+
+    world.store.query_closure_with_info = silent  # type: ignore[method-assign]
+
+    await world.executor.run(world.build, world.store)
+
+    _pulled_as_before(world)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("where", ["closure", "hold"])
+async def test_a_builder_that_goes_silent_after_the_build_costs_a_pull(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A builder that runs pynixd answers the question about the closure in one call, which has no limit of its own."""
+    monkeypatch.setattr(builders, "HOLD_LIMIT", 0.05)
+    world = await _deferring()
+
+    async def silent(*_args: object) -> Any:
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(world.store, "query_closure_with_info" if where == "closure" else "open_hold", silent)
+
+    with anyio.fail_after(5):
+        await world.executor.run(world.build, world.store)
+
+    _pulled_as_before(world)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_ends", [False, True], ids=["the first stays", "the first ends"])
+async def test_a_client_that_joins_during_the_hold_gets_its_output_here(
+    monkeypatch: pytest.MonkeyPatch, *, first_ends: bool
+) -> None:
+    """The run asked whether a goal needs the outputs here before it waited for the builder."""
+    world = await _deferring()
+    queue, opened = world.executor.queue, world.store.open_hold
+
+    async def joins() -> FakeConn:
+        joined, _ = await queue.enqueue(world.build.request)
+        assert joined == world.build.build_id
+        if first_ends:
+            await queue.release_request(ONE)
+        return await opened()
+
+    monkeypatch.setattr(world.store, "open_hold", joins)
+
+    await world.executor.run(world.build, world.store)
+
+    assert "pull" in world.steps
+    assert world.build.held_outputs == {}
+    assert world.build.answer.result().result.status == BuildResultStatus.BUILT
+    assert queue.holds.holding(BUILDER) is not first_ends
+
+
+@pytest.mark.anyio
+async def test_a_goal_that_joins_while_the_hold_of_nobody_closes_gets_a_pull() -> None:
+    """The hold saw no request, so nothing roots the output, though the build has a holder again."""
+    world = await _deferring()
+    queue, opened = world.executor.queue, world.store.open_hold
+
+    async def nobody_left() -> FakeConn:
+        await queue.enqueue(world.build.request)
+        await queue.release_request(ONE)
+        conn = await opened()
+        closes = conn.close
+
+        async def close() -> None:
+            await queue.enqueue(world.build.request, from_goal_path=True, goal_request_id=TWO, outputs_here=False)
+            await closes()
+
+        conn.close = close  # type: ignore[method-assign]
+        return conn
+
+    world.store.open_hold = nobody_left  # type: ignore[method-assign]
+    # Only the check of the hold is left: the client that kept the build alive needs it here, and says so late.
+    world.executor.remote._defers = lambda build: True  # type: ignore[method-assign]  # noqa: SLF001
+
+    await world.executor.run(world.build, world.store)
+
+    assert world.build.holders == {TWO}
+    assert "pull" in world.steps
+    assert world.build.held_outputs == {}
+
+
+class _Bringer:
+    def __init__(self, *, gone: bool = False) -> None:
+        self.gone = gone
+        self.brought: list[set[StorePath]] = []
+
+    async def bring_here(self, drv_path: str, absent: object, paths: set[StorePath]) -> None:
+        del absent
+        if self.gone:
+            raise InputsUnavailable(drv_path, paths)
+        self.brought.append(paths)
+
+
+@pytest.mark.anyio
+async def test_a_client_that_joined_after_the_hold_gets_its_output_before_its_answer() -> None:
+    world = await _deferring()
+    await world.executor.run(world.build, world.store)
+    assert world.build.held_outputs
+    answer = world.build.answer.result()
+
+    scheduler = _Bringer()
+    assert await _brought_here(cast("Any", scheduler), world.build, answer) is answer
+    assert scheduler.brought == [{StorePath(OUT)}]
+
+    lost = await _brought_here(cast("Any", _Bringer(gone=True)), world.build, answer)
+    assert lost.result.status == BuildResultStatus.TRANSIENT_FAILURE, "not `built` for an output that nobody can read"
+
+
+@pytest.mark.anyio
+async def test_a_client_that_joined_late_keeps_the_outputs_held_until_it_has_them() -> None:
+    world = await _deferring()
+    await world.executor.run(world.build, world.store)
+    queue = world.executor.queue
+
+    # The ids this file writes itself are the first ones.
+    new_request_id()
+    new_request_id()
+    claim = queue.claim_held(world.build)
+    assert claim is not None
+    await queue.release_request(ONE)
+    assert queue.holds.holding(BUILDER), "the machine stays while the client's pull runs"
+
+    await queue.holds.release(claim)
+    assert not queue.holds.holding(BUILDER)
+    world.build.held_outputs = {}
+    assert queue.claim_held(world.build) is None
+
+
+@pytest.mark.anyio
+async def test_a_late_pull_signs_what_it_brings_though_the_last_request_ended_meanwhile() -> None:
+    world = await _deferring()
+    await world.executor.run(world.build, world.store)
+    remote = world.executor.remote
+    pull = remote.pull_held
+
+    async def slow(store_id: StoreId, paths: Sequence[StorePath]) -> int:
+        moved = await pull(store_id, paths)
+        await world.executor.queue.release_request(ONE)
+        return moved
+
+    remote.pull_held = slow  # type: ignore[assignment,method-assign]
+
+    await world.executor.pull_held(BUILDER, [StorePath(OUT)])
+
+    assert world.here.signed == [{StorePath(OUT)}]
+    assert world.executor.output_locations[OUT] == BUILDER
+
+
+@pytest.mark.anyio
+async def test_a_failed_build_and_one_whose_outputs_are_here_bring_nothing() -> None:
+    world = await _deferring()
+    await world.executor.run(world.build, world.store)
+    scheduler = cast("Any", _Bringer())
+    failed = BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.PERMANENT_FAILURE))
+    assert await _brought_here(scheduler, world.build, failed) is failed
+    world.build.held_outputs = {}
+    answer = world.build.answer.result()
+    assert await _brought_here(scheduler, world.build, answer) is answer
+    assert await _brought_here(scheduler, None, answer) is answer
+    assert scheduler.brought == []
 
 
 @pytest.mark.anyio

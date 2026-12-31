@@ -26,6 +26,8 @@ from pynixd.serde import (
     BuildResultStatus,
     DerivationOutput,
     DrvOutput,
+    QueryValidPathsRequest,
+    QueryValidPathsResponse,
     Realisation,
 )
 from pynixd.store.build_pods import PodAttempt, PodTimes
@@ -447,7 +449,10 @@ def fake_executor(
 
 
 def answering(status: BuildResultStatus, *, realised: str | None = None) -> Callable[[WireRequest], Awaitable[Any]]:
-    """A builder's answer to `BuildDerivation`: *status*, with *realised* as the output a CA build produced."""
+    """A builder's answer to `BuildDerivation`: *status*, with *realised* as the output a CA build produced.
+
+    It holds each path that it is asked about.
+    """
     built = (
         {}
         if realised is None
@@ -456,8 +461,9 @@ def answering(status: BuildResultStatus, *, realised: str | None = None) -> Call
         }
     )
 
-    async def answer(request: WireRequest) -> BuildDerivationResponse:
-        del request
+    async def answer(request: WireRequest) -> BuildDerivationResponse | QueryValidPathsResponse:
+        if isinstance(request, QueryValidPathsRequest):
+            return QueryValidPathsResponse(paths=set(request.paths))
         return BuildDerivationResponse(result=BuildResult(status=int(status), built_outputs=built))
 
     return answer

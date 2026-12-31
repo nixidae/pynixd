@@ -4,7 +4,7 @@ Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
 code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
 section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
 changed and in which order the parts ship. Built: the silence check of
-nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A and B. Nix 2.35.6 is the reference; Nix paths are
+nixidae/nixidae#1063, part C, part J's drain, and parts F, D, A, B, L and E. Nix 2.35.6 is the reference; Nix paths are
 under `src/libstore/`.
 
 ## The problem
@@ -457,7 +457,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | `QueryValidPaths` that substitutes | 300 s of silence | after the place | unchanged; part D |
 | `BuildDerivation` | silence: 180 s after a first beat, 600 s with none; then the output check, 130 s for its session (`SILENT_BUILD_ANSWER`, `builders.py`) and 60 s for its questions | after the build connection | parts A, B |
 | writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
-| `OutputHolds.hold` (`output_holds.py:78-89`) | none, under one lock for all stores | outside the pools | part E |
+| `OutputHolds.hold` (`output_holds.py`) | `HOLD_LIMIT`, 300 s in all | outside the pools | part E |
 | `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |
 | health stream connect (`monitor.py:259`) | none | outside the pools | inside the limit |
 | the agent's launch (`_run_agent`, `ssh.py`) | none | outside the pools | `LAUNCH_LIMIT`, 120 s (`agent.py`): 60 s for the probe that names the system, 60 s for the upload and the command. Then the builder is polled over SFTP, whose first sample has 60 s (`monitor.py`); without one the builder is unmonitored and ranks last |
@@ -530,13 +530,96 @@ is part G's.
 
 ### Part E: holding outputs on a builder
 
-gc's finding. One lock for each store, not one for all. `hold` has part
-C's limit for `open_hold` and the transfer silence of waits.md for
-`add_temp_roots`. A failed `add_temp_roots` drops only the paths of that
-call, not the shared hold of the other requests. `release` closes the
-hold's connection and never waits for the builder: the builder drops the
-temporary roots when the connection ends. nixidae/security#108 changes
-`release_request` after this part.
+gc's finding. A build whose outputs stay on its builder asks the builder to
+root them (`OutputHolds.hold`), and the end of each request takes that
+request out of the holds of every store (`release`). On 2026-12-28 one lock
+covered both, and `hold` waited for the builder under it with no limit. One
+builder that stopped answering stopped the end of every request that had a
+build, on every store, also with no output on that builder.
+
+**The locks.** Each store has its own lock, and only `hold` takes it: two
+builds that end on one store at once share its one connection. `release`
+takes no lock. It changes the records in one step of the event loop, and then
+closes what no request needs.
+
+**The limit.** A build has 300 s in all to leave its outputs on its builder
+(`HOLD_LIMIT`, `builders.py`): the question what their closure is, its turn at
+the store's connection, a new connection when there is none, and the roots. A
+root on a builder may wait for a collection there, and that is right, but this
+wait has another way out: the run pulls the outputs, as it does without a
+hold. One number for all of it, because a build that waits its turn behind a
+silent one must not add its own 300 s to that one's, and because the question
+about the closure has no limit of its own from a builder that runs pynixd.
+
+The build keeps its place on the builder during that time, and during the
+start of the pull after it. So a builder whose collection takes longer than
+300 s takes fewer new builds until it ends.
+
+**A failure costs only what it must.** There are three kinds:
+
+| what happened to the connection | its roots | what `hold` does |
+| --- | --- | --- |
+| the daemon refused the roots with an error | all still hold | keeps the connection; this hold fails |
+| it broke, as an idle channel whose builder restarted | all are gone, for every request | opens another one, roots the paths of every request there, and asks which of them are still valid; this hold goes on when its own are |
+| the limit or a cancel cut the request | they hold while the builder's worker lives, but the connection takes no other request | keeps it open and sends nothing more there; this hold fails. The next hold opens another one, does the same there, and then closes this one |
+
+Nothing watches an idle connection, so only the next hold on that store sees
+that it broke. Until then the outputs have no root, and a collection on the
+builder may take them, or the builder may power itself off
+(`nix/installer/idle_guard.py` counts the sessions that hold roots). The build
+that needs them then fails with `TRANSIENT_FAILURE`, as in
+[](deferred-outputs.md), step 4.
+
+Each new connection asks which of the outputs are still valid: a root on a path
+that is gone succeeds.
+
+A second connection next to one that was cut takes one more of `sshd`'s
+sessions. When there is none, it opens on another SSH connection (part L).
+
+A new connection that fails is closed, and the store's records stay as they
+are: the requests of earlier holds still need the machine, so the provisioner
+must not end it (`holding`).
+
+**A release during a hold.** Nothing releases a request again after its end, so
+one that `hold` records after its release would stay for ever, and the
+provisioner would never end the machine. `hold` therefore reads who holds the
+build after its last wait (`QueuedBuild.holders`, which the queue changes
+before it calls `release`), not at its start. And a release that leaves a
+store with no request closes nothing while a hold runs there: that hold closes
+the connection when it ends and no request needs it.
+
+**A client that comes during the hold.** The build reads whether a goal needs
+the outputs here when it ends, and then it waits, now for up to 300 s. So it
+reads that again after the hold, and pulls when a client came that does, or
+when no request is left that the hold would be for. The requests stay in the hold
+then, because other builds of theirs may need it. So a rented machine can stay
+until they end, for outputs that are here already.
+
+One can also come after that and before the build's answer. A request of the
+goals joins the hold (`join`), or the end of the first request would drop the
+output that this one is about to be given. A `BuildDerivation` of a client has
+no goal that pulls, so its handler does it (`_brought_here`), with a claim of
+its own on the hold until it has them (`claim_held`). Before, it answered
+"built" for an output that the client could not read.
+
+**The close** gets 1 s for all stores of one release together
+(`CLOSE_LIMIT`). A hold's connection has nothing to say at its end: the wait is
+only for bytes that a silent builder does not read, and the close is asked for
+in either case. The builder drops the roots when it sees that close. An SSH
+channel to a builder that reads nothing stays until its transport ends.
+
+**The question before the hold.** `_leave_on_builder` asks the builder for the
+closure of the outputs first. A failure of that question ended a build that had
+succeeded. Now it costs the pull, as a failed hold does.
+
+| wait of part E | ends when the builder answers | is cancelled, dies or raises | never answers | restarts |
+| --- | --- | --- | --- | --- |
+| the end of a request | it waits for no answer | - | 1 s for the closes | - |
+| a build, for its hold | rooted, or refused: the pull | the pull | 300 s, then the pull | another connection, with every path of the store |
+| a build, for its turn | the turn before it ends | the same | its own 300 s, which run at the same time | the same |
+
+The pull after a failed hold roots the outputs with no limit
+(`_hold_outputs`), in the build's place on the builder: part K.
 
 ### Part F: a probe always ends, and a reconnect proves the store
 
@@ -701,7 +784,8 @@ Each part ships alone, reviewed, with its fault test seen failing first.
 4. Part A with part B. The first test: a builder whose handshake answers
    and whose build never ends; the build moves. The upgrade job runs a new
    client with an old remote, and the reverse.
-5. Part E (gc's security#108 rebases on it), part K, part L.
+5. Part L, part E, part K. L comes first: E may need a second session for a
+   hold whose first one was cut, and that can be the one that `sshd` refuses.
 6. Part H, with n-1544's and large-drv's callers; then part J's
    `remote_queue_limit`.
 7. Part I, after its measurement.

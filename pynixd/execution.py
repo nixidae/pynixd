@@ -1318,8 +1318,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         The outputs among them are signed and located as :meth:`keep_outputs` does for a build's own pull
         (``docs/design/deferred-outputs.md``).
         """
-        await self.remote.pull_held(store_id, paths)
+        # Before the pull: the last request that holds them may end meanwhile, and what comes is signed all the same.
         built = self.queue.holds.outputs(store_id) & set(paths)
+        await self.remote.pull_held(store_id, paths)
         signer = self._signer()
         if signer is not None and built:
             await signer.sign_pulled(built)

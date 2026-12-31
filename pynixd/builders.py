@@ -36,7 +36,14 @@ from .build_result import already_valid, result_succeeded
 from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .daemon_extensions import BuildWithTermsRequest
 from .deferred import DeferredPath
-from .exceptions import BackendError, BuilderGone, BuildLost, InfrastructureError, StoreRefuses, error_text
+from .exceptions import (
+    BackendError,
+    BuilderGone,
+    BuildLost,
+    InfrastructureError,
+    StoreRefuses,
+    error_text,
+)
 from .execution import (
     RemoteOutcome,
     add_temp_roots,
@@ -102,6 +109,10 @@ _LATE = 5.0
 meanwhile waits unread, so its silence says nothing."""
 _GRACE = 2.0
 """How long a beat may still be on its way after the builder answered the output check."""
+HOLD_LIMIT = 300.0
+"""How long a build may take to leave its outputs on its builder: what their closure is, its turn at the store's hold,
+a new connection for that, and the roots. Then it pulls them. The build's place on the builder stays taken."""
+
 _CLOSE_LIMIT = 10.0
 """How long the close of a connection may wait for a peer that reads nothing. The transport closes in any case."""
 _FIXED_WEIGHT = 0.3
@@ -897,8 +908,8 @@ class RemoteBuild[T: Talks, L: Answers]:
         Never raises. A daemon that names no beat proves nothing by its silence when the store answers a new session,
         so the wait goes on. For one that does, nothing but the end of its work on the request stops the beat.
 
-        One build at a time asks a store: ``sshd`` refuses a session past its limit, and the refusal closes the
-        transport under every build. A refusal answers each build that waits its turn.
+        One build at a time asks a store: ``sshd`` takes few sessions on a connection. A store that answers no new
+        session answers each build that waits its turn.
         """
         since = time.monotonic()
         named = FEATURE_PYNIXD_BUILD_BEAT in conn.standard_features
@@ -974,20 +985,29 @@ class RemoteBuild[T: Talks, L: Answers]:
     async def _leave_on_builder(self, build: QueuedBuild, target: T, resp: BuildDerivationResponse) -> bool:
         """Hold the outputs on *target* for the requests of *build*, and name each path the local store lacks.
 
-        ``False`` when the local store holds the whole closure already: the pull costs nothing then.
+        ``False`` when the local store holds the whole closure already, so the pull costs nothing, and when the outputs
+        cannot stay: the builder does not hold them, or a goal came meanwhile that needs them here.
         """
         if self.holds is None:
             return False
         outputs = output_paths(build, resp)
-        infos = await target.query_closure_with_info(outputs)
-        here = await self.local.query_valid_paths({info.path for info in infos})
-        absent = {info.path: DeferredPath(info, (), held_by=target.store_id) for info in infos if info.path not in here}
-        if not absent:
-            return False
         try:
-            await self.holds.hold(target, outputs, build.holders)
+            with anyio.fail_after(HOLD_LIMIT):
+                infos = await target.query_closure_with_info(outputs)
+                here = await self.local.query_valid_paths({info.path for info in infos})
+                absent = {
+                    info.path: DeferredPath(info, (), held_by=target.store_id)
+                    for info in infos
+                    if info.path not in here
+                }
+                if not absent:
+                    return False
+                held = await self.holds.hold(target, outputs, build.holders)
         except Exception as e:  # noqa: BLE001 -- the build succeeded; the pull below brings the outputs as before
             log.warning("outputs_hold_failed", build_id=build.build_id, store_id=target.store_id, error=error_text(e))
+            return False
+        # Again, after the waits. No wait until `held_outputs` says it: a request that joins then joins the hold too.
+        if not held or not self._defers(build):
             return False
         build.held_outputs = absent
         metrics.OUTPUTS_DEFERRED.inc(len(outputs))

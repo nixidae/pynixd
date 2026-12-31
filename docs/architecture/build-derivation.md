@@ -174,6 +174,7 @@ broken derivation must not go from machine to machine.
 | No node of the cluster fits the build pod, by its `nodeSelector` and the taints | This counts as a failure of the build pods. A wait would never end. |
 | The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
 | The outputs cannot be copied back | The build fails, with "pynixd could not collect the outputs". |
+| The outputs stayed on the builder for other builds, and a client that asked later needs them, but the builder is gone | The client's build fails with a transient failure that names the outputs. |
 | An input that stayed in a cache or on a builder is gone | The build fails, with "some substitutes for the inputs of derivation … failed". A new request looks for the input again. |
 | No machine can ever build it | The client gets an error that names the system or the feature that is missing. When a machine can still come, such as a pod that starts, the build waits. |
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hashlib
-import itertools
 import json
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -15,7 +14,7 @@ import structlog
 
 from nix_daemon_protocol.derivation_env import off_loop, text_size
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.protocol import Verbosity
 from pynixd_store.build_stats import identity_of
 from pynixd_store.builder.plugin import SHARED_TREE
@@ -27,6 +26,7 @@ from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
 
 from .. import metrics, session
+from ..build_queue import new_request_id
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
 from ..limits import SetLimit, limit_words
@@ -98,9 +98,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-_REQUEST_IDS = itertools.count(1)
-"""Names the live goal systems apart, for :class:`BuildQueue`. Issue nixidae/nixidae#325."""
-
 
 def _realised_paths(response: BuildPathsWithResultsResponse) -> list[StorePath]:
     """Each output path a successful entry names, and each opaque path that succeeded."""
@@ -153,7 +150,7 @@ class GoalEngine:
         # a name for it to answer "does any live request still want this
         # build". A counter is enough: the queue compares the names of live
         # engines and nothing else. Issue nixidae/nixidae#325.
-        self.request_id = RequestId(next(_REQUEST_IDS))
+        self.request_id = new_request_id()
         self._lock = anyio.Lock()
         self._goals: dict[Any, Goal[Any]] = {}
         self._background: session.SharedGroup | None = None

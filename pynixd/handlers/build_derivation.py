@@ -12,13 +12,14 @@ from nix_daemon_protocol.derivation_env import off_loop, text_size
 from pynixd_store.store_path import StorePath
 
 from ..build_beat import beating
-from ..build_result import already_valid, failure
+from ..build_result import already_valid, failure, result_succeeded
 from ..daemon_extensions import BuildWithTermsRequest
 from ..exceptions import ClosingError, DelegationLoopError, PynixdError
 from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basic_derivation
-from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode
+from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResultStatus
 from ..serde.auth import Role
 from ..serde.context import ReadContext
+from ..staging import InputsUnavailable
 from ..store.engine_store import EngineStore
 from ..store.sandbox_builder import input_rejected
 from ..system_features import terms_of
@@ -28,6 +29,8 @@ from ._base import Handler, read_request
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireResponse
 
+    from ..build_queue import QueuedBuild
+    from ..scheduler import Scheduler
     from ..serde import BuildResult
     from ..serde.context import RequestContext
 
@@ -42,6 +45,23 @@ async def _hold_realised(ctx: RequestContext, response: BuildDerivationResponse)
     """Hold the outputs whose paths only the build's end names."""
     realised = (response.result.realised_outputs() or {}).values()
     await ctx.proxy.hold({str(StorePath(str(r.out_path)).with_store_prefix()) for r in realised if r.out_path})
+
+
+async def _brought_here(
+    scheduler: Scheduler, build: QueuedBuild | None, response: BuildDerivationResponse
+) -> BuildDerivationResponse:
+    """*response*, once the outputs are here: *build* may have left them on its builder before this client joined it.
+
+    The client's roots hold the outputs already: a build that leaves them there names each one before it starts.
+    """
+    if build is None or not build.held_outputs or not result_succeeded(response.result):
+        return response
+    outputs = set(build.request.derivation.output_paths().values())
+    try:
+        await scheduler.bring_here(str(build.request.drv_path), build.held_outputs, outputs)
+    except InputsUnavailable as e:
+        return BuildDerivationResponse(result=failure(str(e), BuildResultStatus.TRANSIENT_FAILURE))
+    return response
 
 
 async def _already_valid(ctx: RequestContext, request: BuildDerivationRequest) -> BuildResult | None:
@@ -152,6 +172,10 @@ class BuildDerivationHandler(Handler):
         except DelegationLoopError as exc:
             # A `BackendError` on the delegating side, which retries elsewhere.
             raise _SessionError(str(exc)) from exc
+        # No wait since the enqueue. Outputs that are held already stay so until this client has them here; a build that
+        # did not end yet sees that this client needs them.
+        build = ctx.proxy.scheduler.queue.by_id.get(build_id)
+        claim = None if build is None else ctx.proxy.scheduler.queue.claim_held(build)
         subscribed = False
         try:
             if ctx.proxy.client is not None:
@@ -162,7 +186,7 @@ class BuildDerivationHandler(Handler):
                 drv_path=self_req.drv_path,
                 required_count=len(self_req.derivation.input_srcs),
             )
-            response = await answer.wait()
+            response = await _brought_here(ctx.proxy.scheduler, build, await answer.wait())
             await _hold_realised(ctx, response)
             if subscribed and ctx.proxy.client is not None:
                 await ctx.proxy.scheduler.queue.log_sent(build_id, ctx.proxy.client)
@@ -182,6 +206,8 @@ class BuildDerivationHandler(Handler):
                 if subscribed and ctx.proxy.client is not None:
                     await ctx.proxy.scheduler.queue.unsubscribe(build_id, ctx.proxy.client)
                 await ctx.proxy.scheduler.queue.release_standalone(build_id)
+                if claim is not None:
+                    await ctx.proxy.scheduler.queue.holds.release(claim)
                 # The request answered and this client left the stream: a finished
                 # build nobody else streams can go, log buffer and all.
                 await ctx.proxy.scheduler.queue.prune()

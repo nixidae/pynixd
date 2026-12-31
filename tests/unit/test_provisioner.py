@@ -43,7 +43,7 @@ from pynixd.provisioning.provider import (
 from pynixd.provisioning.provisioner import Provisioner, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
-from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
+from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
 from pynixd.system_features import with_terms
 from pynixd.terms import TERM_FEATURES, Terms
 from pynixd_store.build_stats import StoreEstimate
@@ -52,6 +52,7 @@ from pynixd_store.database import DatabaseError
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.execution import answering
 from tests._conftest.placement import FakeConn
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import _options
@@ -313,7 +314,9 @@ class _Holding:
     store_id: StoreId
 
     async def open_hold(self) -> FakeConn:
-        return FakeConn()
+        conn = FakeConn()
+        conn.answer = answering(BuildResultStatus.BUILT)
+        return conn
 
 
 async def test_a_builder_that_holds_outputs_for_a_request_is_not_idle(world: _World) -> None:
