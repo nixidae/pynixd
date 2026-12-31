@@ -16,6 +16,7 @@ both halves.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
@@ -23,8 +24,9 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
-from pynixd_store import local_store_db
+from pynixd_store import drv_hash, local_store_db
 from pynixd_store.background import Background
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
@@ -281,3 +283,115 @@ async def test_close_stops_the_flush_loop_and_flushes_the_rest(tmp_path: Path, s
             await db.close()
         assert db.pending_references == set()
         assert db.flush_scope is None
+
+
+def _another_process_has_the_lock(tmp_path: Path) -> sqlite3.Connection:
+    other = sqlite3.connect(tmp_path / "db.sqlite", isolation_level=None)
+    other.execute("PRAGMA journal_mode = WAL")
+    other.execute("BEGIN IMMEDIATE")
+    return other
+
+
+@pytest.mark.anyio
+async def test_a_stop_behind_a_foreign_lock_has_one_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three tries with 30 s each, and the table of hashes with 30 s more, outlived the patience of systemd."""
+    monkeypatch.setattr(local_store_db, "_LAST_WRITES_S", 0.3)
+    db = await _flushing_db(tmp_path)
+    # Longer than the 50 ms by which a write gives up early, as in production.
+    db.flush_retry_seconds = 0.1
+    drv_hash.HASHES.put(HELLO, ("out", "00" * 32))
+    drv_hash.DEFERRED.put(HELLO, False)
+    other = _another_process_has_the_lock(tmp_path)
+    db.pending_references = {HELLO}
+    db.drv_hashes.note([HELLO])
+    with capture_logs() as logs, anyio.fail_after(60):
+        await db.close()
+    # One try of each, and each names who has the lock. The limit of the whole did not cut them.
+    assert [line["writer"] for line in logs if line["event"] == "db_write_lock_timeout"] == [
+        "LocalStoreDB.flush_references",
+        "DrvHashTable.write",
+    ]
+    assert "db_last_flush_cut" not in {line["event"] for line in logs}
+    assert not db.active
+    other.close()
+
+
+@pytest.mark.anyio
+async def test_a_stop_behind_readers_that_never_end_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local_store_db, "_LAST_FLUSH_S", 0.1)
+    db = await _flushing_db(tmp_path)
+    slots = sqlite_backend(db).slots
+    for _ in range(slots.size):
+        await slots.acquire()
+    db.pending_references = {HELLO}
+    with capture_logs() as logs, anyio.fail_after(60):
+        await db.close()
+    (cut,) = [line for line in logs if line["event"] == "db_last_flush_cut"]
+    assert cut["references"] == 1
+    assert not db.active
+
+
+@pytest.mark.anyio
+async def test_a_stop_cancelled_behind_the_checkpoint_closes_the_database(tmp_path: Path) -> None:
+    """A second signal at a stop. The thread of a connection that stays open keeps the process alive for ever."""
+    db = await _flushing_db(tmp_path)
+    await db.fetchall("SELECT 1")
+    backend = sqlite_backend(db)
+    assert backend._all_conns
+    db._checkpoint_ended = anyio.Event()
+    task = asyncio.create_task(db.close())  # noqa: TID251 -- only `asyncio` calls `Task.cancel()`
+    await anyio.wait_all_tasks_blocked()
+    assert not task.done()
+    task.cancel()
+    with anyio.fail_after(30):
+        await asyncio.wait({task})
+    assert task.cancelled()
+    assert (db.active, backend._all_conns) == (False, [])
+
+
+@pytest.mark.anyio
+async def test_a_stop_cancelled_as_a_connection_closes_leaves_no_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool closes all its connections, and then raises the cancellation that came meanwhile."""
+    db = await _flushing_db(tmp_path)
+    backend = sqlite_backend(db)
+    real = backend.close
+
+    async def cancelled() -> None:
+        await real()
+        raise asyncio.CancelledError  # noqa: TID251 -- as `SqliteBackend.close` raises it
+
+    monkeypatch.setattr(backend, "close", cancelled)
+    with pytest.raises(asyncio.CancelledError):  # noqa: TID251 -- see above
+        await db.close()
+    assert not db.active
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["scope", "task"])
+async def test_a_cancelled_stop_closes_the_database(tmp_path: Path, how: str) -> None:
+    db = await _flushing_db(tmp_path)
+    slots = sqlite_backend(db).slots
+    taken = [await slots.acquire() for _ in range(slots.size)]
+    db.pending_references = {HELLO}
+    scope = anyio.CancelScope()
+
+    async def stop() -> None:
+        with scope:
+            await db.close()
+
+    task = asyncio.create_task(stop())  # noqa: TID251 -- only `asyncio` calls `Task.cancel()`
+    while not slots.waiting:
+        await anyio.sleep(0)
+    if how == "task":
+        task.cancel()
+    else:
+        scope.cancel()
+        await anyio.sleep(0.05)
+        assert not task.done(), "the last flush goes on"
+        for checkout in taken:
+            slots.release(checkout)
+    await asyncio.wait({task})
+    assert not db.active
+    assert (task.cancelled(), db.pending_references) == ((True, {HELLO}) if how == "task" else (False, set()))

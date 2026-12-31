@@ -98,12 +98,19 @@ class DrvHashTable:
         for path in paths:
             self._pending.pop(path, None)
 
-    async def write(self, seconds: float = ROUND_S) -> None:
-        """The rows of the noted paths that lack one, in small transactions. No statement starts after *seconds*, but one."""
+    @property
+    def pending(self) -> int:
+        return len(self._pending)
+
+    async def write(self, seconds: float = ROUND_S, until: float | None = None) -> None:
+        """The rows of the noted paths that lack one, in small transactions. No statement starts after *seconds*, but one.
+
+        *until* as in :meth:`Backend.transaction <pynixd_store.database.Backend.transaction>`.
+        """
         if not self._pending or not self._writes:
             return
         sql = self._db.sql
-        until = time.monotonic() + seconds
+        over = time.monotonic() + seconds
         try:
             while self._pending:
                 asked = list(islice(self._pending, _ASKED))
@@ -114,13 +121,13 @@ class DrvHashTable:
                 for chunk in batched(missing, _WRITTEN, strict=False):
                     values = [row for number, path in chunk if (row := _row(int(number), str(path))) is not None]
                     if values:
-                        async with self._db.transaction("DrvHashTable.write") as session:
+                        async with self._db.transaction("DrvHashTable.write", until) as session:
                             await session.executemany(session.sql.drv_hash.write, values)
                         STATS.written += len(values)
                     self._done(str(path) for _number, path in chunk)
-                    if time.monotonic() >= until:
+                    if time.monotonic() >= over:
                         return
-                if time.monotonic() >= until:
+                if time.monotonic() >= over:
                     return
         except DatabaseError:
             # A path left the set only with its row, or because it gets none. The next round tries again.

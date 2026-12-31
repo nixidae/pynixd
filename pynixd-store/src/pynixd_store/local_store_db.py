@@ -52,6 +52,7 @@ from .sql import SQLITE
 from .sqlite_db import SqliteBackend, SyncReader as SyncReader
 from .store_layout import StoreLayout
 from .store_path import StorePath
+from .uncut import cut_after
 from .unsynced_tables import UnsyncedTables
 from .write_lock import caller
 
@@ -84,6 +85,11 @@ _PRUNE_CHUNK: Final = 100
 dynhetz's disk, and 100 for up to 0.14 s."""
 _PRUNE_PAUSE_S: Final = 0.1
 """Between two of them. A writer that waits for the lock asks SQLite every 100 ms at most, so a shorter gap can pass it by."""
+
+_LAST_FLUSH_S: Final = 30.0
+"""How long the flush of a stop may take, with its reads, its tries and the hashes of derivations."""
+_LAST_WRITES_S: Final = 28.0
+"""How long its writes wait for others: less, so that their error still names who has the lock."""
 
 __all__ = ["DatabaseError", "LocalStoreDB", "RootStorage", "RootsReport", "Session", "SyncReader"]
 
@@ -738,8 +744,8 @@ class LocalStoreDB:
             queue = self.pending_build_references if kind == "build" else self.pending_references
             queue.update(str(path) for path in paths)
 
-    async def flush_references(self) -> None:
-        """Expand the pending seeds over their closures and touch the union.
+    async def flush_references(self, until: float | None = None) -> None:
+        """Expand the pending seeds over their closures and touch the union. No write waits, and no try begins, after *until*.
 
         The queues hold seeds, not paths: runtime seeds expand over the
         runtime closure, build seeds over the build closure, both through
@@ -790,7 +796,7 @@ class LocalStoreDB:
                 for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
                     paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
                     try:
-                        await self.run_write("LocalStoreDB.flush_references", partial(_touch, paths=paths))
+                        await self.run_write("LocalStoreDB.flush_references", partial(_touch, paths=paths), until)
                     except DatabaseError:
                         log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
                         raise
@@ -816,10 +822,11 @@ class LocalStoreDB:
                 # restart; contention is transient, the pool is not the
                 # problem, and the next interval retries anyway. Nothing
                 # was popped, so no reference is lost, only delayed.
-                if attempt >= 2:
+                pause = self.flush_retry_seconds * (1 << attempt)
+                if attempt >= 2 or (until is not None and time.monotonic() + pause >= until):
                     log.exception("db_flush_failed")
                     break
-                await anyio.sleep(self.flush_retry_seconds * (1 << attempt))
+                await anyio.sleep(pause)
 
     async def _expand_closure(self, db: Session, query: str, seeds: set[str]) -> set[str]:
         """The closure of *seeds* under *query*, as path strings."""
@@ -858,7 +865,25 @@ class LocalStoreDB:
     # ── Lifecycle ─────────────────────────────────────────────────────
 
     async def close(self) -> None:
-        """Stop flush task, flush pending writes, close database."""
+        """Stop flush task, flush pending writes, close database.
+
+        No cancellation of the caller keeps the pool open: a thread of it would keep the process alive. The shield does not
+        stop a :meth:`asyncio.Task.cancel`, which a second signal at a stop sends to every task.
+        """
+        with anyio.CancelScope(shield=True):
+            try:
+                await self._end_loops_and_flush()
+            finally:
+                # Two connections that close at the same moment each find the other one still open. Then neither is the last,
+                # and the WAL stays (:data:`FORGET_INTERRUPT <pynixd_store.wal_checkpoint.FORGET_INTERRUPT>`).
+                try:
+                    if self._checkpoint_ended is not None:
+                        await self._checkpoint_ended.wait()
+                        self._checkpoint_ended = None
+                finally:
+                    await self.close_db_pool()
+
+    async def _end_loops_and_flush(self) -> None:
         if self.flush_scope is not None:
             self.flush_scope.cancel()
             self.flush_scope = None
@@ -869,19 +894,25 @@ class LocalStoreDB:
         if self._flush_ended is not None:
             await self._flush_ended.wait()
             self._flush_ended = None
-        await self.flush_references()
-        await self.drv_hashes.write(CLOSING_S)
-        # Two connections that close at the same moment each find the other one still open. Then neither is the last, and
-        # the WAL stays (:data:`FORGET_INTERRUPT <pynixd_store.wal_checkpoint.FORGET_INTERRUPT>`).
-        if self._checkpoint_ended is not None:
-            await self._checkpoint_ended.wait()
-            self._checkpoint_ended = None
-        await self.close_db_pool()
+        until = time.monotonic() + _LAST_WRITES_S
+        try:
+            with cut_after(_LAST_FLUSH_S, TimeoutError):
+                await self.flush_references(until)
+                await self.drv_hashes.write(CLOSING_S, until)
+        except TimeoutError:
+            log.warning(
+                "db_last_flush_cut",
+                seconds=_LAST_FLUSH_S,
+                references=len(self.pending_references) + len(self.pending_build_references),
+                drv_hashes=self.drv_hashes.pending,
+            )
 
     async def close_db_pool(self) -> None:
         if self._backend is not None:
-            await self._backend.close()
-            self._backend = None
+            try:
+                await self._backend.close()
+            finally:
+                self._backend = None
 
 
 async def unmigrated_schema(db_path: Path) -> SchemaState:

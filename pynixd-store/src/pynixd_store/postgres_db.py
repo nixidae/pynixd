@@ -288,9 +288,11 @@ class PostgresBackend:
 
     async def close(self) -> None:
         with anyio.CancelScope(shield=True):
-            if self._shared_locks is not None:
-                await self._shared_locks.close()
-            await self._pool.close(timeout=_POOL_CLOSE_SECONDS)
+            try:
+                if self._shared_locks is not None:
+                    await self._shared_locks.close()
+            finally:
+                await self._pool.close(timeout=_POOL_CLOSE_SECONDS)
 
     async def sync_log(self) -> None:
         """The server put each commit on its disk before it answered."""

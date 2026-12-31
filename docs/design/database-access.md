@@ -150,8 +150,11 @@ connection, then the write lock. So at most one connection of the pool waits for
 
 **2.2 Limits and reports.** Built: 120 s for a read's slot, and `close` gives an error at once to all who wait for a slot (`DatabaseSlots.close`).
 Not built: the timer for a slot that is held for long, the label `kind`, and the holders in
-`pynixd state`. The last flush has 30 s in all, not 30 s for each of three tries; the
-rows of nixidae/nixidae#2371 are in it.
+`pynixd state`.
+
+Built: the last flush has 30 s in all, not 30 s for each of three tries, and the rows of nixidae/nixidae#2371 are in it
+(`LocalStoreDB.close`). Its writes give up after 28 s, so their error still names who has the lock. When the 30 s are over, the log says
+`db_last_flush_cut`.
 
 **2.3 One call for one statement.** `fetchone`, `fetchall`, `execute` and `insert` of `SqliteSession` are one call to the thread each, not
 up to three. A registration goes from 13 calls to 8.
