@@ -1,6 +1,6 @@
 # Name the saved tree of a build
 
-Status (2026-12-31): steps 1 to 3 are built. The design was reviewed twice. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
+Status (2026-12-31): built, live and measured. The design was reviewed twice. nixidae/nixidae#2463, nixidae/nixidae#2456, nixidae/nixidae#2465.
 
 The plugin [`impure-cache`](impure-cache.md) gives a build the tree that the last build left, and
 [a bucket](cache-in-a-bucket.md) keeps it between machines. Today all builds of one `impureCacheKey` share one tree.
@@ -220,8 +220,17 @@ can start from and save as each name. [Trust](../trust.md) says so in the same c
 3. `sandbox.tree` in a rule's answer.
 4. Live on the trial pool: two names that take turns, against the same two edits on one tree.
 
-**The gain is not measured.** Two agents that take turns on one tree compile their difference again at each turn. For two small edits that is seconds. For an edit of a central
-header it can be most of the build. Step 4 says how much names are worth, and whether agents should name a tree by default.
+### What a name gains
+
+Two branches of Domicile took turns on one machine of the trial pool, 2026-12-31. Each had changed a comment in one central header, a different one, and each turn changed one more line of a `.cc`.
+The times are of the engine build alone, from its start to the end of its save.
+
+| second turn of each branch | shared tree | a tree for each branch |
+| --- | --- | --- |
+| steps of ninja | 445 | 4 |
+| seconds | 84 and 85 | 46 and 46 |
+
+So a name saves about 39 s at each turn here, for two headers that cost about 440 steps. The first build of a name compiles its difference to `main` once. The runs were one after the other, one for each cell and branch.
 
 ## Findings
 
@@ -264,6 +273,7 @@ A review of the code on 2026-12-31 found these, most of them with a test that sh
 | The client leaves as a build passes, before the tree is marked as not saved | nothing interrupts that step |
 | A disk that cannot read `tree.json` fails a build that passed | the tree counts as one without a mark |
 
-## Open
+## Who should name a tree
 
-Whether agents name a tree by default. Step 4 answers it.
+An agent that works on a branch for more than one build names a tree after its branch. It costs 6 s for a restore where the machine has another tree, and about $0.07. It gains the difference to the other branches at each turn,
+and two agents can build side by side. A single build needs no name.
