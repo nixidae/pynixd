@@ -496,6 +496,16 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ---
 
+### Op 121 — PynixdTakeSpans
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_take_spans
+   :members:
+   :no-index:
+```
+
+---
+
 ### Ops 116 to 119 — QueryDeltaMissing, AddDeltaFiles, QueryDeltaManifest, ReadDeltaFiles (framed bodies)
 
 ```{eval-rst}

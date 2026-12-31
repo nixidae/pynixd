@@ -325,6 +325,13 @@ _START_PAIRS: Final = ((wire.PROTOCOL_VERSION, frozenset[str]()), (UNVERSIONED_P
 unversioned ``AddMultipleToStore`` stream."""
 
 
+def keeps_spans(settings: PynixdSettings) -> bool:
+    """Whether this is a rented machine that names no collector: its controller fetches the spans. Of two controllers the
+    first to ask would get those of the other's builds."""
+    dials = settings.reverse_initiators
+    return settings.tracing.endpoint is None and len(dials) == 1 and dials[0].join_ticket is not None
+
+
 def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> frozenset[str]:
     """The :mod:`_optional` modules a server with *settings* and *stores* runs."""
     wanted = {
@@ -333,6 +340,7 @@ def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> froze
         "reverse_server": settings.reverse_acceptor.enabled,
         "reverse_client": bool(settings.reverse_initiators),
         "tracing_otel": settings.tracing.endpoint is not None,
+        "kept_spans": keeps_spans(settings),
         "holder_route": (lease := _lease_spec(settings)) is not None and lease.kubernetes is not None,
         "cold_tier": settings.gc_enabled and any(is_s3_binary_cache(store) and store.gc_cold for store in stores),
     }
@@ -1814,10 +1822,13 @@ class Server:
             wire.compile_on_use()
         if s.tracing.endpoint is not None:
             self._tracing = await anyio.to_thread.run_sync(lambda: _optional.tracing_otel.OtelTracing.start(s.tracing))
-            self.ctx.tracing = self._tracing
-            if self.ctx.scheduler:
-                self.ctx.scheduler.queue.tracing = self._tracing
-        elif s.placement_trace.enabled:
+        elif keeps_spans(s):
+            self.ctx.kept_spans = await anyio.to_thread.run_sync(lambda: _optional.kept_spans.SpanStore(s.tracing))
+            self._tracing = self.ctx.kept_spans.tracing
+        self.ctx.tracing = self._tracing
+        if self.ctx.scheduler:
+            self.ctx.scheduler.queue.tracing = self._tracing
+        if s.placement_trace.enabled and s.tracing.endpoint is None:
             log.warning("placement_trace_needs_tracing", fix="set tracing.endpoint to a collector")
         time_the_worker_threads()
         observe_parts(PartsObserver(self._tracing, s.tracing.slow_op_seconds))

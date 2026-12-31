@@ -22,6 +22,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from . import metrics
 from .daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from .daemon_extensions.pynixd_state import PynixdStateRequest
+from .daemon_extensions.pynixd_take_spans import PynixdTakeSpansRequest
 from .small_lane import in_the_lane, is_small
 from .state_models import (
     KNOWN_SECTIONS,
@@ -225,7 +226,9 @@ def pending_reasons(scheduler: Scheduler) -> Counter[WaitReason]:
     )
 
 
-WATCHING_OPS: Final = frozenset({PynixdHostHealthStreamRequest.name, PynixdStateRequest.name})
+WATCHING_OPS: Final = frozenset(
+    {PynixdHostHealthStreamRequest.name, PynixdStateRequest.name, PynixdTakeSpansRequest.name}
+)
 """:attr:`ClientRow.watching` operations: they read this machine and change nothing."""
 
 

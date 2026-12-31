@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from .end_notice import EndNotice
     from .health import LoopLagMonitor
     from .housekeeping import Housekeeping
+    from .kept_spans import SpanStore
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
     from .routes import Rule, RulePlugin
@@ -137,6 +138,8 @@ class PynixdContext:
     """What this machine does for its pool after its builds; :class:`Server` sets it on a machine with a bucket."""
     end_notice: EndNotice | None = None
     """When the provider of this machine ends it; :class:`Server` sets it on a machine that dials a controller."""
+    kept_spans: SpanStore | None = None
+    """The spans of this machine for the controller that rented it; :class:`Server` sets it where no collector is named."""
     gc_activity: GCActivity = field(default_factory=GCActivity)
     """What the collector does now and did last, for ``pynixd state``."""
     loop_lag: LoopLagMonitor | None = None
