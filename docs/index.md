@@ -119,6 +119,7 @@ design/store-by-machine
 design/launch-by-price
 design/shared-pool-store
 design/end-notice
+design/builder-traces
 design/rent-early
 design/slow-operations
 design/unsynced-paths
