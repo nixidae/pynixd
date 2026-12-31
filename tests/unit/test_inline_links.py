@@ -16,15 +16,22 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store import optimise
-from pynixd_store.add import IGNORED_ACLS, Placement, _move_into_place, stage_nar
-from pynixd_store.nar_fs import INLINE_LINK_LIMIT, InlineLinks, dump_path, restore_path
+from pynixd_store import native, optimise
+from pynixd_store.add import IGNORED_ACLS, Placement, _move_into_place, stage_nar, unpack_nar
+from pynixd_store.nar_fs import INLINE_LINK_LIMIT, InlineLinks, dump_path
+from tests._conftest.rust import BACKENDS
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 LARGE = bytes(range(256)) * ((INLINE_LINK_LIMIT // 256) + 4)
 """Past the limit: hashed as written, never held."""
+
+
+@pytest.fixture(autouse=True, params=BACKENDS)
+def _backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param == "python":
+        monkeypatch.setattr(native, "module", None)
 
 
 def _tree(root: Path) -> None:
@@ -50,7 +57,7 @@ def _nar(root: Path) -> bytes:
 
 def _restore(dest: Path, nar: bytes, links_dir: Path) -> InlineLinks:
     links = InlineLinks(os.fsencode(links_dir))
-    restore_path(dest, io.BytesIO(nar).read, links)
+    unpack_nar(dest, io.BytesIO(nar).read, links)
     return links
 
 
@@ -187,7 +194,11 @@ def test_a_corrupt_entry_is_no_hit(tmp_path: Path) -> None:
 
 
 def test_an_entry_at_its_link_limit_is_written_instead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`EMLINK`: the entry holds the most links the file system allows, so the restore writes the bytes."""
+    """`EMLINK`: the entry holds the most links the file system allows, so the restore writes the bytes.
+
+    Python's: `test_native_unpack.py` reaches the real limit for Rust, which does not call `os.link`.
+    """
+    monkeypatch.setattr(native, "module", None)
     source = tmp_path / "source"
     source.mkdir()
     (source / "empty").write_bytes(b"")

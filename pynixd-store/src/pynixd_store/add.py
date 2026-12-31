@@ -24,7 +24,7 @@ import stat
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import anyio
 import anyio.to_thread
@@ -53,11 +53,23 @@ from .nar_check import (
     refuse_ca,
     refuse_nar,
 )
-from .nar_fs import MAX_DEPTH, ArchiveError, InlineLinks, archive_settings, copy_path, dump_path, restore_path
+from .nar_fs import (
+    INLINE_LINK_LIMIT,
+    MAX_DEPTH,
+    ArchiveEnded,
+    ArchiveError,
+    BadArchive,
+    InlineLinks,
+    archive_settings,
+    copy_path,
+    dump_path,
+    restore_path,
+)
+from .nar_parse import text as archive_text
 from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
-from .source import BlockingReader, Prefixed, read_up_to
+from .source import CHUNK, BlockingReader, Prefixed, read_up_to
 from .uncut import until_done
 from .utils import MTIME_STORE
 
@@ -567,10 +579,44 @@ def stage_nar(staged: Path, read: Callable[[int], bytes], links_dir: Path | None
 
     With *links_dir* the restore takes its hits from ``.links`` (:class:`nar_fs.InlineLinks`).
     """
-    reader = HashingReader(read)
     links = InlineLinks(os.fsencode(links_dir)) if links_dir is not None else None
-    restore_path(staged, reader, links)
-    return Staged(reader.hasher.digest(), reader.size, links)
+    nar_hash, nar_size = unpack_nar(staged, read, links)
+    return Staged(nar_hash, nar_size, links)
+
+
+_NAR_ERRORS: Final = {error.__name__: error for error in (ArchiveError, BadArchive, ArchiveEnded)}
+
+
+def unpack_nar(dest: Path, read: Callable[[int], bytes], links: InlineLinks | None = None) -> tuple[bytes, int]:
+    """The NAR *read* gives unpacked at *dest*: its SHA-256 and size.
+
+    *read* may give bytes past the NAR's end; what follows the end in the last piece is lost, as in
+    :class:`BlockingReader`. In ``pynixd_native`` with the GIL released, else :func:`nar_fs.restore_path`.
+    """
+    if (built := native.module) is None or archive_settings.use_case_hack:
+        reader = HashingReader(read)
+        restore_path(dest, reader, links)
+        return reader.hasher.digest(), reader.size
+    links_dir = None if links is None else os.fsdecode(links.links_dir)
+    unpack = built.NarUnpack(dest, links_dir, INLINE_LINK_LIMIT, MAX_DEPTH)
+    try:
+        while not unpack.feed(read(CHUNK)):
+            pass
+    except built.NarError as error:
+        kind, words, number = error.args
+        if number is not None:
+            raise OSError(number, os.strerror(number), words) from None
+        raise _NAR_ERRORS[kind](archive_text(words)) from None
+    finally:
+        unpack.close()
+    nar_hash: bytes
+    nar_size: int
+    nar_hash, nar_size, missed, hits, hit_bytes = unpack.finish()
+    if links is not None:
+        links.missed.update(missed)
+        links.hits += hits
+        links.hit_bytes += hit_bytes
+    return nar_hash, nar_size
 
 
 def nar_stage(source: Source) -> Stage:

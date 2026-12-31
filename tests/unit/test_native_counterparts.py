@@ -15,6 +15,7 @@ COUNTERPARTS = {
     "link_names": "pynixd_store.optimise:link_name",
     "nar_hash": "pynixd_store.nar_fs:dump_path",
     "NarDump": "pynixd_store.nar_fs:dump_path",
+    "NarUnpack": "pynixd_store.nar_fs:restore_path",
     "scan_references": "pynixd_store.builder.refscan:RefScanner",
     "sync_tree": "pynixd_store.add:recursive_sync",
 }

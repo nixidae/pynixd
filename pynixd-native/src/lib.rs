@@ -8,6 +8,7 @@ mod canonicalise;
 mod dump;
 mod nar;
 mod sync;
+mod unpack;
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -36,6 +37,13 @@ pyo3::create_exception!(
     InvalidOwnership,
     PyException,
     "A file of a build's output that its build user does not own; its path is the first argument."
+);
+
+pyo3::create_exception!(
+    _native,
+    NarError,
+    PyException,
+    "Why an unpack stopped: the name of the exception class, its words or its path as bytes, and an errno."
 );
 
 /// Nix's base-32 alphabet: no `e`, `o`, `t` or `u`.
@@ -237,7 +245,7 @@ mod _native {
     use super::*;
 
     #[pymodule_export]
-    use super::{InvalidOwnership, UnsupportedType};
+    use super::{InvalidOwnership, NarError, UnsupportedType};
 
     /// The ``.links`` name of each path: its NAR SHA-256 in Nix32, as ``pynixd_store.optimise.link_name``.
     ///
@@ -311,6 +319,80 @@ mod _native {
             let piece = py.detach(|| self.0.lock().unwrap_or_else(|e| e.into_inner()).next(size))?;
             Ok(PyBytes::new(py, &piece))
         }
+    }
+
+    /// A NAR unpacked at *dest*, as ``pynixd_store.nar_fs.restore_path`` behind ``HashingReader`` does it. Linux's NAR
+    /// only: no case hack. With *links_dir* it shares content with ``.links`` as ``InlineLinks`` says.
+    ///
+    /// In Python the unpacks of a process share the GIL: 16 at once took 20 s for 538 paths that Nix takes in 2.6 s, on
+    /// 192 cores.
+    #[pyclass(frozen)]
+    struct NarUnpack(Mutex<unpack::Unpack>);
+
+    #[pymethods]
+    impl NarUnpack {
+        #[new]
+        fn new(
+            dest: PathBuf,
+            links_dir: Option<PathBuf>,
+            inline_limit: u64,
+            max_depth: usize,
+        ) -> Self {
+            NarUnpack(Mutex::new(unpack::Unpack::new(
+                dest,
+                links_dir,
+                inline_limit,
+                max_depth,
+            )))
+        }
+
+        /// Unpack *data* with the GIL released; whether the NAR is complete. It takes nothing past the NAR's end. ``b""``
+        /// is the end of the stream. After it raised, the unpack is of no use.
+        fn feed(&self, py: Python<'_>, data: &[u8]) -> PyResult<bool> {
+            let fed = py.detach(|| self.0.lock().unwrap_or_else(|e| e.into_inner()).feed(data));
+            fed.map_err(|stop| match stop {
+                unpack::Stop::Io(path, error) => NarError::new_err((
+                    "OSError",
+                    PyBytes::new(py, path.as_os_str().as_bytes()).unbind(),
+                    // A write that takes no byte has no errno.
+                    Some(error.raw_os_error().unwrap_or(libc::EIO)),
+                )),
+                unpack::Stop::Misused => PyValueError::new_err("the unpack stopped already"),
+                unpack::Stop::Archive(words) => nar_error(py, "ArchiveError", &words),
+                unpack::Stop::Bad(words) => nar_error(py, "BadArchive", &words),
+                unpack::Stop::Ended => nar_error(py, "ArchiveEnded", b"unexpected end of the archive"),
+            })
+        }
+
+        /// Close the file that is open. A complete unpack stays complete.
+        fn close(&self) {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).close();
+        }
+
+        /// The SHA-256 and size of the NAR, each file made by its path below *dest* with its link name, and the hits in
+        /// ``.links`` with their bytes.
+        fn finish<'py>(&self, py: Python<'py>) -> PyResult<Finished<'py>> {
+            let done = self.0.lock().unwrap_or_else(|e| e.into_inner()).finish();
+            let done = done.ok_or_else(|| PyValueError::new_err("the NAR is not complete"))?;
+            let missed = done
+                .missed
+                .into_iter()
+                .map(|(below, name)| (PyBytes::new(py, &below), name))
+                .collect();
+            Ok((PyBytes::new(py, &done.hash), done.size, missed, done.hits, done.hit_bytes))
+        }
+    }
+
+    type Finished<'py> = (
+        Bound<'py, PyBytes>,
+        u64,
+        Vec<(Bound<'py, PyBytes>, String)>,
+        u64,
+        u64,
+    );
+
+    fn nar_error(py: Python<'_>, kind: &'static str, words: &[u8]) -> PyErr {
+        NarError::new_err((kind, PyBytes::new(py, words).unbind(), None::<i32>))
     }
 
     /// ``recursiveSync`` (``file-system.cc:336``) as ``pynixd_store.add.recursive_sync`` does it: each regular file

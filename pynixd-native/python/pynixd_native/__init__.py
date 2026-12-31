@@ -5,6 +5,8 @@ from __future__ import annotations
 from ._native import (
     InvalidOwnership,
     NarDump,
+    NarError,
+    NarUnpack,
     UnsupportedType,
     canonicalise_tree,
     link_names,
@@ -16,6 +18,8 @@ from ._native import (
 __all__ = [
     "InvalidOwnership",
     "NarDump",
+    "NarError",
+    "NarUnpack",
     "UnsupportedType",
     "canonicalise_tree",
     "link_names",

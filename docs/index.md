@@ -110,6 +110,7 @@ design/build-terms
 design/cache-in-a-bucket
 design/inputs-in-the-bucket
 design/fast-uploads
+design/native-unpack
 design/named-trees
 design/store-by-machine
 design/rent-early

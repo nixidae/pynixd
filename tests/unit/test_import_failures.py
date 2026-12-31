@@ -27,7 +27,7 @@ from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
-from pynixd_store import nar_fs
+from pynixd_store import nar_fs, native
 from pynixd_store.add import AddError
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
@@ -36,6 +36,8 @@ from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.file_limit import largest_file
+from tests._conftest.rust import NEEDS_RUST
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -209,11 +211,29 @@ class _FullDisk:
         self._file.close()
 
 
+@NEEDS_RUST
+@pytest.mark.parametrize("auto_optimise", [False, True])
+async def test_a_write_that_fails_in_rust_leaves_nothing(tmp_path: Path, auto_optimise: bool) -> None:
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        before = _store_entries(engine)
+        with largest_file(LARGE // 2), pytest.raises(OSError, match="File too large"):
+            await engine.add_to_store(
+                _info(hashlib.sha256(nar).digest(), len(nar)),
+                Nar(Pieces(_pieces(nar))),
+                repair=False,
+                auto_optimise=auto_optimise,
+                fsync=False,
+            )
+        await _left_clean(engine, before, nar, auto_optimise=auto_optimise)
+
+
 @pytest.mark.parametrize("auto_optimise", [False, True])
 async def test_a_full_disk_mid_file_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_optimise: bool
 ) -> None:
     nar = _tree(tmp_path / "src")
+    monkeypatch.setattr(native, "module", None)
     create = nar_fs.create_file
 
     def full(at: bytes, *, executable: bool) -> Any:
