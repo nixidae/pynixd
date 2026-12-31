@@ -304,6 +304,12 @@ class LocalStoreDB:
         return self._backend.slots if isinstance(self._backend, SqliteBackend) else None
 
     @property
+    def queues(self) -> dict[str, DatabaseSlots]:
+        """What callers of the SQLite file wait for: ``pool``, a connection, and ``write``, the turn to write. Else empty."""
+        backend = self._backend
+        return {"pool": backend.slots, "write": backend.writers} if isinstance(backend, SqliteBackend) else {}
+
+    @property
     def sql(self) -> Statements:
         """The statements of this database, which the backend picks when it opens."""
         return SQLITE if self._backend is None else self._backend.sql

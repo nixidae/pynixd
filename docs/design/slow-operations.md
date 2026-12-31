@@ -14,7 +14,7 @@ only makes waits visible. It changes none.
 | what | where | what it lacks |
 | --- | --- | --- |
 | the parts of each use of a connection | `crossings.py` `Crossings.add` | it knows no operation, and hears nothing of a use that failed |
-| who waits for a connection or for the turn to write | `db_slots.py` `DatabaseSlots`, log `db_slots_waited_for`, metrics `pynixd_store_db_slot_*` | no operation. The metrics leave out the turn to write |
+| who waits for a connection or for the turn to write | `db_slots.py` `DatabaseSlots`, log `db_slots_waited_for`, metrics `pynixd_store_db_slot_*` | no operation |
 | who has the write lock | `write_lock.py` `holding` | nobody asks it before a timeout |
 | what the worker threads do | `worker_threads.py` `WorkerThreadUse` | a sample each 0.25 s, with no operation |
 | spans of operations, slow root goals and build phases | `tracing.py`, `tracing_otel.py` | they show no wait |

@@ -234,4 +234,5 @@ callers wait. With `waiting` 0, a pass of pynixd reads much and harms nobody. A 
 answers nothing looks the same, but `held_s` never ends, and `waiting` rises.
 
 The metrics `pynixd_store_db_slots_in_use`, `pynixd_store_db_slot_waiters` and
-`pynixd_store_db_slot_wait_seconds_total` show the same with no names.
+`pynixd_store_db_slot_wait_seconds_total` show the same with no names. Their label `kind` is `pool` for the
+connections, and `write` for the turn to write: SQLite lets one write at a time.

@@ -472,13 +472,14 @@ async def test_the_pool_counts_a_real_read(db: LocalStoreDB) -> None:
     assert await _is_unused(slots)
 
 
-async def test_the_metrics_show_the_slots_of_the_database(db: LocalStoreDB) -> None:
+@pytest.mark.parametrize("kind", ["pool", "write"])
+async def test_the_metrics_show_the_slots_of_the_database(db: LocalStoreDB, kind: str) -> None:
     metrics.STORE_DATABASES.register("test-db-slots", db)
 
     def value(name: str) -> float | None:
-        return REGISTRY.get_sample_value(f"pynixd_store_db_{name}", {"store_id": "test-db-slots"})
+        return REGISTRY.get_sample_value(f"pynixd_store_db_{name}", {"store_id": "test-db-slots", "kind": kind})
 
-    slots = sqlite_backend(db).slots
+    slots = sqlite_backend(db).writers if kind == "write" else sqlite_backend(db).slots
     taken = [await slots.acquire() for _ in range(slots.size)]
     async with anyio.create_task_group() as tg:
         tg.start_soon(a_short_read, slots)
@@ -489,6 +490,8 @@ async def test_the_metrics_show_the_slots_of_the_database(db: LocalStoreDB) -> N
             slots.release(checkout)
     assert (value("slots_in_use"), value("slot_waiters"), value("slot_waits_total")) == (0, 0, 1)
     assert (value("slot_wait_seconds_total") or 0) > 0
+    kind = "write" if kind == "pool" else "pool"
+    assert value("slot_waits_total") == 0
 
 
 async def test_a_free_connection_costs_no_turn_of_the_event_loop(db: LocalStoreDB) -> None:
