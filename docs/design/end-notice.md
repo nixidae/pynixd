@@ -1,6 +1,6 @@
 # A rented machine learns that it ends
 
-Status (2026-12-31): reviewed twice. Step 1 is built. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
+Status (2026-12-31): reviewed twice. Steps 1 and 2 are built. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
 
 AWS takes a spot machine back when it wants to, and says so two minutes before. This page says what the machine and its controller do in these two minutes,
 and what happens when nobody said anything.
@@ -63,20 +63,21 @@ So a chain of lost outputs repairs itself from the bottom, and what is still the
 without an end does not clear it.
 
 1. **No new build**, as today, and not a short one either. The store is marked as draining in the moment that the word comes, and not at the next step.
-2. **A build that ends there from now on brings its outputs.** `RemoteBuild._defers` asks whether the store is draining. It asks again after its last wait, as today, so no output slips through.
-3. **The held outputs come here**, in the background:
-   - The smallest first, one after the other.
-   - Not an output that the bucket gets: one of `publish_from` or more, in a pool with a bucket. The machine uploads it at the same time, and the next machine takes it from there. The same exception counts for rule 2.
+2. **The held outputs come here**, in the background (`Scheduler.bring_held`):
+   - The smallest build first, one after the other.
+   - Not those of a build with an output that the bucket gets: one of `publish_from` or more, in a pool with a bucket. The machine uploads it at the same time, and the next machine takes it from there.
    - Each pull keeps a root on what it brought until the last request that held it ends. Without it a collection could take the output before the build that needs it runs.
    - A pull that fails is one line in the log. Section 1 repairs what is missing.
-4. **A build that runs there stays**, until 10 s before the end, as today. Then it goes back to the queue. One that only sends its outputs is left alone, as the end of the machine bounds it.
+3. **A build that ends there from now on is no exception.** It leaves its outputs there as on each other day, and the same task brings them. So its request goes on at once, and does not wait for the pull.
+4. **A build that runs there stays**, until 10 s before the end, as today. Then it goes back to the queue. One that only sends its outputs is left alone (`QueuedBuild.only_sends`), as the end of the machine bounds it.
+   When the machine then goes before they are here, the build goes back to the queue too. Without a notice as well: today that build fails.
 
 **The next machine** needs no new rule. A build that goes back waits as each other one does, and a machine with a notice has no place in `max_instances`.
 
-**The end.** On EC2 the controller does not end a machine that has a notice: AWS does it, and its first hour is then free. This is a property of the provider, as elsewhere nothing is free. It concerns the ends `USED` and `LACKING`
-in `decide`. An idle machine with a notice is left alone already. When the machine is still there 60 s after its time, the controller ends it.
+**The end.** On EC2 the controller does not end a machine that has a notice: AWS does it, and its first hour is then free. This is a property of the provider (`Machine.free_when_interrupted`), as elsewhere nothing is free. It concerns the ends
+`USED` and `LACKING` in `decide`, and a line that is lost before the machine is. An idle machine with a notice is left alone already. When the machine is still there 60 s after its time, the controller ends it.
 
-**The pause.** The first end after a notice gives the pool no pause. When a machine that was launched after it has a notice too, that counts as an early end, as today. So a place that takes each machine back does not get
+**The pause.** The first end after a notice gives the pool no pause. When a machine that was launched after that notice, as the replacement is, is taken back too, that counts as an early end, as today. So a place that takes each machine back does not get
 a new one every minute. On Kubernetes a pod that somebody deletes has a notice as well, and in 2026 one was replaced eleven times in five minutes (nixidae/nixidae#1445).
 
 ### 3. The machine looks, and says so
@@ -138,7 +139,8 @@ Nothing waits for the notice: no build, no launch and no client.
 | The machine of the second and the third try goes too, and of the fourth | no end, or no reason |
 | A path that a cache no longer serves | it is built, and today it fails |
 | A new request for a finished build whose machine is gone | it gets the lost output |
-| The notice, then a build that ends; the notice while `hold` waits for the machine | the output stays there |
+| The notice, then a build that ends and leaves its output there | the output goes with the machine |
+| The machine goes while it sends the outputs of a build | the client's build fails |
 | Held outputs of 1 MB and 20 GB, with and without a bucket | the large one takes the time of the small one |
 | A pulled output, then a collection, then the build that needs it | the output is gone |
 | A build that sends its outputs 10 s before the end | it is built again |
@@ -173,7 +175,7 @@ Two reviews on 2026-12-31, both with evidence from the code: one by a reader who
 | `Scheduler.take_back` takes all builds of a store | not used |
 | An output of 23 GiB takes the time of all others, and the bucket is the better place for it | the order, and the exception |
 | An output that comes early has no root here | a root until the requests end |
-| An output can be held after the list was made | `_defers` reads the draining, before and after its waits |
+| An output can be held after the list was made | the task waits for the next one. The draft let the build pull it, and its request would have waited for that |
 | No pause at all brings back the launches in a loop | the first end alone is free |
 | A step of the provisioner can take 20 s, so a build could still go there | draining at once |
 | A kept volume powers off within 5 s, so the draft promised it too much | left as it is |

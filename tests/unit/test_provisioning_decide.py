@@ -42,6 +42,25 @@ def _running(id_: str, builds: int = 0, idle_since: float | None = 0.0, notice: 
     )
 
 
+@pytest.mark.parametrize("free", [False, True])
+def test_a_machine_that_its_provider_takes_back_is_left_to_it_only_where_that_costs_less(free: bool) -> None:
+    """``docs/design/end-notice.md``: AWS takes nothing for the first hour of a machine that it ends itself."""
+    once = dataclasses.replace(ARM, single_use=True)
+    used = dataclasses.replace(_running("i-1", notice=120), used=True, free_when_interrupted=free)
+    retiring = dataclasses.replace(_running("i-2", notice=120), retiring=True, free_when_interrupted=free)
+
+    ends = decide([once], [], [used, retiring], now=100).terminate
+
+    assert ends == ({} if free else {"i-1": EndReason.USED, "i-2": EndReason.LACKING})
+
+
+@pytest.mark.parametrize("free", [False, True])
+def test_a_machine_that_outlives_its_notice_is_ended(free: bool) -> None:
+    late = dataclasses.replace(_running("i-1", builds=1, notice=120), free_when_interrupted=free)
+    assert decide([ARM], [], [late], now=179) == Decision()
+    assert decide([ARM], [], [late], now=180) == Decision(terminate={"i-1": EndReason.INTERRUPTED})
+
+
 def test_a_build_counts_against_the_first_pool_that_builds_it() -> None:
     wide = Pool(name="wide", systems=frozenset({"x86_64-linux"}), features=frozenset({"kvm", "big"}))
     counts = attribute(

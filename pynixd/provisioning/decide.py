@@ -37,7 +37,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from ..config import ImpureCachePluginSpec
 from ..system_features import pool_asks
@@ -48,6 +48,10 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.ids import BuildId, StoreId
 
     from ..config import ProvisioningPoolSettings
+
+
+OVERDUE_SECONDS: Final = 60.0
+"""How long after the time of its notice a machine may still be there before pynixd ends it."""
 
 
 class InstanceState(StrEnum):
@@ -70,7 +74,9 @@ class EndReason(StrEnum):
     USED = "used"
     """A single-use instance ran its build."""
     GONE = "gone"
-    """The provider ended it: the end of a notice, or a boot that failed."""
+    """The provider ended it without a notice, or its boot failed."""
+    INTERRUPTED = "interrupted"
+    """It ended after a notice of its provider."""
     LACKING = "lacking"
     """A build waited that it cannot take: for a feature or system its pool names and it did not prove
     (nixidae/nixidae#2170), or after the build failed on it too often (nixidae/nixidae#2411)."""
@@ -125,13 +131,21 @@ class Pool:
         )
 
 
+def results_from(settings: ProvisioningPoolSettings) -> int | None:
+    """From which size the pool's machines put a result into their bucket; ``None`` when they put none there."""
+    return next(
+        (
+            plugin.bucket.publish_from
+            for plugin in settings.derivation_plugins
+            if isinstance(plugin, ImpureCachePluginSpec) and plugin.bucket is not None and plugin.bucket.publish_from
+        ),
+        None,
+    )
+
+
 def housekeeping_seconds(settings: ProvisioningPoolSettings) -> float:
     """The pool's :attr:`~ProvisioningPoolSettings.housekeeping_seconds`, when its machines have a bucket for results."""
-    has_bucket = any(
-        isinstance(plugin, ImpureCachePluginSpec) and plugin.bucket is not None and plugin.bucket.publish_from
-        for plugin in settings.derivation_plugins
-    )
-    return settings.housekeeping_seconds if has_bucket else 0.0
+    return settings.housekeeping_seconds if results_from(settings) is not None else 0.0
 
 
 def pool_of(settings: ProvisioningPoolSettings) -> Pool:
@@ -194,7 +208,9 @@ class Held:
     """When its last build ended, or its builder registered; None while it builds. A guest (:mod:`~pynixd.sharing`) does
     not count, so a machine with a build can have one."""
     notice: float | None = None
-    """When an interruption ends it."""
+    """When an interruption ends it: the earliest time that anybody named."""
+    free_when_interrupted: bool = False
+    """Its provider takes less for it when the interruption ends it than when pynixd does."""
     boot_seconds: float | None = None
     """From launch to registration; None while pending. It includes the provider's launch call and,
     for a CI job, its queue time."""
@@ -457,6 +473,10 @@ def decide(
         for one in mine:
             if one.state is InstanceState.PENDING and now - one.launched_at > pool.launch_timeout:
                 terminate[one.id] = EndReason.LAUNCH_TIMEOUT
+            elif one.notice is not None and now >= one.notice + OVERDUE_SECONDS:
+                terminate[one.id] = EndReason.INTERRUPTED
+            elif one.notice is not None and one.free_when_interrupted:
+                continue
             elif one.retiring:
                 # Before `used`, which a drained single-use one is too: this end counts for the back-off.
                 if _idle(one):

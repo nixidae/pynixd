@@ -128,6 +128,15 @@ def nest(build: QueuedBuild, builds: Iterable[QueuedBuild], askers: Sequence[Cli
             build.depth = max(build.depth, outer.depth + 1)
 
 
+def _held_there(build: QueuedBuild, store_id: StoreId) -> dict[StorePath, int]:
+    """What *build* left on *store_id* and this store lacked then, each path with its size."""
+    return {
+        path: deferred.info.info.nar_size
+        for path, deferred in build.held_outputs.items()
+        if deferred.held_by == store_id
+    }
+
+
 def waits_on_nested(builds: Iterable[QueuedBuild]) -> set[BuildId]:
     """The running builds that wait on a nested build not yet done: their slot is free (nixidae/nixidae#1576).
 
@@ -390,6 +399,7 @@ class Scheduler:
         if self.local_builder is None or store_id != self.local_builder.store_id:
             self._builders.pop(store_id, None)
         self.allocator.discard_store(store_id)
+        self.queue.holds.store_left()
 
     def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
         """The configured builders that cannot take a build now: each whose start failed, and each whose first start
@@ -539,8 +549,14 @@ class Scheduler:
             self.pool_store_added(builder)
         self.trigger()
 
-    async def drain_store(self, store_id: StoreId, drain_timeout: float = 300.0) -> None:
-        """Gracefully drain and stop using a store for new builds."""
+    async def drain_store(
+        self, store_id: StoreId, drain_timeout: float = 300.0, *, until: anyio.CancelScope | None = None
+    ) -> None:
+        """Gracefully drain and stop using a store for new builds.
+
+        *until*, in place of *drain_timeout*: the deadline of a machine that goes by itself soon after it. The caller may
+        move the deadline. A build that then only sends its outputs is left to the end of the machine.
+        """
         held = self.ctx.stores.get(store_id)
         client = None if held is None else held.local_builder
         if held is None or client is None:
@@ -550,12 +566,12 @@ class Scheduler:
         log.info(
             "draining_store_in_scheduler",
             store_id=store_id,
-            drain_timeout=drain_timeout,
+            drain_timeout=drain_timeout if until is None else round(until.deadline - anyio.current_time(), 1),
         )
         store.draining = True
         self.trigger()
 
-        with anyio.move_on_after(drain_timeout) as waited:
+        with anyio.move_on_after(drain_timeout) if until is None else until as waited:
             # Builds first: between the end of a build and the pull of its outputs, no connection is out.
             while running := [b for b in self.queue.queue if b.is_building and b.assigned_store_id == store_id]:
                 await running[0].until_worker_gone()
@@ -566,6 +582,8 @@ class Scheduler:
         pending = await self.queue.get_pending()
         for build in pending:
             if build.assigned_store_id == store_id:
+                if until is not None and build.only_sends:
+                    continue
                 if build.is_building:
                     log.info(
                         "cancelling_build_for_store_removal",
@@ -686,6 +704,48 @@ class Scheduler:
         """
         async with self.executor.stager.staging(drv_path, absent) as staged:
             await staged.into_local(paths)
+
+    async def bring_held(self, store_id: StoreId, smaller_than: int | None) -> None:
+        """Pull what builds left on *store_id*, whose machine goes soon, and hold it here until no request needs it.
+
+        The smallest first, and what a build leaves there later too. *smaller_than*: not the outputs of a build with a path
+        of this many bytes or more, which the machine puts into the bucket of its pool. A failed pull is only logged: a
+        request that then misses an output builds it again (``docs/design/end-notice.md``). Returns once the store is gone
+        and no request needs what it held.
+        """
+        holds = self.queue.holds
+        tried: set[BuildId] = set()
+        async with self._staging_roots() as hold:
+            while True:
+                changed = holds.changed
+                if not holds.holding(store_id) and store_id not in self.ctx.stores:
+                    return
+                there = [
+                    (build, held)
+                    for build in self.queue.queue
+                    if build.build_id not in tried
+                    and (held := _held_there(build, store_id))
+                    and (smaller_than is None or max(held.values()) < smaller_than)
+                ]
+                if not there:
+                    await changed.wait()
+                    continue
+                build, held = min(there, key=lambda one: sum(one[1].values()))
+                tried.add(build.build_id)
+                try:
+                    came = await self._pull_held(hold, store_id, set(held))
+                except Exception as e:  # noqa: BLE001 -- the goals of the request repair what is missing
+                    log.warning(
+                        "held_outputs_not_brought", build_id=build.build_id, store_id=store_id, error=error_text(e)
+                    )
+                else:
+                    log.info(
+                        "held_outputs_brought",
+                        build_id=build.build_id,
+                        store_id=store_id,
+                        paths=len(came),
+                        nar_bytes=sum(held.values()),
+                    )
 
     async def _pull_held(self, hold: Hold, store_id: StoreId, paths: Collection[StorePath]) -> set[StorePath]:
         """Pull paths a build left on *store_id* under one staging's roots (``docs/design/deferred-outputs.md``)."""

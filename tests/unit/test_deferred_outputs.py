@@ -113,6 +113,39 @@ async def test_an_output_no_goal_needs_here_is_not_pulled_and_stays_held_on_its_
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("link_lost", [False, True])
+async def test_a_machine_that_goes_with_the_outputs_of_a_build_costs_an_attempt(link_lost: bool) -> None:
+    """``docs/design/end-notice.md``: the build succeeded, and its outputs went away before they were here."""
+    store = _builder([])
+    stream = Streamed(fail_first=9)
+    only_sends: list[bool] = []
+
+    def pulls() -> None:
+        store.link_lost = link_lost
+        only_sends.append(build.only_sends)
+
+    stream.before = pulls
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(
+        request("x", outputs={"out": OUT}), from_goal_path=True, goal_request_id=ONE, outputs_here=True
+    )
+    build = queue.by_id[build_id]
+    executor = fake_executor(queue, {store.store_id: store}, local=FakeLocal(), stream=stream, trigger=Triggers([]))
+    executor.remote.pull_backoff = 0.0
+    build.worker = anyio.CancelScope()
+
+    await executor.run(build, store)
+
+    assert set(only_sends) == {True}, "the end of the machine cuts no pull"
+
+    if link_lost:
+        assert build.is_pending
+        assert build.is_blacklisted(BUILDER)
+    else:
+        assert build.answer.result().result.status == BuildResultStatus.MISC_FAILURE
+
+
+@pytest.mark.anyio
 async def test_the_hold_ends_when_the_request_that_built_it_lets_go() -> None:
     steps, build, queue = await _run(here=[False])
     assert build.holders == {ONE}

@@ -35,6 +35,8 @@ class Machine:
     tags: Mapping[str, str] = field(default_factory=dict)
     notice: float | None = None
     """When an interruption ends it, in seconds since the epoch."""
+    free_when_interrupted: bool = False
+    """The provider takes less, or nothing, for a machine that it ends itself: with a notice, leave the end to it."""
     error: str | None = None
     billed: bool = False
     """Ended for builds, and still costing: a stopped EC2 instance keeps its root volume until it is terminated."""

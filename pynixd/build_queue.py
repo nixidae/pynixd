@@ -207,6 +207,8 @@ class QueuedBuild:
         self.held_outputs: dict[StorePath, DeferredPath] = {}
         """The outputs a remote build left on its builder, and each path of their closure the local store lacks,
         with the builder's info: :attr:`DeferredPath.held_by` names it."""
+        self._sender: anyio.CancelScope | None = None
+        """The worker that has only outputs left to pull (:attr:`only_sends`)."""
         self.lost_inputs: frozenset[StorePath] = frozenset()
         """The inputs that a builder held for this build and that went with it: the goals build them again
         (``docs/design/end-notice.md``)."""
@@ -400,6 +402,15 @@ class QueuedBuild:
     def is_building(self) -> bool:
         """Whether a worker runs this build, or is about to."""
         return self.worker is not None
+
+    def note_that_it_only_sends(self) -> None:
+        """The build of this worker succeeded, and only its outputs are still on their way."""
+        self._sender = self.worker
+
+    @property
+    def only_sends(self) -> bool:
+        """Whether the worker that runs this build now has only its outputs left to pull."""
+        return self.worker is not None and self._sender is self.worker
 
     async def until_worker_gone(self) -> None:
         """Return once the worker that runs this build now has ended, or a retry has taken the build from it."""

@@ -151,6 +151,7 @@ class FakeStore:
         self.system_score_penalty: dict[str, float] = {}
         self.priority = 1.0
         self.is_healthy = True
+        self.link_lost = False
         self.draining = False
         self.no_schedule = no_schedule
         self.last_resort = last_resort

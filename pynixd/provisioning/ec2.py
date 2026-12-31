@@ -126,6 +126,8 @@ def machine(instance: Mapping[str, Any], notice: float | None = None) -> Machine
         billed=str(instance["State"]["Name"]) in _BILLED,
         tags={str(tag["Key"]): str(tag["Value"]) for tag in instance.get("Tags") or []},
         notice=notice,
+        # The first hour of a Linux spot instance that AWS takes back is free, and one that we end costs its seconds.
+        free_when_interrupted=True,
         error=str(reason["Message"]) if reason.get("Message") else None,
     )
 

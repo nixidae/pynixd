@@ -648,6 +648,7 @@ class RemoteBuild[T: Talks, L: Answers]:
             log.info("pulling_paths", store_id=target.store_id, count=len(paths))
             pull_started = time.monotonic()
             pull_times = CopyTimes()
+            build.note_that_it_only_sends()
             try:
                 with build.trace.phase(Phase.OUTPUTS):
                     if staged is not None:
@@ -666,6 +667,11 @@ class RemoteBuild[T: Talks, L: Answers]:
                     raise BuildLost(
                         f"{target.store_id} holds the outputs of a build it never answered, and did not send them:"
                         f" {error_text(e)}"
+                    ) from e
+                if target.link_lost:
+                    # The outputs are gone with the machine, so another one builds them.
+                    raise BuilderGone(
+                        f"{target.store_id} went away before pynixd had the outputs of the build: {error_text(e)}"
                     ) from e
                 return RemoteOutcome(resp, log_file, pull_error=e)
             observation.pull_ms = ms_since(pull_started)

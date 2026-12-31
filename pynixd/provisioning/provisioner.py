@@ -63,6 +63,7 @@ from .decide import (
     decide,
     free_slots,
     pool_of,
+    results_from,
     working_last,
 )
 from .demand import (
@@ -99,12 +100,13 @@ log = structlog.get_logger(__name__)
 
 EARLY_END_WORDS: Mapping[EndReason, str] = {
     EndReason.GONE: "was ended by its provider",
+    EndReason.INTERRUPTED: "was taken back by its provider",
     EndReason.DISCONNECTED: "lost its connection",
     EndReason.LAUNCH_TIMEOUT: "did not join in time",
     EndReason.LACKING: "could not take the build",
 }
 """Ends that say the machine did not do its job, as a client reads them: each one doubles the pool's wait before its next
-launch."""
+launch. The first :attr:`EndReason.INTERRUPTED` one does not: it says nothing of the pool."""
 BACKOFF_CEILING = 600.0
 SHUTDOWN_SECONDS = 30.0
 """How long ending every machine at shutdown may take; the next start ends what is left."""
@@ -166,6 +168,15 @@ class AfterBuilds:
     heard_at: float
     runs: int = 0
     """Its builds whose worker has not ended."""
+
+
+@dataclasses.dataclass(slots=True)
+class Notice:
+    """An interruption that the provider announced for one machine."""
+
+    heard_at: float
+    ends_at: float
+    """The earliest end that anybody named. No word without an end takes it back."""
 
 
 def token_sha256(token: str) -> str:
@@ -256,7 +267,14 @@ class Provisioner:
         """By instance, the machines that boot. This process launched each one: :meth:`reconcile` ends the others."""
         self._paid_before: dict[str, int] = {}
         """What the last step's backlog paid for, by pool: a change is logged."""
-        self._draining: set[str] = set()
+        self._notices: dict[str, Notice] = {}
+        """By instance, each machine that its provider takes back."""
+        self._interrupted_at: dict[str, float] = {}
+        """By pool, when the first notice came since a machine of it did its job. A machine launched from then on, as the
+        replacement is, that is taken back too counts as an early end."""
+        self._draining: dict[str, anyio.CancelScope] = {}
+        """The drain of each machine with a notice, which ends :data:`NOTICE_MARGIN` before the machine."""
+        self._results_from = {pool.name: results_from(pool) for pool in settings.pools}
         self._group: TaskGroup | None = None
         self._seen: list[tuple[InstanceRow, Held]] = []
         """What the last step read, for :meth:`report`."""
@@ -388,8 +406,7 @@ class Provisioner:
             if one.notice is not None:
                 # It goes before it takes a build; `decide` launches another.
                 self._coming.pop(row.id, None)
-                if one.state is InstanceState.RUNNING:
-                    self._drain(row, one.notice)
+                self._drain(row, one.notice)
         queue = self._scheduler.queue
         no_candidate = self._scheduler.no_candidate
         busy = self._scheduler.held_by_pressure - no_candidate
@@ -559,12 +576,32 @@ class Provisioner:
             await self._terminate(provider, machine.provider_id)
 
     def _drain(self, row: InstanceRow, notice: float) -> None:
-        if row.id in self._draining or row.store_id is None or self._group is None:
+        """Give the machine no new build from this moment on, and bring what it holds here. Called again, only the earlier
+        end counts."""
+        store_id = store_id_of(row.id)
+        # A machine that registers now has no store yet: the pass that its store asks for wakes the next step.
+        if self._group is None or (store := self._scheduler.stores.get(store_id)) is None:
             return
-        self._draining.add(row.id)
         seconds = max(notice - self._clock() - NOTICE_MARGIN, 0.0)
+        ends = anyio.current_time() + seconds
+        if (until := self._draining.get(row.id)) is not None:
+            until.deadline = min(until.deadline, ends)
+            return
         log.info("provisioning_draining", instance=row.id, seconds=round(seconds, 1))
-        self._group.start_soon(self._scheduler.drain_store, StoreId(row.store_id), seconds)
+        until = self._draining[row.id] = anyio.CancelScope(deadline=ends)
+        store.draining = True
+        self._group.start_soon(functools.partial(self._scheduler.drain_store, store_id, until=until))
+        self._group.start_soon(self._scheduler.bring_held, store_id, self._results_from.get(row.pool))
+
+    def _notice(self, instance_id: str, said: float | None, now: float) -> float | None:
+        """When the machine ends, after somebody said *said*: the earliest end that anybody named."""
+        known = self._notices.get(instance_id)
+        if said is not None:
+            if known is None:
+                known = self._notices[instance_id] = Notice(now, said)
+                log.info("provisioning_notice", instance=instance_id, seconds=round(said - now, 1))
+            known.ends_at = min(known.ends_at, said)
+        return None if known is None else known.ends_at
 
     def _held(self, row: InstanceRow, now: float, machine: Machine | None) -> Held:
         store_id = store_id_of(row.id)
@@ -587,7 +624,8 @@ class Provisioner:
             guests=sum(build.guest for build in there),
             full=any(build.placed_share is False for build in there),
             idle_since=idle_since,
-            notice=None if machine is None else machine.notice,
+            notice=self._notice(row.id, None if machine is None else machine.notice, now),
+            free_when_interrupted=machine is not None and machine.free_when_interrupted,
             boot_seconds=boot_seconds(row),
             used=self._used(store_id),
             works_until=self._works_until(row, now),
@@ -825,10 +863,13 @@ class Provisioner:
             return
         self._ending.add(row.id)
         self._coming.pop(row.id, None)
+        has_store = row.store_id is not None and reason is not EndReason.DISCONNECTED
+        if reason in {EndReason.GONE, EndReason.DISCONNECTED} and row.id in self._notices:
+            reason = EndReason.INTERRUPTED
         try:
             log.info("provisioning_ending", instance=row.id, pool=row.pool, reason=str(reason))
-            if row.store_id is not None and reason is not EndReason.DISCONNECTED:
-                await self._remove_store(StoreId(row.store_id))
+            if has_store:
+                await self._remove_store(store_id_of(row.id))
             provider = self._providers.get(row.provider)
             if provider is None:
                 # The settings no longer name it: nothing here can end the machine, which its own limits bound.
@@ -843,7 +884,8 @@ class Provisioner:
             self._back_off(row, reason)
             self._idle_since.pop(row.id, None)
             self._after.pop(store_id_of(row.id), None)
-            self._draining.discard(row.id)
+            self._draining.pop(row.id, None)
+            self._notices.pop(row.id, None)
             self._retiring.discard(row.id)
             self._launched_at.pop(store_id_of(row.id), None)
             if (proof := self._proofs.get(row.pool)) is not None:
@@ -862,8 +904,13 @@ class Provisioner:
         if reason in {EndReason.IDLE, EndReason.USED}:
             self._early_ends.pop(pool, None)
             self._early_end_reason.pop(pool, None)
+            self._interrupted_at.pop(pool, None)
         if reason not in EARLY_END_WORDS:
             return
+        if reason is EndReason.INTERRUPTED and (notice := self._notices.get(row.id)) is not None:
+            first = self._interrupted_at.setdefault(pool, notice.heard_at)
+            if row.launched_at_ms < int(first * 1000):
+                return
         self._early_end_reason[pool] = reason
         count = self._early_ends.get(pool, 0)
         if count == 0 or row.launched_at_ms / 1000 > self._early_end_at[pool]:
@@ -978,5 +1025,11 @@ class Provisioner:
 
     async def left(self, store_id: StoreId) -> None:
         for row in await self._tables.live():
-            if row.store_id == store_id:
+            if row.store_id != store_id:
+                continue
+            if any(one.id == row.id and one.notice is not None and one.free_when_interrupted for _, one in self._seen):
+                # Its row ends with the machine, or :data:`OVERDUE_SECONDS` after the notice.
+                log.info("provisioning_left_to_its_provider", instance=row.id)
+                self.wake()
+            else:
                 await self._end(row, EndReason.DISCONNECTED)

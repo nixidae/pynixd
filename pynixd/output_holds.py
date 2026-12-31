@@ -68,6 +68,16 @@ class OutputHolds:
 
     def __init__(self) -> None:
         self._stores: dict[StoreId, _StoreHold] = {}
+        self._changed = anyio.Event()
+
+    @property
+    def changed(self) -> anyio.Event:
+        """Set at the next change of what a store holds, or for whom. Take it before you read, and then wait for it."""
+        return self._changed
+
+    def _tell(self) -> None:
+        self._changed.set()
+        self._changed = anyio.Event()
 
     def holding(self, store_id: StoreId) -> bool:
         """Whether *store_id* holds an output for a request that has not ended."""
@@ -96,6 +106,7 @@ class OutputHolds:
                 await self._root(held, store, set(paths))
             now = set(requests)
             held.requests |= now
+            self._tell()
             log.info("outputs_held", store_id=store.store_id, paths=len(paths), requests=len(held.requests))
             return bool(now)
         finally:
@@ -143,6 +154,10 @@ class OutputHolds:
         if lost := paths & gone:
             raise InfrastructureError(f"{store.store_id} no longer holds {', '.join(sorted(map(str, lost)))}")
 
+    def store_left(self) -> None:
+        """A store is gone. What it held stays named until the requests end."""
+        self._tell()
+
     def join(self, store_id: StoreId, request_id: RequestId) -> None:
         """*request_id* takes part in what *store_id* holds: it joined a build whose outputs are held there already."""
         if (held := self._stores.get(store_id)) is not None:
@@ -161,6 +176,7 @@ class OutputHolds:
             if held.requests or held.holding or self._stores.get(store_id) is not held:
                 continue
             del self._stores[store_id]
+            self._tell()
             if held.conn is not None:
                 conns.append(held.conn)
                 log.info("outputs_released", store_id=store_id, paths=len(held.paths))
