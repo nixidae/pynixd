@@ -5,7 +5,10 @@ On dynhetz 1464 goal reads queued for eight connections, and a client's add of a
 
 from __future__ import annotations
 
+import asyncio
+import random
 import sqlite3
+import time
 from contextlib import closing
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -20,7 +23,9 @@ from pynixd.goals.engine import GoalEngine
 from pynixd.serde import BuildMode, BuildPathsRequest
 from pynixd.serde.auth import Role
 from pynixd.store.local_engine_store import LocalEngineStore
+from pynixd_store import coalesce, sqlite_db
 from pynixd_store.coalesce import CoalescedReads
+from pynixd_store.database import DatabaseBusy
 from tests._conftest.engines import sqlite_store
 from tests._conftest.sqlite import sqlite_backend
 
@@ -142,33 +147,213 @@ async def test_a_lookup_never_joins_a_read_that_began_before_it() -> None:
     assert answers == {"a": "A", "b": "B", "absent": None, "c": "C"}
 
 
-@pytest.mark.parametrize("cancelled", ["reader", "next reader", "next reader at its turn", "last"])
-async def test_a_cancelled_lookup_leaves_nobody_waiting(cancelled: str) -> None:
+@pytest.mark.parametrize("native", [False, True], ids=["scope", "task"])
+@pytest.mark.parametrize("gone", ["reader", "next leader", "joined"])
+async def test_a_cancelled_lookup_leaves_nobody_waiting(gone: str, native: bool) -> None:
     reads = Reads()
     lookups = CoalescedReads(reads)
+    names = {"reader": "a", "next leader": "b", "joined": "c", "stays": "d"}
+    scopes = {key: anyio.CancelScope() for key in names.values()}
     answers: dict[str, str | None] = {}
-    scopes: dict[str, anyio.CancelScope] = {name: anyio.CancelScope() for name in ("a", "b", "c")}
 
     async def ask(key: str) -> None:
         with scopes[key]:
             answers[key] = await lookups.get(key)
 
-    gone = {"reader": "a", "next reader": "b", "next reader at its turn": "b", "last": "c"}[cancelled]
+    tasks = {}
+    with anyio.fail_after(30):
+        for key in scopes:
+            tasks[key] = asyncio.ensure_future(ask(key))  # noqa: TID251 -- `Task.cancel()` is the subject
+            await anyio.wait_all_tasks_blocked()
+        if native:
+            tasks[names[gone]].cancel()
+        else:
+            scopes[names[gone]].cancel()
+        for _ in range(4):
+            reads.let_go.release()
+        await asyncio.wait(tasks.values())
+        assert all(answers[key] == key.upper() for key in scopes if key != names[gone])
+        assert await lookups.get("e") == "E"
+
+
+async def test_leaders_that_leave_in_mid_read_do_not_hold_up_who_stays() -> None:
+    """A read that begins again for each leader that leaves would never answer the one that stays."""
+    reads = Reads()
+    lookups = CoalescedReads(reads)
+    scopes = [anyio.CancelScope() for _ in range(5)]
+
+    async def leaver(scope: anyio.CancelScope) -> None:
+        with scope:
+            await lookups.get("left")
+
     with anyio.fail_after(30):
         async with anyio.create_task_group() as tg:
-            for key in scopes:
-                tg.start_soon(ask, key)
+            tg.start_soon(leaver, scopes[0])
+            await anyio.wait_all_tasks_blocked()
+            for scope in scopes[1:]:
+                tg.start_soon(leaver, scope)
+            tg.start_soon(lookups.get, "stays")
+            await anyio.wait_all_tasks_blocked()
+            for scope in scopes:
+                scope.cancel()
                 await anyio.wait_all_tasks_blocked()
-            if cancelled == "next reader at its turn":
-                asked = lookups._waiting[0]
+            assert len(reads.begun) == 1
+            for _ in range(2):
                 reads.let_go.release()
-                await asked.turn.wait()
-            scopes[gone].cancel()
-            for _ in range(3):
+    assert len(reads.begun) == 2
+
+
+@pytest.mark.parametrize("waits_as", ["leader", "joined"])
+async def test_a_read_that_never_ends_costs_the_others_their_patience(
+    waits_as: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = Reads()
+    lookups = CoalescedReads(reads)
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lookups.get, "stuck")
+            await anyio.wait_all_tasks_blocked()
+            if waits_as == "joined":
+                tg.start_soon(lookups.get, "leads")
+                await anyio.wait_all_tasks_blocked()
+            monkeypatch.setattr(coalesce, "_PATIENCE_S", 0.05)
+            with pytest.raises(DatabaseBusy, match="did not end"):
+                await lookups.get("late")
+            for _ in range(2):
                 reads.let_go.release()
-        assert answers == {key: key.upper() for key in scopes if key != gone}
         reads.let_go.release()
-        assert await lookups.get("d") == "D"
+        assert await lookups.get("after") == "AFTER"
+
+
+async def test_a_read_that_never_ends_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its caller cannot leave before: a shield is around the read."""
+    reads = Reads()
+    lookups = CoalescedReads(reads)
+    monkeypatch.setattr(coalesce, "_PATIENCE_S", 0.05)
+    with anyio.fail_after(30):
+        with pytest.raises(DatabaseBusy, match="did not end"), anyio.CancelScope() as scope:
+            scope.cancel()
+            await lookups.get("stuck")
+        reads.let_go.release()
+        assert await lookups.get("after") == "AFTER"
+
+
+async def test_a_leader_that_gives_up_takes_nobody_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leader can be near its limit from the start, when it asked again. Who joins it then has all of its own."""
+    reads = Reads()
+    lookups = CoalescedReads(reads)
+    answers: list[str | None] = []
+
+    async def gives_up() -> None:
+        with pytest.raises(DatabaseBusy):
+            await lookups.get("leads")
+
+    async def joins() -> None:
+        answers.append(await lookups.get("joined"))
+
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lookups.get, "stuck")
+            await anyio.wait_all_tasks_blocked()
+            monkeypatch.setattr(coalesce, "_PATIENCE_S", 0.05)
+            tg.start_soon(gives_up)
+            await anyio.wait_all_tasks_blocked()
+            monkeypatch.setattr(coalesce, "_PATIENCE_S", 60.0)
+            tg.start_soon(joins)
+            await anyio.sleep(0.1)
+            assert not answers
+            for _ in range(2):
+                reads.let_go.release()
+    assert answers == ["JOINED"]
+
+
+async def test_a_full_pool_names_its_holders(db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch) -> None:
+    slots = sqlite_backend(db).slots
+    taken = [await slots.acquire() for _ in range(slots.size)]
+    monkeypatch.setattr(sqlite_db, "_READ_PATIENCE_S", 0.1)
+    with anyio.fail_after(30), pytest.raises(DatabaseBusy, match="held by"):
+        await db.nix.is_valid_path("/nix/store/x")
+    for checkout in taken:
+        slots.release(checkout)
+    assert sqlite_db._READ_PATIENCE_S < coalesce._PATIENCE_S
+
+
+class _NeedsTwo(Exception):
+    """It cannot be copied: its arguments do not make it again."""
+
+    def __init__(self, one: str, two: str) -> None:
+        super().__init__(one + two)
+
+
+@pytest.mark.parametrize("error", [OSError("disk"), _NeedsTwo("a", "b")], ids=["copied", "shared"])
+async def test_an_error_is_never_its_own_cause(error: Exception) -> None:
+    reads = Reads()
+    lookups = CoalescedReads(reads)
+    heard: list[Exception] = []
+
+    async def ask(key: str) -> None:
+        try:
+            await lookups.get(key)
+        except (OSError, _NeedsTwo) as caught:
+            heard.append(caught)
+
+    reads.error = error
+    async with anyio.create_task_group() as tg:
+        for key in ("a", "b", "c"):
+            tg.start_soon(ask, key)
+            await anyio.wait_all_tasks_blocked()
+        for _ in range(2):
+            reads.let_go.release()
+    assert len(heard) == 3
+    assert all(type(caught) is type(error) and caught.__cause__ is not caught for caught in heard)
+
+
+@pytest.mark.parametrize("seed", range(20))
+async def test_callers_that_leave_at_any_moment(seed: int) -> None:
+    """Each caller has an answer from after its question, the error of its read, or its own cancellation."""
+    rng = random.Random(seed)
+    wrong: list[str] = []
+    cut: set[object] = set()
+
+    async def read(keys: list[int]) -> dict[int, float]:
+        began = time.monotonic()
+        await anyio.sleep(rng.random() * 0.002)
+        if rng.random() < 0.1:
+            raise OSError("disk")
+        return dict.fromkeys(keys, began)
+
+    lookups = CoalescedReads(read)
+
+    async def ask(key: int, limit: float | None) -> None:
+        asked = time.monotonic()
+        try:
+            with anyio.move_on_after(limit):
+                answer = await lookups.get(key)
+                if answer is None or answer < asked:
+                    wrong.append(f"{answer} for a question at {asked}")
+        except OSError:
+            pass
+        except anyio.get_cancelled_exc_class():
+            if asyncio.current_task() not in cut:
+                wrong.append("the cancellation of another")
+            raise
+
+    tasks = []
+    for index in range(120):
+        await anyio.sleep(rng.random() * 0.0004)
+        limit = rng.random() * 0.004 if rng.random() < 0.3 else None
+        task = asyncio.ensure_future(ask(index % 7, limit))  # noqa: TID251 -- `Task.cancel()` is the subject
+        if rng.random() < 0.3:
+            cut.add(task)
+            asyncio.get_running_loop().call_later(rng.random() * 0.004, task.cancel)
+        tasks.append(task)
+    _, hung = await asyncio.wait(tasks, timeout=30)
+    for task in hung:
+        task.cancel()
+    assert not hung
+    assert not wrong
+    assert lookups._open is None
+    assert not lookups._one.locked()
 
 
 async def test_a_read_that_fails_fails_for_each_that_it_was_for_and_no_other() -> None:
@@ -225,5 +410,5 @@ async def test_a_caller_that_left_during_a_read_gets_no_turn() -> None:
             scopes["other"].cancel()
             await anyio.wait_all_tasks_blocked()
             scopes["reader"].cancel()
-        hold.set()
+            hold.set()
         assert await reads.get("later") is True

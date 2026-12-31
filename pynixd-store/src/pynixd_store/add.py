@@ -24,6 +24,7 @@ import stat
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import anyio
@@ -41,7 +42,7 @@ from nix_daemon_protocol.wire_time import Time
 from . import native, optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
-from .database import DatabaseError
+from .database import DatabaseBusy, DatabaseError
 from .hintfmt import magenta
 from .manifest import ManifestError, move_pending, write_misses
 from .nar_check import (
@@ -70,7 +71,7 @@ from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import CHUNK, BlockingReader, Prefixed, read_up_to
-from .uncut import until_done
+from .uncut import cut_after, until_done
 from .utils import MTIME_STORE
 
 if TYPE_CHECKING:
@@ -96,6 +97,9 @@ IGNORED_ACLS = frozenset({"security.selinux", "system.nfs4_acl", "security.csm"}
 """The default of ``ignored-acls`` (``local-settings.hh``)."""
 SUPPORTS_ACL = hasattr(os, "listxattr")
 """Python has ``listxattr`` on Linux alone, where Nix sets ``NIX_SUPPORT_ACL``."""
+
+_VALIDITY_PATIENCE_S = 130.0
+"""How long a failed add asks which of its paths are valid. Longer than the wait for a connection, whose error says more."""
 
 _COUNTER = itertools.count(random.getrandbits(32))
 
@@ -992,7 +996,10 @@ async def one_unit(engine: StoreEngine, real: Mapping[str, Path], *, repair: boo
         cancelled = None
         with anyio.CancelScope(shield=True):
             try:
-                valid = {str(path) for path in await engine.query_valid_paths(real)}
+                with cut_after(
+                    _VALIDITY_PATIENCE_S, partial(DatabaseBusy, "the database did not say which paths are valid")
+                ):
+                    valid = {str(path) for path in await engine.query_valid_paths(real)}
             except DatabaseError:
                 log.warning("add_files_kept", paths=sorted(real), exc_info=True)
             else:

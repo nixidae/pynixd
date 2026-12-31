@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28. Steps 1, 2.1 and 3 are built, the rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1, 2.1, 2.4 and 3 are built, and the first limit of 2.2. The rest is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -51,7 +51,7 @@ outside the database: this design pays for about 6 s of the 113 (an estimate fro
 | who holds the write lock, also of another process | `write_lock.py` | names the holder in the error |
 | where the time of a call goes | `crossings.py` | one more field, `commit` |
 | checkpoint after a collection | `sqlite_db.py` `checkpoint_wal` | shares its code with the new loop |
-| one read for many callers | `coalesce.py` `CoalescedReads` | gets a new inside |
+| one read for many callers | `coalesce.py` `CoalescedReads` | a leader for each batch, and no turn |
 | a connection of a worker thread | `database.py` `sync_session` | stays as it is, for the collector |
 
 ## Options
@@ -156,7 +156,7 @@ rows of nixidae/nixidae#2371 are in it.
 **2.3 One call for one statement.** `fetchone`, `fetchall`, `execute` and `insert` of `SqliteSession` are one call to the thread each, not
 up to three. A registration goes from 13 calls to 8.
 
-**2.4 The shared read** gets the form [below](#the-shared-read).
+**2.4 The shared read.** Built: `CoalescedReads` has the form [below](#the-shared-read).
 
 ### Step 3: a whole write in one call
 
@@ -217,7 +217,7 @@ So nobody joins a read that has begun.
 
 | | how | what is wrong or right |
 | --- | --- | --- |
-| W1 | today: the first caller reads for all, and hands the turn on | the turn can go to a caller that has left |
+| W1 | before: the first caller reads for all, and hands the turn on | the turn can go to a caller that has left |
 | W2 | a task of the store reads | `NixTables` has no owner for a task; a start, a stop and their order are new |
 | W3 | no sharing | on PostgreSQL the queue comes back; on SQLite the event loop reads, and can stop for 5 s without a WAL |
 | W4 | each batch has a leader, and no turn exists | chosen |
@@ -230,8 +230,13 @@ batch's event in a `finally`. Only one leader reads at a time.
 - **When a leader is cancelled all the same** (`Task.cancel()`), its batch has no answer, and those who wait ask again. They do not get
   its cancellation as an error.
 - An error goes to every caller of the batch, to each as an exception of its own and of the same type.
-- **Each caller has a limit of its own, 120 s**, for the batch and for the leader before it. Then it gets `DatabaseBusy`. A leader whose
-  statement never ends holds only itself.
+- **Each caller has a limit of its own, 130 s**, for the reads of others. Then it gets `DatabaseBusy`.
+- **The read has 130 s too.** The shield keeps out the limits of the leader's own caller, so without this one a server that never answers
+  would hold the leader for ever. The read is then cancelled, and its callers get `DatabaseBusy`. On SQLite the leader still waits
+  for the thread, so a read on a frozen disk has [no limit](#a-wait-without-a-limit).
+- A leader that gives up waiting takes nobody with it: its batch has no answer, and the others ask again with their own patience.
+- The limit is longer than the 120 s for a connection, whose error names who has the connections.
+- `uncut.py` `cut_after` is the limit. A `Task.cancel()` that comes while the cut read cleans up wins over the error.
 - 200 random runs with cancellations of both kinds and errors: no caller hung, no answer was too old. A batch that others join after its
   read began failed 18 of 20 runs, and a leader that tells nobody 10 of 20. 1,464 questions at once take 23 ms and one read.
 
@@ -274,20 +279,20 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | 5. COMMIT without a WAL, for readers | they are done; new readers are kept out | closes its connection | drops | 30 s, then ROLLBACK and once more, until its patience is over | as 4 |
 | 6. a read, for a slot of the pool | a holder is done | its clean-up gives the slot back | the same | 120 s, then `DatabaseBusy` with the holders | leaves the queue |
 | 7. a read, for its statement | it is over | the thread is not cancelled | the caller gets the error | as 4, for one of 8 connections | the statement is interrupted; goes on when the connection is closed. Without a WAL, behind a COMMIT: up to 30 s |
-| 8. a caller of a shared read, for the leader | the event of the batch | asks again | an error of its own | its own 120 s, then `DatabaseBusy` | leaves; it was promised nothing |
-| 9. a leader, for the leader before it | that read is over | gives the lock back | the same | its own 120 s, then an error for its batch | waits to the end: two reads, or its 120 s |
-| 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | as 8 | keeps the files | 120 s, then keeps the files | shielded, so this limit is its end |
+| 8. a caller of a shared read, for the leader | the event of the batch | asks again | an error of its own | its own 130 s, then `DatabaseBusy` | leaves; it was promised nothing |
+| 9. a leader, for the leader before it and then for its read | that read is over | gives the lock back | the same | 130 s for each. After the first only it gets an error, after the second its batch does | waits to the end: two reads, or both limits |
+| 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | keeps the files | keeps the files | 130 s, then keeps the files | shielded, so this limit is its end |
 | 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock, again after 15 s | the store closes: interrupted, then closed |
 | 12. `close`, for running writes | they are over; who waits for a slot gets an error at once | as 1 | goes on | 30 s, then a warning; systemd ends the process | shielded |
 | 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all | shielded |
-| 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A question of a shared read ends after its 120 s | as today |
+| 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A shared read, and the question of `one_unit`, end after 130 s | as today |
 | 15. PostgreSQL: a connection of the pool | one comes back | its clean-up gives it back | the same | 30 s, the default of `psycopg_pool` | leaves the queue |
 
 No wait outlives a restart of pynixd: a queue is in memory, and a new process begins with an empty one.
 
 ### A wait without a limit
 
-A thread that waits for a disk cannot be stopped from outside. When the disk is frozen, its write holds the slot, and all other writes end
+A thread that waits for a disk cannot be stopped from outside. A shared read then holds its leader, and the others get an error after 130 s. When the disk is frozen, a write holds the slot, and all other writes end
 after their patience with the name of that write. pynixd does not end itself: a large write on a slow disk is slow and
 right. A timer of the event loop reports a slot that is held for over 10 s, **also when nobody waits for it**, and the age counts from the
 call and not from the last report. `pynixd state` shows the holder too.

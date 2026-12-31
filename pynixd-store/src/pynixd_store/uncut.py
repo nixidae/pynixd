@@ -7,11 +7,32 @@ lock that the thread still needs, or removes the files of a row that is committe
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
 
 import anyio
 
-__all__ = ["until_done"]
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+__all__ = ["cut_after", "until_done"]
+
+
+@contextmanager
+def cut_after(seconds: float, error: Callable[[], Exception]) -> Iterator[None]:
+    """Cancel the block after *seconds*, and raise *error*, but a :meth:`asyncio.Task.cancel` wins over it.
+
+    One that comes while the cut block cleans up is lost in the scope of :mod:`anyio`: it finds its own cancellation as the
+    context of the other, and takes both. :mod:`asyncio` cancels only once, so the caller would go on working.
+    """
+    task = asyncio.current_task()
+    before = 0 if task is None else task.cancelling()
+    with anyio.move_on_after(max(seconds, 0.0)) as scope:
+        yield
+    if scope.cancelled_caught:
+        if task is not None and task.cancelling() > before:
+            raise anyio.get_cancelled_exc_class()
+        raise error()
 
 
 async def until_done(future: asyncio.Future[Any]) -> BaseException | None:  # Any: its answer is not read here.

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import anyio
 import pytest
 
-from pynixd_store.uncut import until_done
+from pynixd_store.uncut import cut_after, until_done
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -64,6 +64,37 @@ async def test_a_task_that_is_cancelled_waits_to_the_end(cancels: int) -> None:
     assert work.seen == [True]
     # The caller has it in hand, to raise it after its clean-up.
     assert isinstance(work.cancelled, asyncio.CancelledError) is bool(cancels)  # noqa: TID251 -- what `asyncio` raises
+
+
+async def test_a_cancellation_while_a_cut_block_cleans_up_wins() -> None:
+    """The scope of `anyio` that cut the block takes it for its own, and the caller would go on working."""
+    work, cut, heard = Work(), anyio.Event(), list[str]()
+
+    async def caller() -> None:
+        try:
+            with cut_after(0.01, lambda: ArithmeticError("too long")):
+                try:
+                    await anyio.sleep_forever()
+                finally:
+                    cut.set()
+                    if (cancelled := await until_done(_in_thread(work.call))) is not None:
+                        raise cancelled
+        except ArithmeticError:
+            heard.append("too long")
+
+    for cancels in (False, True):
+        work, cut = Work(), anyio.Event()
+        task = asyncio.create_task(caller())  # noqa: TID251 -- `Task.cancel()` is the subject
+        with anyio.fail_after(30):
+            await cut.wait()
+            await anyio.wait_all_tasks_blocked()
+            if cancels:
+                task.cancel()
+                await anyio.wait_all_tasks_blocked()
+            work.go.set()
+            await asyncio.wait({task})
+        assert task.cancelled() is cancels
+    assert heard == ["too long"]
 
 
 async def test_a_cancelled_scope_waits_to_the_end_and_uses_no_processor() -> None:

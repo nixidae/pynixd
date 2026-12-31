@@ -59,6 +59,24 @@ async def test_a_database_without_an_answer_keeps_the_files(tmp_path: Path) -> N
     assert (real[VALID].exists(), real[ORPHAN].exists()) == (True, True)
 
 
+async def test_a_database_that_never_answers_keeps_the_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shield is around the question, so its limit is its only end."""
+    real = _real(tmp_path)
+    engine = Engine()
+
+    async def never(paths: object) -> set[str]:
+        del paths
+        await anyio.sleep_forever()
+        return set()
+
+    monkeypatch.setattr(engine, "query_valid_paths", never)
+    monkeypatch.setattr(add, "_VALIDITY_PATIENCE_S", 0.05)
+    with pytest.raises(ArithmeticError), anyio.fail_after(30):
+        async with add.one_unit(cast("StoreEngine", engine), real):
+            raise ArithmeticError
+    assert (real[VALID].exists(), real[ORPHAN].exists()) == (True, True)
+
+
 async def test_the_caller_goes_on_when_the_files_are_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """It frees the path's lock then, and the next add places its files at the same path."""
     real, go, began = _real(tmp_path), threading.Event(), threading.Event()
