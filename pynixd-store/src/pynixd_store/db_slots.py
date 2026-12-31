@@ -37,9 +37,12 @@ LONG_WAITS_S: Final = 10.0
 """So does one whose waits come to more than this together: a hundred callers that wait 0.1 s each."""
 
 REPORT_EVERY_S: Final = 10.0
-"""An episode that does not end gets a warning this often."""
+"""An episode that does not end gets a warning this often. So does a slot that is held for longer, also when nobody waits."""
 
 _USERS_IN_REPORT: Final = 8
+
+_TIMER_EARLY_S: Final = 0.005
+"""uvloop rounds its clock to a millisecond, so a timer can fire that much too early."""
 
 _HERE: Final = Path(__file__).parent
 
@@ -59,7 +62,7 @@ class _Layer(Enum):
 
 _PLUMBING_FILES: Final = frozenset({_HERE / "sqlite_db.py", Path(__file__)})
 _DATABASE_FILES: Final = frozenset({_HERE / "local_store_db.py", _HERE / "instance_db.py"})
-_DATABASE_PLUMBING: Final = frozenset({"connection", "fetchone", "fetchall"})
+_DATABASE_PLUMBING: Final = frozenset({"connection", "fetchone", "fetchall", "run_write"})
 """What passes a query on in :data:`_DATABASE_FILES`; the other functions there are queries."""
 
 
@@ -160,11 +163,14 @@ class Checkout:
     """When it asked for a slot, and from then on when it got one."""
     asker: _Asker | None = None
     """``None`` until something needs it: a walk of the stack makes an object of each frame, 10 µs a read."""
+    write: str | None = None
+    """The name of the write it is for; the stack has the function that began it."""
 
     def asked_by(self) -> _Asker:
         if self.asker is None:
             elsewhere = self.task if self.task is not asyncio.current_task() else None
-            self.asker = _asker_of(_running_codes() if elsewhere is None else _suspended_codes(elsewhere))
+            asker = _asker_of(_running_codes() if elsewhere is None else _suspended_codes(elsewhere))
+            self.asker = asker if self.write is None else asker._replace(query=self.write)
         return self.asker
 
 
@@ -217,6 +223,8 @@ class DatabaseSlots:
         self._queue: dict[Checkout, None] = {}
         self._episode: _Episode | None = None
         self._next_report: asyncio.TimerHandle | None = None
+        self._next_look: asyncio.TimerHandle | None = None
+        """At the holders. One timer for all uses: one for each would cost every read."""
         self._closed = False
 
     def close(self) -> None:
@@ -255,19 +263,21 @@ class DatabaseSlots:
         """Whether *task* has a slot, so that it would wait for itself when it asked for one more."""
         return any(checkout.task is task for checkout in self._held)
 
-    async def acquire(self, until: float | None = None) -> Checkout:
-        """Wait for a slot. The caller gives it back with :meth:`release`.
+    async def acquire(self, until: float | None = None, write: str | None = None) -> Checkout:
+        """Wait for a slot, for the write of that name or for a read. The caller gives it back with :meth:`release`.
 
         At *until*, on the clock of :func:`time.monotonic`, the wait ends in a :exc:`DatabaseBusy` that names the holders.
         Not a context manager: a second one around each read costs more than all the rest here.
         """
         self.refuse_when_closed()
-        checkout = Checkout(asyncio.current_task(), time.monotonic())
+        checkout = Checkout(asyncio.current_task(), time.monotonic(), write=write)
         if self._semaphore.value:
             await self._semaphore.acquire()
         else:
             await self._wait(checkout, until)
         self._held.add(checkout)
+        if self._next_look is None:
+            self._look_at_the_holders_in(REPORT_EVERY_S)
         return checkout
 
     def release(self, checkout: Checkout) -> None:
@@ -345,6 +355,31 @@ class DatabaseSlots:
         for checkout in self._queue:
             episode.waited(checkout, now)
         self._report(episode, now, over=False)
+
+    def _look_at_the_holders_in(self, seconds: float) -> None:
+        self._next_look = asyncio.get_running_loop().call_later(seconds, self._look_at_the_holders)
+
+    def _look_at_the_holders(self) -> None:
+        """Name who has had a slot for long. It goes on after :meth:`close`, which waits for them."""
+        self._next_look = None
+        if not self._held:
+            return
+        now = time.monotonic()
+        left = [checkout.since + REPORT_EVERY_S - now for checkout in self._held]
+        not_yet = [seconds for seconds in left if seconds > _TIMER_EARLY_S]
+        # Before the log line, which can fail.
+        self._look_at_the_holders_in(min([REPORT_EVERY_S, *not_yet]))
+        if len(not_yet) == len(left):
+            return
+        long = self.holders()[: len(left) - len(not_yet)]
+        log.warning(
+            "db_slots_held",
+            holders=[{"who": who, "held_s": round(held_s, 2)} for who, held_s in long[:_USERS_IN_REPORT]],
+            held=len(self._held),
+            slots=self.size,
+            waiting=len(self._queue),
+            db_path=str(self._db_path),
+        )
 
     def _report(self, episode: _Episode, now: float, *, over: bool) -> None:
         if episode.longest_s < LONG_WAIT_S and episode.waited_s < LONG_WAITS_S:

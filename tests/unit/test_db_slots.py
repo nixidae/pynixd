@@ -67,13 +67,16 @@ def every_wait_is_long(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Reports:
-    """Takes the log's place, to wait for a report and not poll for it."""
+    """Takes the log's place, to wait for the reports of one event and not poll for them."""
 
-    def __init__(self) -> None:
+    def __init__(self, event: str) -> None:
+        self.event = event
         self.lines: list[dict[str, Any]] = []
         self.two = anyio.Event()
 
-    def warning(self, _event: str, **fields: Any) -> None:
+    def warning(self, event: str, **fields: Any) -> None:
+        if event != self.event:
+            return
         self.lines.append(fields)
         if len(self.lines) == 2:
             self.two.set()
@@ -82,7 +85,17 @@ class Reports:
 @pytest.fixture
 def timer_reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
     """The reports of an episode that does not end, which come after a moment."""
-    reports = Reports()
+    return _soon(monkeypatch, "db_slots_waited_for")
+
+
+@pytest.fixture
+def held_reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
+    """Those of a slot that is held for long."""
+    return _soon(monkeypatch, "db_slots_held")
+
+
+def _soon(monkeypatch: pytest.MonkeyPatch, event: str) -> Reports:
+    reports = Reports(event)
     monkeypatch.setattr(db_slots, "log", reports)
     monkeypatch.setattr(db_slots, "LONG_WAIT_S", 0.01)
     monkeypatch.setattr(db_slots, "REPORT_EVERY_S", 0.05)
@@ -242,6 +255,103 @@ async def test_a_cancelled_waiter_and_a_cancelled_holder_leave_no_slot_taken(slo
         assert (slots.in_use, slots.waiting) == (SIZE, 0)
         holders.cancel_scope.cancel()
     assert await _is_unused(slots)
+
+
+async def test_a_slot_that_is_held_for_long_is_named_though_nobody_waits(
+    slots: DatabaseSlots, held_reports: Reports
+) -> None:
+    done = anyio.Event()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(a_long_pass, slots, done)
+        with anyio.fail_after(30):
+            await held_reports.two.wait()
+        done.set()
+    first, second = held_reports.lines[:2]
+    assert (first["held"], first["slots"], first["waiting"]) == (1, SIZE, 0)
+    ((one,), (two,)) = first["holders"], second["holders"]
+    assert (one["who"], two["who"]) == ("a_long_pass", "a_long_pass")
+    # The age counts from the call, and not from the last report.
+    assert one["held_s"] >= 0.04
+    assert two["held_s"] >= one["held_s"] + 0.04
+
+
+async def test_a_short_use_beside_a_look_is_not_named(slots: DatabaseSlots, held_reports: Reports) -> None:
+    """The timer of an older use finds a new one, and looks again when that one is old."""
+    checkout = await slots.acquire()
+    await anyio.sleep(0.03)
+    slots.release(checkout)
+    began = time.monotonic()
+    checkout = await slots.acquire()
+    with anyio.fail_after(30):
+        while not held_reports.lines:  # noqa: ASYNC110 -- the log tells nobody of the first line
+            await anyio.sleep(0.001)
+    assert time.monotonic() - began >= 0.045
+    slots.release(checkout)
+
+
+async def test_a_second_holder_is_named_as_soon_as_it_is_old(slots: DatabaseSlots) -> None:
+    """The report of the first one must not put off the next look by a whole interval."""
+    first, second = await slots.acquire(), await slots.acquire()
+    now = time.monotonic()
+    first.since, second.since = now - db_slots.REPORT_EVERY_S, now - db_slots.REPORT_EVERY_S + 4.0
+    assert slots._next_look is not None
+    slots._next_look.cancel()
+    with structlog.testing.capture_logs() as logs:
+        slots._look_at_the_holders()
+    assert [len(line["holders"]) for line in logs] == [1]
+    assert slots._next_look.when() - asyncio.get_running_loop().time() <= 4.01
+    for checkout in (first, second):
+        slots.release(checkout)
+
+
+async def test_a_look_ends_when_nobody_has_a_slot(slots: DatabaseSlots, held_reports: Reports) -> None:
+    slots.release(await slots.acquire())
+    with anyio.fail_after(30):
+        while slots._next_look is not None:  # noqa: ASYNC110 -- a timer tells nobody
+            await anyio.sleep(0.01)
+    assert held_reports.lines == []
+
+
+async def test_a_look_goes_on_after_a_log_that_fails(slots: DatabaseSlots, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(db_slots, "REPORT_EVERY_S", 0.02)
+    tried = 0
+
+    def refuse(*_args: Any, **_fields: Any) -> None:
+        nonlocal tried
+        tried += 1
+        raise OSError("the log is full")
+
+    monkeypatch.setattr(db_slots, "log", SimpleNamespace(warning=refuse))
+    loop = asyncio.get_running_loop()
+    before = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, _context: None)
+    checkout = await slots.acquire()
+    try:
+        with anyio.fail_after(30):
+            while tried < 2:  # noqa: ASYNC110 -- a timer tells nobody
+                await anyio.sleep(0.01)
+    finally:
+        slots.release(checkout)
+        loop.set_exception_handler(before)
+    assert await _is_unused(slots)
+
+
+async def test_a_write_has_its_own_name(db: LocalStoreDB, held_reports: Reports) -> None:
+    """Of the turn and of its connection, and with the function that wants it."""
+    done = anyio.Event()
+
+    async def a_client() -> None:
+        async with db.transaction("the_write"):
+            await done.wait()
+
+    backend = sqlite_backend(db)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(a_client)
+        with anyio.fail_after(30):
+            await held_reports.two.wait()
+        assert [who for who, _ in backend.writers.holders()] == ["the_write for " + a_client.__qualname__]
+        assert [who for who, _ in backend.slots.holders()] == ["the_write for " + a_client.__qualname__]
+        done.set()
 
 
 async def test_the_close_answers_all_who_wait_at_once(slots: DatabaseSlots) -> None:

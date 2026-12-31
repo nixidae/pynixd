@@ -815,7 +815,7 @@ class SqliteBackend:
         turn = turn or _Turn()
         asked = time.monotonic()
         try:
-            checkout = await self.slots.acquire(asked + _READ_PATIENCE_S if until is None else until)
+            checkout = await self.slots.acquire(asked + _READ_PATIENCE_S if until is None else until, turn.write)
         except BaseException as error:
             use = Use.of(Spent(), queue_s=turn.waited_s, slot_s=time.monotonic() - asked, held_s=0.0)
             self._crossings.add(turn.write or running_query(), use, behind=turn.behind, error=error)
@@ -942,7 +942,7 @@ class SqliteBackend:
         behind = next((who for who, _ in self.writers.holders()), None)
         try:
             # Before the connection: writers that wait keep none from the readers.
-            place = await self.writers.acquire(until)
+            place = await self.writers.acquire(until, name)
         except BaseException as error:
             use = Use.of(Spent(), queue_s=time.monotonic() - asked, slot_s=0.0, held_s=0.0)
             self._crossings.add(name, use, behind=behind, error=error)

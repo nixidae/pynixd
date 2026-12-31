@@ -149,8 +149,8 @@ connection, then the write lock. So at most one connection of the pool waits for
 - The `RESTART` of step 1 takes the writer slot. So it does not fight with pynixd's own writers, and the queue shows it.
 
 **2.2 Limits and reports.** Built: 120 s for a read's slot, and `close` gives an error at once to all who wait for a slot (`DatabaseSlots.close`).
-Not built: the timer for a slot that is held for long, the label `kind`, and the holders in
-`pynixd state`.
+A slot that is held for over 10 s gets the log line `db_slots_held` every 10 s, also when nobody waits. A write has its own name there, in
+`db_slots_waited_for` and in each error. Not built: the label `kind`, and the holders in `pynixd state`.
 
 Built: the last flush has 30 s in all, not 30 s for each of three tries, and the rows of nixidae/nixidae#2371 are in it
 (`LocalStoreDB.close`). Its writes give up after 28 s, so their error still names who has the lock. When the 30 s are over, the log says
@@ -317,7 +317,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 | failure | what shows it | today |
 | --- | --- | --- |
 | writes wait | metrics `pynixd_store_db_slot_waiters` and `pynixd_store_db_slot_wait_seconds_max`, with a new label `kind`: `pool`, `write` | only the pool |
-| one write holds the slot | log `db_slots_waited_for`, every 10 s: which write, since when. `pynixd state` | only when somebody waits |
+| one write or read holds a slot | log `db_slots_held`, every 10 s: who, for how long, and how many wait. `pynixd state` | the log |
 | another process holds the lock | log `db_write_lock_timeout` after 30 s, with pid and command; the error of the client has them too | the log only |
 | a write held the lock for over 1 s | log `db_write_lock_held` | the same |
 | where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, `commit` a part of `sqlite`. Of `locked`, `cpu` is what the thread computed; `runnable` is its wait for a processor, and `from_disk` counts the writes that read from a disk with the lock in hand. For one operation: [Slow operations](slow-operations.md) | the same |

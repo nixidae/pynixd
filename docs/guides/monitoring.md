@@ -228,5 +228,10 @@ burst of short reads. When the `held_s` of the line is much smaller than `slots`
 `episode_s`, connections were free and pynixd was late to hand them over: its event loop
 was busy.
 
+The event `db_slots_held`, at the same level, comes when somebody has a connection, or the turn to
+write, for more than ten seconds, and again at least every ten seconds. `holders` names each of them, with `held_s` in seconds, and `waiting` says how many
+callers wait. With `waiting` 0, a pass of pynixd reads much and harms nobody. A disk that
+answers nothing looks the same, but `held_s` never ends, and `waiting` rises.
+
 The metrics `pynixd_store_db_slots_in_use`, `pynixd_store_db_slot_waiters` and
 `pynixd_store_db_slot_wait_seconds_total` show the same with no names.
