@@ -129,6 +129,14 @@ remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When you keep a trace of the placement
+
+After 31 December 2026, `placement_trace.enabled` sends each decision of the scheduler as a span to
+`tracing.endpoint`, not to the store database. Without an endpoint there is no trace, and pynixd says so in the log
+at its start. [](monitoring.md) shows how to read the spans. The rows that are in the database go after 7 days.
+
+`placement_trace.flush_interval` and `placement_trace.buffer_limit` are gone: remove them before the upgrade.
+
 ## When a client may send a rule
 
 From 29 December 2026, the plugin that reads a [rule](build-routes.md) has the setting `rules.plugin`, and its factory is a

@@ -261,16 +261,17 @@ class StoreRankingSettings(BaseModel):
 
 
 class PlacementTraceSettings(BaseModel):
-    """The record of each placement decision in the store database. nixidae/nixidae#1070."""
+    """Each placement decision as a trace span. nixidae/nixidae#1070."""
 
     enabled: bool = False
-    """Off unless asked for. A decision costs one row, and one more per store."""
+    """Off unless asked for. It needs :attr:`TracingSettings.endpoint`. pynixd then prices each store for each build,
+    and makes one span of about 2 kB for each decision."""
 
     max_age: float = 7 * 24 * 3600.0
-    """Seconds a decision stays. Older rows go in the next sweep."""
+    """Seconds that a decision of an older pynixd stays in the store database, where that one wrote them."""
 
-    sweep_interval: float = 600.0
-    """Seconds between two sweeps of old rows."""
+    sweep_interval: float = Field(default=600.0, gt=0)
+    """Seconds between two sweeps of old rows, also when the trace is off."""
 
     sweep_chunk: int = 500
     """Decisions one sweep transaction deletes, with their stores.
@@ -280,19 +281,13 @@ class PlacementTraceSettings(BaseModel):
     pages are contiguous.
     """
 
-    flush_interval: float = 5.0
-    """Seconds between two writes of the buffered decisions, one transaction each."""
-
     repeat_interval: float = 30.0
-    """A waiting build writes the same decision again after this many seconds.
+    """A waiting build sends the same decision again after this many seconds.
 
     A pass ranks every pending build again, so each pass would otherwise
-    write one decision for each waiting build. A changed outcome or reason
-    writes at once.
+    send one decision for each waiting build. A changed outcome or reason
+    goes at once.
     """
-
-    buffer_limit: int = 10_000
-    """Decisions held for the next flush. Past it, new decisions are dropped and counted."""
 
 
 class TracingSettings(BaseModel):

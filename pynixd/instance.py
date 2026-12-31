@@ -1813,6 +1813,8 @@ class Server:
             self.ctx.tracing = self._tracing
             if self.ctx.scheduler:
                 self.ctx.scheduler.queue.tracing = self._tracing
+        elif s.placement_trace.enabled:
+            log.warning("placement_trace_needs_tracing", fix="set tracing.endpoint to a collector")
         time_the_worker_threads()
         observe_parts(PartsObserver(self._tracing, s.tracing.slow_op_seconds))
         developer.trace(s.developer.subsystems)

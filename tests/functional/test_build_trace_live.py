@@ -7,6 +7,7 @@ the Jaeger API, as an agent on dynhetz reads sg1's.
 from __future__ import annotations
 
 import contextlib
+import json
 import time
 import uuid
 from pathlib import Path
@@ -20,7 +21,13 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.config import DeveloperSettings, ExternalUnixStoreSpec, SSHSubprocessStoreSpec, TracingSettings
+from pynixd.config import (
+    DeveloperSettings,
+    ExternalUnixStoreSpec,
+    PlacementTraceSettings,
+    SSHSubprocessStoreSpec,
+    TracingSettings,
+)
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
 from pynixd.store import ExternalUnixStore, SSHSubprocessStore, Store, local_store_for
 from tests._conftest.nix_config import for_test_store
@@ -158,6 +165,63 @@ async def test_a_build_reaches_victoriatraces_as_one_trace(tmp_path: Path, trace
     assert _tags(build)["pynixd.ending"] == "built"
     assert _tags(build)["pynixd.drv_path"] == drv
     assert _tags(attempt)["pynixd.store"] == "local"
+
+
+async def _ask(url: str, query: str, rows: int) -> list[dict[str, str]]:
+    """The answer to the LogsQL *query*, once it has *rows* rows."""
+    async with httpx.AsyncClient(base_url=url, timeout=5) as client:
+        with anyio.fail_after(30):
+            while True:  # Polled: a span is searchable when it is.
+                response = await client.post("/select/logsql/query", data={"query": query})
+                response.raise_for_status()
+                found = [json.loads(line) for line in response.text.splitlines()]
+                if len(found) >= rows:
+                    return found
+                await anyio.sleep(0.2)
+
+
+async def test_the_queries_of_the_guide_answer_from_victoriatraces(tmp_path: Path, traces: str) -> None:
+    """``docs/guides/monitoring.md``: why a build went where it did, and how often each store was left out."""
+    root, socket = tmp_path / "store", tmp_path / "pynixd.sock"
+    other = _spec("other", tmp_path / "other", last_resort=True)
+    async with (
+        _relayed("local", root) as local,
+        Server(
+            stores={StoreId("local"): local, StoreId("other"): local_store_for(other)},
+            unix_path=socket,
+            ssh_port=None,
+            http_port=None,
+            tracing=_tracing(traces, f"pynixd-test-{uuid.uuid4().hex[:8]}"),
+            placement_trace=PlacementTraceSettings(enabled=True),
+        ) as server,
+    ):
+        with anyio.fail_after(10):
+            while "other" not in server.stores:  # The server adds its stores in the background, and says nothing.
+                await anyio.sleep(0.05)
+        drv = await _build_through(socket, root)
+
+    stores = await _ask(
+        traces,
+        f'_time:1h name:="placement" "span_attr:pynixd.drv_path":="{drv}"'
+        ' | unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"'
+        ' | fields _time, "span_attr:pynixd.outcome", storeId, rank, reason, finalScore, totalMs',
+        rows=2,
+    )
+    by_store = {row["storeId"]: row for row in stores}
+    assert by_store["local"]["span_attr:pynixd.outcome"] == "assigned"
+    assert by_store["local"]["rank"] == "0"
+    assert float(by_store["local"]["finalScore"])
+    assert by_store["other"]["reason"] == "last resort, and another store can build it"
+    assert "rank" not in by_store["other"]
+
+    left_out = await _ask(
+        traces,
+        '_time:1h name:="placement"'
+        ' | unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"'
+        " | filter -rank:* | stats by (storeId, reason) count() n | sort by (n desc)",
+        rows=1,
+    )
+    assert [(row["storeId"], row["n"]) for row in left_out] == [("other", "1")]
 
 
 async def test_a_build_is_told_in_the_log(tmp_path: Path) -> None:

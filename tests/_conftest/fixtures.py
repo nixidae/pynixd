@@ -17,6 +17,7 @@ from nix_daemon_protocol.experimental_features import experimental_features, rea
 from pynixd.constants import SSH_KNOWN_HOSTS_FILE_ENV
 from pynixd.testing import clear_test_stash
 from pynixd.unix_socket import _SUN_PATH_MAX
+from pynixd_store import developer
 from tests._conftest.constants import (
     HAS_PYINSTRUMENT,
     SESSION_STORE_PREFIX,
@@ -81,6 +82,14 @@ def instance_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "pynixd-state" / "instance.sqlite"
     monkeypatch.setenv(INSTANCE_DB_ENV, str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def developer_trace() -> Generator[None]:
+    """What `developer.trace` tells is the process', restored after each test: a server that a test starts sets it."""
+    before = [part for part in developer.Subsystem if developer.traced(part)]
+    yield
+    developer.trace(before)
 
 
 @pytest.fixture(autouse=True)

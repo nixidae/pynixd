@@ -1,20 +1,18 @@
-"""A record of each placement decision, in pynixd's tables of the store database.
+"""A record of each placement decision, as a ``placement`` span under the build's span (``docs/design/placement-spans.md``).
 
 Each decision names every store the scheduler weighed and every store it left
 out, with each term of each score, the reason a store was no candidate, and
-what each phase of the build was expected to cost there. After the build,
-``observationId`` points at what the build cost, in ``PynixdBuildObservation``.
-nixidae/nixidae#1070.
+what each phase of the build was expected to cost there. What the build then
+cost is on its ``attempt`` span. nixidae/nixidae#1070.
 
-A scheduling pass never waits on SQLite: it adds to a buffer, and :meth:`run`
-writes the buffer in small transactions. :meth:`run` also deletes the rows
-older than :attr:`max_age`, the oldest first, in chunks of one transaction each: a
-long delete would hold the write lock of the store database that nix-daemon
-shares.
+An older pynixd wrote the decisions to two tables of the store database.
+:func:`sweep_the_tables` deletes those rows as they get old.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -26,7 +24,6 @@ from anyio.lowlevel import checkpoint
 
 from pynixd_store.developer import Subsystem, tell, traced
 from pynixd_store.local_store_db import DatabaseError
-from pynixd_store.placement_tables import DecisionWrite, ObservationWrite
 
 if TYPE_CHECKING:
     from pynixd_store.build_stats import StoreEstimate
@@ -34,6 +31,7 @@ if TYPE_CHECKING:
 
     from .allocator import ScoreBreakdown
     from .config import PlacementTraceSettings
+    from .tracing import AttributeValue, BuildTrace
 
 log = structlog.get_logger(__name__)
 
@@ -87,101 +85,107 @@ class PlacementDecision:
     chosen_store_id: str | None = None
     candidates: list[CandidateTrace] = field(default_factory=list)
     decided_at_ms: int = field(default_factory=lambda: int(time.time() * 1000))
-    row_id: int | None = None
-    """The row this decision got; the flush sets it."""
 
     @property
     def key(self) -> tuple[Outcome, str | None, str | None]:
-        """What a repeat of the decision must change to be written at once."""
+        """What a repeat of the decision must change to be told at once."""
         return (self.outcome, self.reason, self.chosen_store_id)
-
-
-@dataclass(frozen=True)
-class _Observed:
-    decision: PlacementDecision
-    observation_id: int
 
 
 def _ms(seconds: float | None) -> int | None:
     return round(seconds * 1000) if seconds is not None else None
 
 
-def decision_row(decision: PlacementDecision) -> tuple[object, ...]:
-    return (
-        decision.decided_at_ms,
-        decision.pass_id,
-        decision.build_id,
-        decision.attempt,
-        decision.drv_path,
-        decision.name,
-        decision.system,
-        decision.shape,
-        str(decision.outcome),
-        decision.reason,
-        decision.chosen_store_id,
-        decision.queued_ms,
-        decision.expected_build_ms,
-        decision.prefer_local,
-        decision.local_can_build,
-        decision.local_slot_full,
-        _ms(decision.local_wait_seconds),
-        decision.weights,
-    )
+def _number(value: float | None) -> float | None:
+    """*value* as JSON can hold it: a store with priority 0 scores minus infinity."""
+    return value if value is None or math.isfinite(value) else None
 
 
-def candidate_row(candidate: CandidateTrace) -> tuple[object, ...]:
-    """A candidate's row, without the ``decisionId`` the write puts first."""
+def candidate_fields(candidate: CandidateTrace) -> dict[str, object]:
+    """What *candidate* says, without what nobody asked."""
     terms = candidate.breakdown
     estimate = candidate.estimate
     link = estimate.link if estimate is not None else None
-    return (
-        candidate.store_id,
-        candidate.rank,
-        candidate.reason,
-        candidate.chosen,
-        candidate.roomy,
-        candidate.failed_here,
-        *(
-            (
-                terms.cpu_utilization,
-                terms.cpu_idle_points,
-                terms.cpu_psi,
-                terms.cpu_psi_points,
-                terms.io_psi,
-                terms.io_psi_points,
-                terms.unmonitored_points,
-                terms.in_flight,
-                terms.concurrency_points,
-                terms.assigned_this_pass,
-                terms.herd_points,
-                terms.score_penalty,
-                terms.load_score,
-                terms.threshold,
-                terms.passed,
-                terms.transfer_seconds,
-                terms.transfer_points,
-                terms.priority,
-                terms.final_score,
-            )
-            if terms is not None
-            else (None,) * 19
-        ),
-        estimate.inputs_bytes if estimate is not None else None,
-        estimate.pull_bytes if estimate is not None else None,
-        link.send_bytes_per_s if link is not None else None,
-        link.receive_bytes_per_s if link is not None else None,
-        link.dispatch_ms if link is not None else None,
-        estimate.build_ms if estimate is not None else None,
-        str(estimate.build_source) if estimate is not None and estimate.build_source is not None else None,
-        _ms(estimate.ship_seconds) if estimate is not None else None,
-        _ms(estimate.pull_seconds) if estimate is not None else None,
-        _ms(candidate.slot_wait_seconds),
-        _ms(estimate.total_seconds(candidate.slot_wait_seconds)) if estimate is not None else None,
-    )
+    fields: dict[str, object] = {
+        "storeId": candidate.store_id,
+        "rank": candidate.rank,
+        "reason": candidate.reason,
+        "chosen": candidate.chosen,
+        "roomy": candidate.roomy,
+        "failedHere": candidate.failed_here,
+        "slotWaitMs": _ms(candidate.slot_wait_seconds),
+    }
+    if estimate is not None:
+        fields |= {
+            "inputsBytes": estimate.inputs_bytes,
+            "pullBytes": estimate.pull_bytes,
+            "buildMs": estimate.build_ms,
+            "buildSource": None if estimate.build_source is None else str(estimate.build_source),
+            "shipMs": _ms(estimate.ship_seconds),
+            "pullMs": _ms(estimate.pull_seconds),
+            "totalMs": _ms(estimate.total_seconds(candidate.slot_wait_seconds)),
+        }
+    if link is not None:
+        fields |= {
+            "sendBytesPerS": link.send_bytes_per_s,
+            "receiveBytesPerS": link.receive_bytes_per_s,
+            "dispatchMs": link.dispatch_ms,
+        }
+    if terms is not None:
+        fields |= {
+            "cpuUtilization": terms.cpu_utilization,
+            "cpuIdlePoints": terms.cpu_idle_points,
+            "cpuPsi": terms.cpu_psi,
+            "cpuPsiPoints": terms.cpu_psi_points,
+            "ioPsi": terms.io_psi,
+            "ioPsiPoints": terms.io_psi_points,
+            "unmonitoredPoints": terms.unmonitored_points,
+            "inFlight": terms.in_flight,
+            "concurrencyPoints": terms.concurrency_points,
+            "assignedThisPass": terms.assigned_this_pass,
+            "herdPoints": terms.herd_points,
+            "scorePenalty": terms.score_penalty,
+            "loadScore": terms.load_score,
+            "threshold": terms.threshold,
+            "passed": terms.passed,
+            "transferSeconds": terms.transfer_seconds,
+            "transferPoints": terms.transfer_points,
+            "priority": terms.priority,
+            "finalScore": terms.final_score,
+        }
+    return {
+        name: _number(value) if isinstance(value, float) else value
+        for name, value in fields.items()
+        if value is not None
+    }
+
+
+def span_attributes(decision: PlacementDecision) -> dict[str, AttributeValue]:
+    """*decision* as the attributes of its span, beside the build's id and derivation."""
+    values: dict[str, AttributeValue | None] = {
+        "name": decision.name,
+        "system": decision.system,
+        "shape": decision.shape,
+        "attempt": decision.attempt,
+        "pass": decision.pass_id,
+        "outcome": str(decision.outcome),
+        "reason": decision.reason,
+        "store": decision.chosen_store_id,
+        "queued_ms": decision.queued_ms,
+        "expected_build_ms": decision.expected_build_ms,
+        "prefer_local": decision.prefer_local,
+        "local_can_build": decision.local_can_build,
+        "local_slot_full": decision.local_slot_full,
+        "local_wait_ms": _ms(decision.local_wait_seconds),
+        "weights": decision.weights,
+        # One list and not a span for each store: that is 4.5 times the spans on dynhetz.
+        "candidates": json.dumps([candidate_fields(c) for c in decision.candidates], separators=(",", ":")),
+    }
+    return {f"pynixd.{name}": value for name, value in values.items() if value is not None}
 
 
 def told(decision: PlacementDecision) -> dict[str, object]:
-    """*decision* as one line of the log: the database keeps each term of each score."""
+    """*decision* as one line of the log: the span has each term of each score."""
     return {
         "build_id": decision.build_id,
         "drv": decision.drv_path,
@@ -204,24 +208,21 @@ def told(decision: PlacementDecision) -> dict[str, object]:
 
 
 class PlacementTrace:
-    """The buffer of decisions, and the loop that writes and sweeps it."""
+    """Tells each decision to who reads them."""
 
-    def __init__(self, records: InstanceState | None, settings: PlacementTraceSettings) -> None:
-        self.records = records
+    def __init__(self, settings: PlacementTraceSettings) -> None:
         self.settings = settings
-        self._buffer: list[PlacementDecision | _Observed] = []
-        self.dropped = 0
-        """Decisions the full buffer refused since the last flush."""
-        self._last_sweep = time.monotonic()
+        self.collected = False
+        """Whether the spans go to a collector. The scheduler sets it when it starts: the exporter starts after this."""
 
     @property
     def enabled(self) -> bool:
-        """Whether anybody reads the decisions, in the database or in the log (``developer.trace``)."""
-        return self.stored or traced(Subsystem.SCHEDULING)
+        """Whether anybody reads the decisions, as spans or in the log (``developer.trace``)."""
+        return self._sent or traced(Subsystem.SCHEDULING)
 
     @property
-    def stored(self) -> bool:
-        return self.settings.enabled and self.records is not None and self.records.writable
+    def _sent(self) -> bool:
+        return self.settings.enabled and self.collected
 
     def due(self, previous: tuple[tuple[object, ...], float] | None, decision: PlacementDecision) -> bool:
         """Whether *decision* differs from *previous*, or repeats it after :attr:`repeat_interval`."""
@@ -230,80 +231,40 @@ class PlacementTrace:
         key, at = previous
         return key != decision.key or time.monotonic() - at >= self.settings.repeat_interval
 
-    def record(self, decision: PlacementDecision) -> None:
+    def record(self, decision: PlacementDecision, build: BuildTrace) -> None:
         if traced(Subsystem.SCHEDULING):
             tell(Subsystem.SCHEDULING, "placement", **told(decision))
-        if not self.stored:
-            return
-        if len(self._buffer) >= self.settings.buffer_limit:
-            self.dropped += 1
-            return
-        self._buffer.append(decision)
+        if self._sent:
+            build.placed(decision)
 
-    def observed(self, decision: PlacementDecision, observation_id: int) -> None:
-        """Link *decision* to the observation of its build.
 
-        Through the buffer: a build can end before the flush that writes
-        its decision, and the link must follow the insert.
-        """
-        if self.stored:
-            self._buffer.append(_Observed(decision, observation_id))
+async def sweep_once(records: InstanceState, settings: PlacementTraceSettings, now_ms: int | None = None) -> int:
+    """Delete the decisions in the tables that are older than :attr:`max_age`, chunk by chunk; answer how many."""
+    if not records.writable:
+        return 0
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    cutoff = now_ms - int(settings.max_age * 1000)
+    removed = 0
+    try:
+        while count := await records.placements.sweep_chunk(cutoff, settings.sweep_chunk):
+            removed += count
+            if count < settings.sweep_chunk:
+                break
+            # The daemon's own writers get the lock between two chunks.
+            await checkpoint()
+    except DatabaseError:
+        log.warning("placement_trace_sweep_failed", removed=removed, exc_info=True)
+    if removed:
+        log.debug("placement_trace_swept", removed=removed)
+    return removed
 
-    async def flush(self) -> int:
-        """Write the buffer; answer the decisions written, or 0 when the database refused one of its transactions."""
-        records = self.records
-        if not self._buffer or records is None or not self.stored:
-            return 0
-        pending, self._buffer = self._buffer, []
-        dropped, self.dropped = self.dropped, 0
-        if dropped:
-            log.warning("placement_trace_dropped", dropped=dropped, limit=self.settings.buffer_limit)
-        writes = [
-            ObservationWrite(item.decision, item.observation_id)
-            if isinstance(item, _Observed)
-            else DecisionWrite(item, decision_row(item), [candidate_row(c) for c in item.candidates])
-            for item in pending
-        ]
-        try:
-            return await records.placements.write(writes)
-        except DatabaseError:
-            log.warning(
-                "placement_trace_flush_failed",
-                decisions=sum(isinstance(w, DecisionWrite) for w in writes),
-                exc_info=True,
-            )
-            return 0
 
-    async def sweep(self, now_ms: int | None = None) -> int:
-        """Delete the decisions older than :attr:`max_age`, chunk by chunk; answer how many."""
-        records = self.records
-        if records is None or not self.stored:
-            return 0
-        now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-        cutoff = now_ms - int(self.settings.max_age * 1000)
-        removed = 0
-        try:
-            while count := await records.placements.sweep_chunk(cutoff, self.settings.sweep_chunk):
-                removed += count
-                if count < self.settings.sweep_chunk:
-                    break
-                # The daemon's own writers get the lock between two chunks.
-                await checkpoint()
-        except DatabaseError:
-            log.warning("placement_trace_sweep_failed", removed=removed, exc_info=True)
-        if removed:
-            log.debug("placement_trace_swept", removed=removed)
-        return removed
+async def sweep_the_tables(records: InstanceState, settings: PlacementTraceSettings) -> None:
+    """:func:`sweep_once` on each :attr:`sweep_interval`, until cancelled.
 
-    async def run(self) -> None:
-        """Flush on each :attr:`flush_interval`, and sweep on each :attr:`sweep_interval`, until cancelled."""
-        try:
-            while True:
-                await anyio.sleep(self.settings.flush_interval)
-                await self.flush()
-                if time.monotonic() - self._last_sweep >= self.settings.sweep_interval:
-                    self._last_sweep = time.monotonic()
-                    await self.sweep()
-        finally:
-            with anyio.CancelScope(shield=True):
-                await self.flush()
+    Also when the trace is off, and after the tables are empty: an older pynixd writes rows again, as the other process
+    of a hand-over or after a rollback.
+    """
+    while True:
+        await anyio.sleep(settings.sweep_interval)
+        await sweep_once(records, settings)

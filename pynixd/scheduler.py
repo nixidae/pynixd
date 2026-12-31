@@ -55,7 +55,7 @@ from .placement import (
     hands_off,
     request_has_a_local_slot,
 )
-from .placement_trace import PlacementTrace
+from .placement_trace import PlacementTrace, sweep_the_tables
 from .provisioning.decide import Want, pool_of
 from .reach import ANYWHERE, Reach
 from .serde import (
@@ -76,6 +76,7 @@ from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
 from .system_features import KNOWN_FEATURES, derivation_features, effective_required_features
 from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, TREE_NAMES_FEATURE, Terms
+from .tracing import NO_TRACING
 from .unvouched import UnvouchedPaths
 
 if TYPE_CHECKING:
@@ -243,8 +244,7 @@ class Scheduler:
         """Why no pool launches a machine for a build that its settings say it could; a provisioner sets it."""
         self.ahead = Ahead()
         """The builds goals will run once their inputs exist (:meth:`expect`); a provisioner counts them."""
-        self.trace = PlacementTrace(None, ctx.settings.placement_trace)
-        """Writes nothing until :meth:`start` hands it the instance's records, which open with the local store after this."""
+        self.trace = PlacementTrace(ctx.settings.placement_trace)
         self.estimator = TransferEstimator(
             self.local_store,
             lambda: ctx.instance_state,
@@ -298,7 +298,6 @@ class Scheduler:
             signer=lambda: ctx.signer,
             add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
             output_locations=ctx.output_locations,
-            trace=self.trace,
             ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
             builder_may_come=self.placer.builder_may_come,
             stager=Stager(
@@ -992,13 +991,13 @@ class Scheduler:
 
     async def _loop(self) -> None:
         log.info("scheduler_started")
-        self.trace.records = self.ctx.instance_state
+        self.trace.collected = self.ctx.tracing is not NO_TRACING
         if self.stores_opened is not None:
             await self.stores_opened.wait()
         async with self.workers():
             self.estimator.substitutes.task_group = self._workers
-            if self._workers is not None and self.trace.records is not None:
-                self._workers.start_soon(self.trace.run)
+            if self._workers is not None and self.ctx.instance_state is not None:
+                self._workers.start_soon(sweep_the_tables, self.ctx.instance_state, self.trace.settings)
             while self.running:
                 try:
                     wake = self.placer.next_wake

@@ -1040,7 +1040,7 @@ async def test_each_store_s_estimate_carries_its_age() -> None:
         lambda: cast("Any", Records({LOCAL_STORE_ID: 5, REMOTE: 7})),
         lambda: {REMOTE: remote},
         StoreRankingSettings(time_penalty_per_second=1.0),
-        PlacementTrace(None, PlacementTraceSettings()),
+        PlacementTrace(PlacementTraceSettings()),
     )
 
     await estimator.transfer_seconds(build)

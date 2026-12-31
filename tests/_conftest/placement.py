@@ -354,7 +354,7 @@ def fake_placer(
         stores=lambda: stores or {},
         ranking=ranking,
         settings=settings or StoreRankingSettings(),
-        trace=PlacementTrace(None, PlacementTraceSettings()),
+        trace=PlacementTrace(PlacementTraceSettings()),
         estimator=estimator or NoEstimates(),
         rng=rng or FixedRng(0.5),
         dynamic=lambda _failed, _required: coming,

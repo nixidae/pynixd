@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.ids import BuildId
     from pynixd.build_queue import QueuedBuild
     from pynixd.placement_trace import PlacementDecision
+    from pynixd.tracing import BuildTrace
 
 GIB: Final = 2**30
 MIB: Final = 2**20
@@ -132,14 +133,15 @@ class _Recorder(PlacementTrace):
     """Keeps each decision in memory."""
 
     def __init__(self) -> None:
-        super().__init__(None, PlacementTraceSettings())
+        super().__init__(PlacementTraceSettings())
         self.decisions: list[PlacementDecision] = []
 
     @property
     def enabled(self) -> bool:
         return True
 
-    def record(self, decision: PlacementDecision) -> None:
+    def record(self, decision: PlacementDecision, build: BuildTrace) -> None:
+        del build
         self.decisions.append(decision)
 
 

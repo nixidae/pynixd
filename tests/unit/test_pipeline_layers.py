@@ -23,9 +23,7 @@ STAGES = {
     "pynixd.goals": 3,
 }
 
-ALLOWED = {
-    ("pynixd.build_queue", "pynixd.placement_trace"): "a queued build holds the decision placement made for it; a type",
-}
+ALLOWED: dict[tuple[str, str], str] = {}
 
 
 def stage_of(module: str) -> int | None:

@@ -45,7 +45,6 @@ if TYPE_CHECKING:
     from .connection import ClientConn
     from .deferred import DeferredPath
     from .limits import Limit, SetLimit
-    from .placement_trace import PlacementDecision
     from .serde import BuildDerivationRequest, SetOptionsRequest
     from .service import StoreService
 log = structlog.get_logger(__name__)
@@ -216,8 +215,6 @@ class QueuedBuild:
         """The remote stores this build's identity has sent inputs to before."""
         self.estimates: dict[StoreId, StoreEstimate] = {}
         """What this build is expected to cost on each store, by phase."""
-        self.placement: PlacementDecision | None = None
-        """The decision that started the running attempt, for the trace."""
         self.builders: frozenset[StoreId] | None = None
         """The stores that the client's ``builders`` or a rule names, the only remote stores this build may use besides
         machines of :attr:`pools`; ``None`` is pynixd's own.

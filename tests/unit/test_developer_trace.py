@@ -17,7 +17,7 @@ from pynixd.cli.base import setup_logging
 from pynixd.config import DeveloperSettings, PlacementTraceSettings, PynixdSettings
 from pynixd.placement_trace import CandidateTrace, Outcome, PlacementDecision, PlacementTrace
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
-from pynixd.tracing import NO_TRACING, BuildTrace, Ending, Phase, Tracing
+from pynixd.tracing import NO_TRACE, NO_TRACING, BuildTrace, Ending, Phase, Tracing
 from pynixd.tracing_log import LoggedBuildTrace, LoggedTracing
 from pynixd_store import developer
 from pynixd_store.builder.disk_yield import LEAST, DiskYield, Give
@@ -27,12 +27,6 @@ from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_pla
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, MutableMapping
     from pathlib import Path
-
-
-@pytest.fixture(autouse=True)
-def _off() -> Iterator[None]:
-    yield
-    developer.trace(())
 
 
 @pytest.fixture
@@ -163,19 +157,19 @@ def test_the_log_hands_everything_on(logged: type, base: type) -> None:
     assert methods - vars(logged).keys() == set()
 
 
-def test_a_placement_is_told_without_a_database(lines: list[MutableMapping[str, Any]]) -> None:
-    trace = PlacementTrace(None, PlacementTraceSettings())
+def test_a_placement_is_told_without_a_collector(lines: list[MutableMapping[str, Any]]) -> None:
+    trace = PlacementTrace(PlacementTraceSettings())
     decision = PlacementDecision(
         pass_id=1, build_id="b", attempt=0, drv_path="/nix/store/x.drv", name="x", system="s", shape="x",
         queued_ms=5, expected_build_ms=None, outcome=Outcome.WAITING, reason="no_store",
         candidates=[CandidateTrace(store_id="s1", reason="unhealthy")],
     )  # fmt: skip
     assert not trace.enabled
-    trace.record(decision)
+    trace.record(decision, NO_TRACE)
     assert lines == []
     developer.trace({Subsystem.SCHEDULING})
     assert trace.enabled
-    trace.record(decision)
+    trace.record(decision, NO_TRACE)
     [line] = lines
     assert (line["outcome"], line["reason"]) == ("waiting", "no_store")
     assert line["stores"] == [{"store": "s1", "rank": None, "score": None, "roomy": None, "reason": "unhealthy"}]

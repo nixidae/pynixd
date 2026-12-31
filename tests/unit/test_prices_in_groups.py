@@ -129,7 +129,7 @@ def _estimator(*remotes: Remote, records: Records | None = None) -> TransferEsti
         lambda: cast("Any", history),
         lambda: cast("Any", {remote.store_id: remote for remote in remotes}),
         StoreRankingSettings(),
-        PlacementTrace(None, PlacementTraceSettings()),
+        PlacementTrace(PlacementTraceSettings()),
     )
 
 

@@ -12,9 +12,8 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.builders import RemoteBuild
-from pynixd.config import PlacementTraceSettings, StoreRankingSettings
+from pynixd.config import StoreRankingSettings
 from pynixd.execution import Executor
-from pynixd.placement_trace import PlacementTrace
 from pynixd.provisioning.kubernetes import BuildPodWatch
 from pynixd.reach import Reach
 from pynixd.serde import (
@@ -444,7 +443,6 @@ def fake_executor(
         add_build_log=logs or Logs(),
         output_locations={} if output_locations is None else output_locations,
         builder_may_come=builder_may_come,
-        trace=PlacementTrace(None, PlacementTraceSettings()),
     )
 
 

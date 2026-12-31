@@ -82,8 +82,9 @@ def pytest_configure(config: pytest.Config) -> None:
     loop_audit.register(config)
     slow.register(config)
     # Off by default, so on here: every build of every suite then runs the
-    # trace's path through the scheduler. nixidae/nixidae#1070.
-    os.environ.setdefault("PYNIXD_PLACEMENT_TRACE", '{"enabled": true}')
+    # trace's path through the scheduler. nixidae/nixidae#1070. In the log, for
+    # the spans need a collector (`test_build_trace_live.py`).
+    os.environ.setdefault("PYNIXD_DEVELOPER", '{"trace": ["scheduling"]}')
     # A server that names no SSH port takes a free one: two at the default 2234 in parallel workers collide
     # ("address already in use", `test_kubernetes_api.py`).
     os.environ.setdefault("PYNIXD_SSH_PORT", "0")

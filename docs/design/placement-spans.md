@@ -74,7 +74,8 @@ derivation path, so the id is the one way to its samples. The attribute `pynixd.
   the scheduler then prices each store for each build. It needs `tracing.endpoint`. With none, pynixd logs one
   warning at its start.
 - `placement_trace.max_age`, `sweep_interval` and `sweep_chunk` stay until the tables are empty (below).
-- `flush_interval` and `buffer_limit` go. A configuration that names them still loads.
+- `flush_interval` and `buffer_limit` go. A configuration that names one fails its check, as with each setting that goes
+  ([](../guides/upgrades.md)).
 - `tracing.queue_size` gets the default 8,192 (below).
 - With no collector, `developer.trace = [ "scheduling" ]` writes each decision to the log, as today.
 

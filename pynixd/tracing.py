@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildObservation
 
     from .build_queue import QueuedBuild
+    from .placement_trace import PlacementDecision
 
 type AttributeValue = str | int | float | bool
 
@@ -114,6 +115,9 @@ class BuildTrace:
 
     def waiting(self, reason: str) -> None:
         """The build waits for *reason*. A repeat of the same reason changes nothing."""
+
+    def placed(self, decision: PlacementDecision) -> None:
+        """Placement decided about the build, also to leave it waiting. It can come after :meth:`ended`."""
 
     def assigned(
         self,

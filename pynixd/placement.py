@@ -1670,9 +1670,7 @@ class Placer[S: PlacedStore]:
             )
         decision.candidates = list(candidates.values())
         build.last_traced = (decision.key, time.monotonic())
-        if decision.outcome is Outcome.ASSIGNED:
-            build.placement = decision
-        self.trace.record(decision)
+        self.trace.record(decision, build.trace)
 
     async def _fail_with_no_local_jobs(self, build: QueuedBuild) -> None:
         """Nix 2.35's refusal of a ``-j0`` build that no builder takes (``derivation-building-goal.cc:300``)."""

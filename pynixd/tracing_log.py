@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildObservation
 
     from .build_queue import QueuedBuild
+    from .placement_trace import PlacementDecision
     from .tracing import AttributeValue, Ending, OpTrace, Phase, SessionIdentity
 
 
@@ -36,6 +37,10 @@ class LoggedBuildTrace(BuildTrace):
             self._reason = reason
             self._tell("build_waits", reason=reason)
         self._inner.waiting(reason)
+
+    def placed(self, decision: PlacementDecision) -> None:
+        # `PlacementTrace.record` tells it to the log.
+        self._inner.placed(decision)
 
     def assigned(
         self,

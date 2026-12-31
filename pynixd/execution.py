@@ -86,7 +86,6 @@ if TYPE_CHECKING:
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import RemoteBuild
     from .config import StoreRankingSettings
-    from .placement_trace import PlacementTrace
     from .serde import BuildDerivationRequest, BuildResult
     from .service import StoreService
     from .store.build_pods import PodAttempt
@@ -779,7 +778,6 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         signer: Callable[[], OutputSigner | None],
         add_build_log: Callable[[str, bytes], Awaitable[object]],
         output_locations: MutableMapping[str, StoreId],
-        trace: PlacementTrace,
         ca_derivations: Callable[[], bool] = lambda: False,
         builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
         stager: Stager | None = None,
@@ -808,7 +806,6 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """The instance :class:`Signer`, or ``None`` when the instance signs nothing."""
         self._add_build_log = add_build_log
         self.output_locations = output_locations
-        self.trace = trace
         self._unvouched_paths = unvouched_paths
         """Records the outputs that pynixd does not answer for, where the cold tier reads it."""
         self.ca_derivations = ca_derivations
@@ -1440,8 +1437,6 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         identity = identity_of(build.request.derivation)
         observation_id = await records.record_build_observation(identity, observation)
         build.trace.observed(observation, observation_id)
-        if build.placement is not None and observation_id is not None:
-            self.trace.observed(build.placement, observation_id)
         log.info(
             "build_observed",
             name=identity.name,

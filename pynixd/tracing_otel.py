@@ -31,6 +31,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from . import metrics
 from .operation_parts import Parts, opened
+from .placement_trace import span_attributes
 from .tracing import BuildTrace, Ending, OpTrace, Phase, Tracing
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 
     from .build_queue import QueuedBuild
     from .config import TracingSettings
+    from .placement_trace import PlacementDecision
     from .tracing import AttributeValue, SessionIdentity
 
 log = structlog.get_logger(__name__)
@@ -264,6 +266,15 @@ class OtelBuildTrace(BuildTrace):
         self._end_wait()
         self._wait_reason = reason
         self._wait = self._tracer.start_span("wait", self._root_context, attributes={"pynixd.reason": reason})
+
+    def placed(self, decision: PlacementDecision) -> None:
+        # Not `is_recording`: a build that failed in this decision has ended, and its trace takes a late child.
+        if not self._root.get_span_context().trace_flags.sampled:
+            return
+        at = decision.decided_at_ms * 1_000_000
+        self._tracer.start_span(
+            "placement", self._root_context, attributes={**self._build, **span_attributes(decision)}, start_time=at
+        ).end(end_time=at)
 
     def assigned(
         self,
