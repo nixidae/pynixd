@@ -122,11 +122,12 @@ async def _wakes_after(state: Path, setup: Callable[[], None], action: Callable[
         setup()
         with anyio.move_on_after(10):
             await dirty.wait()
-        await anyio.sleep(0.2)
-        dirty.clear()
-        with anyio.move_on_after(0.5):
-            await dirty.wait()
-        assert not dirty.is_set(), "setup still waking: the action proves nothing"
+        # A loaded host delivers the last event of *setup* late: the action proves something only after a quiet time.
+        with anyio.fail_after(30):
+            while dirty.is_set():
+                dirty.clear()
+                with anyio.move_on_after(0.5):
+                    await dirty.wait()
         action()
         with anyio.move_on_after(10):
             await dirty.wait()
