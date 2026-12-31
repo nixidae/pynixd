@@ -76,6 +76,7 @@ class MockConnection:
         # `ConnectionPool.get_or_create_conn` reads it when it reuses an idle one.
         self.applied_options = None
         self.on_close: Callable[[Any], None] | None = None
+        self.asked_at = float("-inf")
         # `ConnectionPool.waiting_on_upstream` reads it, and a mock call
         # finishes before anything could scrape it.
         self.current_op: tuple[str, float] | None = None

@@ -498,14 +498,12 @@ class SSHStore(DaemonStore):
                 # Reset backoff on success
                 self.backoff = self.INITIAL_BACKOFF
                 self.last_failure = 0.0
-                self.record_success()
 
                 if self.monitor_enabled:
                     self.start_psi_polling(self.conn)
             except (asyncssh.misc.Error, OSError, *_UNREADABLE) as error:
                 self.last_failure = time.monotonic()
                 self.backoff = min(self.backoff * 2, self.MAX_BACKOFF)
-                self.record_failure()
                 log.warning(
                     "ssh_connect_failed",
                     store_id=self.store_id,

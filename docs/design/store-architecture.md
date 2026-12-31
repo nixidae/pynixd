@@ -838,7 +838,8 @@ suite prove that.
      and the pressure (the store's monitor moves the limit on each sample,
      and `pynixd state` shows the limit of a store no scheduler watches),
      the breaker
-     (`record_failure`, called on connect), the feature matrix and
+     (`record_failure`, called when a connection fails, and
+     `record_silence`), the feature matrix and
      `supports_derivation` (`None` means "not probed, accept a build with no
      features"; the local half goes with step 7), and the members set once
      from the spec.

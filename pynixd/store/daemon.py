@@ -412,13 +412,18 @@ class DaemonStore(
                 await conn.close()
 
     async def _create_conn_with_counter(self) -> Connection:
+        """A new connection. The one place that counts whether one succeeded, so each failure counts once."""
         self.conn_counter += 1
         try:
-            return await self.create_conn()
-        except _TRANSPORT_ERRORS + ssh_errors() as e:
-            if isinstance(e, StoreUnreachable):
+            conn = await self.create_conn()
+        except Exception as e:
+            # Each one, a daemon that speaks another protocol too: no request can reach the store.
+            self.record_failure()
+            if isinstance(e, StoreUnreachable) or not isinstance(e, _TRANSPORT_ERRORS + ssh_errors()):
                 raise
             raise StoreUnreachable(f"{type(e).__name__}: {e}") from e
+        self.record_success()
+        return conn
 
     # ── Reconnect loop ──────────────────────────────────────────────
 
@@ -454,6 +459,8 @@ class DaemonStore(
                 with anyio.move_on_after(self._reconnect_delay):
                     await self._reconnect_now.wait()
                 self._reconnect_now = anyio.Event()
+                # This try answers every failure up to now, those of the tries before it too.
+                self._reconnect_trigger = anyio.Event()
 
                 started = time.monotonic()
                 try:
@@ -472,7 +479,9 @@ class DaemonStore(
                     continue
                 else:
                     self._reconnect_delay = self.reconnect_min_delay
-                    self.record_success()
+                    if not self.is_healthy:
+                        # The handshake cures no silence, so a build whose wait has ended stops waiting.
+                        self.reach_failed_at = started
                     log.info("store_reconnected", store_id=self.store_id)
                     if self._on_reconnect:
                         await self._on_reconnect()
@@ -510,10 +519,12 @@ class DaemonStore(
         client = current().client
         options = client.options if client is not None else None
         bound = self.read_timeout if isinstance(request, _BOUNDED_READS) else math.inf
+        asked: tuple[Connection, float] | None = None
 
         try:
             with anyio.fail_after(bound) as whole_read:
                 async with pool(options) as conn:
+                    asked = conn, time.monotonic()
                     call = functools.partial(
                         for_the_session(conn.call),
                         request,
@@ -523,17 +534,28 @@ class DaemonStore(
                     )
                     if sink is not None:
                         call = functools.partial(call, sink=sink)
-                    if not _downloads(request):
-                        return await call()
-                    whole_read.deadline = math.inf
-                    return await _until_silent(conn, call, bound)
+                    if _downloads(request):
+                        whole_read.deadline = math.inf
+                        answer = await _until_silent(conn, call, bound)
+                    else:
+                        answer = await call()
+                    if bound < math.inf:
+                        self.record_answer()
+                    return answer
         except TimeoutError:
             # The connection left through an exception, so the pool drops it.
+            # With no connection, the time went into the wait for a place in the pool, which says nothing here.
+            # The answer to the client's options, which go before the read, is no answer to the read.
+            if asked is not None and asked[0].r.last_read_at <= max(asked[1], asked[0].asked_at):
+                self.record_silence(bound)
             metrics.UPSTREAM_READ_TIMEOUTS.labels(store_id=self.store_id).inc()
             of_silence = " of silence" if _downloads(request) else ""
             raise BackendError(
                 f"pynixd: store {self.store_id} did not answer {type(request).__name__} within {bound:g} s{of_silence}"
             ) from None
+        except StoreUnreachable:
+            # The new connection counted it.
+            raise
         except _TRANSPORT_ERRORS + ssh_errors():
             self.record_failure()
             raise

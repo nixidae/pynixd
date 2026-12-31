@@ -27,7 +27,7 @@ from . import metrics
 from .activity import next_activity_id
 from .build_grant import admitted
 from .build_result import result_succeeded
-from .constants import HANDSHAKE_TIMEOUT
+from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT
 from .daemon_extensions import BuildWithTermsRequest
 from .deferred import DeferredPath
 from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text
@@ -82,6 +82,9 @@ PULL_BACKOFF_SECONDS = 2.0
 patched :func:`anyio.sleep`: nixidae/nixidae#1019."""
 SILENT_BUILD_PROBE = 600.0
 """How long a build on a builder is silent before pynixd asks its daemon for a fresh handshake."""
+SILENT_BUILD_ANSWER = SSH_NG_BUILDER_CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + 10.0
+"""How long that handshake may take in all. The store's own limits, for the login and for the handshake, end it first
+and count the failure against the store; this one bounds the wait for another caller's dial too, and counts nothing."""
 _FIXED_WEIGHT = 0.3
 """How far one pod moves a pod builder's fixed cost: the mean follows a cluster whose load changes."""
 
@@ -449,7 +452,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         strip_handled_features: Callable[[QueuedBuild], None],
         pull_backoff: float = PULL_BACKOFF_SECONDS,
         silent_build_probe: float = SILENT_BUILD_PROBE,
-        handshake_timeout: float = HANDSHAKE_TIMEOUT,
+        handshake_timeout: float = SILENT_BUILD_ANSWER,
         holds: OutputHolds | None = None,
     ) -> None:
         self.local = local

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -301,6 +302,8 @@ class Connection:
         self.current_op: tuple[str, float] | None = None
         """The operation this connection waits on, and when it was sent.
         :attr:`ConnectionPool.in_flight` and ``pynixd state`` read it. Issue #93."""
+        self.asked_at: float = -math.inf
+        """When the newest :meth:`call` sent its request, after the options that go before it."""
         self.on_close: Callable[[Connection], None] | None = None
         """Report-once hook the pool sets to collect this connection's totals.
 
@@ -442,7 +445,8 @@ class Connection:
 
         await self.apply_options(options)
 
-        self.current_op = (type(request).__name__, time.monotonic())
+        self.asked_at = time.monotonic()
+        self.current_op = (type(request).__name__, self.asked_at)
         self.error_reply = None
         try:
             await self.send_request(request, traceparent)

@@ -24,6 +24,14 @@ class SuccessorStore(DaemonStore):
     MAX_CONNECTIONS = 256
     """Each build connection holds one build that waits or runs in the successor, under the successor's limits."""
 
+    @property
+    def is_healthy(self) -> bool:
+        """Always: a cooldown would fail the builds that only the successor can do, as no other store may come for them.
+
+        A build that cannot reach it goes back to placement, which then passes the successor by for that build.
+        """
+        return True
+
     def __init__(self, spec: SuccessorStoreSpec) -> None:
         super().__init__(spec)
         self.socket_path = spec.socket_path

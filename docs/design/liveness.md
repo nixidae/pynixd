@@ -3,8 +3,8 @@
 Status: proposed 2026-12-15 (nixidae/nixidae#1901). Checked against the
 code and the outage of 2026-12-28, and revised: nixidae/nixidae#2379. The
 section [The check of 2026-12-28](#the-check-of-2026-12-28) says what
-changed and in which order the parts ship. Not built, except the silence
-check of nixidae/nixidae#1063. Nix 2.35.6 is the reference; Nix paths are
+changed and in which order the parts ship. Built: the silence check of
+nixidae/nixidae#1063, part C, part J's drain, and parts F and D. Nix 2.35.6 is the reference; Nix paths are
 under `src/libstore/`.
 
 ## The problem
@@ -382,7 +382,7 @@ the place in the store's pool (`store/pool.py:379`, `_take_slot`).
 | `setOptions` (`connection.py:356`) | none | after the place | the limit of the request it comes with |
 | a bounded read (`_BOUNDED_READS`, `daemon.py:78`) | 300 s in all (`read_timeout`) | before the place | unchanged; part D |
 | `QueryValidPaths` that substitutes | 300 s of silence | after the place | unchanged; part D |
-| `BuildDerivation` | silence 600 s, then a new handshake in 60 s (`builders.py:699`) | after the build connection | part A |
+| `BuildDerivation` | silence 600 s, then a new handshake: the store's own limits, and 130 s in all (`SILENT_BUILD_ANSWER`, `builders.py`) | after the build connection | part A |
 | writes, NAR streams, `add_temp_roots` (`daemon.py:451`, `execution.py:676`) | none | after the place | part K |
 | `OutputHolds.hold` (`output_holds.py:78-89`) | none, under one lock for all stores | outside the pools | part E |
 | `DaemonStore.probe` (`daemon.py:530-587`) | none | it takes a place first | part F |
@@ -414,29 +414,46 @@ The failure is `StoreUnreachable`: a build waits for the store up to
 `unreachable_wait`, and the start's restart loop tries again. This lets the
 community Mac builder back on: it logs in, and then each command hangs.
 
-A missed handshake of a build connection does not count against the store:
-only `DaemonStore.call` counts failures. So a silent builder cools down after
-three failed transfer requests, not after three builds. Part D counts it in
-one place for both.
+Part D counts a missed handshake against the store.
 
 ### Part D: a silent read counts against the store
 
-A bounded read that ends at its limit calls `record_failure`, under three
+A bounded read that ends at its limit calls `record_silence`, under three
 conditions. Its request had a connection, so a wait for a place in a full
 pool does not count. Nothing was read from the store after the request
 started. And at most one such failure counts per store in each read-limit
 window, so one stall of this process's loop, which ends several reads at
 once, counts once.
 
-A failure from silence is cleared only by a bounded read that completes,
-not by a reconnect or a handshake (part F). With `_CB_THRESHOLD` (3) in a
-row the store cools down, first for 30 s. Its value on 2026-12-28 was
-small: part D is a fault fix, not the cure of that case.
+A failure from silence is cleared only by a bounded read that completes
+(`record_answer`), not by a reconnect or a handshake (part F). So a store has
+two counts and two cooldowns, and is healthy when neither runs. With
+`_CB_THRESHOLD` (3) in a row the store cools down, first for 30 s. Its value on
+2026-12-28 was small: part D is a fault fix, not the cure of that case.
 
-A failed SSH dial counts twice today: `ensure_ssh` calls `record_failure`
-(`ssh.py:485`), and `DaemonStore.call` does again for the same
-`StoreUnreachable` (`daemon.py:464`). A missed handshake of a build
-connection does not count at all. Part D counts each once.
+A build waits for a store in cooldown up to `unreachable_wait`, and then only a
+reconnect that failed ends its wait. A reconnect that leaves the store in the
+cooldown for silence counts as such (`reach_failed_at`).
+
+Each failure of a connection counts once. `DaemonStore._create_conn_with_counter`
+counts whether a new connection finished its handshake, for every path that
+opens one:
+
+| what fails | a build | a transfer request | a hold, the silence check, a reconnect |
+| --- | --- | --- | --- |
+| the SSH dial or login, or a refused socket | 1 | 1 | 1 |
+| the handshake, at its limit too (part C) | 1 | 1 | 1 |
+| the connection, during a request | none: a failed attempt of the build | 1 (`DaemonStore.call`) | - |
+| a bounded read, with nothing from the store | - | 1 silence in each read-limit window | - |
+
+The successor of a hand-over has no cooldown (`SuccessorStore.is_healthy`): the
+builds that only it can do would fail, and each build that cannot reach it passes
+it by.
+
+A finished handshake clears the count of connections. The login alone does not:
+a builder that logs in and then answers no command never works. The health
+stream opens its own connection (`monitor.py`) and counts nothing; its silence
+is part G's.
 
 ### Part E: holding outputs on a builder
 
@@ -471,8 +488,7 @@ nixidae/nixidae#2388, with the fault review's findings S1, S2 and M6.
   until its own stores are up.
 - The probe builds of a reconnect run under `STORE_START_LIMIT`, as at the
   start (nixidae/nixidae#2377).
-- `record_success` after a reconnect does not clear a failure from
-  silence (part D).
+- A reconnect does not clear a failure from silence (part D).
 
 ### Part G: a sample proves life only when it is new
 

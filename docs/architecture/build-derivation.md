@@ -183,6 +183,10 @@ builds for a while: 30 seconds first, then longer, up to five minutes. pynixd
 connects again in the background, and a success ends the pause. A build that fails
 does not count here.
 
+A machine can also take connections and then answer no question about its store.
+Three such questions in a row, each with no answer for 300 seconds, start the same
+pause. Only an answer ends this one early, because a new connection proves nothing.
+
 ## When a client sends BuildDerivation
 
 `nix build` normally names what it wants, and the daemon finds out how to make it.
@@ -266,5 +270,5 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Provisioned machines | `pynixd/provisioning/provisioner.py` | `Provisioner` |
 | Whose fault a failure is | `pynixd/execution.py` | `machine_fault`, `Executor.retryable_elsewhere` |
 | A builder that leaves | `pynixd/instance.py` | `Server.leave` |
-| The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure` |
+| The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure`, `ScheduledStore.record_silence` |
 | A client's `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler.handle` |

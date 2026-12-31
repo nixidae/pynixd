@@ -182,6 +182,10 @@ class ScheduledStore(Store):
         self.monitor: ResourceMonitor | None = None
         self.consecutive_failures: int = 0
         self.cooldown_until: float = 0.0
+        self.silent_reads: int = 0
+        """Reads that ended with nothing from the store, since the last one it answered (:meth:`record_silence`)."""
+        self.silence_cooldown_until: float = 0.0
+        self._silence_counted_at: float = -math.inf
         self.reach_failed_at: float = math.inf
         """When the last reconnect that failed started (:meth:`reach_soon`). A store with no reconnect loop
         answers no reconnect, so a build's wait for it ends at its deadline."""
@@ -365,32 +369,61 @@ class ScheduledStore(Store):
 
     @property
     def is_healthy(self) -> bool:
-        """Whether the store is not in cooldown."""
-        return time.monotonic() >= self.cooldown_until
+        """Whether the store is not in cooldown, for failed connections or for silent reads."""
+        return time.monotonic() >= max(self.cooldown_until, self.silence_cooldown_until)
 
     def reach_soon(self) -> None:
         """Try to reach the store now, past any reconnect delay. A store with no reconnect loop has nothing to try."""
 
     def record_success(self) -> None:
-        """Reset circuit breaker after a successful operation."""
+        """Forget the failures of connections: a new one finished its handshake.
+
+        Not the silent reads: a store that answers no read can still finish a handshake (:meth:`record_answer`).
+        """
         if self.consecutive_failures > 0:
             log.info("store_recovered", store_id=self.store_id, consecutive_failures=self.consecutive_failures)
         self.consecutive_failures = 0
         self.cooldown_until = 0.0
 
     def record_failure(self) -> None:
-        """Record a failure and optionally enter circuit-breaker cooldown."""
+        """Count a connection that failed, new or in use; :data:`_CB_THRESHOLD` in a row start a cooldown."""
         self.consecutive_failures += 1
-        if self.consecutive_failures >= _CB_THRESHOLD:
-            cooldown = min(30 * 2 ** (self.consecutive_failures - _CB_THRESHOLD), _CB_MAX_COOLDOWN)
-            self.cooldown_until = time.monotonic() + cooldown
-            log.warning(
-                "store_cooldown",
-                store_id=self.store_id,
-                consecutive_failures=self.consecutive_failures,
-                cooldown=cooldown,
-            )
+        self.cooldown_until = self._cooldown("connection", self.consecutive_failures, self.cooldown_until)
         self._schedule_reconnect()
+
+    def record_silence(self, window: float) -> None:
+        """Count a read that got nothing from the store; at most one in *window* seconds, the limit of a read.
+
+        One stall of this process's own loop ends every read that waits at once.
+        """
+        now = time.monotonic()
+        if now - self._silence_counted_at < window:
+            return
+        self._silence_counted_at = now
+        self.silent_reads += 1
+        self.silence_cooldown_until = self._cooldown("silence", self.silent_reads, self.silence_cooldown_until)
+        self._schedule_reconnect()
+
+    def record_answer(self) -> None:
+        """Forget the silent reads: the store answered one."""
+        if self.silent_reads:
+            log.info("store_answers_again", store_id=self.store_id, silent_reads=self.silent_reads)
+            self.silent_reads = 0
+            self.silence_cooldown_until = 0.0
+
+    def _cooldown(self, reason: str, failures: int, until: float) -> float:
+        """When the cooldown after *failures* in a row ends; *until*, the present end, below the threshold."""
+        if failures < _CB_THRESHOLD:
+            return until
+        cooldown = min(30.0 * 2.0 ** (failures - _CB_THRESHOLD), _CB_MAX_COOLDOWN)
+        log.warning(
+            "store_cooldown",
+            store_id=self.store_id,
+            reason=reason,
+            consecutive_failures=failures,
+            cooldown=cooldown,
+        )
+        return time.monotonic() + cooldown
 
     def _schedule_reconnect(self) -> None:
         """A failure here asks nothing to reconnect: there is no connection."""
