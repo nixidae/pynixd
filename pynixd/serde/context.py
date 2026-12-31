@@ -66,6 +66,7 @@ class ReadContext(ProtocolReadContext):
             raise_on_error=raise_on_error,
             error_factory=BackendError,
             features=conn.standard_features,
+            on_beat=conn.note_beat,
         )
 
 

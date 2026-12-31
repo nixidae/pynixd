@@ -55,7 +55,7 @@ class WirePlan(NamedTuple):
 def _nested_context(ctx: ReadContext) -> ReadContext:
     """The context a nested :class:`WireModel` reads under.
 
-    :attr:`error_factory`, :attr:`logger` and :attr:`log_sink` cross over.
+    Everything but :attr:`raise_on_error` crosses over.
     :attr:`WireResponse.logs` is a :class:`WireLogs`, so every response of the protocol
     reads its stderr stream through here, and :meth:`WireLogs.from_reader` is the
     one reader that acts on the log settings. A nested read built a bare
@@ -99,6 +99,7 @@ def _nested_context(ctx: ReadContext) -> ReadContext:
         error_factory=ctx.error_factory,
         logger=ctx.logger,
         features=ctx.features,
+        on_beat=ctx.on_beat,
         experimental_features=ctx.experimental_features,
     )
 

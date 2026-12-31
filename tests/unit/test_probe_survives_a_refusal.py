@@ -51,12 +51,15 @@ def _refusal_bytes() -> bytes:
 
 
 class _RefusingConnection:
-    """The three attributes `ReadContext.from_conn` reads, and nothing else."""
+    """What `ReadContext.from_conn` reads, and nothing else."""
 
     def __init__(self) -> None:
         self.r = BytesReader(_refusal_bytes(), identifier="refusing")
         self.version = 294
         self.standard_features: frozenset[str] = frozenset()
+
+    def note_beat(self) -> None:
+        raise AssertionError("no beat was sent")
 
 
 async def test_the_wire_raises_the_class_the_probe_catches() -> None:

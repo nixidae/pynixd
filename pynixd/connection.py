@@ -304,6 +304,10 @@ class Connection:
         :attr:`ConnectionPool.in_flight` and ``pynixd state`` read it. Issue #93."""
         self.asked_at: float = -math.inf
         """When the newest :meth:`call` sent its request, after the options that go before it."""
+        self.beat_at: float | None = None
+        """When the newest beat of the present :meth:`call` came; ``None`` before the first (``docs/design/liveness.md``,
+        part A)."""
+        self._closed = False
         self.on_close: Callable[[Connection], None] | None = None
         """Report-once hook the pool sets to collect this connection's totals.
 
@@ -337,8 +341,24 @@ class Connection:
         await self.handshake(self.r, self.w)
         self.connected = True
 
+    @property
+    def last_read_at(self) -> float:
+        """When the last byte from the daemon was read, on :func:`time.monotonic`'s clock."""
+        return self.r.last_read_at
+
+    def note_beat(self) -> None:
+        """The daemon says that it still works on the build it was asked for."""
+        self.beat_at = time.monotonic()
+
     async def close(self) -> None:
-        """Close the connection and release the underlying transport."""
+        """Close the connection and release the underlying transport.
+
+        Once. A second close would wait again for a peer that reads nothing, and a holder that gave up on such a
+        peer has already closed the connection under a limit.
+        """
+        if self._closed:
+            return
+        self._closed = True
         self.connected = False
         try:
             with contextlib.suppress(Exception):
@@ -446,6 +466,7 @@ class Connection:
         await self.apply_options(options)
 
         self.asked_at = time.monotonic()
+        self.beat_at = None
         self.current_op = (type(request).__name__, self.asked_at)
         self.error_reply = None
         try:

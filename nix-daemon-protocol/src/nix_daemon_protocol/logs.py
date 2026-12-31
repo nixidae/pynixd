@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 from .constants import (
     FEATURE_NAMED_ACTIVITIES,
@@ -159,6 +159,14 @@ class LogError(WireModel):
     traces: list[TraceLine] = WireField(default_factory=list)
 
 
+BEAT_ACTIVITY: Final[int] = int.from_bytes(b"pynxbeat")
+"""The activity of a beat. No daemon starts it: Nix and pynixd put a process id, 22 bits at most, in the high half."""
+
+BUILD_BEAT: Final[LogResult] = LogResult(act_id=BEAT_ACTIVITY)
+"""What a daemon sends under :data:`~nix_daemon_protocol.constants.FEATURE_PYNIXD_BUILD_BEAT`. To the peer alone: a
+Nix client aborts on a result of an activity that it never saw start."""
+
+
 # ── Tagged-union container ───────────────────────────────────────────
 
 # Union of all log message types — used for type annotations
@@ -270,6 +278,10 @@ class WireLogs(WireModel):
                         if ctx.raise_on_error:
                             backend_error = reply_error(ctx.error_factory(msg.msg))
                         break
+                    if isinstance(msg, LogResult) and msg.act_id == BEAT_ACTIVITY:
+                        if ctx.on_beat is not None:
+                            ctx.on_beat()
+                        continue
                     if ctx.log_sink:
                         await ctx.log_sink.send(msg)
                     if ctx.buffer_logs:

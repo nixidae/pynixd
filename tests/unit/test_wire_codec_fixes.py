@@ -50,6 +50,9 @@ class Upstream(NotAStore):
     def add_path_info(self, _info: Any) -> None:
         return
 
+    def note_beat(self) -> None:
+        return
+
     async def apply_options(self, _options: Any) -> None:
         return
 

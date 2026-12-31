@@ -60,6 +60,8 @@ class ReadContext:
     it. A field with :obj:`needs_features` or :obj:`unless_features` reads this set.
     Issue #14.
     """
+    on_beat: Callable[[], None] | None = None
+    """Called for each :data:`~nix_daemon_protocol.logs.BUILD_BEAT` in the log stream, which nothing else gets."""
     experimental_features: frozenset[str] = field(default_factory=experimental_features)
     """What a scalar's parse requires, such as ``git-hashing``: the process's set when this context was made."""
 

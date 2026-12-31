@@ -165,8 +165,15 @@ FEATURE_PYNIXD_OUTPUT_CPU: Final[str] = "pynixd-output-cpu-1"
 (nixidae/nixidae#2186). Its own feature, so a peer without it still reads the times and the backend.
 """
 
+FEATURE_PYNIXD_BUILD_BEAT: Final[str] = "pynixd-build-beat-1"
+"""A daemon sends :data:`~nix_daemon_protocol.logs.BUILD_BEAT` in the log stream of a build for as long as it works on
+the request, so silence means that it stopped (nixidae/nixidae#2379). :class:`~nix_daemon_protocol.logs.WireLogs`
+reads and drops it.
+"""
+
 PYNIXD_FEATURES: Final[frozenset[str]] = frozenset(
     {
+        FEATURE_PYNIXD_BUILD_BEAT,
         FEATURE_PYNIXD_BUILD_RESOURCES,
         FEATURE_PYNIXD_OUTPUT_TIMES,
         FEATURE_PYNIXD_HASH_BACKEND,

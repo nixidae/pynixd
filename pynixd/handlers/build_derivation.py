@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, ClassVar
 
 import anyio
 import structlog
 
 from nix_daemon_protocol.derivation_env import off_loop, text_size
-from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.store_path import StorePath
 
-from ..build_result import failure, success
+from ..build_beat import beating
+from ..build_result import already_valid, failure
 from ..daemon_extensions import BuildWithTermsRequest
-from ..exceptions import ClosingError, DelegationLoopError
+from ..exceptions import ClosingError, DelegationLoopError, PynixdError
 from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basic_derivation
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode
 from ..serde.auth import Role
@@ -33,6 +34,10 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+class _SessionError(PynixdError):
+    """An error the client reads in place of an answer; the session goes on."""
+
+
 async def _hold_realised(ctx: RequestContext, response: BuildDerivationResponse) -> None:
     """Hold the outputs whose paths only the build's end names."""
     realised = (response.result.realised_outputs() or {}).values()
@@ -47,8 +52,7 @@ async def _already_valid(ctx: RequestContext, request: BuildDerivationRequest) -
         return None
     if not paths <= await ctx.proxy.local_store.query_valid_paths(paths):
         return None
-    by_name = {name: UnkeyedRealisation(out_path=path) for name, path in outputs.items()}
-    return success().model_copy(update={"built_outputs": None, "built_outputs_by_name": by_name})
+    return already_valid(outputs)
 
 
 class BuildDerivationHandler(Handler):
@@ -62,7 +66,16 @@ class BuildDerivationHandler(Handler):
 
         return await self._build(ctx, await read_request(BuildDerivationRequest, ReadContext.from_request(ctx)))
 
-    async def _build(self, ctx: RequestContext, self_req: BuildDerivationRequest) -> WireResponse | None:
+    async def _build(self, ctx: RequestContext, request: BuildDerivationRequest) -> WireResponse | None:
+        """:meth:`_answer`, with the beat of ``docs/design/liveness.md``, part A, while it works."""
+        try:
+            return await beating(ctx.proxy.client, functools.partial(self._answer, ctx, request))
+        except _SessionError as error:
+            # Here, after the last beat: the error ends the log stream.
+            await ctx.proxy.send_error(str(error))
+            return None
+
+    async def _answer(self, ctx: RequestContext, self_req: BuildDerivationRequest) -> BuildDerivationResponse:
         if ctx.role < Role.ADMIN:
             # Before Nix's own checks, so a refused derivation is never written. The path is the client's word,
             # and only names the derivation in the refusal.
@@ -75,16 +88,14 @@ class BuildDerivationHandler(Handler):
             outputs = self_req.derivation.outputs.values()
             if not (outputs and all(output.is_ca for output in outputs)):
                 # `daemon.cc:634`, after `startWork`, so the session goes on.
-                await ctx.proxy.send_error("you are not privileged to build input-addressed derivations")
-                return None
+                raise _SessionError("you are not privileged to build input-addressed derivations")
             # `daemon.cc:642-653`: the client's path is not evidence, so Nix
             # writes the derivation and builds the path that it gets.
             try:
                 canonical = canonical_derivation(self_req.derivation, _nix_drv_name(self_req.drv_path))
             except ValueError as exc:
                 # `drv.type()` runs after `startWork`, so the session goes on.
-                await ctx.proxy.send_error(str(exc))
-                return None
+                raise _SessionError(str(exc)) from exc
             self_req = self_req.model_copy(update={"derivation": canonical})
             name = f"{_nix_drv_name(self_req.drv_path)}.drv"
             text = await off_loop(text_size(canonical.env), lambda: unparse_basic_derivation(canonical))
@@ -140,8 +151,7 @@ class BuildDerivationHandler(Handler):
             )
         except DelegationLoopError as exc:
             # A `BackendError` on the delegating side, which retries elsewhere.
-            await ctx.proxy.send_error(str(exc))
-            return None
+            raise _SessionError(str(exc)) from exc
         subscribed = False
         try:
             if ctx.proxy.client is not None:
