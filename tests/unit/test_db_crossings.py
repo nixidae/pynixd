@@ -101,7 +101,8 @@ async def _one_write(db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch, body: Ca
     with capture_logs() as logs:
         await db.run_write("register_valid_paths", write)
     monkeypatch.setattr(crossings, "REPORT_EVERY_S", 60.0)
-    (kind,) = [kind for kind in logs[0]["kinds"] if kind["kind"] == "register_valid_paths"]
+    # Beside lines of others: a machine under load gets warnings here.
+    (kind,) = [kind for line in logs for kind in line.get("kinds", []) if kind["kind"] == "register_valid_paths"]
     return dict(kind)
 
 
