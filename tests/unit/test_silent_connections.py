@@ -253,9 +253,12 @@ def _idle(store: DaemonStore) -> bool:
 async def test_an_upload_or_a_root_ends_when_its_store_takes_no_new_session(
     exchange: Callable[[DaemonStore], Awaitable[None]], store: DaemonStore, daemon: _Daemon
 ) -> None:
-    daemon.serves = functools.partial(_hangs, daemon)
+    async def hangs(r: NixReader, w: NixWriter) -> None:
+        # Not for the first session, which must get through: over SSH on a busy machine that takes longer.
+        store.handshake_limit = HANDSHAKE
+        await _hangs(daemon, r, w)
 
-    store.handshake_limit = HANDSHAKE
+    daemon.serves = hangs
     with anyio.fail_after(60), pytest.raises(OSError, match="store quiet sent nothing and took no new session"):
         await exchange(store)
 
