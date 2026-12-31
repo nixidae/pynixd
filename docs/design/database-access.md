@@ -194,6 +194,79 @@ SQLite worked for 1.8 ms of it. The writers of statistics held it for 1,001 s of
 One add makes two write transactions: its `.links` rows, then its registration. They become one. It is a step of its own because it was not
 built yet, and because an error in the `.links` rows is only logged today and would then end the add.
 
+### Step 5: one call for one statement of a write
+
+nixidae/nixidae#2497. Status: built.
+
+The maintainer's direction: a caller gets no connection. It hands over its statement, and the connection goes back when that is done. Steps 3 and 4 did it for the
+writes that run often. 19 writes and 4 reads still use `LocalStoreDB.transaction`, which holds the one writer from statement to statement: BEGIN, each
+statement and COMMIT are a call to the thread each, and between them the writer waits for the event loop. The words "today" and "still" in this
+step mean the time before it.
+
+`LocalStoreDB` and `InstanceDB` get two methods, and `RecordsDB` names them. Exists: `run_write`, and both are one line on top of it; `fetchone` and
+`fetchall` are the same thing for a read.
+
+| method | answers | for |
+| --- | --- | --- |
+| `execute(sql, params, name=, until=)` | the number of rows it changed | one statement |
+| `executemany(sql, rows, name=, until=)` | nothing | one statement for each row, in one transaction |
+| `run_write(name, write, until, committed)` | what `write` returns | more than one statement |
+
+- **The name** is the caller's function, as in `transaction` today. So the lines of `db_crossings` keep their names.
+- **`rows` is a sequence**, not an iterator: a caller may run the same write twice.
+- **Then `transaction` goes away** on `LocalStoreDB`, `InstanceDB` and `RecordsDB`. A test over the syntax tree finds one that comes back.
+- **The engines do not change.** `SqliteBackend.transaction` then has only tests as its callers. Its removal is a piece of its own, because 40 places in the tests hold the write lock with it.
+
+Who moves where:
+
+| to | writes |
+| --- | --- |
+| `execute` | `BucketIdTables.written`; `BucketNarTables.intend`, `stored`, `forget`; `BuilderPlatformTables.seen`, `forget`; `ProvisioningTables`, all four; `UnsyncedTables.synced`, `block`, `unblock`; `LocalStoreDB._prune` |
+| `executemany` | `OptimiseQueueTables.done`, `DrvHashTable.write`, `BuilderPlatformTables.record` |
+| `run_write` | `BucketIdTables.intend`, which writes and then reads; `NixTables.forget_dead_drv_traces`, whose statement `register.py` holds |
+| `fetchone` | the reads `BucketIdTables.find`; `BucketNarTables.find`, `stored_at`, `sharers` |
+
+#### A cancelled caller
+
+Today a cancellation cuts such a write between two statements and rolls it back. With `run_write` on SQLite, a write that has the lock runs to its end. Then a
+`Task.cancel()` is raised, and a cancelled scope of `anyio` speaks at the caller's next wait. A cancellation during COMMIT does the same today: it becomes the usual
+case, so each write must stand it:
+
+| write | what the row then means | who repairs it |
+| --- | --- | --- |
+| `ProvisioningTables.registered` | the token is used, and the builder got no answer | a scope: `join` answers, and `left` ends the machine. `Task.cancel()` comes only when pynixd stops, and its provisioner ends each live row then, or at the next start |
+| `ProvisioningTables.record_launch` | a launch that never reached the provider | the provisioner, after `launch_timeout`, at its end or at the next start |
+| `BucketNarTables.intend` | an add that stopped part way | the next add of the path, the next start, or `retry_unfinished`, as after a crash |
+| `BucketNarTables.stored` in a repair | **a valid path whose bytes do not match its hash** | nobody: see below |
+| the others | the row says what is true | - |
+
+**A repair of a path in a bucket** can bring other bytes, when a build is not reproducible. The row then named the new object, and the hash of the path changed later, in the
+registration. A narinfo that failed to go in between left the two apart for good, and so did a crash; a cancellation would have done it often. Now `Placed.moved` carries the
+object, and the registration writes the row in its own transaction. With the same bytes the row changes at once, also under the key of a new epoch.
+A repair that fails puts the old narinfo back, because the new one names an object with no row. A crash between the narinfo and the registration leaves it so,
+until the next repair or signature of the path; pynixd reads its rows, so only a client that uses the bucket as a plain cache sees it.
+
+#### The four reads
+
+A transaction for a read takes SQLite's write lock, so it waits behind all writers. `BucketNarTables.unfinished` was the first to stop that; it held the lock for 5 s on sg1.
+
+**On PostgreSQL the transaction also reads the lease**, so an instance that lost it gets `LeaseLost` from these reads today, and gets an answer after this step.
+What a wrong answer could do:
+
+| read | then | what holds without the lease check |
+| --- | --- | --- |
+| `BucketIdTables.find` | `claim` compares ids, and may propose one | the proposal is a write, with the lease check |
+| `BucketNarTables.find` | a read of a NAR; `remove_locked`, as `sharers` | a stale read of a NAR is harmless |
+| the same, in a repair | the object is put again | `_key` asks its own clock for the lease, before the first byte. Without a lease the key has no epoch, and could be another holder's |
+| the same, in `publish` | the narinfo is replaced | the lock of the path, asked right before; it was asked only after the put |
+| `BucketNarTables.stored_at` | an add takes the object of another path | the row and the registration are writes, with the lease check |
+| `BucketNarTables.sharers` | **the object is deleted from the bucket** | `BucketContent._fenced`: this process still holds the lock of the object's key, which each adder of that key needs, and its lease has time left by its own clock. And the key names the epoch: a later holder writes no row with it, so "nobody shares it" stays true |
+
+A delete in the bucket cannot join a transaction, so the lease check of `sharers` never covered it: the lease could go between the two. The epoch in the key does
+([upgrade-handover.md](upgrade-handover.md)). Without a lease there was no check, and nothing changes.
+
+A read now waits for a reader's place, 120 s at most, and not 30 s for the writer.
+
 ### A wait that nothing cuts short
 
 Three things need it: the end of a write, the close of a connection, and the removal of files in `one_unit`. Each is one call to a thread,
