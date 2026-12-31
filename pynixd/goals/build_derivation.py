@@ -382,6 +382,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
             abandoned=not result_succeeded(response.result) and not response.result.error_msg,
             raised=str(response.result.error_msg) if status == BuildResultStatus.RAISED else None,
             absent=held,
+            lost_inputs=frozenset() if queued is None else queued.lost_inputs,
         )
 
     async def _wait_within_my_limits(

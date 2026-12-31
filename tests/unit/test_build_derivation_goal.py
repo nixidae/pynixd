@@ -182,6 +182,26 @@ async def _run_with(status: BuildResultStatus, store: CountingStore) -> None:
 
 
 @pytest.mark.anyio
+async def test_the_inputs_that_a_build_lost_are_in_its_result() -> None:
+    """``docs/design/end-notice.md``: the goals of the request build them again."""
+    scheduler = FakeScheduler()
+    lost = frozenset({StorePath(path=OUTPUT_PATH)})
+    goal = BuildDerivationGoal(cast("GoalEngine", FakeEngine(scheduler)), _request())
+    queued = SimpleNamespace(request=goal.request, options=None, limits=None, held_outputs={}, lost_inputs=lost)
+    scheduler.queue.by_id[BuildId(1)] = queued
+
+    async with goals_running(goal.engine):
+        await goal.start()
+        await scheduler.started.wait()
+        answer = scheduler.answer
+        if answer is None:
+            raise RuntimeError("scheduler did not create a build answer")
+        answer.set(BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.TRANSIENT_FAILURE)))
+
+        assert (await goal.result()).lost_inputs == lost
+
+
+@pytest.mark.anyio
 async def test_a_failed_build_asks_the_store_nothing() -> None:
     """A build that failed produced nothing, so it waits for nothing.
 

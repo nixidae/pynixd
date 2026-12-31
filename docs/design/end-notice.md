@@ -1,6 +1,6 @@
 # A rented machine learns that it ends
 
-Status (2026-12-31): a design, reviewed twice, not built. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
+Status (2026-12-31): reviewed twice. Step 1 is built. nixidae/nixidae#2499, nixidae/nixidae#1423, nixidae/nixidae#2140, nixidae/nixidae#2465.
 
 AWS takes a spot machine back when it wants to, and says so two minutes before. This page says what the machine and its controller do in these two minutes,
 and what happens when nobody said anything.
@@ -55,6 +55,7 @@ So a chain of lost outputs repairs itself from the bottom, and what is still the
 - **The client reads why**: `pynixd: aws-arm-big-s3-1a2b is gone, and with it the output of 'engine'; building it again`.
 - The second build does not join the first one: `BuildQueue.enqueue` joins no build that has ended.
 - No goal waits for a build slot while it repairs: the failed build has given its slot back.
+- The failure of the first try does not stop the request. The queue ends a request without `keep-going` at its first failed build, and would cancel the repair.
 
 ### 2. The controller, at the notice
 

@@ -7,7 +7,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import asyncssh
@@ -23,15 +23,20 @@ from pynixd.config import (
     ReverseInitiatorSettings,
     StoreRankingSettings,
 )
+from pynixd.scheduler import Scheduler
 from pynixd.store import DaemonStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from tests._conftest import planner
+from tests._conftest.invariants import Invariant
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.shapes import Shape, expression, said
 from tests.conftest import CLIENT_BIN, NIX_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Collection
+
+    from pynixd.staging import Hold
+    from pynixd_store.store_path import StorePath
 
 log = structlog.get_logger(__name__)
 
@@ -543,3 +548,89 @@ async def test_an_output_the_client_asks_for_is_pulled(tmp_path: Path) -> None:
 
         assert await _valid_on(uri, a)
         assert await _valid_on(uri, b)
+
+
+@contextlib.asynccontextmanager
+async def _one_builder(
+    tmp_path: Path, controller: Server, priv: Path, store_id: str, feature: str
+) -> AsyncIterator[LocalEngineStore]:
+    """A reverse builder that alone offers *feature*, for as long as this lasts. Its store goes with it."""
+    assert controller.reverse_acceptor is not None
+    settings, local = _builder_settings(tmp_path, controller.reverse_acceptor.get_port(), priv, store_id)
+    settings.unix_path = tmp_path / f"{store_id}.sock"
+    assert settings.reverse_initiator is not None
+    settings.reverse_initiator.system_features = [feature]
+    try:
+        async with Server(stores={StoreId("local"): local}, settings=settings):
+            await _wait_for_builder(controller, store_id)
+            yield local
+    finally:
+        rmtree_robust(STORE_PREFIX / store_id)
+
+
+@pytest.mark.allows(
+    Invariant.DIRTY_CONNECTION, reason="the attempt that lost its input is cut while it roots the others on B's builder"
+)
+async def test_an_output_that_goes_with_its_builder_is_built_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docs/design/end-notice.md``: A stays on its builder, which goes away as B needs A. The request builds A on another
+    builder, and B then gets it."""
+    priv, pub = _keypair(tmp_path, "builder")
+    settings, local = _controller_without_local_builds(tmp_path, pub)
+    uri = f"unix://{settings.unix_path}?root={_CONTROLLER_STORE}"
+    expr = """let
+      run = name: feature: script: derivation {
+        inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+        requiredSystemFeatures = [ feature ];
+      };
+      a = run "lost-a" "stage-a" "x=x; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do x=$x$x; done; echo $x > $out";
+    in run "lost-b" "stage-b" "read -r x < ${a}; echo $x > $out"
+    """
+    gone = anyio.Event()
+    replaced = anyio.Event()
+    pull_held = Scheduler._pull_held
+    asked: list[StoreId] = []
+
+    async def pull_after_the_loss(self: Scheduler, hold: Hold, store_id: StoreId, paths: Collection[StorePath]) -> Any:
+        asked.append(store_id)
+        if store_id == "lost-builder-1":
+            gone.set()
+            await replaced.wait()
+        return await pull_held(self, hold, store_id, paths)
+
+    monkeypatch.setattr(Scheduler, "_pull_held", pull_after_the_loss)
+    try:
+        async with (
+            Server(stores={StoreId("local"): local}, settings=settings) as controller,
+            _one_builder(tmp_path, controller, priv, "lost-builder-b", "stage-b"),
+            anyio.create_task_group() as tg,
+        ):
+            built = anyio.Event()
+
+            async def the_first_then_another() -> None:
+                async with _one_builder(tmp_path, controller, priv, "lost-builder-1", "stage-a"):
+                    ready.set()
+                    await gone.wait()
+                while StoreId("lost-builder-1") in controller.stores:
+                    await anyio.sleep(0.05)  # `Server` signals no removed store
+                async with _one_builder(tmp_path, controller, priv, "lost-builder-2", "stage-a"):
+                    replaced.set()
+                    await built.wait()
+
+            ready = anyio.Event()
+            tg.start_soon(the_first_then_another)
+            await ready.wait()
+            rc, stdout, stderr, _both = await run_subproc(
+                [str(NIX_BIN), "build", "--store", uri, "--no-link", "--print-out-paths", "--impure", "--expr", expr],
+                expected_retcode=None,
+            )
+            assert rc == 0, stderr
+            assert "lost-builder-1 went away" in stderr
+            # The build that failed never got this far: the client reads the second one too.
+            assert "on lost-builder-b" in stderr, stderr
+            assert await _valid_on(uri, stdout.strip())
+            built.set()
+    finally:
+        rmtree_robust(_CONTROLLER_STORE)
+    assert "lost-builder-1" in asked

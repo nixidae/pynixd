@@ -49,6 +49,8 @@ class GoalResult:
     #: nothing, and the build that needs them stages them where it runs.
     #: ``docs/design/deferred-inputs.md``, nixidae/nixidae#2022.
     absent: dict[StorePath, DeferredPath] = field(default_factory=dict)
+    #: On a failure: the inputs that went with the builder that held them (:attr:`QueuedBuild.lost_inputs`).
+    lost_inputs: frozenset[StorePath] = frozenset()
 
     def copy(self) -> GoalResult:
         """Return a shallow copy of this GoalResult with independent collections."""
@@ -61,6 +63,7 @@ class GoalResult:
             abandoned=self.abandoned,
             raised=self.raised,
             absent=dict(self.absent),
+            lost_inputs=self.lost_inputs,
         )
 
     def with_dynamic_outputs(self, drv_path: StorePath) -> GoalResult:

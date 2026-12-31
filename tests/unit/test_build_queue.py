@@ -311,6 +311,20 @@ async def test_a_failure_makes_the_rest_of_that_request_unwanted() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("lost", [True, False])
+async def test_a_build_that_lost_its_inputs_does_not_stop_its_request(lost: bool) -> None:
+    """Its goals build the inputs again, and that build is one more of the same request (``docs/design/end-notice.md``)."""
+    queue = BuildQueue()
+    first, second = await _two_builds_of(queue, RequestId(1), options=_options(keep_going=False))
+    if lost:
+        queue.by_id[first].lost_inputs = frozenset({StorePath("/nix/store/11111111111111111111111111111111-a")})
+
+    await queue.fail(first, "gone", BuildResultStatus.TRANSIENT_FAILURE)
+
+    assert queue.nobody_wants(queue.by_id[second]) is not lost
+
+
+@pytest.mark.anyio
 async def test_keep_going_keeps_every_build_of_the_request_wanted() -> None:
     """`--keep-going` is the client saying "build the rest anyway".
 

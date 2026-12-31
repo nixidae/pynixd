@@ -38,10 +38,13 @@ LIBC = "/nix/store/22222222222222222222222222222222-glibc"
 
 
 @pytest.mark.anyio
-async def test_a_lost_deferred_input_fails_the_build_by_name_even_wrapped() -> None:
-    """A task group on the way wraps the error; the build still fails as a failed substitute, not as a crash."""
+@pytest.mark.parametrize("holder", [None, StoreId("aws-1")])
+async def test_a_lost_deferred_input_fails_the_build_by_name_even_wrapped(holder: StoreId | None) -> None:
+    """A task group on the way wraps the error; the build still fails as a failed substitute, not as a crash. The goals
+    build again what a builder held, and not what a cache no longer serves (``docs/design/end-notice.md``)."""
     queue = BuildQueue()
     build = await queued(queue, input_srcs=[INPUT])
+    build.absent_inputs = {StorePath(INPUT): DeferredPath(info(INPUT), (), held_by=holder)}
     builder = FakeStore(StoreId("aws"))
     executor = fake_executor(queue, {builder.store_id: builder})
 
@@ -55,6 +58,7 @@ async def test_a_lost_deferred_input_fails_the_build_by_name_even_wrapped() -> N
     assert result.status == BuildResultStatus.TRANSIENT_FAILURE
     assert "some substitutes for the inputs" in str(result.error_msg)
     assert INPUT in str(result.error_msg)
+    assert build.lost_inputs == ({StorePath(INPUT)} if holder else set())
 
 
 @pytest.mark.anyio

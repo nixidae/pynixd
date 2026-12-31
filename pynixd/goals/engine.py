@@ -719,6 +719,12 @@ class GoalEngine:
                 raise TypeError(f"goal key collision for {key}")
             return goal
 
+    async def forget(self, goal: BuildDerivationGoal) -> None:
+        """The next :meth:`get_build_derivation_goal` for the request of *goal* starts a new one: what this one made is lost."""
+        async with self._lock:
+            for key in [key for key, known in self._goals.items() if known is goal]:
+                del self._goals[key]
+
     async def get_substitute_path_goal(
         self,
         path: StorePath,

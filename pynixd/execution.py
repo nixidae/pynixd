@@ -909,10 +909,20 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """Fail *build* for deferred inputs no import gave, with the words Nix gives a failed substitute.
 
         Not retryable: another store would stage the same path. A client with ``--fallback`` never deferred, and a
-        new request probes again, so an input that went away builds there (``docs/design/deferred-inputs.md``).
+        new request probes again, so an input that went away builds there (``docs/design/deferred-inputs.md``). An input
+        that a builder held is built again by the goals of this request (:attr:`QueuedBuild.lost_inputs`).
         """
-        paths = sorted(str(path) for leaf in unavailable for path in leaf.paths)
-        log.warning("build_inputs_unavailable", build_id=build.build_id, paths=paths)
+        paths = {path for leaf in unavailable for path in leaf.paths}
+        # Before the answer, which wakes the goals that read it.
+        build.lost_inputs = frozenset(
+            path for path in paths if (known := build.absent_inputs.get(path)) is not None and known.held_by is not None
+        )
+        log.warning(
+            "build_inputs_unavailable",
+            build_id=build.build_id,
+            paths=sorted(map(str, paths)),
+            held=len(build.lost_inputs),
+        )
         await build.post_log_and_fanout(LogNext(text=f"pynixd: {unavailable[0]}\n"))
         await self.queue.fail(build.build_id, str(unavailable[0]), BuildResultStatus.TRANSIENT_FAILURE)
         self.trigger()

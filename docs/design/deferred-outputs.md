@@ -129,10 +129,10 @@ rooted until every hold on its store ends. A request lives minutes, so that
 costs disk on a builder that stays up anyway.
 
 A hold on a store that ends (spot notice, crash) loses the output. Staging
-then raises `InputsUnavailable` and the parent fails `TRANSIENT_FAILURE`, as
-a vanished substitute does today. A new request builds the output again; on
-a remembered store (`remembered-store.md`) the builder answers
-`ALREADY_VALID` and nothing builds.
+then raises `InputsUnavailable`, and the goals of the same request build the
+output again and then the parent, three times at most
+([](end-notice.md)). On a remembered store (`remembered-store.md`) the
+builder answers `ALREADY_VALID` and nothing builds.
 
 ### 5. Across requests
 
@@ -165,8 +165,8 @@ User, 2026-12-22: no handicap on the usual paths.
 2. The same build, the client asks for stage A too: stage A is pulled.
 3. Stage B is placed on another store: stage A goes from S through the local
    store to it, and the build succeeds.
-4. S ends between the two stages: stage B fails `TRANSIENT_FAILURE` with the
-   lost path named; a second request builds stage A again.
+4. S ends between the two stages: the request builds stage A again on another
+   store, and stage B passes.
 5. A single remote build that a client asks for: pulled as today, and no
    hold outlives the run.
 6. The provisioner does not end S while it holds a deferred output, and the

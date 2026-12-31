@@ -6,7 +6,7 @@ import dataclasses
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 import anyio
 import structlog
@@ -54,7 +54,7 @@ from .resolution import _nix_drv_name, resolve_derivation, unparse_basic_derivat
 from .results import GoalResult, goal_failure, goal_success
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Set
 
     from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
@@ -123,6 +123,9 @@ def _as_an_error(message: str) -> str:
 
 type InputNode = tuple[str, tuple[str, ...]]
 """An input derivation and the chain to it: what Nix makes one goal for."""
+
+LOST_OUTPUT_TRIES: Final = 3
+"""How often one goal builds again because a builder went away with what it held. The next loss fails the goal."""
 
 
 async def _held_and_valid(engine: GoalEngine, path: StorePath) -> bool:
@@ -755,32 +758,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             BuildDerivationRequest(drv_path=build_drv_path, derivation=basic, build_mode=self.build_mode),
             self._terms,
         )
-        build_goal = await self.engine.get_build_derivation_goal(request)
-        if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
-            build_goal.defer_inputs(absent_inputs)
-        build_goal.wanted(here=not self.deferrable)
-        build_goal.route = self._route
-        build_goal.limits = self._limits
-        async with self._lock:
-            self._build_goal = build_goal
-            subscribers = list(self._subscribers)
-            self._subscribers.clear()
-        for client in subscribers:
-            await build_goal.subscribe(client)
-        # **The order of the request reaches the queue here, and here alone.**
-        # Every root goal prepares beside its siblings, and this is the one
-        # moment that decides which build the queue holds first. The goal
-        # waits for the goals before it, starts the build, and waits for that
-        # build to reach the queue. It does not wait for the build to end, so
-        # the goal after it enqueues while this one builds. Issue nixidae/nixidae#246.
-        await self._wait_for_my_turn()
-        await build_goal.start()
-        await build_goal.wait_until_it_reached_the_queue()
-        self._release_ahead()
-        self._note_that_it_decided()
-        result = await self._timed("build", self.run_child(build_goal))
-        if result.absent and not self.deferrable:
-            result = await self._timed("pull the held outputs", self._bring_here(result, str(build_drv_path)))
+        result = await self._build(request, parsed, inputs)
         self.outcome = Outcome.BUILT if result_succeeded(result.result) else Outcome.FAILED
         if checking and impure and result_succeeded(result.result):
             # `assertPathValidity` (`derivation-goal.cc:417`): an impure output has no realisation to name.
@@ -795,6 +773,106 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         result = await self._under_the_original_id(result, parsed)
         result.result = _only_wanted_outputs(result.result, selected_outputs)
         return result
+
+    async def _build(
+        self, request: BuildDerivationRequest, parsed: Derivation, inputs: list[tuple[InputNode, GoalResult]]
+    ) -> GoalResult:
+        """Build *request*, with its outputs here unless this goal is deferrable.
+
+        A builder can go away with outputs that it held for this request (``docs/design/end-notice.md``). They are built
+        again, :data:`LOST_OUTPUT_TRIES` times: the outputs of this build, or the inputs it was to get from there.
+        """
+        tries = 0
+        while True:
+            absent_inputs = {path: deferred for _, result in inputs for path, deferred in result.absent.items()}
+            build_goal = await self._run_the_build(request, absent_inputs)
+            result = await self._timed("build", self.run_child(build_goal))
+            if lost := result.lost_inputs:
+                # Another request can have started this build, with inputs that are here for this one.
+                holders = {str(absent_inputs[path].held_by) for path in lost if path in absent_inputs} or {"a builder"}
+            elif result.absent and not self.deferrable:
+                brought = await self._timed("pull the held outputs", self._bring_here(result, str(request.drv_path)))
+                if result_succeeded(brought.result):
+                    return brought
+                holders = {str(deferred.held_by) for deferred in result.absent.values()}
+                result = brought
+            else:
+                return result
+            if tries == LOST_OUTPUT_TRIES:
+                return result
+            tries += 1
+            metrics.OUTPUTS_LOST.inc()
+            await self.engine.forget(build_goal)
+            log.warning(
+                "held_outputs_built_again", drv_path=str(request.drv_path), holders=sorted(holders), tries=tries
+            )
+            what = "outputs of" if not lost else "inputs of"
+            await self._say(
+                f"pynixd: {', '.join(sorted(holders))} went away with {what} '{request.drv_path}'; building them again\n"
+            )
+            if lost:
+                inputs = await self._timed("lost inputs", self._bring_the_lost(parsed, inputs, lost))
+                failed = await self._refuse_a_failed_input(
+                    [result for _, result in inputs],
+                    StorePath(str(request.drv_path)),
+                    parsed,
+                    nodes=[node for node, _ in inputs],
+                )
+                if failed is not None:
+                    return failed
+
+    async def _run_the_build(
+        self, request: BuildDerivationRequest, absent_inputs: Mapping[StorePath, DeferredPath]
+    ) -> BuildDerivationGoal:
+        """The goal that builds *request*, with its build on the queue."""
+        build_goal = await self.engine.get_build_derivation_goal(request)
+        if absent_inputs:
+            build_goal.defer_inputs(absent_inputs)
+        build_goal.wanted(here=not self.deferrable)
+        build_goal.route = self._route
+        build_goal.limits = self._limits
+        async with self._lock:
+            self._build_goal = build_goal
+            subscribers = list(self._watchers)
+            self._subscribers.clear()
+        for client in subscribers:
+            await build_goal.subscribe(client)
+        # **The order of the request reaches the queue here, and here alone.**
+        # Every root goal prepares beside its siblings, and this is the one
+        # moment that decides which build the queue holds first. The goal
+        # waits for the goals before it, starts the build, and waits for that
+        # build to reach the queue. It does not wait for the build to end, so
+        # the goal after it enqueues while this one builds. Issue nixidae/nixidae#246.
+        await self._wait_for_my_turn()
+        await build_goal.start()
+        await build_goal.wait_until_it_reached_the_queue()
+        self._release_ahead()
+        self._note_that_it_decided()
+        return build_goal
+
+    async def _bring_the_lost(
+        self, parsed: Derivation, inputs: list[tuple[InputNode, GoalResult]], lost: Set[StorePath]
+    ) -> list[tuple[InputNode, GoalResult]]:
+        """*inputs*, with each one that names a path of *lost* realised again, and this time in the local store."""
+        again: list[tuple[int, EnsureDerivedPathGoal]] = []
+        for index, ((drv_path, _), result) in enumerate(inputs):
+            if lost.isdisjoint(result.absent):
+                continue  # also when another request's build lost them
+            # No dynamic input is ever deferred, so the node is an input derivation, and the goal one output of it.
+            for name in sorted(result.resolved_outputs.keys() & set(parsed.input_drvs[StorePath(drv_path)])):
+                again.append((index, await self._child_goal(StorePath(drv_path), name)))
+        async with self._lock:
+            watchers = list(self._watchers)
+        for _, goal in again:
+            goal.note_a_parent()
+            await goal.subscribe_many(watchers)
+        found = await self.run_child(DependencyGroupGoal(self.engine, [goal for _, goal in again]))
+        fresh = list(inputs)
+        for (index, _), result in zip(again, found, strict=True):
+            # Two outputs of one node: the failure counts.
+            if fresh[index][1] is inputs[index][1] or not result_succeeded(result.result):
+                fresh[index] = (inputs[index][0], result)
+        return fresh
 
     async def _under_the_id_that_pynixd_uses(self, result: GoalResult, parsed: Derivation) -> GoalResult:
         """Give the built outputs the key that the rest of this goal reads.

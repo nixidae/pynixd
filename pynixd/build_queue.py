@@ -207,6 +207,9 @@ class QueuedBuild:
         self.held_outputs: dict[StorePath, DeferredPath] = {}
         """The outputs a remote build left on its builder, and each path of their closure the local store lacks,
         with the builder's info: :attr:`DeferredPath.held_by` names it."""
+        self.lost_inputs: frozenset[StorePath] = frozenset()
+        """The inputs that a builder held for this build and that went with it: the goals build them again
+        (``docs/design/end-notice.md``)."""
         self.substitutes_pending: dict[StoreId, int] = {}
         """The stores whose price counted inputs of unknown substitutability as sent, with :meth:`Substitutes.generation` then."""
         self.unanswered: set[StoreId] = set()
@@ -1465,7 +1468,9 @@ class BuildQueue:
                     )
                     b.answer.set(response)
                     b.close_log_if_unread()
-                    self._note_a_request_that_gave_up(b, response.result.status)
+                    if not b.lost_inputs:
+                        # Else its goals build the inputs again: the request goes on (`docs/design/end-notice.md`).
+                        self._note_a_request_that_gave_up(b, response.result.status)
                     log.info("build_failed", build_id=build_id, error_msg=error_msg)
                     b.trace.ended(Ending.FAILED, status=int(status), error=error_msg)
                     self._release_nested_locked(b)

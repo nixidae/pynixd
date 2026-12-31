@@ -177,6 +177,10 @@ OUTPUTS_DEFERRED = Counter(
     "pynixd_outputs_deferred_total",
     "Outputs of remote builds left on the builder because no goal needed them here (docs/design/deferred-outputs.md)",
 )
+OUTPUTS_LOST = Counter(
+    "pynixd_builds_for_lost_outputs_total",
+    "Times that a request built again because a builder was gone with outputs it held (docs/design/end-notice.md)",
+)
 
 # --- Store Metrics ---
 
