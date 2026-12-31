@@ -9,7 +9,7 @@ The run directory holds:
 - `plan.json`: the scenario resolved to derivations, with each one's declared cost.
 - `builds.jsonl`: one line per target, as it ends.
 - `samples.jsonl`: this host's PSI, memory and load, and pynixd's gauges, at an interval.
-- `trace.jsonl`: pynixd's placement decision and observation for each derivation of the run, when the store database is readable.
+- `trace.jsonl`: pynixd's placement decisions for each derivation of the run, and what it cost, with `--traces-url`.
 - `summary.json`: per phase, the outcomes, the latencies, and each build far from its declared cost.
 
 stdout is `summary.json`. stderr is quiet unless `--verbose`.
@@ -20,8 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import shutil
-import sqlite3
 import statistics
 import sys
 import time
@@ -33,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final, TextIO
 
 import anyio
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see pynixd/default.nix
+import traces
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -45,7 +44,6 @@ PYNIXD_GAUGES: Final = (
     "pynixd_store_build_limit_reason",
     "pynixd_build_queue_size",
 )
-STORE_DB: Final = Path("/nix/var/nix/db/db.sqlite")
 SHORT_OF_DECLARED: Final = 0.5
 """A build that ran under half its declared wall time did not do the declared work."""
 
@@ -325,42 +323,6 @@ async def sample(args: argparse.Namespace, run: Run, stop: anyio.Event) -> None:
                 await stop.wait()
 
 
-def read_trace(db: Path, out: Path, drv_paths: list[str]) -> list[dict[str, Any]]:
-    """pynixd's decision and observation for each derivation of the run, from a copy of the database and its WAL."""
-    copy = out / "storedb"
-    copy.mkdir(exist_ok=True)
-    for suffix in ("", "-wal"):
-        source = db.with_name(db.name + suffix)
-        if source.exists():
-            shutil.copyfile(source, copy / source.name)
-    connection = sqlite3.connect(copy / db.name)
-    connection.row_factory = sqlite3.Row
-    try:
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        if "PynixdPlacementDecision" not in tables:
-            return []
-        rows: list[dict[str, Any]] = []
-        for start in range(0, len(drv_paths), 500):
-            chunk = drv_paths[start : start + 500]
-            marks = ",".join("?" * len(chunk))
-            rows += [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT d.drvPath, d.attempt, d.outcome, d.reason, d.chosenStoreId, d.queuedMs,"
-                    " d.expectedBuildMs, d.decidedAtMs, o.buildMs, o.inputsMs, o.inputsBytes,"
-                    " o.peakMemoryBytes, o.ioWriteBytes, o.memoryStallUs, o.ioStallUs, o.cpuStallUs"
-                    " FROM PynixdPlacementDecision d"
-                    " LEFT JOIN PynixdBuildObservation o ON o.id = d.observationId"
-                    f" WHERE d.drvPath IN ({marks})",  # noqa: S608 -- placeholders only
-                    chunk,
-                )
-            ]
-        return rows
-    finally:
-        connection.close()
-        shutil.rmtree(copy)
-
-
 def quantiles(values: list[float]) -> dict[str, float] | None:
     if not values:
         return None
@@ -423,7 +385,7 @@ def summarize(
             "latency": quantiles([o.latency for o in outcomes if o.latency is not None]),
             "waited": quantiles([o.waited for o in outcomes if o.waited is not None]),
             "build_seconds": quantiles([o.build_seconds for o in outcomes if o.build_seconds is not None]),
-            "pynixd_queued_seconds": quantiles([row["queuedMs"] / 1000 for row in mine.values()]),
+            "pynixd_queued_seconds": quantiles([row["queuedMs"] / 1000 for row in mine.values() if "queuedMs" in row]),
             "machines": machines,
             "stores": stores,
             "off_declared": dict(list(flagged.items())[:20]),
@@ -447,6 +409,8 @@ def summarize(
 async def main(args: argparse.Namespace) -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
+    # Before the run: a wrong path ends it here, not an hour later.
+    token = None if args.traces_token_file is None else args.traces_token_file.read_text().strip()
     run = Run(out=out, verbose=args.verbose)
     concurrency = args.connections
     huggorm.set_pool_size(concurrency + 4)
@@ -491,8 +455,20 @@ async def main(args: argparse.Namespace) -> int:
         if outcome.status == "not-run" and outcome.finished is None:
             run.write(outcome)
     trace: list[dict[str, Any]] = []
-    if local and args.trace_db is not None and args.trace_db.exists():
-        trace = await anyio.to_thread.run_sync(read_trace, args.trace_db, out, list(run.outcomes))
+    if args.traces_url is None:
+        run.say("no --traces-url: no trace.jsonl, and no check of the peak memory")
+    else:
+        built = {drv for drv, outcome in run.outcomes.items() if outcome.status in ("built", "failed")}
+        try:
+            trace, missing = await traces.read(
+                args.traces_url, token, args.traces_service, list(run.outcomes), built, started - 60
+            )
+        except OSError as error:
+            # The run is over and its summary stands without the trace.
+            print(f"no trace: {args.traces_url}: {error}", file=sys.stderr)
+            missing = 0
+        if missing:
+            print(f"{missing} of {len(built)} builds have no trace: is it the right service?", file=sys.stderr)
         with (out / "trace.jsonl").open("w") as log:
             for row in trace:
                 log.write(json.dumps(row) + "\n")
@@ -518,7 +494,9 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-samples", action="store_true", help="take no samples of this host")
     parser.add_argument("--cgroup", type=Path, help="a cgroup to sample beside the host, such as the builds' one")
     parser.add_argument("--metrics-url", help="pynixd's /metrics, for its limit and queue gauges")
-    parser.add_argument("--trace-db", type=Path, default=STORE_DB, help="the store database with pynixd's trace")
+    parser.add_argument("--traces-url", help="the VictoriaTraces that pynixd sends its spans to (tracing.endpoint)")
+    parser.add_argument("--traces-token-file", type=Path, help="a file with the bearer token of --traces-url")
+    parser.add_argument("--traces-service", default="pynixd", help="pynixd's tracing.service_name (default: pynixd)")
     parser.add_argument(
         "--nix-dir", type=Path, default=HERE, help="where plan.nix, scenarios.nix and workloads.nix are"
     )

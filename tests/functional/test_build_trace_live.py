@@ -7,6 +7,7 @@ the Jaeger API, as an agent on dynhetz reads sg1's.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import time
 import uuid
@@ -180,8 +181,12 @@ async def _ask(url: str, query: str, rows: int) -> list[dict[str, str]]:
                 await anyio.sleep(0.2)
 
 
-async def test_the_queries_of_the_guide_answer_from_victoriatraces(tmp_path: Path, traces: str) -> None:
-    """``docs/guides/monitoring.md``: why a build went where it did, and how often each store was left out."""
+async def test_the_queries_of_the_guide_answer_from_victoriatraces(
+    tmp_path: Path, traces: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docs/guides/monitoring.md``: why a build went where it did, and how often each store was left out. And the load
+    test reads its decisions and costs here (``loadtest/traces.py``)."""
+    service = f"pynixd-test-{uuid.uuid4().hex[:8]}"
     root, socket = tmp_path / "store", tmp_path / "pynixd.sock"
     other = _spec("other", tmp_path / "other", last_resort=True)
     async with (
@@ -191,7 +196,7 @@ async def test_the_queries_of_the_guide_answer_from_victoriatraces(tmp_path: Pat
             unix_path=socket,
             ssh_port=None,
             http_port=None,
-            tracing=_tracing(traces, f"pynixd-test-{uuid.uuid4().hex[:8]}"),
+            tracing=_tracing(traces, service),
             placement_trace=PlacementTraceSettings(enabled=True),
         ) as server,
     ):
@@ -213,6 +218,14 @@ async def test_the_queries_of_the_guide_answer_from_victoriatraces(tmp_path: Pat
     assert float(by_store["local"]["finalScore"])
     assert by_store["other"]["reason"] == "last resort, and another store can build it"
     assert "rank" not in by_store["other"]
+
+    monkeypatch.syspath_prepend(Path(__file__).parents[2] / "loadtest")
+    rows, missing = await importlib.import_module("traces").read(traces, None, service, [drv], {drv}, time.time() - 600)
+    assert missing == 0
+    [row] = rows
+    assert (row["drvPath"], row["outcome"], row["chosenStoreId"], row["ending"]) == (drv, "assigned", "local", "built")
+    assert row["queuedMs"] >= 0
+    assert row["buildMs"] >= 0
 
     left_out = await _ask(
         traces,
