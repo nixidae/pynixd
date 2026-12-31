@@ -24,7 +24,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
-from .database import DatabaseBusy
+from .database import DatabaseError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -199,7 +199,7 @@ class WalCheckpointer:
         try:
             # As one of pynixd's writers: they wait for it in their queue, and it does not lose the lock to them.
             writer = await self._writers.acquire(time.monotonic() + _QUEUE_S)
-        except DatabaseBusy:
+        except DatabaseError:
             return True
         try:
             return (await _checkpoint(conn, "RESTART")).busy

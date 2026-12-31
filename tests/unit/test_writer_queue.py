@@ -656,11 +656,43 @@ async def test_a_writer_in_the_queue_writes_nothing_after_the_close(store: Store
             await anyio.sleep(0)
         await store.backend.close()
         go.set()
-    assert (refused, store.rows()) == ([1, 2], [])
+    # The one that waits hears of the close at once, before the holder's next statement.
+    assert (refused, store.rows()) == ([2, 1], [])
     left = [thread for thread in threading.enumerate() if thread not in threads and "nyio" not in thread.name]
     for thread in left:
         await anyio.to_thread.run_sync(thread.join, 10)
     assert not [thread for thread in left if thread.is_alive()]
+
+
+async def test_who_waits_hears_of_the_close_while_a_write_still_runs(store: Store, gates: Gates) -> None:
+    gate = gates.closed["commit"] = threading.Event()
+    heard = anyio.Semaphore(0)
+
+    async def refused(call: Callable[[], Any]) -> None:
+        with pytest.raises(DatabaseError, match="is closed"):
+            await call()
+        heard.release()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(store.add_whole, 1)
+        assert await anyio.to_thread.run_sync(gates.reached.wait, 30)
+        taken = [await store.backend.slots.acquire() for _ in range(store.backend.slots.size - 1)]
+        tg.start_soon(refused, partial(store.add_whole, 2))
+        tg.start_soon(refused, partial(store.add, 3))
+        tg.start_soon(refused, partial(store.db.fetchall, "SELECT x FROM t"))
+        # A leader waits under a shield.
+        tg.start_soon(refused, partial(store.db.nix.is_valid_path, f"/nix/store/{'0' * 32}-x"))
+        while (store.backend.writers.waiting, store.backend.slots.waiting) != (2, 2):
+            await anyio.sleep(0.01)
+        tg.start_soon(store.backend.close)
+        with anyio.fail_after(10):
+            for _ in range(4):
+                await heard.acquire()
+        assert store.backend.writers.in_use == 1, "the write is still in its COMMIT"
+        gate.set()
+        for checkout in taken:
+            store.backend.slots.release(checkout)
+    assert store.rows() == [1]
 
 
 async def test_a_connection_made_during_the_close_is_closed(store: Store, gates: Gates) -> None:

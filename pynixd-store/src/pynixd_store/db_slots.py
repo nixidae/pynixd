@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 import anyio
 import structlog
 
-from .database import DatabaseBusy
+from .database import DatabaseBusy, DatabaseError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -217,6 +217,20 @@ class DatabaseSlots:
         self._queue: dict[Checkout, None] = {}
         self._episode: _Episode | None = None
         self._next_report: asyncio.TimerHandle | None = None
+        self._closed = False
+
+    def close(self) -> None:
+        """Whoever waits for a slot, or asks for one from now on, gets :exc:`DatabaseError`. The holders keep theirs."""
+        if self._closed:
+            return
+        self._closed = True
+        # A slot for each that waits, and not a cancellation: that could hide a `Task.cancel()` of the same moment.
+        for _ in self._queue:
+            self._semaphore.release()
+
+    def refuse_when_closed(self) -> None:
+        if self._closed:
+            raise DatabaseError(f"{self._db_path} is closed")
 
     @property
     def in_use(self) -> int:
@@ -247,6 +261,7 @@ class DatabaseSlots:
         At *until*, on the clock of :func:`time.monotonic`, the wait ends in a :exc:`DatabaseBusy` that names the holders.
         Not a context manager: a second one around each read costs more than all the rest here.
         """
+        self.refuse_when_closed()
         checkout = Checkout(asyncio.current_task(), time.monotonic())
         if self._semaphore.value:
             await self._semaphore.acquire()
@@ -274,6 +289,7 @@ class DatabaseSlots:
         now = time.monotonic()
         try:
             self._dequeue(checkout, now)
+            self.refuse_when_closed()
         except BaseException:
             # The report writes a log line, and a slot must outlive a log that fails.
             self._semaphore.release()
@@ -286,6 +302,7 @@ class DatabaseSlots:
             with anyio.fail_after(max(until - asked, 0.0)):
                 await self._semaphore.acquire()
         except TimeoutError:
+            self.refuse_when_closed()
             holders = ", ".join(f"{who} ({held_s:.1f} s)" for who, held_s in self.holders())
             waited = time.monotonic() - asked
             raise DatabaseBusy(f"no slot of {self._db_path} came free in {waited:.1f} s; held by {holders}") from None

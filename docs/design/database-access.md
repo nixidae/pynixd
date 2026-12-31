@@ -143,14 +143,14 @@ connection, then the write lock. So at most one connection of the pool waits for
 - `TimedConnection.end` closes a connection in a wait that nothing cuts short, see below, and then both slots go back. This ends cause 6.
   BEGIN, COMMIT and ROLLBACK need no such wait of their own: the close is behind them in the queue of the same thread. With only that
   wait uncut, all cancellations of the tests end right.
-- After `close`, who waits for a slot gets an error when its turn comes, and opens no connection: nobody would close it, and its thread
-  keeps the process alive.
+- After `close`, nobody opens a connection: nobody would close it, and its thread keeps the process alive.
 - The roots report of an administrator sends its progress to the client, so it reads on a connection of its own, and not of the pool.
 - `.links` rows go in transactions of 1,000 rows, not 50,000, so that others get in between.
 - The `RESTART` of step 1 takes the writer slot. So it does not fight with pynixd's own writers, and the queue shows it.
 
-**2.2 Limits and reports.** Built: 120 s for a read's slot. Not built: the timer for a slot that is held for long, the label `kind`, and the holders in
-`pynixd state`. `close` gives an error at once to all who wait for a slot. The last flush has 30 s in all, not 30 s for each of three tries; the
+**2.2 Limits and reports.** Built: 120 s for a read's slot, and `close` gives an error at once to all who wait for a slot (`DatabaseSlots.close`).
+Not built: the timer for a slot that is held for long, the label `kind`, and the holders in
+`pynixd state`. The last flush has 30 s in all, not 30 s for each of three tries; the
 rows of nixidae/nixidae#2371 are in it.
 
 **2.3 One call for one statement.** `fetchone`, `fetchall`, `execute` and `insert` of `SqliteSession` are one call to the thread each, not
@@ -283,7 +283,7 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | 9. a leader, for the leader before it and then for its read | that read is over | gives the lock back | the same | 130 s for each. After the first only it gets an error, after the second its batch does | waits to the end: two reads, or both limits |
 | 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | keeps the files | keeps the files | 130 s, then keeps the files | shielded, so this limit is its end |
 | 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock, again after 15 s | the store closes: interrupted, then closed |
-| 12. `close`, for running writes | they are over; who waits for a slot gets an error at once | as 1 | goes on | 30 s, then a warning; systemd ends the process | shielded |
+| 12. `close`, for running writes | they are over; who waits for a slot gets an error at once | as 1 | goes on | no limit: the log names the holder, and systemd ends the process | waits to the end, then goes on |
 | 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all | shielded |
 | 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A shared read, and the question of `one_unit`, end after 130 s | as today |
 | 15. PostgreSQL: a connection of the pool | one comes back | its clean-up gives it back | the same | 30 s, the default of `psycopg_pool` | leaves the queue |

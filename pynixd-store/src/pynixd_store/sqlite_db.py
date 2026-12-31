@@ -794,7 +794,6 @@ class SqliteBackend:
         self.writers = DatabaseSlots(db_path, 1)
         """The queue of this process's writers. SQLite admits one, and has no queue: eight that asked it at once kept every
         connection from the readers, and the one that waited longest could wait on."""
-        self._closed = False
         self._crossings = Crossings(db_path)
         self._shared_locks: FileSharedLocks | None = None
 
@@ -834,10 +833,11 @@ class SqliteBackend:
             self._crossings.add(kind, use, spent.calls, behind=turn.behind, error=error)
 
         try:
-            self._refuse_when_closed()
+            self.slots.refuse_when_closed()
             conn = self._idle_conns.pop() if self._idle_conns else await self._connect()
             conn.begin()
-            self._refuse_when_closed()
+            # Nobody closes a connection that is made after :meth:`close`, and its thread keeps the process alive.
+            self.slots.refuse_when_closed()
             await self._apply_writer_pragmas(conn)
 
             yield conn
@@ -857,11 +857,6 @@ class SqliteBackend:
                     over(until_failed_s, failed)
             if cancelled is not None:
                 raise cancelled
-
-    def _refuse_when_closed(self) -> None:
-        """Nobody closes a connection that is made after :meth:`close`, and its thread keeps the process alive."""
-        if self._closed:
-            raise DatabaseError(f"{self.db_path} is closed")
 
     async def _connect(self) -> TimedConnection:
         uri = database_uri(self.db_path, read_only=self.read_only, immutable=self.immutable)
@@ -1093,10 +1088,17 @@ class SqliteBackend:
         return self._shared_locks
 
     async def close(self) -> None:
-        if self._shared_locks is not None:
-            await self._shared_locks.close()
-        # Each running call ends first. Who has a connection gets :exc:`DatabaseError` for the next one, and so does who waits.
-        self._closed = True
+        # Who waits hears it now. Each running call ends first, and who has a connection gets :exc:`DatabaseError` for the
+        # next one.
+        self.writers.close()
+        self.slots.close()
+        try:
+            if self._shared_locks is not None:
+                await self._shared_locks.close()
+        finally:
+            await self._close_connections()
+
+    async def _close_connections(self) -> None:
         conns = list(self._all_conns)
         self._all_conns.clear()
         self._idle_conns.clear()

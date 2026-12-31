@@ -5,8 +5,11 @@ On dynhetz `AddToStore` of a valid path waited for seconds behind reads that nob
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import time
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -26,6 +29,7 @@ from pynixd.serde import BuildMode, BuildPathsRequest
 from pynixd.serde.auth import Role
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store import db_slots
+from pynixd_store.database import DatabaseBusy, DatabaseError
 from pynixd_store.db_slots import DatabaseSlots
 from tests._conftest.engines import sqlite_store
 from tests._conftest.sqlite import sqlite_backend
@@ -238,6 +242,49 @@ async def test_a_cancelled_waiter_and_a_cancelled_holder_leave_no_slot_taken(slo
         assert (slots.in_use, slots.waiting) == (SIZE, 0)
         holders.cancel_scope.cancel()
     assert await _is_unused(slots)
+
+
+async def test_the_close_answers_all_who_wait_at_once(slots: DatabaseSlots) -> None:
+    """The holders are still at work, and one that waits is shielded, as the leader of a shared read is."""
+    taken = [await slots.acquire() for _ in range(SIZE)]
+    refused = 0
+
+    async def wait(until: float | None, *, shield: bool) -> None:
+        nonlocal refused
+        with anyio.CancelScope(shield=shield), pytest.raises(DatabaseError, match="is closed") as caught:
+            await slots.acquire(until)
+        # A busy database is asked again.
+        assert not isinstance(caught.value, DatabaseBusy)
+        refused += 1
+
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as tg:
+            for shield in (False, True):
+                tg.start_soon(partial(wait, None, shield=shield))
+                tg.start_soon(partial(wait, time.monotonic() + 3600, shield=shield))
+            await anyio.wait_all_tasks_blocked()
+            slots.close()
+            slots.close()
+    assert (refused, slots.waiting, slots.in_use) == (4, 0, SIZE)
+    for checkout in taken:
+        slots.release(checkout)
+    with pytest.raises(DatabaseError, match="is closed"):
+        await slots.acquire()
+    assert (slots.in_use, slots._episode, slots._next_report) == (0, None, None)
+
+
+async def test_a_cancellation_at_the_close_wins(slots: DatabaseSlots) -> None:
+    """`Task.cancel()` comes once, so a caller that saw only the error would go on working."""
+    taken = [await slots.acquire() for _ in range(SIZE)]
+    task = asyncio.create_task(slots.acquire())  # noqa: TID251 -- only `asyncio` calls `Task.cancel()`
+    await anyio.wait_all_tasks_blocked()
+    slots.close()
+    task.cancel()
+    await asyncio.wait({task})
+    assert task.cancelled()
+    for checkout in taken:
+        slots.release(checkout)
+    assert (slots.in_use, slots.waiting) == (0, 0)
 
 
 async def test_a_waiter_cancelled_as_it_gets_the_slot_leaves_none_taken(slots: DatabaseSlots) -> None:
