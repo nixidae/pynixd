@@ -686,7 +686,8 @@ async def stage_into_place(
     real: Path,
     stage: Stage,
     placement: Placement,
-) -> None:
+) -> list[tuple[int, str]]:
+    """The files of *info* from *stage*, checked and in place; the ``.links`` entries they made, with their inodes."""
     path = str(info.path)
     temp = await anyio.to_thread.run_sync(TempDir.create, engine.layout.real_store_dir)
     try:
@@ -707,7 +708,7 @@ async def stage_into_place(
         # From here on a repair has the new files under the old row. The caller goes on with a shield of its own.
         with anyio.CancelScope(shield=placement.repair):
             created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
-            await engine.db.links.record(created)
+        return created
     finally:
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(temp.remove)
@@ -827,7 +828,6 @@ async def add_dump(
                 )
                 async with one_unit(engine, {path: real}, repair=repair):
                     created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
-                    await engine.db.links.record(created)
                     # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
                     if method is Method.NAR and algo == "sha256":
                         nar_hash, nar_size = ca.digest, reader.size
@@ -846,7 +846,7 @@ async def add_dump(
                             provenance=provenance,
                         ),
                     )
-                    await engine.register_valid_paths([info], report, synced=placement.fsync)
+                    await engine.register_valid_paths([info], report, synced=placement.fsync, links=created)
             delete_lock = True
         finally:
             await release_locks([lock], delete=delete_lock)
@@ -929,11 +929,11 @@ def flat(name: str, file: FlatFile, store_dir: str) -> PlacedFile:
 async def add_placed(
     engine: StoreEngine,
     files: Iterable[PlacedFile],
-    register: Callable[[list[Registration], bool], Awaitable[None]],
+    register: Callable[[list[Registration], bool, list[tuple[int, str]]], Awaitable[None]],
 ) -> None:
     """Many files whose paths are known before: one thread call and one transaction. A valid path stays as it is.
 
-    *register* takes the registrations, and whether their files are on the disk.
+    *register* takes the registrations, whether their files are on the disk, and the ``.links`` entries that they made.
     """
     by_path = {file.registration.path: file for file in files}
     valid = {str(path) for path in await engine.query_valid_paths(by_path)}
@@ -962,9 +962,9 @@ async def add_placed(
             return [link for path in placing for link in _move_into_place(by_path[path].staged, real[path], placement)]
 
         async with one_unit(engine, {path: real[path] for path in placing}):
-            await engine.db.links.record(await anyio.to_thread.run_sync(place))
+            links = await anyio.to_thread.run_sync(place)
             if placing:
-                await register([by_path[path].registration for path in placing], placement.fsync)
+                await register([by_path[path].registration for path in placing], placement.fsync, links)
         delete_locks = True
     finally:
         await release_locks(locks, delete=delete_locks)
@@ -1127,7 +1127,7 @@ def _move_into_place(
     staged: Path, real: Path, settings: Placement, named: InlineLinks | None = None
 ) -> list[tuple[int, str]]:
     """Into place, then ``canonicalisePathMetaData``, ``optimisePath``, and with ``fsync-store-paths`` the sync
-    (``local-store.cc:1131``, ``:1293``). The ``.links`` entries it created, for :meth:`LinkTables.record`.
+    (``local-store.cc:1131``, ``:1293``). The ``.links`` entries it created, for the registration.
 
     *named* is what a restore with :attr:`Placement.inline_links_dir` did: its misses are linked by name, unread.
     """

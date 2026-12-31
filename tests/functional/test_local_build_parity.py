@@ -36,6 +36,7 @@ from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.store_layout import StoreLayout
+from pynixd_store.utils import nix32_decode
 from tests._conftest import planner
 from tests._conftest.census import descendants
 from tests._conftest.config import NIX_FLOOR_BIN, NIX_GIT_BIN
@@ -565,6 +566,33 @@ async def test_auto_optimise_store_links_the_outputs_of_a_build(tmp_path: Path) 
         assert here == there, optimise
         expected = (3, True) if optimise else (1, False)
         assert here == {"parity-twins": expected, "parity-twins-dev": expected}, here
+
+
+@pytest.mark.parametrize(("expr", "code"), [(TWINS, 0), (FOD_FLAT, 1)], ids=["built", "wrong-hash"])
+async def test_a_build_registers_its_links_with_its_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expr: str, code: int
+) -> None:
+    """One write transaction for both. An output with the wrong hash is registered before the build fails."""
+    names: list[str] = []
+    run_write = LocalStoreDB.run_write
+
+    async def noted(self: LocalStoreDB, name: str, *args: Any, **kwargs: Any) -> Any:
+        names.append(name)
+        return await run_write(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(LocalStoreDB, "run_write", noted)
+    async with _serve(tmp_path, Side.pynixd, settings={"auto_optimise_store": True}) as (url, root):
+        await run_subproc(
+            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", expr], expected_retcode=code
+        )
+    assert "register_valid_paths" in names
+    assert "LinkTables.record" not in names
+    links = root / "nix/store/.links"
+    entries = {entry.lstat().st_ino: nix32_decode(entry.name) for entry in links.iterdir()}
+    rows = store_rows(root / "nix/var/nix/db/db.sqlite", "SELECT inode, digest FROM PynixdLink")
+    assert {inode: bytes(digest) for inode, digest in rows} == entries
+    content = b"twin\n" if code == 0 else b"flat\n"
+    assert content in {entry.read_bytes() for entry in links.iterdir()}
 
 
 async def test_deferred_optimise_links_the_outputs_after_the_build_answers(

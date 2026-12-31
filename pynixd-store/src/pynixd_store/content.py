@@ -24,7 +24,7 @@ from .drv_parser import read_drv_file
 from .source import CHUNK, gathered, on_a_thread
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -64,6 +64,8 @@ class Placed:
     moved: BucketNar | None = None
     """The object of a repair that has another name than the one before. The registration writes it to the path's row, in
     its own transaction: the row and the hash of the path change together."""
+    links: Sequence[tuple[int, str]] = ()
+    """The ``.links`` entries that the files made, with their inodes."""
 
 
 class Content(Protocol):
@@ -244,8 +246,8 @@ class DiskContent(Attached):
                 auto_optimise=options.auto_optimise,
                 fsync=options.fsync,
             )
-            await add.stage_into_place(engine, info, real, stage, placement)
-            yield Placed(info, synced=placement.fsync)
+            links = await add.stage_into_place(engine, info, real, stage, placement)
+            yield Placed(info, synced=placement.fsync, links=links)
 
     async def publish(self, placed: Placed) -> None:
         del placed

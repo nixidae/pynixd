@@ -1475,6 +1475,7 @@ async def build(
             deferred = [f"{store_dir}/{name}" for name in fresh] if settings.auto_optimise_store else []
             later = bool(deferred) and engine.optimiser is not None
             placed = {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}
+            linked: list[tuple[int, str]] = []
             async with one_unit(engine, placed, repair=repair):
                 if settings.auto_optimise_store and not later:
                     started = time.monotonic()
@@ -1482,9 +1483,7 @@ async def build(
                         linked = await anyio.to_thread.run_sync(
                             _optimise, layout.real_store_dir, layout.links_dir, fresh
                         )
-                    times.optimise_walk_ms = ms_since(started)
-                    await engine.db.links.record(linked)
-                    times.optimise_ms = ms_since(started)
+                    times.optimise_ms = times.optimise_walk_ms = ms_since(started)
                     times.optimise_backend = native.backend()
                 started = time.monotonic()
                 import_settings = await engine.settings()
@@ -1513,11 +1512,13 @@ async def build(
                 )
                 times.check_ms = ms_since(started)
                 if failure is not None:
-                    await engine.register_valid_paths(collected.early, synced=synced)
+                    await engine.register_valid_paths(collected.early, synced=synced, links=linked)
                     return LocalBuildResult(failure.status, failure.message, start, stop, output_times=times)
                 started = time.monotonic()
                 queued = deferred if later else []
-                await engine.register_valid_paths(collected.infos.values(), optimise=queued, synced=synced)
+                await engine.register_valid_paths(
+                    collected.infos.values(), optimise=queued, synced=synced, links=linked
+                )
                 times.register_ms = ms_since(started)
         finally:
             await release_locks(collected.locks, delete=True)

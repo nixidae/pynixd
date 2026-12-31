@@ -74,8 +74,11 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
         yield data[start : start + 4096]
 
 
-def _tree(at: Path) -> bytes:
+def _tree(at: Path, *, files: int = 0) -> bytes:
+    """The NAR of a tree with two files and a symlink, and *files* more files that differ."""
     at.mkdir()
+    for number in range(files):
+        (at / f"more-{number}").write_bytes(b"%d" % number * 500)
     (at / "bin").mkdir()
     (at / "bin" / "tool").write_bytes(b"#!/bin/sh\n" * 500)
     (at / "bin" / "tool").chmod(0o555)

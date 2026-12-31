@@ -64,7 +64,8 @@ class OutputTimes(WireModel):
     threads: int = WireField(default=0, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
     """What :func:`pynixd_store.native.threads` gave the parallel steps."""
     optimise_walk_ms: int = WireField(default=0, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
-    """The part of :attr:`optimise_ms` that links the files; the rest records the links in the database."""
+    """The part of :attr:`optimise_ms` that links the files. A builder that writes the links to its database on their own
+    counts that in the rest."""
     canonicalise_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
     refscan_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
     nar_hash_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])

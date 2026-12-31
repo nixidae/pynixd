@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28. Steps 1, 2 and 3 are built. 4 is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1 to 4 are built.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -191,8 +191,45 @@ SQLite worked for 1.8 ms of it. The writers of statistics held it for 1,001 s of
 
 ### Step 4: the `.links` rows in the registration
 
-One add makes two write transactions: its `.links` rows, then its registration. They become one. It is a step of its own because it was not
-built yet, and because an error in the `.links` rows is only logged today and would then end the add.
+Status: built. An add made two write transactions: its `.links` rows, then its registration. They are one, so an add asks for the
+turn to write once. On dynhetz, writers waited 60 s of 650 s behind `LinkTables.record`.
+
+exists: `nix_tables.register_valid_paths`, which takes `optimise`, `unsynced` and `moved` into its transaction already. `links` is one more.
+
+| part | change |
+| --- | --- |
+| `LinkTables.beside(links)` | new: the rows of *links* that go into the registration, at most 1,000. What is more, it writes first, each 1,000 rows in a transaction of their own, as `record` does |
+| `register_valid_paths(..., links=rows)` | writes them in its transaction, after the paths |
+| `engine._register`, `engine.register_valid_paths` | hand *links* down |
+| `stage_into_place` | returns the entries it made, and `add_to_store` registers them |
+| `add_dump`, `add_placed`, the output of a build | the same |
+| `LinkTables.record` | stays, for the optimiser, `optimise` and the collector |
+
+**When the registration fails.** Its rows are gone with it. The entries in `.links` are there, with no row, and the collector lists
+`.links` for an inode that has none. The same holds for each error or cancellation between the placement and the commit. The next add
+of the same file finds the entry, so it does not count it as new and writes no row either.
+
+**When the rows fail.** For `record` that is a line in the log. In the registration it is the end of the add. The statement is an upsert with no
+foreign key, on a table that `usable` has seen. What is left are errors that also refuse the registration: a full disk, a lost server, a
+lost lease. Damage to this one table alone would also end each add: a database that is damaged needs repair, and an add that goes on
+hides it. On PostgreSQL there is one more, a deadlock with `LinkTables.forget`, when both have two inodes in another order. So `_rows`
+sorts by inode.
+
+**How long the writer is held.** 1,000 upserts into a table of 3.5 million rows take 1.1 ms when the inodes are new and rise, as btrfs
+gives them, and 107 ms when they are random. That is the work `record` had, in one turn and not in two.
+
+**Refused:** `execute_soon` for these rows. One add makes one statement. While 30 clients add, the queue gets one turn in 31, so it is full
+after 1,000 paths and drops the rest. Each dropped row costs a later collection a listing of `.links`.
+
+| test | planted fault |
+| --- | --- |
+| an add of a NAR, a dump, many files, and an inline build: one write transaction each, and a row for each entry | the rows are written by `record` |
+| 25 entries with a limit of 10: three transactions, the last with the registration | all in one |
+| rows that fail before the registration: the add goes on | the error goes up |
+| the registration is refused, or its rows are: no row, no path, no file | |
+| a client leaves while the rows before the registration wait: a new path is gone, a repaired one gets its row | |
+| a repair of a path writes its new entries | |
+| a store whose own tables are not usable: the add goes on | no question for `usable` |
 
 ### Step 5: one call for one statement of a write
 

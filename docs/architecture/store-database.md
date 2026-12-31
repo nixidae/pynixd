@@ -324,7 +324,8 @@ Which entry of `/nix/store/.links` a file belongs to.
 - **Why this shape:** the key is the inode, the number that the disk gives a file: the collector has nothing
   else in its hand. The name of the entry is 32 bytes, not text, because there are millions of rows. No
   device number is in it, because btrfs gives each subvolume its own.
-- **Written** when pynixd links a file, and when a collector had to list `.links`.
+- **Written** when pynixd links a file, and when a collector had to list `.links`. The rows of a new path are in
+  the transaction that makes the path valid. Of more than 1,000 rows, the first ones go before it.
 - **Read** by the collector. Nix changes `.links` without this table, so each reader looks at the disk too.
 - **A lost row** costs one listing of `.links`.
 - **Pruned** when the entry is deleted.

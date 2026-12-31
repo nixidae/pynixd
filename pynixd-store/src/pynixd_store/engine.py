@@ -565,7 +565,7 @@ class StoreEngine:
                 # The readers of a bucket see a published path, valid or not.
                 with anyio.CancelScope(shield=not self.keeps_files):
                     moved = None if placed.moved is None else {str(placed.info.path): placed.moved}
-                    await self._register(registrations, synced=placed.synced, moved=moved)
+                    await self._register(registrations, synced=placed.synced, moved=moved, links=placed.links)
 
     async def import_nar(
         self,
@@ -663,6 +663,7 @@ class StoreEngine:
         *,
         optimise: Sequence[str] = (),
         synced: bool = False,
+        links: Sequence[tuple[int, str]] = (),
     ) -> None:
         """Make *infos* valid in Nix's own tables, as ``LocalStore::registerValidPaths`` does.
 
@@ -677,10 +678,13 @@ class StoreEngine:
 
         *synced* says that the caller has the files on the disk. It decided that before it moved them: a step of
         :attr:`background_sync` can fail in between, which changes the answer for the next path.
+
+        *links* has each ``.links`` entry that their files made, with its inode.
         """
         infos = list(infos)
         await self._register_lower_first(infos)
-        await self._register(await self.prepare_registrations(infos, report, read), optimise, synced=synced)
+        registrations = await self.prepare_registrations(infos, report, read)
+        await self._register(registrations, optimise, synced=synced, links=links)
 
     async def _register_lower_first(self, infos: list[ValidPathInfo]) -> None:
         """Copy up the lower store's info of each of *infos* it holds and this store does not."""
@@ -720,7 +724,13 @@ class StoreEngine:
         """Make the staged *files* valid, in one registration. The caller roots them."""
         if not self.keeps_files:
             raise NoFiles(f"store {self._name} keeps no files on this machine, so it takes no placed files: only a NAR")
-        await add.add_placed(self, files, lambda registrations, synced: self._register(registrations, synced=synced))
+
+        async def register_all(
+            registrations: list[register.Registration], synced: bool, links: Sequence[tuple[int, str]]
+        ) -> None:
+            await self._register(registrations, synced=synced, links=links)
+
+        await add.add_placed(self, files, register_all)
 
     async def sync_files(self) -> None:
         """``syncfs`` on the store's file system. An :exc:`OSError` also ends :attr:`background_sync`.
@@ -745,11 +755,12 @@ class StoreEngine:
         *,
         synced: bool,
         moved: Mapping[str, BucketNar] | None = None,
+        links: Sequence[tuple[int, str]] = (),
     ) -> None:
         settings = await self.settings()
         # With `fsync-metadata = false` a crash can damage the database itself, so no row in it proves anything.
-        rows = not synced and self.keeps_files and settings.fsync_metadata
-        unsynced = [registration.path for registration in registrations] if rows else []
+        remembered = not synced and self.keeps_files and settings.fsync_metadata
+        unsynced = [registration.path for registration in registrations] if remembered else []
         if unsynced and not self.db.unsynced.usable:
             # Nothing would remember them, so they are on the disk before their row.
             await self.sync_files()
@@ -765,7 +776,8 @@ class StoreEngine:
                 self.optimiser.wake()
             self.db.drv_hashes.note(register.remember_hashes(registrations))
 
-        await self.db.nix.register_valid_paths(registrations, optimise, unsynced, committed, moved)
+        rows = await self.db.links.beside(links)
+        await self.db.nix.register_valid_paths(registrations, optimise, unsynced, committed, moved, rows)
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> None:
         """``LocalStore::addSignatures`` (``local-store.cc:1583``): merge *sigs* into the path's signature set.

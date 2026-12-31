@@ -43,7 +43,7 @@ class OptimiseStats:
     files_linked: int = 0
     bytes_freed: int = 0
     created: list[tuple[int, str]] = field(default_factory=list)
-    """``(inode, name)`` of each ``.links`` entry this run created, for :meth:`LinkTables.record`."""
+    """``(inode, name)`` of each ``.links`` entry this run created: a row each of :class:`LinkTables`."""
 
 
 # `SizeUnit` suffixes (`util.hh:130`): `Base` and `Kilo` both render as `K`.

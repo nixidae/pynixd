@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import pytest
 
-from pynixd_store import engine as engine_module, native, nix_tables, register
+from pynixd_store import engine as engine_module, links_tables, native, nix_tables, register
 from pynixd_store.add import add_dump, delete_path
 from pynixd_store.background_sync import BackgroundSync
 from pynixd_store.content_address import Method
@@ -203,14 +203,22 @@ async def test_a_cancel_during_registration_keeps_the_row_and_the_files(
     assert changed == [str(PATH)]
 
 
-async def test_a_client_that_leaves_while_its_write_waits_for_its_turn_leaves_nothing(tmp_path: Path) -> None:
-    """It kept the lock of its path until its turn came, for up to five minutes."""
+@pytest.mark.parametrize("links", [False, True])
+async def test_a_client_that_leaves_while_its_write_waits_for_its_turn_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, links: bool
+) -> None:
+    """It kept the lock of its path until its turn came, for up to five minutes.
+
+    With links, the write that waits is that of the entries for which the registration has no room.
+    """
+    monkeypatch.setattr(links_tables, "_TRANSACTION_ROWS", 1)
     nar = _tree(tmp_path / "src")
     async with _engine(tmp_path / "root") as engine:
         backend = sqlite_backend(engine.db)
         turn = await backend.writers.acquire()
         async with anyio.create_task_group() as tg:
-            tg.start_soon(partial(engine.add_to_store, _info(nar), Nar(Pieces(_pieces(nar))), repair=False))
+            add = partial(engine.add_to_store, _info(nar), repair=False, auto_optimise=links)
+            tg.start_soon(add, Nar(Pieces(_pieces(nar))))
             while not backend.writers.waiting:
                 await anyio.sleep(0.01)
             assert os.path.lexists(engine.layout.real_path(PATH))
@@ -225,11 +233,15 @@ async def test_a_client_that_leaves_while_its_write_waits_for_its_turn_leaves_no
 
 
 @pytest.mark.parametrize("way", ["nar", "links", "dump"])
-async def test_a_repair_whose_client_leaves_gets_its_row(tmp_path: Path, way: str) -> None:
+async def test_a_repair_whose_client_leaves_gets_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
     """The path is valid, so its new files stay. Without the new row they stood under the hash of the old ones.
 
-    With links, the first write that waits after the files are in place is that of the links.
+    With links, the first write that waits after the files are in place is that of the entries for which the
+    registration has no room.
     """
+    monkeypatch.setattr(links_tables, "_TRANSACTION_ROWS", 1)
     dump = way == "dump"
     nar = _tree(tmp_path / "src")
     data = b"x" * 1000
