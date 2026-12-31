@@ -31,6 +31,7 @@ from pynixd.store.s3_upload import MIN_PART, Uploaded
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.source import Pieces
+from tests._conftest.engines import write_path_use
 from tests._conftest.invariants import CUT_SHORT_READ
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.s3_bucket import S3Server, s3_bucket
@@ -295,7 +296,7 @@ async def test_a_stable_store_keeps_its_paths_out_of_the_bucket(lab: _Lab) -> No
 
 
 async def _access(local: ServedLocalStore, path: str) -> object:
-    await local.db.flush_references()
+    await write_path_use(local.db)
     row = await local.db.fetchone(f"SELECT lastReferencedAt FROM {PATH_ACCESS_TABLE} WHERE path = ?", (path,))
     return None if row is None else row[0]
 

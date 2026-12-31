@@ -80,7 +80,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import DerivationIdentity
     from pynixd_store.builder.settings import BuildSettings
     from pynixd_store.drv_parser import Derivation
-    from pynixd_store.local_store_db import MarkKind
+    from pynixd_store.path_use import MarkKind
 
     from .allocator import Monitor
     from .build_queue import BuildQueue, QueuedBuild
@@ -832,7 +832,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build.assigned_store_id = store.store_id
         # The decision is the use-event for the closure: queue the
         # derivation plus the inputs its request names as build seeds.
-        # Synchronous queueing only -- the flush expands and writes on
+        # Synchronous queueing only -- `PathUse` expands and writes on
         # its own schedule -- so recording never slows the build start.
         # Issue #65.
         marks = self._marks()

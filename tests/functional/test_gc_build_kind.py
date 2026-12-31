@@ -22,6 +22,7 @@ from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.store import local_store_for
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
+from tests._conftest.engines import write_path_use
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 STALE_AGE = 7200
@@ -77,7 +78,7 @@ async def test_build_seeds_freshen_the_closure_they_name(tmp_path: Path) -> None
         db = getattr(server.ctx.local_store, "db", None)
         assert db is not None
         db.mark_paths([compiler], kind="build")
-        await db.flush_references()
+        await write_path_use(db)
 
         resp = await Collector(server.ctx).run(PynixdGCAction.DRY_RUN)
 

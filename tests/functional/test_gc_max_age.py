@@ -32,14 +32,13 @@ from pynixd.store import Store, local_store_for
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.engine import StoreEngine
+from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.postgres_db import PostgresBackend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
-
-    from pynixd_store.local_store_db import LocalStoreDB
 
 STALE_AGE = 7200
 """How old the stale rows claim to be. Older than `gc_max_age` below."""
@@ -97,7 +96,7 @@ async def _valid(store_path: Path) -> set[str]:
 async def _backdate(store_path: Path, paths: set[str], age: int) -> None:
     """Claim pynixd last saw *paths* `age` seconds ago.
 
-    The tracker writes these rows in production (`flush_references`); the
+    The tracker writes these rows in production (`PathUse`); the
     test writes them directly, because the rule under test is the planner,
     and waiting out the age would make the suite wait hours. `INSERT OR
     REPLACE`, because a row may already exist from the setup above.
@@ -171,16 +170,16 @@ async def _pynixd(lab: _Lab) -> AsyncIterator[Server]:
 def _freeze_tracker(server: Server) -> None:
     """Stop the reference tracker for the test.
 
-    The planner reads `PynixdPathAccess`, and the tracker's flush loop would
-    rewrite the backdated rows the next time it fires. The tracker has its
-    own tests (`test_path_access`); here only the planner is under test.
+    The planner reads `PynixdPathAccess`, and the tracker would rewrite the
+    backdated rows. It has its own tests (`test_path_use`); here only the
+    planner is under test.
     Cancelled before any operation runs, so the final flush of `close`
     finds nothing pending and writes nothing.
     """
     db = getattr(server.ctx.local_store, "db", None)
-    scope = getattr(db, "flush_scope", None)
-    if scope is not None:
-        scope.cancel()
+    assert isinstance(db, LocalStoreDB)
+    assert db.flush_scope is not None, "else the tracker goes on, and nobody notices"
+    db.flush_scope.cancel()
 
 
 async def _lab(tmp_path: Path) -> _Lab:

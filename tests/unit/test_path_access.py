@@ -4,11 +4,7 @@ The user's design: `registrationTime` is an otherwise unused column, so
 refreshing it on every reference turns stock `nix-collect-garbage
 --delete-older-than` into an LRU collector for free.
 
-None of it ran. `mark_path` and `mark_paths` had no caller in any project of
-this repository, so `pending_references` was always empty,
-`flush_references` returned at its first line, and the background task woke
-every five seconds to do nothing at all. `EngineStore.execute` is the caller
-that was missing.
+`EngineStore.execute` marks the paths of each request.
 
 `PynixdPathAccess` is the second half. `registrationTime` says "when this
 path entered the store", and `nix path-info --json` reports it as that, so
@@ -39,11 +35,12 @@ from pynixd.serde import (
     StorePath,
 )
 from pynixd.store.marks import _path_field_names, referenced_paths
-from pynixd_store import local_store_db, sqlite_db, write_lock
+from pynixd_store import local_store_db, path_use, sqlite_db, write_lock
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.sqlite_db import SqliteBackend
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.engines import write_path_use
 from tests._conftest.sqlite import sqlite_backend
 
 if TYPE_CHECKING:
@@ -214,7 +211,7 @@ class TestFlushingTheReferences:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
 
             assert set(await _access_times(db)) == {HELLO, LIBC}
 
@@ -229,27 +226,27 @@ class TestFlushingTheReferences:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
 
             assert all(t == 0 for t in (await _registration_times(db)).values())
 
     async def test_marking_nothing_writes_nothing(self, tmp_path: Path) -> None:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
-            await db.flush_references()
+            await write_path_use(db)
             assert await _access_times(db) == {}
 
     async def test_a_second_reference_moves_the_time_forward(self, tmp_path: Path) -> None:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
             async with sqlite_backend(db).acquire_conn() as conn:
                 await conn.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = 1")
                 await conn.commit()
 
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
 
             assert all(t > 1 for t in (await _access_times(db)).values())
 
@@ -258,7 +255,7 @@ class TestFlushingTheReferences:
     ) -> None:
         """By path, each transaction changes pages all over the table, and the next one changes them again."""
         _store_with_a_closure(tmp_path)
-        monkeypatch.setattr(local_store_db, "_TOUCH_CHUNK", 1)
+        monkeypatch.setattr(path_use, "_ROWS", 1)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             async with db.backend.transaction("test") as session:
                 await session.executemany(f"INSERT INTO {PATH_ACCESS_TABLE} VALUES (?, 1)", [(LIBC,), (HELLO,)])
@@ -268,7 +265,7 @@ class TestFlushingTheReferences:
                 )
 
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
 
             assert await db.fetchall("SELECT path FROM Written ORDER BY rowid") == [(LIBC,), (HELLO,)]
 
@@ -276,8 +273,8 @@ class TestFlushingTheReferences:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([HELLO, LIBC])
-            await db.flush_references()
-            assert db.pending_references == set()
+            await write_path_use(db)
+            assert not db.path_use.waiting
 
     async def test_a_derivation_seed_stops_at_the_boundary(self, tmp_path: Path) -> None:
         """A pushed derivation refreshes its head, never its build closure.
@@ -306,7 +303,7 @@ class TestFlushingTheReferences:
             conn.execute("INSERT INTO Refs (referrer, reference) VALUES (1, 2)")
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(drv)
-            await db.flush_references()
+            await write_path_use(db)
 
             assert set(await _access_times(db)) == {drv}
 
@@ -326,7 +323,7 @@ class TestExpandingClosuresByKind:
         _store_with_a_drv(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([DRV], kind="build")
-            await db.flush_references()
+            await write_path_use(db)
 
             assert set(await _access_times(db)) == {DRV, HELLO, LIBC}
 
@@ -334,7 +331,7 @@ class TestExpandingClosuresByKind:
         _store_with_a_drv(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([DRV])
-            await db.flush_references()
+            await write_path_use(db)
 
             assert set(await _access_times(db)) == {DRV}
 
@@ -343,13 +340,13 @@ class TestExpandingClosuresByKind:
         _store_with_a_drv(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([HELLO])
-            await db.flush_references()
+            await write_path_use(db)
             runtime = set(await _access_times(db))
             async with sqlite_backend(db).acquire_conn() as conn:
                 await conn.execute(f"DELETE FROM {PATH_ACCESS_TABLE}")
                 await conn.commit()
             db.mark_paths([HELLO], kind="build")
-            await db.flush_references()
+            await write_path_use(db)
             build = set(await _access_times(db))
 
         assert runtime == build == {HELLO, LIBC}
@@ -358,7 +355,7 @@ class TestExpandingClosuresByKind:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([GONE], kind="build")
-            await db.flush_references()
+            await write_path_use(db)
 
             assert await _access_times(db) == {}
 
@@ -367,17 +364,16 @@ class TestExpandingClosuresByKind:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([HELLO])
             db.mark_paths([LIBC], kind="build")
-            await db.flush_references()
+            await write_path_use(db)
 
-            assert db.pending_references == set()
-            assert db.pending_build_references == set()
+            assert not db.path_use.waiting
             assert set(await _access_times(db)) == {HELLO, LIBC}
 
     async def test_a_collected_path_leaves_the_table(self, tmp_path: Path) -> None:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_paths([HELLO])
-            await db.flush_references()
+            await write_path_use(db)
             async with sqlite_backend(db).acquire_conn() as conn:
                 await conn.execute("DELETE FROM ValidPaths WHERE path = ?", (HELLO,))
                 await conn.execute("DELETE FROM ValidPaths WHERE path = ?", (LIBC,))
@@ -388,69 +384,35 @@ class TestExpandingClosuresByKind:
 
 
 @pytest.mark.anyio
-class TestFlushingUnderContention:
-    """A locked database delays the flush; it never kills the pool.
+class TestWritingUnderContention:
+    """A locked database delays the times; it never closes the pool.
 
-    Production taught this: a flush that hit `database is locked` closed
-    the whole pool, and every fast path errored until a restart. Contention
-    with the daemon is normal on a busy store, so the flush re-queues and
-    retries, and the pool outlives any single flush.
+    A flush that hit `database is locked` once closed the whole pool, and every
+    fast path errored until a restart.
     """
 
-    async def test_a_locked_flush_retries_and_keeps_the_pool(
+    async def test_a_round_that_fails_keeps_the_paths_and_the_pool(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
-            calls = 0
-            real = SqliteBackend.acquire_conn
 
             @asynccontextmanager
-            async def flaky(self: SqliteBackend, *wait: Any, **turn: Any) -> AsyncIterator[aiosqlite.Connection]:
-                nonlocal calls
-                calls += 1
-                if calls <= 2:
-                    raise sqlite3.OperationalError("database is locked")
-                async with real(self, *wait, **turn) as conn:
-                    yield conn
-
-            monkeypatch.setattr(SqliteBackend, "acquire_conn", flaky)
-            db.flush_retry_seconds = 0.0
-            db.mark_path(HELLO)
-            await db.flush_references()
-
-            # The third attempt reads on one connection, gives it back, and writes on another.
-            assert calls == 4
-            assert db.active
-            assert set(await _access_times(db)) == {HELLO, LIBC}
-
-    async def test_a_hopeless_flush_requeues_and_surrenders_loudly(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Three strikes: the marks go back, the pool stays, the error logs."""
-        db_path = _store_with_a_closure(tmp_path)
-        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
-            calls = 0
-
-            @asynccontextmanager
-            async def always_locked(self: SqliteBackend, *_: Any, **__: Any) -> AsyncIterator[aiosqlite.Connection]:
-                nonlocal calls
-                calls += 1
+            async def locked(self: SqliteBackend, *_: Any, **__: Any) -> AsyncIterator[aiosqlite.Connection]:
                 raise sqlite3.OperationalError("database is locked")
                 yield
 
-            monkeypatch.setattr(SqliteBackend, "acquire_conn", always_locked)
-            db.flush_retry_seconds = 0.0
             db.mark_path(HELLO)
-            await db.flush_references()
-
-            assert calls == 3
+            with monkeypatch.context() as patch:
+                patch.setattr(SqliteBackend, "acquire_conn", locked)
+                await write_path_use(db)
             assert db.active
-            assert db.pending_references == {HELLO}
-            # The mock still fails every acquire, so read past it: nothing
-            # was written in three attempts.
-            with closing(sqlite3.connect(db_path)) as conn:
-                assert conn.execute(f"SELECT * FROM {PATH_ACCESS_TABLE}").fetchall() == []
+            assert db.path_use.pending["runtime"] == {HELLO}
+            assert await _access_times(db) == {}
+
+            await write_path_use(db)
+            assert not db.path_use.waiting
+            assert set(await _access_times(db)) == {HELLO, LIBC}
 
 
 @pytest.mark.anyio
@@ -459,7 +421,7 @@ class TestAskingTheTable:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
             async with sqlite_backend(db).acquire_conn() as conn:
                 await conn.execute(
                     f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = ? WHERE path = ?",
@@ -505,7 +467,7 @@ class TestAskingTheTable:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
             async with sqlite_backend(db).acquire_conn() as conn:
                 await conn.executemany(f"INSERT INTO {PATH_ACCESS_TABLE} VALUES (?, 1)", [(path,) for path in gone])
                 await conn.commit()
@@ -524,7 +486,7 @@ class TestAskingTheTable:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
             prune = db.sql.path_access.prune
             assert prune is not None
             async with db.backend.transaction("test") as session:
@@ -535,7 +497,7 @@ class TestAskingTheTable:
         _store_with_a_closure(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.mark_path(HELLO)
-            await db.flush_references()
+            await write_path_use(db)
             assert await db.prune_path_access() == 0
 
     async def test_a_path_without_a_row_falls_back_to_registration_time(self, tmp_path: Path) -> None:

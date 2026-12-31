@@ -26,7 +26,7 @@ class PathAccessSql:
     every other writer out. 1000 paths that were not in memory held it for 5.8 s on dynhetz's disk, and 1.5 s after
     this. A time in the future, from a clock that was wrong, is outdated too."""
     touch: str
-    """The touched paths, and only them: the flush expands each queued seed
+    """The touched paths, and only them: a round of ``PathUse`` expands each used path
     over its closure first, so this writes the union. Unmarked paths
     resolve their age from ``registrationTime``, so nothing needs the
     closure's testimony twice."""

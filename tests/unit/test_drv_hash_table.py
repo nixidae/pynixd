@@ -438,12 +438,12 @@ async def test_a_clean_stop_writes_all(store_db: LocalStoreDB, monkeypatch: pyte
     assert written == [95]
 
 
-async def test_the_flush_loop_writes_with_no_reference_to_write(store_db: LocalStoreDB) -> None:
+async def test_the_loop_writes_what_was_noted(store_db: LocalStoreDB) -> None:
     paths = await _valid(store_db, range(3))
     _keep(paths)
     store_db.reference_flush_interval = 0.01
     async with anyio.create_task_group() as group:
-        group.start_soon(store_db.flush_loop)
+        group.start_soon(store_db._write_drv_hashes)
         store_db.drv_hashes.note(paths)
         with anyio.fail_after(10):
             while store_db.drv_hashes._pending:  # noqa: ASYNC110 -- the set tells nobody

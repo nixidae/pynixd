@@ -4,15 +4,8 @@ A caller reads with :meth:`fetchone` and :meth:`fetchall`, and writes with :meth
 :meth:`executemany` and :meth:`run_write`. None of them hands out the connection of the writes. The backend
 (:class:`sqlite_db.SqliteBackend`) holds the connections; no driver is imported here.
 
-Reference updates are batched writes into pynixd's own access table:
-heads only, never closures. Marking one path used to touch its whole
-transitive closure -- tens of thousands of rows in one write transaction
-against the daemon's own database, every few seconds -- for paths nobody
-observed. A row now means exactly "named in traffic"; anything untouched
-resolves its age from ``registrationTime`` instead. The access tracker never
-writes Nix's own tables: not even ``registrationTime``, which Nix writes once at
-registration and ``nix path-info`` reports as the entry age. The one writer of
-Nix's tables is ``store/register.py``, in an engine that writes.
+The one writer of Nix's own tables is ``store/register.py``, in an engine that writes. The times of last use go to a
+table of pynixd's (:mod:`path_use`).
 
 If the database can't be opened (permissions, missing file, wrong schema),
 logs a warning and becomes unavailable — callers fall back to the daemon.
@@ -31,9 +24,7 @@ import os
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from functools import partial
-from itertools import batched
-from typing import TYPE_CHECKING, Any, Final, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Self
 
 import anyio
 import anyio.to_thread
@@ -41,13 +32,14 @@ import structlog
 
 from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
-from .database import READS_AT_ONCE, Backend, DatabaseBusy, DatabaseError, Params, Row, Session
+from .database import READS_AT_ONCE, Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState, apply_migrations
 from .drv_hash_table import CLOSING_S, DrvHashTable
 from .held_by_tables import HeldByTables
 from .links_tables import LinkTables
 from .nix_tables import NixTables
 from .optimise_queue_tables import OptimiseQueueTables
+from .path_use import PathUse
 from .soon_writes import SoonWrites
 from .sql import SQLITE
 from .sqlite_db import SQLITE_DEFAULTS, SqliteBackend, SqliteConnections, SyncReader as SyncReader
@@ -67,20 +59,12 @@ if TYPE_CHECKING:
     from .background import Background
     from .database import SyncSession, Write
     from .db_slots import DatabaseSlots
+    from .path_use import MarkKind
     from .root_labels import LabeledRoot
     from .sql import Statements
 
 log = structlog.get_logger(__name__)
 
-_TOUCH_CHUNK: Final = 200
-"""The paths :meth:`LocalStoreDB.flush_references` touches in one transaction."""
-_OUTDATED_CHUNK: Final = 5_000
-"""The paths it asks about at once, with no lock held."""
-TOUCH_RESOLUTION_S: Final = 300
-"""How old the access time of a used path may get before a flush writes it again (:attr:`LocalStoreDB.touch_resolution_s`).
-
-A client that builds names the same closure in every flush. With a write per flush, dynhetz wrote each page of the table
-32 times in 25 s: 70 to 90 % of all it wrote to the database."""
 _PRUNE_CHUNK: Final = 100
 """The rows :meth:`LocalStoreDB.prune_path_access` deletes in one transaction. 500 held the lock for up to 2 s on
 dynhetz's disk, and 100 for up to 0.14 s."""
@@ -88,23 +72,11 @@ _PRUNE_PAUSE_S: Final = 0.1
 """Between two of them. A writer that waits for the lock asks SQLite every 100 ms at most, so a shorter gap can pass it by."""
 
 _LAST_FLUSH_S: Final = 30.0
-"""How long the flush of a stop may take, with its reads, its tries and the hashes of derivations."""
+"""How long the last writes of a stop may take: the use of paths with its reads, and the hashes of derivations."""
 _LAST_WRITES_S: Final = 28.0
 """How long its writes wait for others: less, so that their error still names who has the lock."""
 
 __all__ = ["DatabaseError", "LocalStoreDB", "RootStorage", "RootsReport", "Session", "SyncReader"]
-
-
-MarkKind = Literal["runtime", "build"]
-"""Which seed set a mark joins, and so which closure the flush expands.
-
-``runtime`` is observed use: a path a client names. ``build`` is a decided
-build: the derivation plus the inputs its request names. Both expand to
-path lists at flush and upsert the same freshness column -- kind lives
-only at gather time, in which CTE runs, never in what is stored. The
-runtime walk stops at derivation boundaries, so pushing a derivation
-around refreshes its head and never its build closure. Issue #65.
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,10 +123,6 @@ class RootsReport:
 _DEFAULT_REFERENCE_FLUSH_INTERVAL = 5.0
 
 
-async def _touch(session: Session, *, paths: object) -> None:
-    await session.execute(session.sql.path_access.touch, (paths,))
-
-
 class LocalStoreDB:
     """The store database: pynixd's queries over the connections of its backend.
 
@@ -189,37 +157,6 @@ class LocalStoreDB:
         )
         self._synchronous: str | None = None
         self.reference_flush_interval = reference_flush_interval
-        self.touch_resolution_s = TOUCH_RESOLUTION_S
-        """The flush leaves an access time that is at most this old. The store lowers it for a short ``gc_max_age``."""
-        self.flush_retry_seconds = 1.0
-        """The first backoff of a flush the database refused; it doubles.
-
-        A test sets 0. Patching :func:`anyio.sleep` instead hung CI: the loop is
-        shared, and a leaked :meth:`flush_loop` spun on the patched sleep without
-        yielding. nixidae/nixidae#1019."""
-
-        self.pending_references: set[str] = set()
-        """Seeds for runtime-closure expansion: full store paths named in
-        traffic since the last flush.
-
-        Seeds, not paths: the flush expands each seed over the runtime
-        closure -- references transitively, never crossing a derivation
-        boundary -- and upserts the union. A burst of queries names
-        hundreds of seeds, not hundreds of thousands of paths, so
-        queueing stays an in-memory set insert no matter the burst size.
-
-        Plain strings, because two :class:`StorePath` classes reach this set and
-        the SQL statement wants the text. :class:`pynixd_store.store_path.StorePath`
-        keeps the path without the ``/nix/store/`` prefix and adds it back
-        in :meth:`__str__`, and the wire :class:`StorePath` is a :class:`str` of the whole path.
-        """
-        self.pending_build_references: set[str] = set()
-        """Seeds for build-closure expansion: decided derivations plus the
-        inputs their requests name. The flush expands them over the build
-        closure into the same access table runtime seeds reach: kind lives
-        in which closure runs, never in what is stored. See :class:`MarkKind`.
-        """
-
         self.flush_scope: anyio.CancelScope | None = None
         self._checkpoint_scope: anyio.CancelScope | None = None
         self._flush_ended: anyio.Event | None = None
@@ -233,8 +170,11 @@ class LocalStoreDB:
         that Nix's own tables are readable, which is a different question.
         """
 
-        self.soon = SoonWrites(self)
+        self.soon: SoonWrites = SoonWrites(self)
         """The statements of :meth:`execute_soon`."""
+
+        self.path_use: PathUse = PathUse(self)
+        """The used paths, until the time of their use is in the table."""
 
         self.nix = NixTables(self)
         """The queries and writes of Nix's own tables."""
@@ -754,118 +694,13 @@ class LocalStoreDB:
     # ── Last reference times ──────────────────────────────────────────
 
     def mark_path(self, path: StorePath | str, kind: MarkKind = "runtime") -> None:
-        """Note that something referenced *path* just now."""
+        """Something used *path* just now."""
         self.mark_paths((path,), kind=kind)
 
     def mark_paths(self, paths: Iterable[StorePath | str], kind: MarkKind = "runtime") -> None:
-        """Queue each of *paths* as a seed for the next flush.
-
-        Seeds only: the flush expands each seed over its closure -- the
-        runtime closure for ``runtime`` seeds, the build closure for ``build``
-        seeds -- and upserts the union. A burst of queries names hundreds
-        of seeds, not hundreds of thousands of paths, so queueing stays
-        an in-memory set insert no matter the burst size.
-
-        *kind* picks the seed set. Serving a path queues it for runtime
-        expansion; the scheduler queues a decided build's derivation plus
-        its declared inputs for build expansion. The default keeps every
-        existing caller on the runtime queue.
-
-        The write happens later. :meth:`flush_loop` drains the queues every few
-        seconds, so a burst of queries costs two closure reads and
-        small chunked writes, not one write per path.
-        """
-        if self.active and not self.read_only:
-            queue = self.pending_build_references if kind == "build" else self.pending_references
-            queue.update(str(path) for path in paths)
-
-    async def flush_references(self, until: float | None = None) -> None:
-        """Expand the pending seeds over their closures and touch the union. No write waits, and no try begins, after *until*.
-
-        The queues hold seeds, not paths: runtime seeds expand over the
-        runtime closure, build seeds over the build closure, both through
-        read-only walks, and one table takes the union. ``ValidPaths``
-        ``registrationTime`` is read, never written: Nix writes it once at
-        registration, stock ``nix-collect-garbage --delete-older-than``
-        reads it as entry age, and pynixd needs no code for either.
-        ``PynixdPathAccess`` is the column that says what pynixd saw, and
-        it is the only column pynixd writes. Issue
-        nixidae/nixidae#205 has the whole argument; issue #65 picks
-        the closure by context.
-        """
-        if not self.active or self.read_only:
-            return
-        # Snapshot the queues instead of draining them: only committed
-        # work leaves, so a failure — or a cancellation, which skips any
-        # merge-back entirely — loses no reference. Seeds that arrive
-        # mid-flush stay queued for the next one.
-        runtime_seeds = set(self.pending_references)
-        build_seeds = set(self.pending_build_references)
-        if not runtime_seeds and not build_seeds:
-            return
-
-        for attempt in range(3):
-            try:
-                t0 = time.monotonic()
-                touched: set[str] = set()
-                rows: list[Row] = []
-                if self.schema.usable:
-                    async with self.connection() as db:
-                        if runtime_seeds:
-                            touched.update(
-                                await self._expand_closure(db, self.sql.path_access.runtime_closure, runtime_seeds)
-                            )
-                        if build_seeds:
-                            touched.update(
-                                await self._expand_closure(db, self.sql.path_access.build_closure, build_seeds)
-                            )
-                        for asked in batched(sorted(touched), _OUTDATED_CHUNK, strict=False):
-                            rows += await db.fetchall(
-                                self.sql.path_access.outdated,
-                                (self.sql.codec.path_set(asked), self.touch_resolution_s),
-                            )
-                # In the order of the table, so one transaction changes few pages and no other changes them
-                # again. By path, which is random there, five minutes on dynhetz wrote 5,784 pages, not 3,143.
-                rows.sort(key=lambda row: (row[1] is None, row[1] or 0, row[0]))
-                # One short transaction for each chunk: other writers get in between, and a failed one rolls back alone.
-                for chunk in batched(rows, _TOUCH_CHUNK, strict=False):
-                    paths = self.sql.codec.path_set([str(row[0]) for row in chunk])
-                    try:
-                        await self.run_write("LocalStoreDB.flush_references", partial(_touch, paths=paths), until)
-                    except DatabaseError:
-                        log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
-                        raise
-                # Only flushed work leaves the queues. Rework on retry is
-                # harmless: touching is an idempotent upsert.
-                self.pending_references -= runtime_seeds
-                self.pending_build_references -= build_seeds
-                elapsed = time.monotonic() - t0
-                log.debug(
-                    "db_flush_complete",
-                    runtime_seeds=len(runtime_seeds),
-                    build_seeds=len(build_seeds),
-                    touched=len(touched),
-                    written=len(rows),
-                    path_access=self.schema.usable,
-                    elapsed_ms=elapsed * 1000,
-                )
-                break
-            except DatabaseError:
-                # Lock contention with the daemon or another writer: retry
-                # with backoff. A failed flush used to close the whole
-                # pool, which left every fast path erroring until a
-                # restart; contention is transient, the pool is not the
-                # problem, and the next interval retries anyway. Nothing
-                # was popped, so no reference is lost, only delayed.
-                pause = self.flush_retry_seconds * (1 << attempt)
-                if attempt >= 2 or (until is not None and time.monotonic() + pause >= until):
-                    log.exception("db_flush_failed")
-                    break
-                await anyio.sleep(pause)
-
-    async def _expand_closure(self, db: Session, query: str, seeds: set[str]) -> set[str]:
-        """The closure of *seeds* under *query*, as path strings."""
-        return {str(row[0]) for row in await db.fetchall(query, (self.sql.codec.path_set(sorted(seeds)),))}
+        """Something used each of *paths* just now: their time, and that of what they need, is written later (:mod:`path_use`)."""
+        if self.active and not self.read_only and self.schema.usable:
+            self.path_use.mark(paths, kind)
 
     def start(self, background: Background) -> None:
         """Run the loops of the store that owns this database in *background*: its late writes, and the checkpoint of SQLite's WAL."""
@@ -888,24 +723,21 @@ class LocalStoreDB:
         self._flush_ended = ended
         try:
             async with anyio.create_task_group() as tg:
+                tg.start_soon(self.path_use.run)
                 tg.start_soon(self.soon.run)
-                tg.start_soon(self.flush_loop)
+                tg.start_soon(self._write_drv_hashes)
         finally:
             ended.set()
 
-    async def flush_loop(self) -> None:
+    async def _write_drv_hashes(self) -> None:
         while True:
             await anyio.sleep(self.reference_flush_interval)
-            try:
-                await self.flush_references()
-            except DatabaseError:
-                log.exception("db_flush_loop_iteration_failed")
             await self.drv_hashes.write()
 
     # ── Lifecycle ─────────────────────────────────────────────────────
 
     async def close(self) -> None:
-        """Stop flush task, flush pending writes, close database.
+        """End the loops, write what they leave, close the database.
 
         No cancellation of the caller keeps the pool open: a thread of it would keep the process alive. The shield does not
         stop a :meth:`asyncio.Task.cancel`, which a second signal at a stop sends to every task.
@@ -937,16 +769,14 @@ class LocalStoreDB:
         until = time.monotonic() + _LAST_WRITES_S
         try:
             with cut_after(_LAST_FLUSH_S, TimeoutError):
-                with suppress(DatabaseBusy):  # It had all the time there is, and the log names who has the lock.
-                    await self.soon.drain(until)
-                await self.flush_references(until)
+                await self.path_use.write(until)
                 await self.drv_hashes.write(CLOSING_S, until)
         except TimeoutError:
             log.warning(
                 "db_last_flush_cut",
                 seconds=_LAST_FLUSH_S,
                 soon=self.soon.waiting,
-                references=len(self.pending_references) + len(self.pending_build_references),
+                references=self.path_use.waiting,
                 drv_hashes=self.drv_hashes.pending,
             )
 

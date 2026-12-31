@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import anyio
 import psycopg
 import pytest
 from psycopg import pq
@@ -56,6 +58,16 @@ async def store_db(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncItera
         yield db
     finally:
         await db.close_db_pool()
+
+
+async def write_path_use(db: LocalStoreDB) -> None:
+    """The times of the used paths are in the table: the store's loops wrote them, or this call when it has none."""
+    if db.flush_scope is None:
+        await db.path_use.write(time.monotonic() + 30)
+        return
+    with anyio.fail_after(30):
+        while db.path_use.waiting:  # noqa: ASYNC110 -- the sets tell nobody
+            await anyio.sleep(0.01)
 
 
 async def access_times(db: LocalStoreDB) -> dict[str, int]:

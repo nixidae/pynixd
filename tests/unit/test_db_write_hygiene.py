@@ -21,20 +21,22 @@ import sqlite3
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
-import aiosqlite
 import anyio
 import pytest
 from structlog.testing import capture_logs
 
-from pynixd_store import drv_hash, local_store_db
+from pynixd_store import drv_hash, local_store_db, path_use
 from pynixd_store.background import Background
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
 from pynixd_store.local_store_db import LocalStoreDB
+from tests._conftest.engines import write_path_use
 from tests._conftest.sqlite import sqlite_backend
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pynixd_store.database import Row
 
 
 @pytest.mark.anyio
@@ -196,7 +198,7 @@ def _store_with_a_closure(tmp_path: Path) -> Path:
 
 
 async def _flushing_db(tmp_path: Path) -> LocalStoreDB:
-    """A `LocalStoreDB` whose schema is usable, for `flush_references`."""
+    """A `LocalStoreDB` whose schema is usable, so that it takes the use of paths."""
     db_path = _store_with_a_closure(tmp_path)
     db = LocalStoreDB(
         db_path=db_path,
@@ -218,10 +220,10 @@ async def test_flush_subtracts_flushed_seeds(tmp_path: Path) -> None:
     """Success empties the queues and touches the seed closure."""
     db = await _flushing_db(tmp_path)
     try:
-        db.pending_references = {HELLO}
-        await db.flush_references()
+        db.mark_path(HELLO)
+        await write_path_use(db)
 
-        assert db.pending_references == set()
+        assert not db.path_use.waiting
         assert await _touched(db) == {HELLO, LIBC}
     finally:
         await db.close_db_pool()
@@ -230,7 +232,7 @@ async def test_flush_subtracts_flushed_seeds(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A read from disk under the write lock kept every other writer out for up to 10 s on dynhetz."""
-    monkeypatch.setattr(local_store_db, "_TOUCH_CHUNK", 1)
+    monkeypatch.setattr(path_use, "_ROWS", 1)
     db = await _flushing_db(tmp_path)
     statements: list[str] = []
     try:
@@ -241,8 +243,8 @@ async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, m
         writer = sqlite_backend(db)._write_conn
         assert writer is not None
         await writer.set_trace_callback(statements.append)
-        db.pending_references = {HELLO}
-        await db.flush_references()
+        db.mark_path(HELLO)
+        await write_path_use(db)
         assert await _touched(db) == {HELLO, LIBC}
     finally:
         await db.close_db_pool()
@@ -255,18 +257,18 @@ async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, m
 
 @pytest.mark.anyio
 async def test_failed_flush_keeps_seeds_queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Three failed attempts lose nothing: nothing was ever popped."""
+    """A path leaves only when its time is written."""
     db = await _flushing_db(tmp_path)
     try:
 
-        async def boom(*args: Any, **kwargs: Any) -> set[str]:
-            raise aiosqlite.Error("database is locked")
+        async def boom(*args: Any, **kwargs: Any) -> list[Row]:
+            raise DatabaseError("database is locked")
 
-        monkeypatch.setattr(db, "_expand_closure", boom)
-        db.pending_references = {HELLO}
-        await db.flush_references()
+        monkeypatch.setattr(db.path_use, "_outdated", boom)
+        db.mark_path(HELLO)
+        await write_path_use(db)
 
-        assert db.pending_references == {HELLO}
+        assert db.path_use.pending["runtime"] == {HELLO}
         assert await _touched(db) == set()
     finally:
         await db.close_db_pool()
@@ -274,7 +276,7 @@ async def test_failed_flush_keeps_seeds_queued(tmp_path: Path, monkeypatch: pyte
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("stepped", [True, False], ids=["loop-running", "loop-never-stepped"])
-async def test_close_stops_the_flush_loop_and_flushes_the_rest(tmp_path: Path, stepped: bool) -> None:
+async def test_close_stops_the_loops_and_writes_the_rest(tmp_path: Path, stepped: bool) -> None:
     """The loop runs in its owner's task group. nixidae/nixidae#1143."""
     db = await _flushing_db(tmp_path)
     background = Background("test")
@@ -283,10 +285,10 @@ async def test_close_stops_the_flush_loop_and_flushes_the_rest(tmp_path: Path, s
         assert db.flush_scope is not None
         if stepped:
             await anyio.sleep(0)
-        db.pending_references = {HELLO}
+        db.mark_path(HELLO)
         with anyio.fail_after(5):
             await db.close()
-        assert db.pending_references == set()
+        assert not db.path_use.waiting
         assert db.flush_scope is None
 
 
@@ -302,18 +304,16 @@ async def test_a_stop_behind_a_foreign_lock_has_one_limit(tmp_path: Path, monkey
     """Three tries with 30 s each, and the table of hashes with 30 s more, outlived the patience of systemd."""
     monkeypatch.setattr(local_store_db, "_LAST_WRITES_S", 0.3)
     db = await _flushing_db(tmp_path)
-    # Longer than the 50 ms by which a write gives up early, as in production.
-    db.flush_retry_seconds = 0.1
     drv_hash.HASHES.put(HELLO, ("out", "00" * 32))
     drv_hash.DEFERRED.put(HELLO, False)
     other = _another_process_has_the_lock(tmp_path)
-    db.pending_references = {HELLO}
+    db.mark_path(HELLO)
     db.drv_hashes.note([HELLO])
     with capture_logs() as logs, anyio.fail_after(60):
         await db.close()
     # One try of each, and each names who has the lock. The limit of the whole did not cut them.
     assert [line["writer"] for line in logs if line["event"] == "db_write_lock_timeout"] == [
-        "LocalStoreDB.flush_references",
+        "PathUse",
         "DrvHashTable.write",
     ]
     assert "db_last_flush_cut" not in {line["event"] for line in logs}
@@ -328,7 +328,7 @@ async def test_a_stop_behind_readers_that_never_end_is_cut(tmp_path: Path, monke
     slots = sqlite_backend(db).slots
     for _ in range(slots.size):
         await slots.acquire()
-    db.pending_references = {HELLO}
+    db.mark_path(HELLO)
     with capture_logs() as logs, anyio.fail_after(60):
         await db.close()
     (cut,) = [line for line in logs if line["event"] == "db_last_flush_cut"]
@@ -379,7 +379,7 @@ async def test_a_cancelled_stop_closes_the_database(tmp_path: Path, how: str) ->
     db = await _flushing_db(tmp_path)
     slots = sqlite_backend(db).slots
     taken = [await slots.acquire() for _ in range(slots.size)]
-    db.pending_references = {HELLO}
+    db.mark_path(HELLO)
     scope = anyio.CancelScope()
 
     async def stop() -> None:
@@ -399,4 +399,4 @@ async def test_a_cancelled_stop_closes_the_database(tmp_path: Path, how: str) ->
             slots.release(checkout)
     await asyncio.wait({task})
     assert not db.active
-    assert (task.cancelled(), db.pending_references) == ((True, {HELLO}) if how == "task" else (False, set()))
+    assert (task.cancelled(), db.path_use.waiting) == ((True, 1) if how == "task" else (False, 0))

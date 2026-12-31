@@ -9,7 +9,7 @@ import pytest
 
 from pynixd_store import register
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
-from tests._conftest.engines import access_times
+from tests._conftest.engines import access_times, write_path_use
 
 if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
@@ -54,12 +54,12 @@ async def _touched(db: LocalStoreDB) -> set[str]:
 async def test_a_runtime_seed_stops_at_a_derivation(store_db: LocalStoreDB) -> None:
     await _store(store_db)
     store_db.mark_paths([HELLO, DRV])
-    await store_db.flush_references()
+    await write_path_use(store_db)
     assert await _touched(store_db) == {LIBC, HELLO, DRV}
 
     await store_db.execute(f"DELETE FROM {PATH_ACCESS_TABLE}")
     store_db.mark_paths([DRV])
-    await store_db.flush_references()
+    await write_path_use(store_db)
     assert await _touched(store_db) == {DRV}
 
 
@@ -67,17 +67,17 @@ async def test_a_build_seed_walks_through_a_derivation(store_db: LocalStoreDB) -
     await _store(store_db)
     store_db.mark_paths([DRV], kind="build")
     store_db.mark_paths([ABSENT])
-    await store_db.flush_references()
+    await write_path_use(store_db)
     assert await _touched(store_db) == {LIBC, DRV}
 
 
 async def test_a_second_flush_moves_the_time_forward(store_db: LocalStoreDB) -> None:
     await _store(store_db)
     store_db.mark_path(HELLO)
-    await store_db.flush_references()
+    await write_path_use(store_db)
     await store_db.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = 1")
     store_db.mark_path(HELLO)
-    await store_db.flush_references()
+    await write_path_use(store_db)
     times = await access_times(store_db)
     assert all(stamp >= int(time.time()) - 60 for stamp in times.values()), times
 
@@ -92,23 +92,23 @@ async def test_a_flush_writes_a_time_only_when_it_is_old(
 ) -> None:
     """A client that builds names one closure in every flush, and each write of it cost dynhetz the whole WAL."""
     await _store(store_db)
-    store_db.touch_resolution_s = resolution
+    store_db.path_use.touch_resolution_s = resolution
     store_db.mark_path(HELLO)
-    await store_db.flush_references()
+    await write_path_use(store_db)
     stamp = int(time.time()) - age
     await store_db.execute(f"UPDATE {PATH_ACCESS_TABLE} SET lastReferencedAt = {stamp}")
     store_db.mark_path(HELLO)
-    await store_db.flush_references()
+    await write_path_use(store_db)
     times = await access_times(store_db)
     assert times.keys() == {LIBC, HELLO}
     assert {seen != stamp for seen in times.values()} == {moves}
-    assert not store_db.pending_references
+    assert not store_db.path_use.waiting
 
 
 async def test_the_age_is_the_access_else_the_registration(store_db: LocalStoreDB) -> None:
     await _store(store_db)
     store_db.mark_path(HELLO)
-    await store_db.flush_references()
+    await write_path_use(store_db)
     stale = await store_db.query_paths_not_referenced_since(3600)
     assert stale is not None
     assert {str(path) for path in stale} == {DRV}
@@ -132,7 +132,7 @@ async def test_a_path_the_store_lost_loses_its_row(store_db: LocalStoreDB) -> No
     """SQLite prunes the row; on PostgreSQL the foreign key drops it with the path, and nothing is left to prune."""
     await _store(store_db)
     store_db.mark_paths([HELLO, DRV])
-    await store_db.flush_references()
+    await write_path_use(store_db)
     await store_db.nix.invalidate_path(DRV)
     assert await store_db.prune_path_access() == (0 if store_db.sql.path_access.prune is None else 1)
     assert await store_db.prune_path_access() == 0

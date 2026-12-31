@@ -170,6 +170,8 @@ async def test_an_open_session_keeps_what_it_named_through_every_pass(
     local = server.ctx.local_store
     assert isinstance(local, EngineStore)
     local.engine.asked.hold_seconds = 0
+    # The last pass takes what the client named, so these uses must not become times.
+    _freeze_tracker(server)
     store = {str(path) for path in await local.engine.query_all_valid_paths()}
     async with _client(socket) as copying:
         for path in store:
