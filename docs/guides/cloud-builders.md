@@ -607,6 +607,13 @@ pynixd builds that output again. The client reads `went away with outputs of`.
 When AWS takes the replacement back too, the pool waits before its next launch, as it does after each
 machine that ended too early.
 
+## See what a machine did
+
+A trace of a build has one span for the time on the machine, and nothing from inside it. To see the downloads, the
+import and the build there, set `tracing.builders = true` beside [`tracing.endpoint`](monitoring.md). pynixd then
+fetches the spans of each machine. The machine does not get your collector's address or token. It needs an
+installer that is new enough. An older one gives no spans.
+
 ## When no machine comes
 
 The default log level hides most of these events. Set `log_level = "INFO"`, then:

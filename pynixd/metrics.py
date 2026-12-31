@@ -154,6 +154,11 @@ TRACING_SPANS_DROPPED = Counter(
     "Trace spans that never reached the collector: the queue to it was full, or it did not take them",
 )
 
+BUILDER_SPANS_DROPPED = Counter(
+    "pynixd_tracing_builder_spans_dropped_total",
+    "Trace spans of rented machines that never reached the collector: the machine kept too many, or one was refused",
+)
+
 BUILDS_COMPLETED = Counter(
     "pynixd_builds_completed_total",
     "Total number of builds completed",

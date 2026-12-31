@@ -21,7 +21,7 @@ import pytest
 import structlog
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
+from pynixd import Server, builder_spans, reverse_server
 from pynixd.config import (
     DeveloperSettings,
     ExternalUnixStoreSpec,
@@ -29,12 +29,20 @@ from pynixd.config import (
     SSHSubprocessStoreSpec,
     TracingSettings,
 )
+from pynixd.reverse_server import Admitted
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
 from pynixd.store import ExternalUnixStore, SSHSubprocessStore, Store, local_store_for
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import relayed_daemon
 from tests._conftest.victoriatraces import victoriatraces
-from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.conftest import NIX_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
+from tests.functional.test_reverse_store import (
+    _CONTROLLER_STORE,
+    _builder_settings,
+    _controller_without_local_builds,
+    _keypair,
+    _wait_for_builder,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection
@@ -207,7 +215,7 @@ async def test_the_queries_of_the_guide_answer_from_victoriatraces(
 
     stores = await _ask(
         traces,
-        f'_time:1h name:="placement" "span_attr:pynixd.drv_path":="{drv}"'
+        f'_time:1h "resource_attr:service.name":="{service}" name:="placement" "span_attr:pynixd.drv_path":="{drv}"'
         ' | unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"'
         ' | fields _time, "span_attr:pynixd.outcome", storeId, rank, reason, finalScore, totalMs',
         rows=2,
@@ -229,7 +237,7 @@ async def test_the_queries_of_the_guide_answer_from_victoriatraces(
 
     left_out = await _ask(
         traces,
-        '_time:1h name:="placement"'
+        f'_time:1h "resource_attr:service.name":="{service}" name:="placement"'
         ' | unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"'
         " | filter -rank:* | stats by (storeId, reason) count() n | sort by (n desc)",
         rows=1,
@@ -325,3 +333,57 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
         "so does the read of its output"
     )
     assert _parent(op_a) is None
+
+
+async def test_a_rented_machine_s_spans_are_part_of_the_build_s_trace(
+    tmp_path: Path, traces: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docs/design/builder-traces.md``: the machine has no collector. Its controller fetches its spans, the last ones as it
+    removes the machine, and says where they are from."""
+    # So only the last question brings the build's spans.
+    monkeypatch.setattr(builder_spans, "ASK_SECONDS", 3600)
+
+    async def admit(reg: dict[str, Any], *_args: object, **_kwargs: object) -> Admitted:
+        return Admitted(StoreId(reg["store_id"]), pool="rented")
+
+    monkeypatch.setattr(reverse_server, "admit", admit)
+    run = uuid.uuid4().hex[:8]
+    machine, service = f"rented-{run}", f"pynixd-controller-{run}"
+    priv, pub = _keypair(tmp_path, "builder")
+    settings, local = _controller_without_local_builds(tmp_path, pub)
+    settings.tracing = _tracing(traces, service).model_copy(update={"builders": True})
+    ticket = anyio.Path(tmp_path / "ticket")
+    await ticket.write_text('{"token": "t"}')
+    try:
+        async with Server(stores={StoreId("local"): local}, settings=settings) as controller:
+            assert controller.reverse_acceptor is not None
+            theirs, builder = _builder_settings(tmp_path, controller.reverse_acceptor.get_port(), priv, machine)
+            assert theirs.reverse_initiator is not None
+            theirs.reverse_initiator.join_ticket = Path(ticket)
+            async with Server(stores={StoreId("local"): builder}, settings=theirs):
+                await _wait_for_builder(controller, machine)
+                assert settings.unix_path is not None
+                await _build_through(settings.unix_path, _CONTROLLER_STORE)
+                await controller.remove_store(StoreId(machine))
+    finally:
+        rmtree_robust(_CONTROLLER_STORE)
+        rmtree_robust(STORE_PREFIX / machine)
+
+    spans = await _trace_of(traces, service, ops=("BuildPathsWithResults", "BuildDerivation", "NarFromPath"))
+    assert len({span["traceID"] for span in spans}) == 1
+    [build] = [span for span in spans if span["operationName"] == "BuildDerivation"]
+    phases = {span["spanID"]: span["operationName"] for span in spans}
+    assert phases[_parent(build) or ""] == "build"
+    [pull, *_] = [span for span in spans if span["operationName"] == "NarFromPath"]
+    assert phases[_parent(pull) or ""] == "outputs"
+
+    async with httpx.AsyncClient(base_url=traces, timeout=5) as client:
+        now_us = time.time_ns() // 1000
+        window: dict[str, str | int] = {"start": now_us - 3600 * 10**6, "end": now_us + 3600 * 10**6}
+        answer = await client.get("/select/jaeger/api/traces", params={"service": f"{service}-builders", **window})
+        answer.raise_for_status()
+    [trace] = [one for one in answer.json()["data"] if one["traceID"] == build["traceID"]]
+    process = trace["processes"][next(s["processID"] for s in trace["spans"] if s["spanID"] == build["spanID"])]
+    assert process["serviceName"] == f"{service}-builders"
+    said = {tag["key"]: tag["value"] for tag in process["tags"]}
+    assert (said["pynixd.pool"], said["pynixd.machine"]) == ("rented", machine)

@@ -439,6 +439,13 @@ class _Counting(SpanExporter):
         return self._inner.force_flush(timeout_millis)
 
 
+def headers(settings: TracingSettings) -> dict[str, str]:
+    """What the collector wants to see of this pynixd. Reads a file."""
+    if settings.bearer_token_file is None:
+        return {}
+    return {"Authorization": f"Bearer {settings.bearer_token_file.read_text().strip()}"}
+
+
 class OtelTracing(Tracing):
     def __init__(self, provider: TracerProvider, shutdown_timeout: float, slow_op_seconds: float) -> None:
         self.provider = provider
@@ -451,10 +458,9 @@ class OtelTracing(Tracing):
     def start(cls, settings: TracingSettings, exporter: SpanExporter | None = None) -> OtelTracing:
         """A provider that sends to ``settings.endpoint``, or to *exporter*. Reads files: run it in a thread."""
         if exporter is None:
-            headers = {}
-            if settings.bearer_token_file is not None:
-                headers["Authorization"] = f"Bearer {settings.bearer_token_file.read_text().strip()}"
-            exporter = OTLPSpanExporter(endpoint=settings.endpoint, headers=headers, timeout=settings.export_timeout)
+            exporter = OTLPSpanExporter(
+                endpoint=settings.endpoint, headers=headers(settings), timeout=settings.export_timeout
+            )
         provider = TracerProvider(
             resource=Resource.create({"service.name": settings.service_name}),
             shutdown_on_exit=False,

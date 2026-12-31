@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from pynixd_store.instance_state import InstanceState
     from pynixd_store.local_store_db import LocalStoreDB
 
+    from .builder_spans import BuilderSpans
     from .config import PynixdSettings
     from .end_notice import EndNotice
     from .health import LoopLagMonitor
@@ -138,6 +139,8 @@ class PynixdContext:
     """What this machine does for its pool after its builds; :class:`Server` sets it on a machine with a bucket."""
     end_notice: EndNotice | None = None
     """When the provider of this machine ends it; :class:`Server` sets it on a machine that dials a controller."""
+    builder_spans: BuilderSpans | None = None
+    """What fetches the spans of rented machines; :class:`Server` sets it with ``tracing.builders``."""
     kept_spans: SpanStore | None = None
     """The spans of this machine for the controller that rented it; :class:`Server` sets it where no collector is named."""
     gc_activity: GCActivity = field(default_factory=GCActivity)

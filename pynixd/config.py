@@ -319,6 +319,10 @@ class TracingSettings(BaseModel):
     slow_op_seconds: float = Field(default=1.0, ge=0)
     """A client operation other than a build or a transfer becomes a span when it takes this long, or fails."""
 
+    builders: bool = False
+    """Fetch the spans of the machines that :attr:`PynixdSettings.provisioning` rents, and send them to :attr:`endpoint`
+    too. Their ``service.name`` is :attr:`service_name` with ``-builders`` after it. ``docs/design/builder-traces.md``."""
+
 
 class DeveloperSettings(BaseModel):
     """Options for a person who works on pynixd, or looks for a fault in it. Any of them can change or go away in any

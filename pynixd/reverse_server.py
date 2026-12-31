@@ -487,6 +487,8 @@ async def start_reverse_acceptor(
 
             async with anyio.create_task_group() as serving:
                 serving.start_soon(_leave, store)
+                if admitted.pool is not None and (spans := server.ctx.builder_spans) is not None:
+                    serving.start_soon(spans.follow, store, admitted.pool)
                 if kept:
                     serving.start_soon(builder_platforms.keep_seen, server.ctx.instance_state, store_id)
                 try:

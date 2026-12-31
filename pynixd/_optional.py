@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from . import (
+        builder_spans as builder_spans,
         cold_tier as cold_tier,
         holder_route as holder_route,
         http_server as http_server,
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 
 MODULES = frozenset(
     {
+        "builder_spans",
         "cold_tier",
         "holder_route",
         "http_server",
