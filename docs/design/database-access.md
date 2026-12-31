@@ -1,6 +1,6 @@
 # Database access: one writer at a time, a whole write in one call
 
-**Status: accepted on 2026-12-28. Steps 1, 2.1, 2.2, 2.4 and 3 are built. 2.3 and 4 are not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
+**Status: accepted on 2026-12-28. Steps 1, 2 and 3 are built. 4 is not.** nixidae/nixidae#2364, part A. Three reviews are worked in, see
 [Findings](#findings). Slow and unfair writes come from many writers that ask SQLite for one lock, and from a lock that is held
 while the event loop does other work. The design puts every writer of pynixd into one queue, and then runs a whole write as one
 call to a thread. All choices are made; [Open](#open) lists the delays that remain and what is left out.
@@ -149,15 +149,15 @@ connection, then the write lock. So at most one connection of the pool waits for
 - The `RESTART` of step 1 takes the writer slot. So it does not fight with pynixd's own writers, and the queue shows it.
 
 **2.2 Limits and reports.** Built: 120 s for a read's slot, and `close` gives an error at once to all who wait for a slot (`DatabaseSlots.close`).
-A slot that is held for over 10 s gets the log line `db_slots_held` every 10 s, also when nobody waits. A write has its own name there, in
+A slot that is held for over 10 s gets the log line `db_slots_held` at least every 10 s, also when nobody waits. A write has its own name there, in
 `db_slots_waited_for` and in each error. `pynixd state --section database` shows the holders of this moment, and asks the database nothing for it.
 
 Built: the last flush has 30 s in all, not 30 s for each of three tries, and the rows of nixidae/nixidae#2371 are in it
 (`LocalStoreDB.close`). Its writes give up after 28 s, so their error still names who has the lock. When the 30 s are over, the log says
 `db_last_flush_cut`.
 
-**2.3 One call for one statement.** `fetchone`, `fetchall`, `execute` and `insert` of `SqliteSession` are one call to the thread each, not
-up to three. A registration goes from 13 calls to 8.
+**2.3 One call for one statement.** Built: each method of `SqliteSession` is one call to the thread, not up to three
+(`SqliteSession._in_thread`). A registration goes from 13 calls to 8.
 
 **2.4 The shared read.** Built: `CoalescedReads` has the form [below](#the-shared-read).
 
@@ -286,8 +286,8 @@ Rows 1 to 13 are SQLite. "Drops" is what a killed process does: the kernel frees
 | 9. a leader, for the leader before it and then for its read | that read is over | gives the lock back | the same | 130 s for each. After the first only it gets an error, after the second its batch does | waits to the end: two reads, or both limits |
 | 10. the clean-up of an add, for the answer whether its path is valid (`one_unit`) | the read | keeps the files | keeps the files | 130 s, then keeps the files | shielded, so this limit is its end |
 | 11. the checkpoint, for writers and readers | they are done | as 1 | logged, again after 5 s | gives up after 100 ms for each lock, again after 15 s | the store closes: interrupted, then closed |
-| 12. `close`, for running writes | they are over; who waits for a slot gets an error at once | as 1 | goes on | no limit: the log names the holder, and systemd ends the process | waits to the end, then goes on |
-| 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all | shielded |
+| 12. `close`, for running writes | they are over; after the last flush, who waits for a slot gets an error at once | as 1 | goes on | no limit: the log names the holder, and systemd ends the process | waits to the end, then goes on |
+| 13. the last flush at a stop | its write | as 1 | logged; the times of last use of some seconds are lost | 30 s in all, but a COMMIT that runs, and a flush that the stop finds at work, end as 4 | shielded |
 | 14. PostgreSQL: a statement or COMMIT | the answer | another machine: as "dies" | the connection is dropped, the caller gets the error | as today: no limit for a server that is stopped, nixidae/nixidae#2400. A shared read, and the question of `one_unit`, end after 130 s | as today |
 | 15. PostgreSQL: a connection of the pool | one comes back | its clean-up gives it back | the same | 30 s, the default of `psycopg_pool` | leaves the queue |
 
@@ -317,7 +317,7 @@ call and not from the last report. `pynixd state` shows the holder too.
 | failure | what shows it | today |
 | --- | --- | --- |
 | writes wait | metrics `pynixd_store_db_slot_waiters` and `pynixd_store_db_slot_wait_seconds_max`, with the label `kind`: `pool`, `write` | the same |
-| one write or read holds a slot | log `db_slots_held`, every 10 s: who, for how long, and how many wait. `pynixd state` | the log |
+| one write or read holds a slot | log `db_slots_held`, at least every 10 s: who, for how long, and how many wait. `pynixd state` | the log |
 | another process holds the lock | log `db_write_lock_timeout` after 30 s, with pid and command; the error of the client has them too | the log only |
 | a write held the lock for over 1 s | log `db_write_lock_held` | the same |
 | where the time goes | log `db_crossings`, every minute; `queue` is the wait of a write for its turn, `commit` a part of `sqlite`. Of `locked`, `cpu` is what the thread computed; `runnable` is its wait for a processor, and `from_disk` counts the writes that read from a disk with the lock in hand. For one operation: [Slow operations](slow-operations.md) | the same |

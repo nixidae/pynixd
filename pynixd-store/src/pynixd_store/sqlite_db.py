@@ -15,7 +15,7 @@ import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Concatenate, NamedTuple
 
 import aiosqlite
 import anyio
@@ -269,46 +269,32 @@ class SqliteSession:
         self._db_path = db_path
         self.sql = sql
 
-    async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
-        # The cursor closes before the connection goes back: an open statement holds a shared lock on the file.
+    async def _in_thread[**P, T](
+        self, call: Callable[Concatenate[SqliteSyncSession, P], T], *args: P.args, **kwargs: P.kwargs
+    ) -> T:
+        """*call* on the thread of the connection, in one crossing: its cursor, the rows and the close of the cursor."""
         with translated():
-            async with self._conn.execute(sql, params) as cursor:
-                row = await cursor.fetchone()
-        return None if row is None else tuple(row)
+            session = SqliteSyncSession(self._conn._conn, self.sql, self._db_path)
+            answer: T = await self._conn._execute(call, session, *args, **kwargs)  # type: ignore[no-untyped-call]  # aiosqlite gives it no types
+        return answer
+
+    async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
+        return await self._in_thread(SqliteSyncSession.fetchone, sql, params)
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
-        with translated():
-            async with self._conn.execute(sql, params) as cursor:
-                return [tuple(row) for row in await cursor.fetchall()]
+        return await self._in_thread(SqliteSyncSession.fetchall, sql, params)
 
     async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
-        if not isinstance(self._conn, TimedConnection):
-            return [await self.fetchall(sql, params) for params in each]
-        answers: list[list[Row]] = []
-
-        def read(conn: sqlite3.Connection) -> None:
-            answers.extend([tuple(row) for row in conn.execute(sql, params).fetchall()] for params in each)
-
-        with translated():
-            await self._conn.in_thread(read)
-        return answers
+        return await self._in_thread(SqliteSyncSession.fetchall_each, sql, each)
 
     async def execute(self, sql: str, params: Params = ()) -> int:
-        with translated():
-            async with self._conn.execute(sql, params) as cursor:
-                return cursor.rowcount
+        return await self._in_thread(SqliteSyncSession.execute, sql, params)
 
     async def executemany(self, sql: str, rows: Iterable[Params]) -> None:
-        with translated():
-            await self._conn.executemany(sql, rows)
+        await self._in_thread(SqliteSyncSession.executemany, sql, rows)
 
     async def insert(self, sql: str, params: Params = ()) -> int:
-        with translated():
-            async with self._conn.execute(sql, params) as cursor:
-                row_id = cursor.lastrowid
-        if row_id is None:
-            raise DatabaseError(f"the statement added no row: {sql.strip()}")
-        return row_id
+        return await self._in_thread(SqliteSyncSession.insert, sql, params)
 
     def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
         return self.write(name or caller(), time.monotonic() + _POOL_BUSY_S)
@@ -491,17 +477,21 @@ class SqliteSyncSession:
         self.sql = sql
 
     def fetchone(self, sql: str, params: Params = ()) -> Row | None:
-        with translated():
-            row = self._conn.execute(sql, params).fetchone()
+        # The cursor closes here: an open statement holds a shared lock on the file.
+        with translated(), closing(self._conn.execute(sql, params)) as cursor:
+            row = cursor.fetchone()
         return None if row is None else tuple(row)
 
     def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
         with translated():
             return [tuple(row) for row in self._conn.execute(sql, params).fetchall()]
 
+    def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
+        return [self.fetchall(sql, params) for params in each]
+
     def execute(self, sql: str, params: Params = ()) -> int:
-        with translated():
-            return self._conn.execute(sql, params).rowcount
+        with translated(), closing(self._conn.execute(sql, params)) as cursor:
+            return cursor.rowcount
 
     def executemany(self, sql: str, rows: Iterable[Params]) -> None:
         with translated():
@@ -555,7 +545,7 @@ class _ThreadSession:
         return self._session.fetchall(sql, params)
 
     async def fetchall_each(self, sql: str, each: Sequence[Params]) -> list[list[Row]]:
-        return [self._session.fetchall(sql, params) for params in each]
+        return self._session.fetchall_each(sql, each)
 
     async def execute(self, sql: str, params: Params = ()) -> int:
         return self._session.execute(sql, params)

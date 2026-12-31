@@ -50,9 +50,9 @@ async def test_a_minute_gives_one_line_by_kind(tmp_path: Path, monkeypatch: pyte
     assert (line["event"], line["uses"]) == ("db_crossings", 3)
     kinds = {kind["kind"]: kind for kind in line["kinds"]}
     write = kinds.pop("register_valid_paths")
-    # BEGIN with its pragmas and COMMIT are one call each. The insert is two, with the close of the cursor, and so is the
-    # pragma of a new connection.
-    assert (write["uses"], write["calls"]) == (1, 6)
+    # BEGIN with its pragmas, the insert and COMMIT are one call each. The pragma of a new connection is two, with the close
+    # of its cursor.
+    assert (write["uses"], write["calls"]) == (1, 5)
     parts = sum(write[f"{part}_ms"][2] for part in ("to_thread", "sqlite", "back", "lock"))
     assert write["held_ms"][2] - parts >= 29
     assert write["locked_ms"][2] >= 30
