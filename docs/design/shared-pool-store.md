@@ -1,6 +1,6 @@
 # Machines of a pool share one managed store
 
-Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Nothing built. nixidae/nixidae#2444, nixidae/nixidae#2465.
+Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Step 1 is built, and nothing uses it yet. nixidae/nixidae#2444, nixidae/nixidae#2465.
 
 Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
 its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
@@ -40,12 +40,12 @@ It does not make an edit faster. An edit writes nothing here today, and one stat
 
 | Part | Where | Here |
 | --- | --- | --- |
-| PostgreSQL as the database of a store, with Nix's tables | `LocalStoreDB`, `PostgresBackend` | the catalog. New: the login and the limits below |
+| PostgreSQL as the database of a store, with Nix's tables | `postgres_schema.migrate`, `PostgresSession` | the catalog (`SharedCatalog`), on one connection. Not `LocalStoreDB` and its pool: it is the database of a store with a directory. New: the login and the limits below |
 | The checks and the rows of a registration | `register.prepare`, `register_valid_paths` | as they are |
 | A NAR that is checked while it streams | `CheckedSource` | as it is |
 | Requests to S3 | `S3Bucket` | new: conditions on a PUT and a DELETE |
 | A store with its NARs in a bucket | `BucketContent` | not this: it shares objects between paths and needs locks that hold |
-| Last use of each path | `PynixdPathAccess`, its statement `touch` | the statement. `flush_references` waits, cuts and leaves out derivations |
+| Last use of each path | `PynixdPathAccess`, its statement `touch` | the table. New: a statement that locks the paths first, see "Last use". `flush_references` waits, cuts and leaves out derivations |
 | What a machine writes, and when | `LargeResults` | gets another place to write to |
 | Reading on a machine, with limits of time | `PoolResultsStore` | as it is, at another prefix |
 | Collections of a whole store | `Collector` | not this: it belongs to the local store of a pynixd, its roots and its disk |
@@ -162,6 +162,11 @@ At the end, the machine asks again for the paths that it left out. What refers t
 
 Up to 4 uploads run at once. Steps 4 and 5 go in the order of the references.
 
+The machine's own store gives the NAR and what the registration needs (`PathSource`). So a `.drv` goes in as any path does: its checks read the derivations that it names, and the
+shared store has no files to read them from.
+
+A refusal by the bucket, or a catalog that is gone, ends the whole add. A damaged source, a lost row or a missing reference ends only that path and what refers to it.
+
 ### A delete, and the clean-up
 
 A delete is one transaction and then the clean-up. The transaction locks the row, then the path in `ValidPaths`, then its time of last use, in this order. No row: stop. Then, in statements of their own, it looks again: is the path valid, when
@@ -169,7 +174,7 @@ was it used, does *another* path refer to it? If it may go, it removes the path 
 
 **The clean-up of a name** serves the delete, the sweep and a failed add:
 
-1. Read the narinfo. If it names this object, delete the version that was read (`If-Match`).
+1. Read the narinfo. If it names this object, delete the version that was read (`If-Match`). S3 answers 412 when it is another version by now, and that is no error.
 2. Delete the object.
 3. Delete the row that has this name, marked or not.
 
@@ -202,8 +207,8 @@ database would let the listing delete the whole store.
 
 ### Last use
 
-In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement. Paths that the catalog lacks are left out. Another machine can delete one in the same moment,
-and the statement then fails: it is tried once more.
+In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
+for a delete on its way and leaves that path out. Without the lock the foreign key refuses the whole statement, and with a collection of many paths each further try can meet the next one.
 
 A new path starts with the time of its add by the clock of the database, not with the age that it had on the machine.
 
@@ -312,19 +317,19 @@ All with a real PostgreSQL. Each one ends with the checker.
 | an empty database beside a full bucket | all is deleted |
 | the server stops (`SIGSTOP`), refuses, or ends the sessions, at each step | the build waits past its limit, or fails |
 | a connection that opens after 15 minutes | the login fails |
-| a PUT that is sent twice, and S3 answers 412, 409 and 404 | the add fails, or goes round |
+| a PUT that is sent twice, and S3 answers 412, 409 and 404. moto checks the conditions too, as it has its own reading of S3 | the add fails, or goes round |
 | `nix copy --from` of a whole closure, with stock Nix, no other cache and `--no-check-sigs` | – |
 
 As today, what the machines write has no signature, so stock Nix needs `--no-check-sigs` or `trusted=1`.
 
 ## Steps
 
-1. Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
+1. **Built.** Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
 2. Last use and the collection.
 3. The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it can go live before the database. `cache-in-a-bucket.md` and `inputs-in-the-bucket.md` say the old order and change with it. nixidae/nixidae#2461.
 4. The option `catalog`, the login, and the writer in `LargeResults`. Guides, trust, permissions.
 5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
-6. Live: an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
+6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
 7. Later: the save of the tree goes into the housekeeping too. It took 6 s of an edit. A next build with the same tree then has to wait for it.
 
 ## Findings

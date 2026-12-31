@@ -47,4 +47,5 @@
 "tests/root/test_containerfile.py::test_a_store_without_the_plugin_refuses_the_build" = 20
 "tests/unit/test_handover.py::test_the_local_store_key_is_the_same_in_every_process" = 12
 "tests/unit/test_links_statements.py::test_a_listing_converts_only_the_entries_with_no_row[postgres]" = 13
+"tests/unit/test_shared_pool_model.py::test_no_order_of_events_breaks_the_store[late-578578]" = 13
 "tests/unit/test_stall_watchdog.py::test_the_gil_dump_survives_threads_that_exit" = 14

@@ -30,6 +30,7 @@ POSTGRES_ALLOWED = {
     "pynixd-store/src/pynixd_store/lease.py": "the lease on a PostgreSQL store database: a connection outside the pool",
     "pynixd-store/src/pynixd_store/database_move.py": "the move fills the server with COPY in one transaction",
     "pynixd-store/src/pynixd_store/postgres_errors.py": "psycopg's errors as DatabaseError, for each module above",
+    "pynixd-store/src/pynixd_store/shared_catalog.py": "the catalog of a shared pool store: one connection with limits of its own",
     "pynixd-store/src/pynixd_store/postgres_locks.py": "shared path locks: two connections outside the pool",
 }
 
