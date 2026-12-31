@@ -16,9 +16,8 @@ the others.
   profile that you name, the environment, or the role of the instance. The example
   names the profile `pynixd`, so put it in `/root/.aws/credentials` first. pynixd
   does not start when the named profile does not exist.
-- **Permissions** for these calls: `RunInstances`, `CreateTags`,
-  `TerminateInstances`, `DescribeInstances` and `DescribeSpotInstanceRequests`. The
-  default image also needs `ssm:GetParameters`, because EC2 looks up its id there.
+- **Permissions** for the calls that pynixd makes with these credentials. The section
+  [Permissions in AWS](#permissions-in-aws) has all of them, and a policy to copy.
 - **An account that may use spot.** An account that never used spot has no role for it.
   Make the role once, as an administrator:
   `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`. AWS also
@@ -51,6 +50,68 @@ planner of pydd. The installer does not turn those features on
 (nixidae/nixidae#2160).
 
 The [settings](../settings.md) have all fields, under `provisioning`.
+
+- When `subnet_id` is not set, pynixd asks for the spot prices. It tries each type in its
+  cheapest zone, then each type in its next one. The log line `ec2_launched` has the type,
+  the zone and the expected price.
+
+## Permissions in AWS
+
+Two parties use AWS: your pynixd, and the machines when their template has an
+`instance_profile`. Give each its own policy.
+
+### For your pynixd
+
+| Permission | When | Without it |
+| --- | --- | --- |
+| `ec2:RunInstances` | always | no machine starts |
+| `ec2:CreateTags` | always | no machine starts: a launch tags all that it makes |
+| `ec2:TerminateInstances` | always | a machine ends only by its own limits |
+| `ec2:DescribeInstances` | always | pynixd does not see its machines |
+| `ec2:DescribeSpotInstanceRequests` | always | pynixd does not see its machines: it asks for the notice that AWS takes one back |
+| `ssm:GetParameters` | no `image` in the template, or one with `resolve:ssm:` | no machine starts: EC2 looks up the image there |
+| `ec2:DescribeSpotPriceHistory` | no `subnet_id` in the template | AWS picks the zone, which can cost several times as much. The log says `ec2_prices_unknown` |
+| `ec2:DescribeInstanceTypes` | `instance_store` together with a `store_volume` | each machine gets a volume, also one with a disk of its own. The log says `ec2_machine_types_unknown` |
+| `iam:PassRole` for the role | `instance_profile` | no machine starts |
+| `ec2:DescribeVolumes`, `ec2:CreateVolume`, `ec2:AttachVolume` | a `store_volume` that is kept | no machine starts, or it waits for its volume and ends |
+| `ec2:DescribeAvailabilityZones` | a kept `store_volume`, with no `subnet_id` | no machine starts |
+| `ec2:DescribeSubnets` | a kept `store_volume`, with a `subnet_id` | no machine starts |
+
+This policy has the rights for a template without a kept volume. pynixd puts the tag
+`pynixd-cloud-builder` on all that it makes (`resource_tags`), so the policy lets it
+start only machines with that tag, and end no other one:
+
+```{literalinclude} cloud-builders-policy.json
+:language: json
+```
+
+Replace the region, the account `111122223333` and the role `graviton-cache`. Leave out
+`PassTheRoleOfTheMachines` when no template has an `instance_profile`. For a kept volume,
+add the last three rows of the table. AWS cannot limit a `Describe` call to some
+resources, so those have `*`. They only read.
+
+The inline policies of a user may have 2,048 characters in total, and the one above has
+1,500. A managed policy that you attach to the user may have 6,144.
+
+### For the machines
+
+A machine needs a role only when its pool has a `bucket`. All rights are for one
+prefix of that bucket:
+
+| Permission | For |
+| --- | --- |
+| `s3:GetObject`, `s3:PutObject` | trees, results and inputs |
+| `s3:DeleteObject` | a tree that a newer one replaces |
+| `s3:AbortMultipartUpload` | the parts of a large upload that failed. Without it, they stay and cost money |
+| `s3:ListBucket` on the bucket | S3 then answers that an object is missing, and not that it is forbidden |
+
+```{literalinclude} cloud-builders-role-policy.json
+:language: json
+```
+
+The role must trust `ec2.amazonaws.com`, and an instance profile must hold it. [Give a
+machine AWS credentials](#give-a-machine-aws-credentials) says what a client can read
+through it.
 
 ## Name the exact installer
 
@@ -219,8 +280,7 @@ disk. They are new, and have not run on a real EC2 machine yet:
   own NVMe disk. The type must have one, such as `c8id.2xlarge`. AWS erases the disk
   when the machine ends. With a `store_volume` that has `keep = false` beside it, the
   list may also name types without a disk: those get the new volume. pynixd then needs the
-  permission `DescribeInstanceTypes`. Without it, each machine gets the volume, and the
-  log says `ec2_machine_types_unknown`.
+  [permission](#permissions-in-aws) `ec2:DescribeInstanceTypes`.
 
 ## Run tests that cannot run in the sandbox
 
@@ -286,9 +346,8 @@ services.pynixd.settings.provisioning.ec2.templates.graviton.store_volume = {
 ```
 
 Set `max_instances = 1` in the pool, and use the template in no other pool. pynixd
-refuses anything else at its start. The credentials also need `CreateVolume`,
-`AttachVolume` and `DescribeVolumes`, and `DescribeAvailabilityZones`, or
-`DescribeSubnets` when the template has a `subnet_id`.
+refuses anything else at its start. The credentials need
+[more permissions](#permissions-in-aws) for it.
 
 Know this before you turn it on:
 
@@ -328,7 +387,7 @@ services.pynixd.settings.provisioning.ec2.templates.graviton.store_volume = {
 AWS makes the disk with the machine and deletes it with the machine. So the pool may
 have several machines, each in any zone, and you pay for the disk only while a machine
 runs. The rules above for a kept volume do not count, and the credentials need none of
-the four rights.
+its permissions.
 
 pynixd turns two settings off on such a machine, and on one with `instance_store`:
 
@@ -349,7 +408,8 @@ one bucket.
 - **A client can read what the role can read.** pynixd itself downloads an `s3://`
   address of `builtin:fetchurl`, with these credentials. It refuses one from the bucket
   of `impure-cache`, below.
-- pynixd's own credentials need `iam:PassRole` for this role.
+- pynixd's own credentials need `iam:PassRole` for this role
+  ([permissions](#permissions-in-aws)).
 - pynixd does not start when a pool with `allow_no_chroot` uses such a template.
 
 A machine without a role closes the metadata service too, because it also serves the
@@ -383,7 +443,7 @@ services.pynixd.settings.provisioning.ec2.templates.graviton = {
 ```
 
 - **The machine needs a role** (`instance_profile`, above) that may read, write, list and
-  delete below that prefix.
+  delete below that prefix. [Permissions in AWS](#permissions-in-aws) has its policy.
 - **A large cache needs a fast disk of its own** (`keep = false`, above). The root disk of AWS
   writes 125 MB/s, and pynixd waits there until a restored cache is on the disk. More than about
   15 GB then does not fit into the two minutes.

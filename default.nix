@@ -540,6 +540,8 @@ let
       ))
       # `tests/unit/test_publish_installers.py` loads it.
       ./ci/publish_installers.py
+      # `tests/unit/test_cloud_permissions_doc.py` holds it to the code.
+      ./docs/guides/cloud-builders-policy.json
     ];
   };
 

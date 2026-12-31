@@ -1,0 +1,27 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ObjectsOfOnePrefix",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::my-pool-cache/graviton/*"
+    },
+    {
+      "Sid": "ListOnePrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::my-pool-cache",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": "graviton/*"
+        }
+      }
+    }
+  ]
+}

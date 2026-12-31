@@ -1,0 +1,81 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartOnlyTagged",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:eu-north-1:111122223333:instance/*",
+        "arn:aws:ec2:eu-north-1:111122223333:volume/*",
+        "arn:aws:ec2:eu-north-1:111122223333:network-interface/*",
+        "arn:aws:ec2:eu-north-1:111122223333:spot-instances-request/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/pynixd-cloud-builder": "true"
+        }
+      }
+    },
+    {
+      "Sid": "StartFrom",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:eu-north-1::image/*",
+        "arn:aws:ec2:eu-north-1:111122223333:subnet/*",
+        "arn:aws:ec2:eu-north-1:111122223333:security-group/*"
+      ]
+    },
+    {
+      "Sid": "TagOnlyAtTheStart",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "EndOnlyItsOwn",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:eu-north-1:111122223333:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/pynixd-cloud-builder": "true"
+        }
+      }
+    },
+    {
+      "Sid": "Read",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeSpotInstanceRequests",
+        "ec2:DescribeSpotPriceHistory",
+        "ec2:DescribeInstanceTypes"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "FindTheImage",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameters",
+      "Resource": "arn:aws:ssm:eu-north-1::parameter/aws/service/canonical/*"
+    },
+    {
+      "Sid": "PassTheRoleOfTheMachines",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::111122223333:role/graviton-cache",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
+    }
+  ]
+}
