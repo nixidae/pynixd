@@ -204,7 +204,10 @@ disk. They are new, and have not run on a real EC2 machine yet:
   `uid-range`. Each machine can do `uid-range` with no other setting.
 - `instance_store = true` puts `/nix`, with the build directories, on the machine's
   own NVMe disk. The type must have one, such as `c8id.2xlarge`. AWS erases the disk
-  when the machine ends.
+  when the machine ends. With a `store_volume` that has `keep = false` beside it, the
+  list may also name types without a disk: those get the new volume. pynixd then needs the
+  permission `DescribeInstanceTypes`. Without it, each machine gets the volume, and the
+  log says `ec2_machine_types_unknown`.
 
 ## Run tests that cannot run in the sandbox
 

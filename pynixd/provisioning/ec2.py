@@ -71,6 +71,9 @@ NO_CAPACITY: Final = frozenset(
 )
 """Error codes that say "not this type now": the launch tries the template's next instance type."""
 
+NO_VOLUME: Final = frozenset({"VolumeLimitExceeded", "MaxIOPSLimitExceeded"})
+"""The account has no room for a new volume: a type with a disk of its own needs none."""
+
 SPOT_NOTICE_SECONDS: Final = 120.0
 """EC2 gives a spot instance two minutes from ``marked-for-termination`` to its end."""
 
@@ -152,7 +155,30 @@ def store_install_flags(volume: Ec2StoreVolumeSettings) -> list[str]:
     ]  # fmt: skip
 
 
-def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None = None) -> str:
+def on_own_disk(template: Ec2TemplateSettings, largest_disk: int | None) -> bool:
+    """Whether ``/nix`` goes on the machine's own disk, whose size in bytes is *largest_disk*; ``None``: none is known.
+
+    ``docs/design/store-by-machine.md``.
+    """
+    if not template.instance_store or template.store_volume is None:
+        return template.instance_store
+    return largest_disk is not None and largest_disk >= template.store_volume.size_gib * 2**30
+
+
+def largest_disks(types: Sequence[Mapping[str, Any]]) -> dict[str, int]:  # noqa: ANN401 -- botocore's parsed InstanceTypeInfo
+    """By type, the bytes of its largest own disk, 0 without one, from DescribeInstanceTypes' ``InstanceTypes``."""
+    return {
+        str(one["InstanceType"]): max(
+            (int(disk["SizeInGB"]) * 10**9 for disk in (one.get("InstanceStorageInfo") or {}).get("Disks") or []),
+            default=0,
+        )
+        for one in types
+    }
+
+
+def bootstrap(
+    ticket: str, template: Ec2TemplateSettings, volume_id: str | None = None, *, own_disk: bool | None = None
+) -> str:
     """The user data: a Python script cloud-init runs as root on the stock image.
 
     It never prints the ticket: cloud-init's output reaches the console, which the API serves.
@@ -160,21 +186,22 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
     machine that never registers costs no more than that.
 
     With *volume_id*, it waits for the controller to attach the store volume, makes a file system on it if it has
-    none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``). With
-    :attr:`instance_store`, the same with the instance's own disk, and with a store volume that is not kept, with the
-    one EBS disk that is empty.
+    none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``). With *own_disk*
+    (:func:`on_own_disk`; ``None``: as :attr:`instance_store` says), the same with the instance's own disk, and with a
+    store volume that is not kept, with the one EBS disk that is empty.
 
     It closes the metadata service for all but root. Where it cannot, a machine with a role powers off.
     """
-    new_volume = template.store_volume is not None and not template.store_volume.keep
-    store_ends = new_volume or template.instance_store
+    own_disk = template.instance_store if own_disk is None else own_disk
+    new_volume = not own_disk and template.store_volume is not None and not template.store_volume.keep
+    store_ends = new_volume or own_disk
     device: str | None
     if volume_id is not None:
         device = store_device(volume_id)
     elif new_volume:
         device = NEW_VOLUME
     else:
-        device = INSTANCE_STORE if template.instance_store else None
+        device = INSTANCE_STORE if own_disk else None
     store_flags = (
         [] if volume_id is None or template.store_volume is None else store_install_flags(template.store_volume)
     )
@@ -323,8 +350,11 @@ def run_params(
     user_data: str,
     token: str,
     zone: str | None = None,
+    *,
+    own_disk: bool = False,
 ) -> Wire:
-    """RunInstances' parameters for one spot instance of *instance_type*, in *zone* when it names one."""
+    """RunInstances' parameters for one spot instance of *instance_type*, in *zone* when it names one. With *own_disk*,
+    it gets no new volume for its store."""
     tag_list = [{"Key": key, "Value": value} for key, value in sorted(tags.items())]
     params: Wire = {
         "ImageId": template.image_id,
@@ -350,7 +380,7 @@ def run_params(
             for kind in ("instance", "volume", "network-interface", "spot-instances-request")
         ],
     }
-    if (volume := template.store_volume) is not None and not volume.keep:
+    if (volume := template.store_volume) is not None and not volume.keep and not own_disk:
         params["BlockDeviceMappings"].append(
             {
                 "DeviceName": STORE_VOLUME_DEVICE,
@@ -401,6 +431,8 @@ class Ec2Provider:
         self._endpoint = settings.endpoint or f"https://ec2.{settings.region}.amazonaws.com/"
         self._credentials: Credentials | None = None
         self._http = aiohttp.ClientSession(timeout=_TIMEOUT)
+        self._largest_disks: dict[str, int] = {}
+        """By instance type (:func:`largest_disks`), what EC2 answered: it does not change."""
 
     async def _frozen(self) -> Any:  # noqa: ANN401 -- botocore's ReadOnlyCredentials, untyped in its stubs
         if self._credentials is None:
@@ -459,20 +491,52 @@ class Ec2Provider:
         """One instance of the first of *spec*'s types with capacity, in *zone*, set up to mount *volume_id*."""
         launch_tags = dict(tags) if volume_id is None else {**tags, STORE_VOLUME_ID_TAG: volume_id}
         all_tags = {**self._settings.resource_tags, **launch_tags}
-        script = bootstrap(user_data, spec, volume_id)
+        disks = await self._disks_of(spec)
         refused: list[str] = []
         for instance_type in spec.instance_types:
+            own_disk = on_own_disk(spec, disks.get(instance_type))
+            script = bootstrap(user_data, spec, volume_id, own_disk=own_disk)
             token = client_token(launch_tags, instance_type)
+            params = run_params(spec, instance_type, all_tags, script, token, zone, own_disk=own_disk)
             try:
-                answer = await self.call("RunInstances", run_params(spec, instance_type, all_tags, script, token, zone))
+                answer = await self.call("RunInstances", params)
             except ApiError as error:
-                if error.code not in NO_CAPACITY:
+                if error.code not in NO_CAPACITY | NO_VOLUME:
                     raise
                 log.info("ec2_no_capacity", instance_type=instance_type, code=error.code, zone=zone)
                 refused.append(f"{instance_type}: {error}")
                 continue
+            if spec.instance_store and spec.store_volume is not None:
+                log.info("ec2_store_place", instance_type=instance_type, place="disk" if own_disk else "volume")
             return machine(answer["Instances"][0])
         raise NoCapacity("; ".join(refused))
+
+    async def _disks_of(self, spec: Ec2TemplateSettings) -> Mapping[str, int]:
+        """The largest own disk of each of *spec*'s types, asked only when the store's place depends on it.
+
+        A type that is missing here gets the new volume, which works with every type, so a failed question fails no
+        launch. The next launch asks again.
+        """
+        if not spec.instance_store or spec.store_volume is None:
+            return {}
+        if missing := [one for one in spec.instance_types if one not in self._largest_disks]:
+            types: list[Wire] = []
+            # A filter, not `InstanceTypes`: that refuses the whole question for one type the region does not have.
+            params: Wire = {"Filters": [{"Name": "instance-type", "Values": missing}]}
+            why: str | None = None
+            try:
+                while True:
+                    answer = await self.call("DescribeInstanceTypes", params)
+                    types += answer.get("InstanceTypes") or []
+                    if not (following := answer.get("NextToken")):
+                        break
+                    params = {**params, "NextToken": following}
+            except ProviderError as error:
+                why = str(error)
+            self._largest_disks |= largest_disks(types)
+            if unknown := [one for one in missing if one not in self._largest_disks]:
+                log.warning("ec2_machine_types_unknown", instance_types=unknown, error=why)
+        return self._largest_disks
 
     async def _store_volume(self, template: str, spec: Ec2TemplateSettings, tags: Mapping[str, str]) -> tuple[str, str]:
         """The id and zone of *template*'s store volume, made in the subnet's zone the first time.

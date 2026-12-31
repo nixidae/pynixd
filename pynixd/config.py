@@ -2325,6 +2325,18 @@ class Ec2StoreVolumeSettings(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _as_fast_as_gp3_allows(self) -> Ec2StoreVolumeSettings:
+        if self.iops > max(3000, 500 * self.size_gib):
+            raise ValueError(
+                f"iops: gp3 allows 500 for each GiB, so {500 * self.size_gib} for size_gib {self.size_gib}"
+            )
+        if self.throughput > self.iops / 4:
+            raise ValueError(
+                f"throughput: gp3 allows a quarter of iops, so {self.iops // 4} MiB/s for iops {self.iops}"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _a_new_volume_collects_nothing(self) -> Ec2StoreVolumeSettings:
         unused = sorted(name for name in self.model_fields_set if name.startswith("gc_"))
         if unused and not self.keep:
@@ -2394,15 +2406,18 @@ class Ec2TemplateSettings(InstallerCheckSettings):
     instance_store: bool = False
     """The builder's ``/nix`` is on the instance's own NVMe disk, build directories included. Each of
     :attr:`instance_types` must have one (``c8id``, not ``c8i``): a builder without one powers off at
-    :attr:`bootstrap_deadline`."""
+    :attr:`bootstrap_deadline`. With a :attr:`store_volume` whose :attr:`~Ec2StoreVolumeSettings.keep` is off, a type
+    may lack one: a type whose own disk has at least :attr:`~Ec2StoreVolumeSettings.size_gib` uses it, and any other
+    gets the new volume. The controller's credentials then need ``ec2:DescribeInstanceTypes``; without it each builder
+    gets the volume."""
     nested_virtualization: bool = False
     """The builder has ``/dev/kvm``, for a build that requires ``kvm``. Name that feature in the pool. Each of
     :attr:`instance_types` must allow it, or EC2 refuses the launch: AWS's user guide lists the Intel types that do."""
 
     @model_validator(mode="after")
     def _one_disk_for_the_store(self) -> Ec2TemplateSettings:
-        if self.instance_store and self.store_volume is not None:
-            raise ValueError("instance_store and store_volume both hold /nix: set one of them")
+        if self.instance_store and self.store_volume is not None and self.store_volume.keep:
+            raise ValueError("instance_store and a kept store_volume both hold /nix: set one of them, or keep = false")
         return self
 
     @property

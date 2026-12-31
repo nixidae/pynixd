@@ -38,6 +38,7 @@ from pynixd.provisioning.ec2 import (
     client_token,
     machine,
     notice_of,
+    on_own_disk,
     run_params,
     store_device,
 )
@@ -92,6 +93,26 @@ class FakeEc2:
         self.run_errors: list[str] = []
         self.signed: list[bool] = []
         self.volumes: list[_Volume] = []
+        self.disks: dict[str, int] | None = {}
+        """By instance type, the GB of its own disks; None: the caller may not ask."""
+
+    def _instance_types(self, params: dict[str, str]) -> web.Response:
+        if self.disks is None:
+            return _error("UnauthorizedOperation")
+        asked = {value for key, value in params.items() if key.startswith("Filter.1.Value.")}
+        items = ""
+        for name in sorted(asked & self.disks.keys()):
+            size = self.disks[name]
+            storage = (
+                f"<instanceStorageInfo><disks><item><count>6</count><sizeInGB>{size}</sizeInGB></item></disks></instanceStorageInfo>"
+                if size
+                else ""
+            )
+            items += f"<item><instanceType>{name}</instanceType>{storage}</item>"
+        return web.Response(
+            text=f"<DescribeInstanceTypesResponse {NS}><instanceTypeSet>{items}</instanceTypeSet></DescribeInstanceTypesResponse>",
+            content_type="text/xml",
+        )
 
     def actions(self) -> list[str]:
         return [call["Action"] for call in self.calls]
@@ -144,6 +165,8 @@ class FakeEc2:
         self.calls.append(params)
         self.signed.append(request.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256"))
         action = params["Action"]
+        if action == "DescribeInstanceTypes":
+            return self._instance_types(params)
         if action == "DescribeVolumes":
             return self._volumes(params)
         if action == "CreateVolume":
@@ -208,6 +231,12 @@ async def ec2(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> AsyncIterato
             "new": Ec2TemplateSettings(
                 instance_types=["c8g.metal-48xl", "c7g.metal"],
                 arch="aarch64",
+                store_volume=Ec2StoreVolumeSettings(size_gib=300, iops=6000, throughput=500, keep=False),
+            ),
+            "either": Ec2TemplateSettings(
+                instance_types=["c8gd.48xlarge", "c8g.48xlarge"],
+                arch="aarch64",
+                instance_store=True,
                 store_volume=Ec2StoreVolumeSettings(size_gib=300, iops=6000, throughput=500, keep=False),
             ),
         },
@@ -449,6 +478,79 @@ async def test_a_volume_that_is_not_kept_comes_and_goes_with_its_instance(ec2: t
     script = base64.b64decode(call["UserData"]).decode()
     assert f"STORE_DEVICE = {NEW_VOLUME!r}" in script
     assert "STORE_FLAGS = []" in script, "no collection, and no power-off at the notice"
+
+
+def _place(call: dict[str, str]) -> str:
+    """Where a RunInstances call puts the store; its disks and its user data must agree."""
+    script = base64.b64decode(call["UserData"]).decode()
+    own = f"STORE_DEVICE = {INSTANCE_STORE!r}" in script
+    assert own != (f"STORE_DEVICE = {NEW_VOLUME!r}" in script)
+    assert own != ("/dev/sdf" in _instance_disks(call))
+    assert own != ("NEW_VOLUME = True" in script)
+    assert "STORE_ENDS = True" in script
+    return "disk" if own else "volume"
+
+
+def _launches(fake: FakeEc2) -> list[tuple[str, str]]:
+    return [(call["InstanceType"], _place(call)) for call in fake.calls if call["Action"] == "RunInstances"]
+
+
+async def test_each_type_gets_the_place_that_it_has(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.disks = {"c8gd.48xlarge": 1900, "c8g.48xlarge": 0}
+    fake.run_errors = ["InsufficientInstanceCapacity"]
+    await provider.launch("either", {"pynixd-instance": "either-1"}, TICKET)
+    await provider.launch("either", {"pynixd-instance": "either-2"}, TICKET)
+    assert _launches(fake) == [("c8gd.48xlarge", "disk"), ("c8g.48xlarge", "volume"), ("c8gd.48xlarge", "disk")]
+    assert fake.actions().count("DescribeInstanceTypes") == 1, "what a type has does not change"
+
+
+@pytest.mark.parametrize("disks", [None, {"c8g.48xlarge": 0}])
+async def test_a_type_that_ec2_does_not_describe_gets_the_volume(
+    ec2: tuple[FakeEc2, Ec2Provider], disks: dict[str, int] | None
+) -> None:
+    fake, provider = ec2
+    fake.disks = disks
+    await provider.launch("either", {"pynixd-instance": "either-1"}, TICKET)
+    fake.disks = {"c8gd.48xlarge": 1900, "c8g.48xlarge": 0}
+    await provider.launch("either", {"pynixd-instance": "either-2"}, TICKET)
+    assert _launches(fake) == [("c8gd.48xlarge", "volume"), ("c8gd.48xlarge", "disk")], "the next launch asks again"
+
+
+async def test_no_room_for_a_volume_gives_way_to_a_type_with_a_disk(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.disks = {"c8gd.48xlarge": 0, "c8g.48xlarge": 1900}
+    fake.run_errors = ["VolumeLimitExceeded"]
+    await provider.launch("either", {"pynixd-instance": "either-1"}, TICKET)
+    assert _launches(fake) == [("c8gd.48xlarge", "volume"), ("c8g.48xlarge", "disk")]
+
+
+@pytest.mark.parametrize("template", ["small", "new"])
+async def test_a_template_with_one_place_asks_nothing(ec2: tuple[FakeEc2, Ec2Provider], template: str) -> None:
+    fake, provider = ec2
+    await provider.launch(template, {"pynixd-instance": "one-1"}, TICKET)
+    assert fake.actions() == ["RunInstances"]
+
+
+def test_the_own_disk_must_hold_the_store() -> None:
+    volume = Ec2StoreVolumeSettings(size_gib=300, keep=False)
+    both = Ec2TemplateSettings(instance_types=["c8g.large"], instance_store=True, store_volume=volume)
+    least = 300 * 2**30
+    assert [on_own_disk(both, size) for size in (None, 0, least - 1, least)] == [False, False, False, True]
+    assert on_own_disk(Ec2TemplateSettings(instance_types=["c8gd.large"], instance_store=True), None)
+    assert not on_own_disk(Ec2TemplateSettings(instance_types=["c8gd.large"], store_volume=volume), least)
+
+
+@pytest.mark.parametrize(
+    ("size_gib", "iops", "throughput", "wrong"),
+    [(16, 8000, 2000, None), (16, 8001, 125, "iops"), (300, 3000, 750, None), (300, 3000, 751, "throughput")],
+)
+def test_a_volume_stays_within_the_limits_of_gp3(size_gib: int, iops: int, throughput: int, wrong: str | None) -> None:
+    if wrong is None:
+        Ec2StoreVolumeSettings(size_gib=size_gib, iops=iops, throughput=throughput)
+        return
+    with pytest.raises(ValueError, match=f"{wrong}: gp3 allows"):
+        Ec2StoreVolumeSettings(size_gib=size_gib, iops=iops, throughput=throughput)
 
 
 def test_a_volume_that_is_not_kept_takes_no_collection_settings() -> None:
