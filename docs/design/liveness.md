@@ -964,10 +964,9 @@ as before.
 asyncssh says that a connection ended under a channel with the class that it
 uses for a refusal. The two differ in the reason (`refused_the_channel`).
 
-A channel whose open part C cuts before the remote confirms it is opened by
-the late confirmation (`process_open_confirmation`, asyncssh 2.24.0
-`channel.py:518`). It would count against `MaxSessions` until the transport
-ends. So the open runs to its end in the background, and what comes too late
+A channel whose open part C cuts before the remote confirms it was opened by
+the late confirmation in asyncssh 2.24, and for an SFTP client it still is in
+2.26.0. It would count against `MaxSessions` until the transport ends. So the open runs to its end in the background, and what comes too late
 is closed (`opened_whole`, `ssh.py`). Two short commands over `conn.run` are
 outside this: the upload of the agent where SFTP is refused.
 

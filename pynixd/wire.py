@@ -365,15 +365,8 @@ class SSHNixReader(NixReader):
     def _transport_is_dirty(self) -> bool:
         if (len(self._buf) - self._pos) > 0:
             return True
-        if hasattr(self.reader, "get_read_buffer_size"):
-            buffered: int = self.reader.get_read_buffer_size()
-            return buffered > 0
-        # Fallback to private access if API changed or is missing
-        # _recv_buf is a dict of list of bytes
-        buf = self.reader._session._recv_buf.get(
-            self.reader._datatype,
-            [],
-        )
+        # asyncssh says it nowhere else. An entry that is no data is an exception for the next read.
+        buf = self.reader._session._recv_buf.get(self.reader._datatype) or ()
         return any(isinstance(chunk, (bytes, bytearray)) and chunk for chunk in buf)
 
 

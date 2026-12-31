@@ -107,15 +107,15 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
         found = await anyio.to_thread.run_sync(super().lstat, allowed)
         return await found if inspect.isawaitable(found) else found
 
-    async def scandir(self, path: bytes) -> AsyncIterator[asyncssh.SFTPName]:
+    async def scandir(self, path: bytes) -> AsyncIterator[asyncssh.SFTPName[bytes]]:
         """List directory entries, filtering out disallowed paths."""
         allowed = await self._allowed(path)
         parent = Path(allowed.decode())
         # asyncssh types its generator as an `AsyncIterator`.
-        entries_gen = cast("AsyncGenerator[asyncssh.SFTPName]", super().scandir(allowed))
+        entries_gen = cast("AsyncGenerator[asyncssh.SFTPName[bytes]]", super().scandir(allowed))
         async with contextlib.aclosing(entries_gen) as entries:
             async for entry in entries:
-                entry_name = entry.filename.decode() if isinstance(entry.filename, bytes) else entry.filename
+                entry_name = os.fsdecode(entry.filename)
                 entry_path = str(await (AsyncPath(parent) / entry_name).resolve())
                 if self._is_allowed_path(entry_path):
                     yield entry

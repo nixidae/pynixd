@@ -93,8 +93,21 @@ let
   # metadata check refuses the difference.
   seccompFor = python: python.pkgs.seccomp.overridePythonAttrs { pname = "seccomp"; };
 
-  # A channel opened on a closing connection crashed, not raised ChannelOpenError (nixidae/nixidae#1901).
-  asyncsshPatches = [ ./nix/asyncssh-channel-open-after-close.patch ];
+  # nixpkgs has 2.24.2. In 2.25.0 and older, a client that did not log in can block the server's event loop
+  # (GHSA-q6mf-qv34-2qvr, nixidae/nixidae#2483). Goes when nixpkgs has it.
+  asyncsshFor =
+    python:
+    python.pkgs.asyncssh.overridePythonAttrs (old: rec {
+      version = "2.26.0";
+      src = pkgs.fetchPypi {
+        inherit (old) pname;
+        inherit version;
+        hash = "sha256-xiF7SY00cUBqu8SnJxTZh9Uktx+UQNfvFoUldnBNUCU=";
+      };
+      # nixpkgs' patches are for the tests of 2.24.2, which run there and not here.
+      patches = [ ];
+      doCheck = false;
+    });
 
   # Until libfuse/pyfuse3 takes `enable_parallel_dirops`: the patch says why.
   pyfuse3Patches = [ ./nix/pyfuse3-parallel-dirops.patch ];
@@ -326,10 +339,8 @@ let
     lookups of nettle (UMAC) and liboqs (post-quantum key exchange) cost 520 ms of
     pynixd's 1.48 s, once for each build pod, and both answered "absent". Named, nettle
     gives UMAC and liboqs gives sntrup761x25519-sha512, which OpenSSH offers first.
-    The patch file says why it is there.
   */
-  asyncssh = pkgs.python3Packages.asyncssh.overridePythonAttrs (old: {
-    patches = (old.patches or [ ]) ++ asyncsshPatches;
+  asyncssh = (asyncsshFor pkgs.python3).overridePythonAttrs (old: {
     postPatch =
       let
         so = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
@@ -343,8 +354,6 @@ let
           --replace-fail "_oqs_lib = ctypes.util.find_library(lib)" \
                          "_oqs_lib = '${lib.getLib pkgs.liboqs}/lib/liboqs${so}'"
       '';
-    # The suite is nixpkgs' to run; it takes minutes and checks nothing this patch moves.
-    doCheck = false;
   });
   /*
     The kr8s fork kappy packages, on this anyio. httpcore, httpx and
@@ -623,12 +632,7 @@ let
         pynixd-native = ps.liftNixpkgsPackage devPython (
           devPython.pkgs.callPackage ./nix/pynixd-native.nix { }
         );
-        asyncssh = ps.liftNixpkgsPackage devPython (
-          devPython.pkgs.asyncssh.overridePythonAttrs (old: {
-            patches = (old.patches or [ ]) ++ asyncsshPatches;
-            doCheck = false;
-          })
-        );
+        asyncssh = ps.liftNixpkgsPackage devPython (asyncsshFor devPython);
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };

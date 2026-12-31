@@ -112,6 +112,8 @@ def read_openssh_config(files: Sequence[str], host: str, port: int | None, usern
         () if username is None else username,
         host,
         () if port is None else port,
+        (),
+        (),
     )
 
     def named(option: str, default: Sequence[str]) -> list[str]:
@@ -681,9 +683,9 @@ class SSHStore(DaemonStore):
     async def opened_whole[T](self, open_it: Callable[[], Awaitable[T]], close: Callable[[T], object]) -> T:
         """*open_it*, run to its end in the background even when the caller leaves; *close* takes what comes too late.
 
-        asyncssh keeps a channel whose open was cancelled: the remote's late confirmation opens it, and nobody holds
-        it (``process_open_confirmation``, asyncssh 2.24.0 ``channel.py:519-539``). Each such channel takes one of
-        ``sshd``'s ten sessions. An open that never ends ends with the transport.
+        asyncssh keeps the channel of an SFTP client whose start was cancelled (``start_sftp_client``, 2.26.0; its
+        ``develop`` closes it), and nobody holds it. Each such channel takes one of ``sshd``'s ten sessions. An open
+        that never ends ends with the transport.
         """
         if not self._background.open:
             return await open_it()

@@ -7,8 +7,8 @@ shitbox (2026-12-20) that raised ``AttributeError`` from asyncssh's
 ``channel.py`` after a session request, and pynixd failed the build as an
 internal error instead of retrying it. After an open confirmation the same
 race fails ``assert self._conn`` in a forwarding channel, which
-:class:`~pynixd.store.ssh.SSHSocketStore` opens. pynixd carries
-``nix/asyncssh-channel-open-after-close.patch``. nixidae/nixidae#1901.
+:class:`~pynixd.store.ssh.SSHSocketStore` opens. asyncssh raises
+:exc:`~asyncssh.ChannelOpenError` there since 2.26.0. nixidae/nixidae#1901.
 """
 
 from __future__ import annotations

@@ -534,10 +534,10 @@ async def start_reverse_acceptor(
     # One count per listening socket: an IPv4 and an IPv6 socket admit up to twice the limit.
     startups = Startups(settings.max_startups)
     acceptor = await asyncssh.listen_reverse(
-        host=None if sock else settings.host,
+        host="" if sock else settings.host,
         port=() if sock else settings.port,
         sock=sock,
-        acceptor=handle_builder,
+        acceptor=handle_builder,  # type: ignore[arg-type]  # a reverse listener's connections are clients
         client_factory=lambda: _Dialler(startups),
         login_timeout=settings.login_timeout,
         # Not the service user's `~/.ssh/config`: a `Host` pattern there matched against no host name, and the

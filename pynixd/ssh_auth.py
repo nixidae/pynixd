@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
 import asyncssh
@@ -25,7 +24,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _APPLIED: Final = frozenset({"from", "command", "expiry-time"})
-"""The options of a key line that pynixd applies; asyncssh applies ``from`` before it answers the others."""
+"""The options of a key line that apply; asyncssh applies ``from`` and ``expiry-time`` before it answers the others."""
 _NOTHING_TO_LIMIT: Final = frozenset(
     {
         "restrict",
@@ -35,7 +34,6 @@ _NOTHING_TO_LIMIT: Final = frozenset(
     }
 )
 """Options about what a pynixd session never has, or that take a limit away: no effect here."""
-_EXPIRY_FORMATS: Final = {8: "%Y%m%d", 12: "%Y%m%d%H%M", 14: "%Y%m%d%H%M%S"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,29 +44,10 @@ class ListedKey:
     """Its forced command, which runs in place of the client's."""
 
 
-def _expired(value: str, now: datetime) -> bool:
-    """Whether ``expiry-time="value"`` (``sshd(8)``) is past: local time, or UTC with a ``Z``."""
-    digits = value.removesuffix("Z")
-    if len(digits) not in _EXPIRY_FORMATS:
-        raise ValueError(f"no time: {value!r}")
-    expiry = datetime.strptime(digits, _EXPIRY_FORMATS[len(digits)])  # noqa: DTZ007 -- the zone is the next line's
-    return now > (expiry.replace(tzinfo=UTC) if value.endswith("Z") else expiry.astimezone())
-
-
-def _refusal(options: Mapping[str, object], now: datetime) -> str | None:
-    """Why a key with these *options* may not log in, or ``None``."""
-    # asyncssh applies an option it knows in lower case only, so `From=` is one nobody applied.
-    unapplied = sorted(name for name in options if name not in _APPLIED and name.lower() not in _NOTHING_TO_LIMIT)
-    if unapplied:
-        return f"pynixd does not apply {', '.join(unapplied)}"
-    # asyncssh keeps the values of an option it does not know in a list.
-    for value in cast("list[str]", options.get("expiry-time", [])):
-        try:
-            if _expired(value, now):
-                return f"it expired at {value}"
-        except ValueError as error:
-            return f"expiry-time: {error}"
-    return None
+def _refusal(options: Mapping[str, object]) -> str | None:
+    """Why a key with these *options*, named in lower case, may not log in, or ``None``."""
+    unapplied = sorted(options.keys() - _APPLIED - _NOTHING_TO_LIMIT)
+    return f"pynixd does not apply {', '.join(unapplied)}" if unapplied else None
 
 
 def listed_key(text: str, key: asyncssh.SSHKey, peer: str, path: Path) -> ListedKey | None:
@@ -86,7 +65,7 @@ def listed_key(text: str, key: asyncssh.SSHKey, peer: str, path: Path) -> Listed
             continue
         if options is None:
             continue
-        if (reason := _refusal(options, datetime.now(UTC))) is not None:
+        if (reason := _refusal(options)) is not None:
             log.warning("ssh_authorized_key_refused", path=str(path), line=number, reason=reason)
             continue
         return ListedKey(command=cast("str | None", options.get("command")))

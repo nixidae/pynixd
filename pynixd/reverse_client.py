@@ -135,7 +135,7 @@ class _ReverseSSHServer(asyncssh.SSHServer):
             self._settled.set()
 
     async def admitted(self) -> bool:
-        """Whether the login's key is recorded: asyncssh opens a session before :meth:`auth_completed` returns."""
+        """Whether the login's key is recorded. A key that is not gets no session."""
         await self._settled.wait()
         return self._admitted
 
@@ -292,6 +292,8 @@ class ReverseInitiator:
             authorized_client_keys=None,
             process_factory=self._handle_request,
             encoding=None,
+            # asyncssh's own limit is 10, and the controller holds up to `max_connections` of them at once.
+            max_sessions=None,
             # Through authentication. Without it a controller that accepts and never speaks, a frozen one, holds the
             # dial for asyncssh's login timeout, 120 s.
             connect_timeout=self._settings.silence,

@@ -169,7 +169,13 @@ async def test_a_key_added_to_a_file_admits_the_next_connection(
         ('from="10.9.9.9" ', None),
         ("verify-required ", None),
         ("no-such-option ", None),
-        ('From="127.0.0.1" ', None),
+        # Names in any case, as in sshd.
+        ('From="127.0.0.1" ', Role.ADMIN),
+        ('From="10.9.9.9" ', None),
+        ('Command="/bin/false" ', None),
+        ('Expiry-Time="20200101" ', None),
+        ("Verify-Required ", None),
+        ("PTY,No-PTY ", Role.ADMIN),
     ],
 )
 async def test_the_options_of_a_listed_key_apply(

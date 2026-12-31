@@ -50,7 +50,7 @@ _COMMAND_INFO = "pynixd_command"
 
 MAX_KEYS_REFUSED: Final = 20
 """How many keys one connection may offer in vain: OpenSSH's ``MaxAuthTries``, whose default of 6 refuses a client with
-a full agent. asyncssh has no limit, and each try reads the key files. nixidae/security#98."""
+a full agent. Each try reads the key files. nixidae/security#98."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,12 +289,17 @@ async def start_ssh_server(
 
     # Start the SSH server
     server = await asyncssh.listen(
-        None if sock else host,
+        "" if sock else host,
         () if sock else port,
         sock=sock,
         server_host_keys=[host_key],
         server_factory=lambda: _NixSSHServer(keyring, startups),
         login_timeout=login_timeout,
+        # `Startups` holds the first limit. asyncssh's own refuses at random from the tenth waiting login on.
+        max_startups=None,
+        max_auth_tries=MAX_KEYS_REFUSED,
+        # asyncssh's own limit is 10, and each session that a client holds is one connection of its pool.
+        max_sessions=None,
         # asyncssh turns GSS (Kerberos) login on when `gssapi` imports; such a login skips the keyring.
         gss_host=None,
         process_factory=handle_client,
