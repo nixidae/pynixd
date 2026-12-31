@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .database import Row, Session
     from .local_store_db import LocalStoreDB
 
 
@@ -29,13 +30,15 @@ class BucketIdTables:
 
     async def intend(self, bucket_id: str) -> CatalogId:
         """Propose *bucket_id*; the answer is the id the catalog holds, which another process may have decided."""
-        async with self._db.transaction() as session:
+
+        async def write(session: Session) -> Row | None:
             await session.execute(session.sql.bucket_id.intend, {"bucket_id": bucket_id})
-            row = await session.fetchone(session.sql.bucket_id.find)
+            return await session.fetchone(session.sql.bucket_id.find)
+
+        row = await self._db.run_write("BucketIdTables.intend", write)
         if row is None:
             raise RuntimeError("PynixdBucketId has no row after its insert")
         return CatalogId(bucket_id=str(row[0]), written=row[1] is not None)
 
     async def written(self, bucket_id: str) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.bucket_id.written, {"bucket_id": bucket_id, "at": int(time.time())})
+        await self._db.execute(self._db.sql.bucket_id.written, {"bucket_id": bucket_id, "at": int(time.time())})

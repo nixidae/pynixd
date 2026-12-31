@@ -51,17 +51,14 @@ class UnsyncedTables:
         """
         deleted = _BATCH
         while deleted == _BATCH:
-            async with self._db.transaction() as session:
-                deleted = await session.execute(session.sql.unsynced.synced, {"seq": newest, "limit": _BATCH})
+            deleted = await self._db.execute(self._db.sql.unsynced.synced, {"seq": newest, "limit": _BATCH})
 
     async def blocked(self) -> bool:
         """Whether no step may delete a row: files were lost, or could not be checked, until a start that is alone."""
         return await self._db.fetchone(self._db.sql.unsynced.blocked) is not None
 
     async def block(self) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.unsynced.block)
+        await self._db.execute(self._db.sql.unsynced.block)
 
     async def unblock(self) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.unsynced.unblock)
+        await self._db.execute(self._db.sql.unsynced.unblock)

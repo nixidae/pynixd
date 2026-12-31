@@ -105,7 +105,7 @@ class DrvHashTable:
     async def write(self, seconds: float = ROUND_S, until: float | None = None) -> None:
         """The rows of the noted paths that lack one, in small transactions. No statement starts after *seconds*, but one.
 
-        *until* as in :meth:`Backend.transaction <pynixd_store.database.Backend.transaction>`.
+        *until* as in :meth:`Backend.run_write <pynixd_store.database.Backend.run_write>`.
         """
         if not self._pending or not self._writes:
             return
@@ -121,8 +121,7 @@ class DrvHashTable:
                 for chunk in batched(missing, _WRITTEN, strict=False):
                     values = [row for number, path in chunk if (row := _row(int(number), str(path))) is not None]
                     if values:
-                        async with self._db.transaction("DrvHashTable.write", until) as session:
-                            await session.executemany(session.sql.drv_hash.write, values)
+                        await self._db.executemany(sql.drv_hash.write, values, until=until)
                         STATS.written += len(values)
                     self._done(str(path) for _number, path in chunk)
                     if time.monotonic() >= over:

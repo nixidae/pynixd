@@ -6,10 +6,10 @@ database is its daemon's, which pynixd does not write.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from .database import Params, Row, Session, Write
@@ -40,5 +40,13 @@ class RecordsDB(Protocol):
     async def run_write[T](
         self, name: str, write: Write[T], until: float | None = None, committed: Callable[[T], None] | None = None
     ) -> T: ...
+
+    def execute(
+        self, sql: str, params: Params = (), *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, int]: ...
+
+    def executemany(
+        self, sql: str, rows: Sequence[Params], *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, None]: ...
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]: ...

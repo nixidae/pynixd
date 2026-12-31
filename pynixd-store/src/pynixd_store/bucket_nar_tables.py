@@ -35,8 +35,7 @@ class BucketNarTables:
         self._db = db
 
     async def intend(self, path: str, url: str, compression: str) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.bucket_nar.intend, {"path": path, "url": url, "compression": compression})
+        await self._db.execute(self._db.sql.bucket_nar.intend, {"path": path, "url": url, "compression": compression})
 
     async def stored(self, path: str, nar: BucketNar) -> None:
         """*path*'s row names *nar*, whose file is in the bucket now."""
@@ -47,8 +46,7 @@ class BucketNarTables:
             "file_hash": nar.file_hash,
             "file_size": nar.file_size,
         }
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.bucket_nar.stored, params)
+        await self._db.execute(self._db.sql.bucket_nar.stored, params)
 
     async def find(self, path: str) -> BucketNar | None:
         async with self._db.transaction() as session:
@@ -77,8 +75,7 @@ class BucketNarTables:
         return 0 if row is None else int(row[0])
 
     async def forget(self, path: str) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.bucket_nar.forget, {"path": path})
+        await self._db.execute(self._db.sql.bucket_nar.forget, {"path": path})
 
     async def unfinished(self) -> list[tuple[str, str]]:
         """``(path, url)`` of each row whose path is not valid.

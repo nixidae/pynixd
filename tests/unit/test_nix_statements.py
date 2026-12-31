@@ -194,7 +194,7 @@ async def test_a_checked_invalidate_waits_for_a_referrer_another_transaction_add
     async def invalidate() -> None:
         answers.append(await store_db.nix.invalidate_path_checked(LIBC))
 
-    async with anyio.create_task_group() as tg, store_db.transaction() as session:
+    async with anyio.create_task_group() as tg, store_db.backend.transaction("test") as session:
         await register.register_valid_paths(session, [_registration(HELLO, frozenset({LIBC}))])
         tg.start_soon(invalidate)
         # Time for the check to reach the lock; a late one gives the same answer.
@@ -236,7 +236,7 @@ async def test_the_search_for_dead_traces_takes_no_write_lock(
     def refuse(*_args: object) -> None:
         raise AssertionError("a write transaction")
 
-    monkeypatch.setattr(store_db, "transaction", refuse)
+    monkeypatch.setattr(store_db, "run_write", refuse)
     assert await store_db.nix.forget_dead_drv_traces() == 0
 
 
@@ -249,6 +249,6 @@ async def test_a_trace_whose_drv_came_back_since_the_search_stays(store_db: Loca
     assert len(dead) == 1
 
     await _store(store_db)
-    async with store_db.transaction() as session:
+    async with store_db.backend.transaction("test") as session:
         assert await register.forget_dead_drv_traces(session, dead) == 0
     assert await store_db.nix.realisation("b.drv.drv", "out", by_path=True) is not None

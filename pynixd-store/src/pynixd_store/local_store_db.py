@@ -33,7 +33,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 from itertools import batched
-from typing import TYPE_CHECKING, Final, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 import anyio
 import anyio.to_thread
@@ -57,7 +57,7 @@ from .unsynced_tables import UnsyncedTables
 from .write_lock import caller
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
     from pathlib import Path
 
@@ -366,6 +366,21 @@ class LocalStoreDB:
     ) -> T:
         """:meth:`Backend.run_write`. The caller has no connection, as for :meth:`transaction`."""
         return await self.backend.run_write(name, write, until, committed)
+
+    def execute(
+        self, sql: str, params: Params = (), *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, int]:
+        """Run one statement in a transaction of its own; the number of rows it changed.
+
+        *name* is what the logs call the write, by default the caller's function. *until* as in :meth:`Backend.run_write`.
+        """
+        return self.run_write(name or caller(), lambda session: session.execute(sql, params), until)
+
+    def executemany(
+        self, sql: str, rows: Sequence[Params], *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, None]:
+        """:meth:`execute` with each of *rows*, all in one transaction."""
+        return self.run_write(name or caller(), lambda session: session.executemany(sql, rows), until)
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:
         """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""
@@ -718,8 +733,7 @@ class LocalStoreDB:
                     rows = await db.fetchall(candidates, (last, _PRUNE_CHUNK))
                 gone: list[K] = [row[0] for row in rows]
                 if gone:
-                    async with self.transaction(name) as db:
-                        removed += max(await db.execute(prune, (bind(gone),)), 0)
+                    removed += max(await self.execute(prune, (bind(gone),), name=name), 0)
                 if len(gone) < _PRUNE_CHUNK:
                     break
                 last = gone[-1]

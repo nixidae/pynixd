@@ -32,5 +32,4 @@ class OptimiseQueueTables:
     async def done(self, paths: Collection[str]) -> None:
         if not paths:
             return
-        async with self._db.transaction() as session:
-            await session.executemany(session.sql.optimise_queue.done, [{"path": path} for path in paths])
+        await self._db.executemany(self._db.sql.optimise_queue.done, [{"path": path} for path in paths])

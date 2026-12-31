@@ -1,7 +1,7 @@
 """The systems and features each dialling builder registered: ``PynixdBuilderPlatform``.
 
-docs/design/builder-platforms.md. In a store database a write goes through :meth:`LocalStoreDB.transaction`, so the
-lease fence covers it: a standby writes nothing.
+docs/design/builder-platforms.md. In a store database each write is a transaction, so the lease fence covers it: a
+standby writes nothing.
 """
 
 from __future__ import annotations
@@ -37,23 +37,23 @@ class BuilderPlatformTables:
         """Replace the row of each system of *matrix* for *store*, which registered from *node*."""
         if not matrix:
             return
-        async with self._db.transaction() as session:
-            for system, features in sorted(matrix.items()):
-                await session.execute(
-                    session.sql.builder_platform.record,
-                    {
-                        "store": store,
-                        "system": system,
-                        "features": " ".join(sorted(features)),
-                        "node": node or NO_NODE,
-                        "seen": seen_ms,
-                    },
-                )
+        await self._db.executemany(
+            self._db.sql.builder_platform.record,
+            [
+                {
+                    "store": store,
+                    "system": system,
+                    "features": " ".join(sorted(features)),
+                    "node": node or NO_NODE,
+                    "seen": seen_ms,
+                }
+                for system, features in sorted(matrix.items())
+            ],
+        )
 
     async def seen(self, store: str, seen_ms: int) -> None:
         """*store* is still connected."""
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.builder_platform.seen, {"store": store, "seen": seen_ms})
+        await self._db.execute(self._db.sql.builder_platform.seen, {"store": store, "seen": seen_ms})
 
     async def recent(self, since_ms: int) -> dict[str, RememberedBuilder]:
         """Each builder of the rows seen at or after *since_ms* that name a node or :data:`NO_NODE`, by store id, the one
@@ -70,5 +70,4 @@ class BuilderPlatformTables:
 
     async def forget(self, before_ms: int) -> None:
         """Delete the rows last seen before *before_ms*."""
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.builder_platform.forget, {"before": before_ms})
+        await self._db.execute(self._db.sql.builder_platform.forget, {"before": before_ms})

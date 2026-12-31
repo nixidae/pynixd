@@ -30,10 +30,9 @@ from tests.unit.test_import_off_loop import _engine
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable
-    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
-    from pynixd_store.database import Session
+    from pynixd_store.database import Write
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.store_layout import StoreLayout
 
@@ -176,17 +175,17 @@ async def test_a_write_that_fails_keeps_what_it_did_not_write(
     paths = await _valid(store_db, range(45))
     _keep(paths)
     store_db.drv_hashes.note(paths)
-    opened, real = 0, store_db.transaction
+    writes, real = 0, store_db.run_write
 
-    def third_fails(name: str | None = None, until: float | None = None) -> AbstractAsyncContextManager[Session]:
-        nonlocal opened
-        opened += 1
-        if opened == 3:
+    async def third_fails(name: str, write: Write[None], until: float | None = None) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 3:
             raise DatabaseError("full")
-        return real(name, until)
+        await real(name, write, until)
 
     with monkeypatch.context() as patch:
-        patch.setattr(store_db, "transaction", third_fails)
+        patch.setattr(store_db, "run_write", third_fails)
         await store_db.drv_hashes.write()
     assert len(await _rows(store_db)) == 20
     assert len(store_db.drv_hashes._pending) == 25
@@ -213,11 +212,10 @@ async def test_the_row_of_a_deleted_path_goes(store_db: LocalStoreDB) -> None:
     _keep(paths)
     store_db.drv_hashes.note(paths)
     await store_db.drv_hashes.write()
-    async with store_db.transaction() as session:
-        await session.executemany(
-            "DELETE FROM ValidPaths WHERE path = " + ("?" if store_db.db_path else "%s"),
-            [(path,) for path in paths[1:]],
-        )
+    await store_db.executemany(
+        "DELETE FROM ValidPaths WHERE path = " + ("?" if store_db.db_path else "%s"),
+        [(path,) for path in paths[1:]],
+    )
     removed = await store_db.prune_drv_hashes()
     assert removed == (249 if store_db.db_path else 0), "PostgreSQL drops them with the path"
     assert set(await _rows(store_db)) == {paths[0]}
@@ -389,8 +387,7 @@ async def test_a_damaged_row_is_no_answer(closure: _Closure, outputs: str) -> No
     known = (await closure.ask(closure.top, "walk"))[2]
     closure.db.drv_hashes.note(known.paths())
     await closure.db.drv_hashes.write()
-    async with closure.db.transaction() as session:
-        await session.execute(f"UPDATE {DRV_HASH_TABLE} SET outputs = '{outputs}'")
+    await closure.db.execute(f"UPDATE {DRV_HASH_TABLE} SET outputs = '{outputs}'")
     assert await closure.db.drv_hashes.ask(closure.paths) == {}
 
 

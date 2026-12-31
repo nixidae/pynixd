@@ -56,12 +56,10 @@ class ProvisioningTables:
         self._db = db
 
     async def record_launch(self, id_: str, pool: str, provider: str, token_sha256: str, at_ms: int) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.provisioning.insert, (id_, pool, provider, PENDING, token_sha256, at_ms))
+        await self._db.execute(self._db.sql.provisioning.insert, (id_, pool, provider, PENDING, token_sha256, at_ms))
 
     async def set_provider_id(self, id_: str, provider_id: str) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.provisioning.set_provider_id, (provider_id, id_))
+        await self._db.execute(self._db.sql.provisioning.set_provider_id, (provider_id, id_))
 
     async def registered(self, id_: str, store_id: str, at_ms: int) -> bool:
         """Mark *id_* running under *store_id*; False when it is ended, unknown or registered already.
@@ -69,13 +67,10 @@ class ProvisioningTables:
         A join token admits one registration: a builder that reconnects is
         refused, and the provisioner ends its instance.
         """
-        async with self._db.transaction() as session:
-            changed = await session.execute(session.sql.provisioning.set_registered, (RUNNING, at_ms, store_id, id_))
-        return changed > 0
+        return await self._db.execute(self._db.sql.provisioning.set_registered, (RUNNING, at_ms, store_id, id_)) > 0
 
     async def ended(self, id_: str, reason: str, at_ms: int) -> None:
-        async with self._db.transaction() as session:
-            await session.execute(session.sql.provisioning.set_ended, (ENDED, at_ms, reason, id_))
+        await self._db.execute(self._db.sql.provisioning.set_ended, (ENDED, at_ms, reason, id_))
 
     async def live(self) -> list[InstanceRow]:
         """Every instance not ended, oldest first.

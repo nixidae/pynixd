@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -11,9 +10,7 @@ import pytest
 from pynixd_store.register import Registration, RegistrationError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    from pynixd_store.database import Session
+    from pynixd_store.database import Write
     from pynixd_store.local_store_db import LocalStoreDB
 
 HELLO = "/nix/store/00000000000000000000000000000000-hello"
@@ -114,15 +111,14 @@ async def test_a_step_deletes_in_small_transactions(store_db: LocalStoreDB, monk
     newest = await store_db.unsynced.newest()
     assert newest is not None
     left: list[int] = []
-    transaction = store_db.transaction
+    run_write = store_db.run_write
 
-    @asynccontextmanager
-    async def counted() -> AsyncIterator[Session]:
-        async with transaction() as session:
-            yield session
+    async def counted(name: str, write: Write[int], until: float | None = None) -> int:
+        deleted = await run_write(name, write, until)
         left.append(await store_db.unsynced.count())
+        return deleted
 
-    monkeypatch.setattr(store_db, "transaction", counted)
+    monkeypatch.setattr(store_db, "run_write", counted)
     await store_db.unsynced.synced(newest)
     assert left == [700, 200, 0]
 

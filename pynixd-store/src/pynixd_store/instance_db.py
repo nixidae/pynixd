@@ -8,7 +8,7 @@ empty. nixidae/nixidae#1855.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import structlog
@@ -18,7 +18,7 @@ from .sqlite_db import SqliteBackend, create_wal_database
 from .write_lock import caller
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -86,6 +86,21 @@ class InstanceDB:
     ) -> T:
         """:meth:`Backend.run_write`."""
         return await self._backend.run_write(name, write, until, committed)
+
+    def execute(
+        self, sql: str, params: Params = (), *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, int]:
+        """Run one statement in a transaction of its own; the number of rows it changed.
+
+        *name* is what the logs call the write, by default the caller's function. *until* as in :meth:`Backend.run_write`.
+        """
+        return self.run_write(name or caller(), lambda session: session.execute(sql, params), until)
+
+    def executemany(
+        self, sql: str, rows: Sequence[Params], *, name: str | None = None, until: float | None = None
+    ) -> Coroutine[Any, Any, None]:
+        """:meth:`execute` with each of *rows*, all in one transaction."""
+        return self.run_write(name or caller(), lambda session: session.executemany(sql, rows), until)
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
         async with self.connection() as session:
