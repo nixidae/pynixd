@@ -7,7 +7,6 @@ decides what a machine that dies, or an answer that is lost, leaves behind.
 from __future__ import annotations
 
 import hashlib
-import math
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -85,6 +84,18 @@ class Wire:
             return True
 
         return await self.seam("put_new", name, request)
+
+    async def replace(self, name: str, etag: str, body: bytes, *, content_type: str) -> bool:
+        del content_type
+
+        async def request() -> bool:
+            held = self.objects.get(name)
+            if held is None or held.etag != etag:
+                return False
+            self.objects[name] = Held(body, time.time())
+            return True
+
+        return await self.seam("replace", name, request)
 
     async def delete_version(self, name: str, etag: str) -> None:
         async def request() -> None:
@@ -249,7 +260,3 @@ async def faults_at_rest(store: SharedPoolStore, objects: Mapping[str, Held]) ->
             if f"{StorePath(f'/nix/store/{reference}').hash_part()}.narinfo" not in narinfos
         ]
     return sorted(faults)
-
-
-def age(objects: dict[str, Held], name: str, seconds: float = math.inf) -> None:
-    objects[name].modified -= seconds

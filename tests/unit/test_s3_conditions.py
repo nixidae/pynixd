@@ -85,6 +85,18 @@ async def test_a_delete_of_another_version_leaves_the_object(on_moto: S3Bucket) 
     await on_moto.remove("a.narinfo")
 
 
+async def test_only_the_version_that_was_read_is_replaced(on_moto: S3Bucket) -> None:
+    assert not await on_moto.replace("record", '"0123456789abcdef0123456789abcdef"', b"none", content_type=TEXT)
+    assert await on_moto.read("record") is None
+    await on_moto.put("record", b"one", content_type=TEXT)
+    old = await on_moto.read("record")
+    assert old is not None
+    assert await on_moto.replace("record", old.etag, b"two", content_type=TEXT)
+    assert not await on_moto.replace("record", old.etag, b"three", content_type=TEXT)
+    assert (found := await on_moto.read("record")) is not None
+    assert found.body == b"two"
+
+
 async def test_the_shared_store_over_http(on_moto: S3Bucket, postgres_conninfo: str) -> None:
     """The store on moto, so each request of an add, a delete and a listing is signed with its condition."""
 
@@ -102,9 +114,9 @@ async def test_the_shared_store_over_http(on_moto: S3Bucket, postgres_conninfo: 
         await store.add(infos, source, done)
         assert done.failed == {}
         assert len(done.written) == 2
-        assert await store.listing_due()
+        assert await store.listing_due(await catalog.now())
         assert (await store.reconcile()).narinfos == 0
-        assert not await store.listing_due()
+        assert not await store.listing_due(await catalog.now())
         assert await store.delete(app, unused_since=None)
         assert await store.delete(libc, unused_since=None)
     assert [name async for name in on_moto.names()] == ["last-listing", "pynixd-store-id"]

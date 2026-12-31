@@ -21,7 +21,7 @@ from pynixd.store.shared_pool import LISTED_OBJECT, Added, SharedPoolStore, Stra
 from pynixd_store.bucket_content import ID_OBJECT
 from pynixd_store.errors import ForeignBucket
 from pynixd_store.shared_catalog import CatalogGone, CommitUnknown, Limits, SharedCatalog
-from tests._conftest.shared_pool import Catalog, Held, Wire, age, closure, faults_at_rest, machine, store_path
+from tests._conftest.shared_pool import Catalog, Held, Wire, closure, faults_at_rest, machine, store_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -153,9 +153,7 @@ async def test_a_path_that_is_used_during_its_delete_stays(postgres_conninfo: st
         await _add(store, LIBC)
         since = await store.catalog.now() + 1
         async with await psycopg.AsyncConnection.connect(postgres_conninfo) as conn:
-            await conn.execute(
-                "INSERT INTO PynixdPathAccess (pathId, lastReferencedAt) SELECT id, %s FROM ValidPaths", (since + 60,)
-            )
+            await conn.execute("UPDATE PynixdPathAccess SET lastReferencedAt = %s", (since + 60,))
         assert not await store.delete(LIBC, unused_since=since)
     await _rest(postgres_conninfo, objects)
 
@@ -539,11 +537,16 @@ async def test_an_add_during_the_listing_loses_nothing(postgres_conninfo: str) -
 async def test_when_a_listing_is_due(postgres_conninfo: str) -> None:
     objects: dict[str, Held] = {}
     async with machine(postgres_conninfo, objects) as store:
-        assert await store.listing_due()
+        now = await store.catalog.now()
+        assert await store.listing_due(now)
         await store.reconcile()
-        assert not await store.listing_due()
-        age(objects, LISTED_OBJECT, 8 * 24 * 3600)
-        assert await store.listing_due()
+        assert not await store.listing_due(now)
+        # The clock of this machine is a little behind the one of the database.
+        assert not await store.listing_due(now - 60)
+        assert await store.listing_due(now + 8 * 24 * 3600)
+        assert await store.listing_due(now - 3600)
+        objects[LISTED_OBJECT] = Held(b"yesterday", 0.0)
+        assert await store.listing_due(now)
 
 
 # ── The right bucket ────────────────────────────────────────────────

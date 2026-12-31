@@ -397,6 +397,18 @@ class S3Bucket:
         )
         return answer.status != 412
 
+    async def replace(self, name: str, etag: str, body: bytes, *, content_type: str) -> bool:
+        """Put object *name* in place of its version *etag*, and whether it did. ``False`` is as for :meth:`put_new`."""
+        answer = await self._small(
+            "PUT",
+            name,
+            body,
+            outcomes=frozenset({404, 412}),
+            condition={"If-Match": etag},
+            content_type=content_type,
+        )
+        return answer.status not in (404, 412)
+
     async def delete_version(self, name: str, etag: str) -> None:
         """Remove object *name* if it is still the version *etag*. One that is gone, or another version, is no error."""
         await self._small("DELETE", name, outcomes=frozenset({404, 412}), condition={"If-Match": etag})

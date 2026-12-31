@@ -335,6 +335,39 @@ class SharedCatalog:
             ]
             return [str(row[0]) for row in await session.fetchall(statements.NEWEST_FIRST, (found,))]
 
+    async def size(self) -> int:
+        """The bytes that the valid paths take in the bucket."""
+        async with self._session() as session:
+            row = await session.fetchone(statements.SIZE)
+        return 0 if row is None else int(row[0])
+
+    async def least_used(self, before: int) -> list[tuple[str, int]]:
+        """Each path that nobody used since *before* with the size of its object, the longest unused first."""
+        async with self._session() as session:
+            return [(str(path), int(size)) for path, size in await session.fetchall(statements.LEAST_USED, (before,))]
+
+    @asynccontextmanager
+    async def collecting(self) -> AsyncIterator[bool]:
+        """Whether this machine is the only one that collects. It only saves work: the server drops the lock with the connection, and
+        each delete is right without it."""
+        async with self._session() as session:
+            row = await session.fetchone(statements.TRY_COLLECTION)
+        if row is None or not row[0]:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            conn = self._conn
+            with anyio.CancelScope(shield=True):
+                # A new connection has no lock to give up.
+                if conn is not None:
+                    try:
+                        async with self._session() as session:
+                            await session.fetchone(statements.END_COLLECTION)
+                    except DatabaseError as error:
+                        log.debug("pool_store_collection_lock_left", error=str(error))
+
     async def bucket_id(self) -> CatalogId | None:
         async with self._session() as session:
             return await _bucket_id(session)

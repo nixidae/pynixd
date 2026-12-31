@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Final
 
 from ..db_migrations import BUCKET_NAR_TABLE as T, PATH_ACCESS_TABLE as A
+from .path_access import POSTGRES_SEEN
 
 DELETING: Final = "deleting:"
 """In front of the ``url`` of a row that a delete marked. No step of an add matches such a row."""
@@ -22,10 +23,10 @@ NOW_IS: Final = f"SELECT {NOW}"
 
 TOUCH: Final = f"""
 INSERT INTO {A} (pathId, lastReferencedAt)
-SELECT p.id, {NOW} FROM (SELECT id FROM ValidPaths WHERE path = ANY(%s) ORDER BY id FOR KEY SHARE) p
+SELECT p.id, floor(extract(epoch FROM statement_timestamp()))::bigint FROM (SELECT id FROM ValidPaths WHERE path = ANY(%s) ORDER BY id FOR KEY SHARE) p
 ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
 """
-"""The last use of the valid ones of a list of paths. The lock waits for a delete and then leaves its path out. Without it, a path that goes
+"""The last use of the valid ones of a list of paths, one time for all: ``clock_timestamp`` is another one for each row. The lock waits for a delete and then leaves its path out. Without it, a path that goes
 during the statement makes the foreign key refuse all of them, and with a collection of many paths each try again meets the next one."""
 
 CLAIM: Final = f"""
@@ -65,14 +66,29 @@ UNFINISHED: Final = f"""
 SELECT b.path, b.url FROM {T} b
 WHERE NOT EXISTS (SELECT 1 FROM ValidPaths v WHERE v.path = b.path)
 AND (starts_with(b.url, '{DELETING}') OR coalesce({_AGE}, %(old)s) >= %(old)s)
-ORDER BY b.path
+ORDER BY random()
 """
-"""``old``: ``(path, url)`` of each row that a delete marked, or whose add began at least *old* seconds ago and did not end."""
+"""``old``: ``(path, url)`` of each row that a delete marked, or whose add began at least *old* seconds ago and did not end. In no order: some
+that fail each time would else end each sweep before it comes to the others."""
 
 ROWS: Final = f"SELECT b.path, b.url, v.registrationTime FROM {T} b LEFT JOIN ValidPaths v ON v.path = b.path"
 """``(path, url, registrationTime)`` of each row; ``NULL`` for a path that is not valid."""
 
 ROW_OF_PREFIX: Final = f"SELECT 1 FROM {T} WHERE starts_with(path, %s) LIMIT 1"
+
+SIZE: Final = f"SELECT coalesce(sum(b.fileSize), 0)::bigint FROM {T} b JOIN ValidPaths v ON v.path = b.path"
+"""The bytes that the valid paths take in the bucket."""
+
+LEAST_USED: Final = f"""
+SELECT v.path, coalesce(b.fileSize, 0) FROM ValidPaths v JOIN {T} b ON b.path = v.path LEFT JOIN {A} a ON a.pathId = v.id
+WHERE {POSTGRES_SEEN} < %s ORDER BY {POSTGRES_SEEN}, v.id DESC
+"""
+"""``(path, file size)`` of what nobody used since a time, the longest unused first. The paths of one touch have one time, and there what
+refers to a path comes before it: it was registered after it."""
+
+_COLLECTION_KEY: Final = 0x706F6F6C6763  # "poolgc"
+TRY_COLLECTION: Final = f"SELECT pg_try_advisory_lock({_COLLECTION_KEY})"
+END_COLLECTION: Final = f"SELECT pg_advisory_unlock({_COLLECTION_KEY})"
 
 NEWEST_FIRST: Final = "SELECT path FROM ValidPaths WHERE path = ANY(%s) ORDER BY id DESC"
 """What refers to a path was registered after it, so it comes before it here."""

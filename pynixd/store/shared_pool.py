@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import secrets
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
@@ -28,7 +29,7 @@ from .binary_cache import TEXT_TYPE
 from .s3_upload import EXTENSION, NARINFO_TYPE, nar_object, narinfo_text
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterable, Sequence
+    from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -51,6 +52,9 @@ FAULTS_ALLOWED: Final = 3
 NARINFO_TRIES: Final = 5
 LISTED_OBJECT: Final = "last-listing"
 LISTING_EVERY_SECONDS: Final = 7 * 24 * 3600
+CLOCKS_APART_SECONDS: Final = 300
+"""How far in the future a time of the bucket may be. The database wrote it, and the clock of a machine reads it. A machine whose clock is
+a second behind would else connect after each build; beyond this the time is wrong and counts as none."""
 
 
 class PoolObjects(Protocol):
@@ -61,6 +65,8 @@ class PoolObjects(Protocol):
     async def put(self, name: str, body: bytes, *, content_type: str) -> None: ...
 
     async def put_new(self, name: str, body: bytes, *, content_type: str) -> bool: ...
+
+    async def replace(self, name: str, etag: str, body: bytes, *, content_type: str) -> bool: ...
 
     async def delete_version(self, name: str, etag: str) -> None: ...
 
@@ -93,7 +99,7 @@ class Added:
     failed: dict[str, str] = field(default_factory=dict)
     """The paths that are not in the store, and why. The next build that has them tries again."""
     waiting: list[str] = field(default_factory=list)
-    """Those that another machine adds, and what refers to them. Empty when the add ended by itself."""
+    """Those that another machine adds, or that a build of this machine stopped, and what refers to them. Empty when the add is done."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +111,24 @@ class Strays:
     narinfos: int = 0
     broken: int = 0
     """Valid paths whose object or narinfo was gone, with what refers to them."""
+
+
+class CollectionEnd(StrEnum):
+    SMALL_ENOUGH = "the store is small enough"
+    NOTHING_OLD = "all that is left was used lately"
+    FAULTS = "deletes failed"
+    BUILD = "a build began"
+    CUT_OFF = "it was cut off"
+
+
+@dataclass(frozen=True, slots=True)
+class Collected:
+    """What a collection did. The sizes are of the objects in the bucket."""
+
+    paths: int
+    size_before: int
+    size_after: int
+    end: CollectionEnd
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +152,12 @@ class _Entry:
         return {str(reference) for reference in self.info.info.references} - {self.path}
 
 
+def is_recent(at: int | None, now: float, seconds: int) -> bool:
+    """Whether *at* is less than *seconds* before *now*. ``None`` and a time in the future are not: the work is then done once more."""
+    # No difference: an integer of a damaged object can be too large for a float.
+    return at is not None and at <= now + CLOCKS_APART_SECONDS and at + seconds > now
+
+
 def narinfo_name(path: str) -> str:
     return f"{StorePath(path).hash_part()}.narinfo"
 
@@ -143,7 +173,8 @@ def named_object(narinfo: bytes) -> str | None:
 class SharedPoolStore:
     """Writes and deletes in *bucket*, whose paths *catalog* knows. Any number of machines at once.
 
-    *positions* is the :attr:`hashes_self_reference_positions` of the store that the paths come from.
+    *positions* is the :attr:`hashes_self_reference_positions` of the store that the paths come from. *building* says whether this machine
+    builds: each work ends the path that it is at and stops. It does not wait, as it would hold its claims, its lock and its connection.
     """
 
     def __init__(
@@ -156,6 +187,7 @@ class SharedPoolStore:
         compression: NarCompression = "zstd",
         positions: bool = True,
         ask_again: float = ASK_AGAIN_SECONDS,
+        building: Callable[[], bool] = lambda: False,
     ) -> None:
         self.catalog = catalog
         self.bucket = bucket
@@ -164,16 +196,17 @@ class SharedPoolStore:
         self._compression: NarCompression = compression
         self._positions = positions
         self._ask_again = ask_again
+        self.building = building
 
     # ── The right bucket ────────────────────────────────────────────
 
-    async def claim(self) -> None:
-        """Check that the catalog and the bucket belong together, before anything is written; :exc:`ForeignBucket` when not.
+    async def claim(self) -> str:
+        """Check that the catalog and the bucket belong together, before anything is written; :exc:`ForeignBucket` when not. Their id.
 
         A catalog without an id beside a bucket with one is refused too: for a new, empty database each object of a full bucket is a stray.
         """
         # The bucket first: another machine that starts now writes the catalog first.
-        held = await self._held_id()
+        held = await self.held_id()
         known = await self.catalog.bucket_id()
         if known is None:
             if held is not None:
@@ -181,16 +214,18 @@ class SharedPoolStore:
             known = await self.catalog.propose_bucket_id(secrets.token_hex(16))
         if held is None and known.written:
             # Another machine wrote both after the first read. The catalog says "written" only when the bucket has it.
-            held = await self._held_id()
+            held = await self.held_id()
         if held is None and not known.written:
             await self.bucket.put_new(ID_OBJECT, f"{known.bucket_id}\n".encode(), content_type=TEXT_TYPE)
-            held = await self._held_id()
+            held = await self.held_id()
         if held is None or foreign(known, held):
             raise self._foreign(held, known.bucket_id)
         if not known.written:
             await self.catalog.bucket_id_written(known.bucket_id)
+        return known.bucket_id
 
-    async def _held_id(self) -> str | None:
+    async def held_id(self) -> str | None:
+        """The id that the bucket has."""
         found = await self.bucket.read(ID_OBJECT)
         return None if found is None else found.body.decode(errors="replace").strip()
 
@@ -206,7 +241,8 @@ class SharedPoolStore:
     async def add(self, infos: Iterable[ValidPathInfo], source: PathSource, done: Added) -> None:
         """Write those of *infos* that the store lacks: a whole closure, each path after its references. *done* says what happened.
 
-        It waits for paths that other machines add, so the caller sets the limit of time. What it leaves then is for the sweep.
+        *done* is a new one for each call. It waits for paths that other machines add, so the caller sets the limit of time. What it leaves
+        then is for the sweep.
         :exc:`CatalogGone` and :exc:`BucketFault` end it.
         """
         entries = [_Entry(info) for info in infos]
@@ -219,9 +255,19 @@ class SharedPoolStore:
             done.waiting = [entry.path for entry in left]
             left = await self._round(left, source, valid, done)
             done.waiting = [entry.path for entry in left]
+            if left and self.building():
+                # What waits for a reference would keep its claim during the build, and look like an add that stopped.
+                for entry in left:
+                    if entry.staged is not None:
+                        await self._clean_up_quietly(entry.path, entry.staged.name)
+                break
             if left:
                 # Another machine tells nobody here that its add ended.
                 await anyio.sleep(self._ask_again)
+        if done.written:
+            # One time for the whole closure. By the times of their registration a reference looks older than what refers to it, and a
+            # collection would need a round for each second of the add.
+            await self.catalog.touch(paths)
 
     async def _round(self, left: list[_Entry], source: PathSource, valid: set[str], done: Added) -> list[_Entry]:
         """Upload and publish what can be; those of *left* that wait for another machine."""
@@ -272,6 +318,9 @@ class SharedPoolStore:
 
     async def _stage(self, entry: _Entry, source: PathSource, done: Added) -> None:
         """Claim the path and upload its NAR, unless it is there or another machine is at it."""
+        if self.building():
+            entry.found = Claimed.BUSY
+            return
         info = entry.info
         digest = nar_object(info, "none").removeprefix("nar/").removesuffix(".nar")
         claim = await self._claim(entry.path, f"{digest}.nar{EXTENSION[self._compression]}")
@@ -397,16 +446,80 @@ class SharedPoolStore:
         faults = _Faults()
         finished = 0
         for left in await self.catalog.leftovers():
+            if self.building():
+                break
             with faults:
                 finished += await self._finish(left)
         return finished
 
+    # ── The collection ──────────────────────────────────────────────
+
+    async def collect(self, capacity: int, *, unused_since: int) -> Collected | None:
+        """Delete the least lately used paths until the store is a tenth below *capacity*, but none used at *unused_since* or later.
+
+        ``None``: the store is not larger than *capacity*, or another machine collects.
+        """
+        if await self.catalog.size() <= capacity:
+            return None
+        async with self.catalog.collecting() as alone:
+            # Again: the one that collected before may have ended just now.
+            before = await self.catalog.size()
+            if not alone or before <= capacity:
+                return None
+            wanted = capacity - capacity // 10
+            faults = _Faults()
+            began = anyio.current_time()
+            size, paths = before, 0
+            end = CollectionEnd.CUT_OFF
+            try:
+                while size > wanted:
+                    deleted = await self._collect_round(size - wanted, unused_since, faults)
+                    paths += deleted
+                    # From the catalog each time: other machines go on writing.
+                    size = await self.catalog.size()
+                    if not deleted or self.building():
+                        break
+                if size <= capacity:
+                    end = CollectionEnd.SMALL_ENOUGH
+                elif self.building():
+                    end = CollectionEnd.BUILD
+                else:
+                    end = CollectionEnd.FAULTS if faults.count else CollectionEnd.NOTHING_OLD
+            finally:
+                log.info(
+                    "pool_store_collected",
+                    store_id=self._label,
+                    paths=paths,
+                    size_before=before,
+                    size_after=size,
+                    seconds=round(anyio.current_time() - began, 1),
+                    end=str(end),
+                )
+        return Collected(paths, before, size, end)
+
+    async def _collect_round(self, wanted: int, unused_since: int, faults: _Faults) -> int:
+        """Delete paths until *wanted* bytes are free; how many. A path that another still refers to stays for the next round."""
+        freed = deleted = 0
+        # One at a time: nobody waits for it, and what refers to a path has to go before it.
+        for path, size in await self.catalog.least_used(unused_since):
+            if freed >= wanted or self.building():
+                break
+            with faults:
+                if await self.delete(path, unused_since=unused_since):
+                    freed += size
+                    deleted += 1
+        return deleted
+
     # ── The listing ─────────────────────────────────────────────────
 
-    async def listing_due(self) -> bool:
-        async with contextlib.aclosing(self.bucket.listing(LISTED_OBJECT)) as objects:
-            listed = [found async for found in objects if found.name == LISTED_OBJECT]
-        return not listed or await self.catalog.now() - listed[0].modified >= LISTING_EVERY_SECONDS
+    async def listing_due(self, now: float) -> bool:
+        """Whether the last listing is a week old at *now*. It asks the bucket alone. A time that is no time, or in the future, is none."""
+        found = await self.bucket.read(LISTED_OBJECT)
+        try:
+            began = None if found is None else int(found.body)
+        except ValueError:
+            began = None
+        return not is_recent(began, now, LISTING_EVERY_SECONDS)
 
     async def reconcile(self) -> Strays:
         """Compare the bucket with the catalog, and remove what only one of them knows."""
@@ -483,7 +596,7 @@ class _Faults:
     """Lets :data:`FAULTS_ALLOWED` minus one refusals of the bucket, or of one transaction, pass."""
 
     def __init__(self) -> None:
-        self._count = 0
+        self.count = 0
 
     def __enter__(self) -> None:
         return None
@@ -491,6 +604,6 @@ class _Faults:
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> bool:
         if not isinstance(error, (BucketFault, DatabaseError)) or isinstance(error, CatalogGone):
             return False
-        self._count += 1
+        self.count += 1
         log.info("pool_store_step_failed", error=str(error))
-        return self._count < FAULTS_ALLOWED
+        return self.count < FAULTS_ALLOWED
