@@ -43,8 +43,8 @@ digraph store_database {
   subgraph cluster_builds {
     label = "About builds and builders";
     style = rounded;
-    candidate   [label = "PlacementCandidate\na machine weighed", fillcolor = "#dbeafe"];
-    decision    [label = "PlacementDecision\nwhere a build went", fillcolor = "#dbeafe"];
+    candidate   [label = "PlacementCandidate\na machine weighed", fillcolor = "#e5e7eb"];
+    decision    [label = "PlacementDecision\nwhere a build went", fillcolor = "#e5e7eb"];
     sample      [label = "BuildObservationSample\nits use over time", fillcolor = "#dbeafe"];
     observation [label = "BuildObservation\nwhat a build cost", fillcolor = "#dbeafe"];
     shape_      [label = "DerivationShape\nwhat the hash means", fillcolor = "#dbeafe"];

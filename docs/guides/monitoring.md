@@ -63,7 +63,7 @@ Start with these:
 | `pynixd_store_build_limit` | the build limit of each store |
 | `pynixd_gc_last_success_timestamp_seconds` | when the collector last finished |
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
-| `pynixd_tracing_spans_dropped_total` | trace spans lost because the collector is slow or down |
+| `pynixd_tracing_spans_dropped_total` | trace spans lost because the collector is slow, down or refuses them |
 | `pynixd_worker_thread_wait_seconds_total` | if file work waits because all worker threads are taken |
 | `pynixd_worker_thread_seconds_total` | what the worker threads do, by `use`. The database has its own threads |
 | `pynixd_db_use_seconds_total` | where the time of the store database goes, by `use` and `kind`. [Slow operations](#why-an-operation-was-slow) explains the kinds |
@@ -100,6 +100,48 @@ alert for `kept`: each read of such a path fails until you repair it. The log ev
 `tracing.endpoint` takes the address of an OpenTelemetry collector that speaks
 OTLP over HTTP. Each build becomes a trace, with a span for the wait, the inputs,
 the build and the outputs. `tracing.bearer_token_file` holds a token.
+
+(why-a-build-went-there)=
+### Why a build went there
+
+With `placement_trace.enabled = true`, each decision of the scheduler is a span `placement` beside the
+build's `attempt`. It needs `tracing.endpoint`. The span has:
+
+- `pynixd.outcome`: `assigned`, `waiting`, `failed` or `cancelled`;
+- `pynixd.reason` and `pynixd.store`: why, and the chosen store;
+- `pynixd.candidates`: a list in JSON of each store that pynixd looked at, with each part of its score. A store
+  that was left out has a `reason` and no `rank`.
+
+A build that waits sends a decision when its reason changes, and every 30 seconds. So you see a build that waits now,
+and not only when it ends.
+
+VictoriaTraces can take the list apart. This LogsQL query, for `/select/logsql/query`, answers why one build
+went where it did:
+
+```
+_time:7d name:="placement" "span_attr:pynixd.drv_path":="/nix/store/…-hello.drv"
+| unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"
+| fields _time, "span_attr:pynixd.outcome", storeId, rank, reason, finalScore, totalMs
+```
+
+And this one counts how often each store was left out, and why:
+
+```
+_time:1d name:="placement"
+| unroll by ("span_attr:pynixd.candidates") | unpack_json from "span_attr:pynixd.candidates"
+| filter -rank:* | stats by (storeId, reason) count() n | sort by (n desc)
+```
+
+`totalMs` is what pynixd expected of the store. What the build cost is on `attempt`: `pynixd.build_ms`,
+`pynixd.inputs_ms`, `pynixd.pull_ms`, `pynixd.peak_memory_bytes`, the processor time, the bytes read and written, and
+how long it waited for processor, memory and disk (`pynixd.cpu_stall_ms`, `pynixd.memory_stall_ms`,
+`pynixd.io_stall_ms`). An attempt that failed or ran out of memory has what its builder measured. A build pod that ran out
+of memory has none.
+
+`attempt` and `placement` belong together when their parent span and their `pynixd.attempt` are the same. The trace alone does
+not say it: one trace has every build of a request.
+
+A client that sends a `traceparent` with the flag "not sampled" gets no spans for its builds.
 
 (why-an-operation-was-slow)=
 ### Why an operation was slow

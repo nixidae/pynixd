@@ -26,9 +26,9 @@ Four things explain most of the shapes:
   [a store in a bucket](#a-store-in-a-bucket) and [the lease](#two-pynixd-on-one-database).
 - **A green table names a path by its text, not by its id.** `PynixdHeldBy` and `PynixdBucketNar` must:
   they have rows for paths that are not in this store, and such a path has no id.
-- **Some tables are for people.** pynixd writes the placement tables, the samples of a build and the list
-  of shapes, and does not read them. A person does, to find out why a build waited, or what it used. Only
-  the two grey tables have no reader at all.
+- **Some tables are for people.** pynixd writes the samples of a build and the list of shapes, and does not
+  read them. A person does, to find out what a build used. Only the grey tables have no reader at all, and get no
+  new rows.
 - **pynixd's tables are in Nix's file**, so one query can join "last used" with "what needs what". The
   garbage collector does that for all paths at once.
 
@@ -226,28 +226,22 @@ Which attribute names and features one "shape" stands for.
 
 ### `PynixdPlacementDecision`
 
-Why the scheduler sent a build to a machine, or why the build waited.
+Why an older pynixd sent a build to a machine, or why the build waited.
 
-- **Why:** to answer "why was this built there?" after the build. It is
-  [off by default](../settings.md) (`placement_trace.enabled`).
-- **Why this shape:** one row per decision, with the package and shape again, so that you can read it
-  alone. After the build, it gets the id of the row in `PynixdBuildObservation`: then you can compare what
-  pynixd expected with what happened.
-- **Written** from a buffer, every 5 seconds, so that the scheduler never waits for the disk.
-- **Read** by a person, or by a load test. pynixd itself does not read it.
-- **A lost row** costs one answer.
-- **Pruned** after 7 days.
-- **Size:** about 870 bytes per row, and most of that is the text of the weights. It grows with the
-  builds, and with the time that they wait.
+- **Why:** nothing needs it now. pynixd sends each decision to a trace collector
+  ([](../guides/monitoring.md)), and writes no row here.
+- **Why it is still here:** without the table, an older pynixd cannot use the database. It goes with
+  the next change that an older pynixd cannot read ([](../design/placement-spans.md)).
+- **Pruned** by age, after 7 days. pynixd looks every 10 minutes, because an older pynixd can write rows
+  again after a way back.
+- **A lost row** costs nothing.
+- **Size:** about 870 bytes per row, until the last ones are 7 days old.
 
 ### `PynixdPlacementCandidate`
 
 One machine that such a decision looked at, with each part of its score.
 
-- **Why:** the reason for a choice is in the machines that were *not* chosen.
-- **Why this shape:** one row per decision and machine, stored together with the other machines of the
-  same decision. Each part of the score has a column, so that you can sort by it.
-- **Written, read and pruned** with its decision.
+- **Pruned** with its decision.
 - **Size:** about 140 bytes per row: the number of decisions, times the number of machines.
 
 ### `PynixdBuilderPlatform`

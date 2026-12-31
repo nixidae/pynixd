@@ -236,8 +236,8 @@ services.pynixd.settings.ranking = {
 };
 ```
 
-`placement_trace.enabled = true` records the points of each store for every
-decision in the database of pynixd.
+`placement_trace.enabled = true` sends the points of each store for every
+decision to your trace collector: [](monitoring.md#why-a-build-went-there).
 
 ## Builders that a client names
 

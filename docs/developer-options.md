@@ -43,4 +43,4 @@ when the limit is twice or half that of the last line.
 These are not developer options, because a deployment can depend on them:
 
 - `tracing.endpoint` sends the life of each build to an OpenTelemetry collector. See [](guides/monitoring.md).
-- `placement_trace.enabled` keeps each placement decision in the database, with each term of each score.
+- `placement_trace.enabled` sends each placement decision to the same collector, with each term of each score.

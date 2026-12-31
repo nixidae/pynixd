@@ -84,7 +84,7 @@ A `BuildPaths` or `BuildPathsWithResults` from a client goes through these stage
    clients wait for it.
 3. **Placement.** `Scheduler` (`pynixd/scheduler.py`) chooses a store for each queued build. It reads
    `pynixd/placement.py` (the slots, and what a delegation costs) and `pynixd/allocator.py` (the ranking).
-   `pynixd/placement_trace.py` records each decision.
+   `pynixd/placement_trace.py` sends each decision to the trace collector.
 4. **Execution.** `pynixd/execution.py` gives the build its inputs on the chosen store, sends `BuildDerivation`,
    and brings the outputs back.
 5. **The build itself.** On a managed store, its `SandboxBuilder` builds with

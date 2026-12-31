@@ -1,6 +1,6 @@
 # Placement decisions as spans (design)
 
-Status: decided by the maintainer on 2026-12-31, not built. It replaces the placement
+Status: decided by the maintainer on 2026-12-31, built. The tables are still there (below). It replaces the placement
 trace in the store database (nixidae/nixidae#1070).
 
 ## The problem
@@ -59,11 +59,11 @@ the one to look at.
 ## What a build cost
 
 The table joins a decision to `PynixdBuildObservation` by `observationId`. In a trace, `attempt` is beside `placement`
-under the same build. One trace holds every build of a client's request, so `trace_id` alone does not join them:
-both have `pynixd.build.id`, `pynixd.drv_path` and `pynixd.attempt`.
+under the same build. One trace holds every build of a client's request, so `trace_id` alone does not join them. Their
+`parent_span_id` and `pynixd.attempt` do. Both also name the build and the derivation.
 
-`Executor._record_observation` puts the figures on the running attempt when it writes the row, so an attempt that
-the kernel killed has them too: today only the last attempt gets some. New are `pynixd.build_ms`, `inputs_ms`, `pull_ms`,
+The executor puts the figures on the running attempt when the builder answers (`note_cost`), so an attempt that
+the kernel killed has them too: today only the last attempt gets some. `_record_observation` adds the row. New are `pynixd.build_ms`, `inputs_ms`, `pull_ms`,
 `cpu_user_ms`, `cpu_system_ms`, `io_read_bytes`,
 `io_write_bytes`, `cpu_stall_ms`, `memory_stall_ms`, `io_stall_ms`, and `observation`, the id of the row. The row has no
 derivation path, so the id is the one way to its samples. The attribute `pynixd.placement_decision` goes.
@@ -84,7 +84,8 @@ derivation path, so the id is the one way to its samples. The attribute `pynixd.
 - **A full queue.** The exporter holds `tracing.queue_size` spans, 2,048 today, and a full queue drops spans with no word. In
   3 days, dynhetz sent up to 6,072 spans in 5 s, and more than 2,048 in 2,096 of 37,242 such times. So a collector that is slow for
   2 s at such a time costs spans already now. The default becomes 8,192: 7 s at the peak. A counter,
-  `pynixd_tracing_spans_dropped_total`, and one log line a minute say when it is not enough. Decisions are 0.8 % of the spans.
+  `pynixd_tracing_spans_dropped_total`, and one log line a minute say when it is not enough. The counter has the spans that
+  the collector did not take too. Decisions are 0.8 % of the spans.
 - **A client that says "not sampled".** Its `traceparent` counts for the build that it asks for, so that build sends no span.
   The tables had its decisions. On dynhetz that is rare or absent: about 232,000 placements
   in the tables for a week, and as many `attempt` spans in the collector.
@@ -117,7 +118,7 @@ _time:1d name:="placement"
 ```
 
 [](../guides/monitoring.md) gets both. A comparison of the expected with the real time needs two spans of one trace: a
-script asks for both and joins them by `trace_id`, `pynixd.build.id` and `pynixd.attempt`.
+script asks for both and joins them by `parent_span_id` and `pynixd.attempt` (`loadtest/traces.py`).
 
 ## The load test
 
@@ -156,5 +157,5 @@ write queue as today.
 - Unit: a killed attempt has its figures. A full queue counts what it drops.
 - Unit, both engines: the sweep empties the tables with `placement_trace` off, and takes rows that come later.
 - Functional, against a real VictoriaTraces (`tests/_conftest/victoriatraces.py`): both queries of this page answer.
-- The upgrade test: an old pynixd that still writes rows, beside this one.
+- Not done: an old pynixd that still writes rows, beside this one. The unit test of the sweep writes such rows itself.
 - Before and after on dynhetz: the lock time of the trace in `db_crossings`, and the loop time of a pass.
