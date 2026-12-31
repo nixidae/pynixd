@@ -1,6 +1,6 @@
 # Machines of a pool share one managed store
 
-Status (2026-12-31): designed, after three reviews: two of the rules for writes, one of the housekeeping. Step 1 is built, and nothing uses it yet. Step 3 is built for today's `results/`. nixidae/nixidae#2444, nixidae/nixidae#2465.
+Status (2026-12-31): designed, after four reviews. Steps 1 and 2 are built, and nothing uses them yet. Step 3 is built for today's `results/`. nixidae/nixidae#2444, nixidae/nixidae#2465.
 
 Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
 its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
@@ -112,7 +112,7 @@ Today a build waits until its large results and inputs are in the bucket. Now it
 
 **In this order:** the uploads, the last use, the sweep and the collection when the store is too large, the listing when it is due.
 
-**A new build** goes first. The housekeeping ends the path that it is at, stops, and goes on after the build. So nothing that a build does waits for it.
+**A new build** goes first. The housekeeping ends the path that it is at, stops, and closes its connection. After the build a new round does the rest. It does not wait with the connection open: the database would stay awake, no other machine could collect, and a claim would look like one of a dead machine. So nothing that a build does waits for it.
 
 **The notes** are in memory. The machine takes a temporary root for the outputs and the inputs before the build gives up its own. A note that fails, or takes 10 s, is left out, and fails no build. A build that failed or was cancelled leaves no note. An upload that fails loses its note and its root. When pynixd stops, it ends the
 housekeeping before it closes the database.
@@ -145,10 +145,10 @@ The code: `pynixd/housekeeping.py` on the machine, `Held.works_until` in the pro
 Aurora costs money from the first connection until 5 minutes after the last one. Most edits write nothing, so most runs would wake it to touch the same few paths again. So the object `housekeeping.json` below `store/` records the last runs:
 
 - the id of the store, as the bucket and the catalog have it;
-- when the last collection ended that could not free enough, because `keep_days` protects the rest;
+- when a collection last left the store too large because all that is left was used in the last `keep_days`. One that ended for another reason, as a failed delete, is not recorded;
 - when each closure was touched last, by the hash of its large path, for the last day only.
 
-Each time is one of the database's clock. A time in the future counts as none, as a wrong one would stop the touches of all machines.
+Each time is one of the database's clock. Before it connects, a machine can compare it with its own clock only. So a time up to 5 minutes in the future counts as now: a machine whose clock is a second behind would else connect after each build. A time further in the future counts as none, as a wrong one would stop the touches of all machines.
 
 The machine reads it first. It connects to the database only when at least one of these is true:
 
@@ -156,15 +156,19 @@ The machine reads it first. It connects to the database only when at least one o
 | --- | --- |
 | an upload | a large path of the build is not in the bucket |
 | a touch | a closure that the build used has no touch in the last 24 hours. So `keep_days` protects a path for at least one day less than its number, and must be at least 2. The option says so |
-| the listing | the object `last-listing` is older than 7 days |
+| the listing | the time in the object `last-listing` is older than 7 days |
 
 A collection is no reason to connect: the store grows by uploads only, and a run that uploads is connected. It asks for the size each time, with one query. A collection that freed too little is tried again after 6 hours, not at each upload.
 
-A run that connects also does the sweep, so what a dead machine left does not wait for a full store.
+A run that connects also does the sweep, so what a dead machine left does not wait for a full store. A step that fails does not keep the next ones from their work.
 
-**Only what is certain goes into the record.** A touch is recorded after its COMMIT was confirmed; one with no answer is not. The touch returns the paths that the catalog does not have as valid. They are not recorded, and become an upload that is due: a machine that died between the narinfo and the registration leaves a path that looks complete from the bucket.
+A large path that the catalog has and the bucket has no narinfo for makes the listing due at once, as no add would write it, and each build would wake the database for it.
 
-After its run it writes the record again, on the condition that it is the version that it read (`If-Match`). When another machine was faster, it reads that one, adds its own times, and tries again, three times at most.
+**One add does both, the upload and the touch**, as an add touches the whole closure and then writes what the catalog lacks. So a path that looks complete from the bucket, and is not valid, is written again: a machine that died between the narinfo and the registration leaves one.
+
+**Only what is certain goes into the record.** A closure is recorded when its add ended and none of its paths failed, with a time from before the add. An add whose touch has no answer records nothing.
+
+After its add, and after a collection that found nothing old, it writes the record again, on the condition that it is the version that it read (`If-Match`). When another machine was faster, it reads that one, adds its own times, and tries again, three times at most.
 
 The record only saves work. Without it, with a damaged one or with one of another id, all is due. A record that lost a run makes the next machine do that work once more. A touch that is skipped makes the time in the database older, by a day at most. After a restore of the database from an older copy, the administrator deletes the record: it can name touches that the copy lacks. The guide says so.
 
@@ -239,20 +243,20 @@ database would let the listing delete the whole store.
 
 ### Last use
 
-In the housekeeping after a build, and after a result that came from this store, the machine touches the closure of the paths, in one statement, when the last touch in [the record](#the-record-of-the-runs) is a day old. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
+In the housekeeping after a build, and after a result that came from this store, the machine adds the closure of the paths, which touches all of it in one statement, when the last touch in [the record](#the-record-of-the-runs) is a day old. Paths that the catalog lacks are left out. The statement locks the paths first, so it waits
 for a delete on its way and leaves that path out. Without the lock the foreign key refuses the whole statement, and with a collection of many paths each further try can meet the next one.
 
-A new path starts with the time of its add by the clock of the database, not with the age that it had on the machine.
+A new path starts with the time of its add by the clock of the database, not with the age that it had on the machine. An add that wrote something touches the closure once more at its end. By the times of the registrations each reference would look older than what refers to it, and a collection would need a round for each layer.
 
 ### A collection
 
 **When.** In the housekeeping, when [the record](#the-record-of-the-runs) says that it can be due. One query then says whether it is: the store is larger than `capacity`. `keep_days` protects what was used
 lately, also when the store is too large; the log then says so. The sum costs one query, so no size is recorded after each build.
 
-**Who.** One machine at a time, by an advisory lock of the session. It only saves work: two at once leave a consistent store.
+**Who.** One machine at a time, by an advisory lock of the session that nobody waits for. It only saves work: two at once leave a consistent store.
 
 **What.** The least lately used paths, until the store is 10 % below `capacity`; among equal times the newest row first (`id DESC`), as a reference has the smaller id. A path is refused while another refers to it, and can be
-older than that one when its closure was added and never touched after. So when a round has ended, the query runs again, until the store is small enough or a round frees nothing. The size comes from the table each time.
+older than that one when its closure was added and never touched after. So when a round has ended, the query runs again, until the store is small enough or a round frees nothing. The size comes from the table each time. It is the size of the objects in the bucket, not of the NARs. It deletes one path at a time, as nobody waits for it.
 
 A machine of a `single_use` pool does its housekeeping too, and ends after it.
 
@@ -360,11 +364,11 @@ As today, what the machines write has no signature, so stock Nix needs `--no-che
 ## Steps
 
 1. **Built.** Conditions on requests to S3. Then `SharedPoolStore`: the add, the delete, the sweep and the listing, with the model as a test.
-2. Last use, the collection, and the record of the runs.
+2. **Built.** Last use, the collection, and the record of the runs (`PoolKeeper`).
 3. **Built.** The housekeeping: after the answer, the field in the sample, the end of the machine. It serves today's `results/` too, so it goes live before the database. nixidae/nixidae#2461.
 4. The option `catalog`, the login, and the writer in `LargeResults`. Guides, trust, permissions.
 5. AWS, with the maintainer's word: the cluster, its network rule, and the right for the role.
-6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
+6. Live: first, that the real S3 leaves an object when `If-Match` on a DELETE or a PUT names another version. Then an edit must cost no more than today (115 to 124 s). Kill a machine during an upload and during a collection. Then both pools use it.
 7. Later: the save of the tree goes into the housekeeping too. It took 6 s of an edit. A next build with the same tree then has to wait for it.
 
 ## Findings
@@ -436,3 +440,24 @@ The maintainer, on the same day:
 | Finding | Answer | Reason |
 | --- | --- | --- |
 | Record the runs, so that they are not too many | accepted | the record in the bucket. It also lets the database sleep |
+
+Found while step 2 was built:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| The question whether the listing is due connected to the database | changed | the time is in the object |
+| "A time in the future counts as none" wakes the database after each build of a machine whose clock is a little behind | changed | 5 minutes are allowed |
+| The touch does not have to return the paths that are missing | simpler | a touch that is due is an add |
+| A closure that is never used again needs a round for each layer | changed | one touch at the end of the add |
+
+The review of the code of step 2, on the same day. It found no way to lose a path in use:
+
+| Finding | Answer | Reason |
+| --- | --- | --- |
+| A round that waits for a build holds the connection, the lock of the collection and its claims | accepted | it stops, and a new round goes on |
+| A valid path whose narinfo is gone wakes the database after each build, until the listing is a week old | accepted | the listing runs at once |
+| One step that fails skips the next ones, and the same leftovers can end each sweep | accepted | each step has its turn, and the sweep takes them in no order |
+| The paths of one touch can have two times | accepted | the time of the statement |
+| A collection that is cut off leaves no line in the log | accepted | it always writes one |
+| A damaged object with a very large number stops each round | accepted | it counts as no time |
+| An add that waits for a dead machine's claim can use up the time of the round | left | it ends when the claim is 15 minutes old |
