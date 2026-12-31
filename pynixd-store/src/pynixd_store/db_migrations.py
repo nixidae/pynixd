@@ -609,6 +609,19 @@ MIGRATIONS: tuple[Migration, ...] = (
         creates=(DRV_HASH_TABLE,),
         additive=True,
     ),
+    Migration(
+        version=25,
+        name="build-observation-copy-times",
+        # The parts of inputsMs and pullMs, nixidae/nixidae#2492. An older pynixd leaves them empty.
+        columns=(
+            Column(BUILD_OBSERVATION_TABLE, "sendMs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "receiveMs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "fetchMs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "importMs", "INTEGER"),
+            Column(BUILD_OBSERVATION_TABLE, "waitMs", "INTEGER"),
+        ),
+        additive=True,
+    ),
 )
 
 TARGET_VERSION = MIGRATIONS[-1].version if MIGRATIONS else 0

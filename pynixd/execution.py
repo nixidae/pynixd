@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from .serde import BuildDerivationRequest, BuildResult
     from .service import StoreService
     from .store.build_pods import PodAttempt
+    from .store.transfer import CopyTimes
     from .unvouched import UnvouchedPaths
 
 log = structlog.get_logger(__name__)
@@ -354,6 +355,7 @@ class Streams[E](Protocol):
         direction: Literal["in", "out"] | None = None,
         substitute: bool = False,
         admit: Callable[[ValidPathInfo], bool] | None = None,
+        times: CopyTimes | None = None,
     ) -> Awaitable[int]: ...
 
 

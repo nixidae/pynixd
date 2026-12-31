@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -43,6 +44,27 @@ after it reported the path valid. Issue #887."""
 
 _INVALID_PATH = re.compile(r"path '(?:\x1b\[[0-9;]*m)?([^'\x1b]+)(?:\x1b\[[0-9;]*m)?' is not valid")
 """``InvalidPath`` of Nix (``src/libstore/store-api.cc``), coloured or not."""
+
+
+@dataclass(slots=True)
+class CopyTimes:
+    """Where the time of a copy went, in seconds (``docs/design/link-speed.md``)."""
+
+    fetch: float = 0.0
+    """The destination downloaded what its substituters hold."""
+    wait: float = 0.0
+    """Another copy sent the same paths."""
+    send: float | None = None
+    """The bytes that the copy answers crossed the link. ``None`` when none did, when the copy failed, and when a delta
+    did: its time is the hash of a tree, and says nothing about the link."""
+
+    @contextlib.contextmanager
+    def fetching(self) -> Iterator[None]:
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.fetch += time.monotonic() - started
 
 
 @dataclass(slots=True)
@@ -142,6 +164,7 @@ async def stream_paths_store_to_store(
     flights: Flights | None = None,
     admit: Callable[[ValidPathInfo], bool] | None = None,
     delta_min_nar_size: int = DELTA_MIN_NAR_SIZE,
+    times: CopyTimes | None = None,
 ) -> int:
     """Copy paths from src store to dst via streaming, querying closure first.
 
@@ -168,8 +191,9 @@ async def stream_paths_store_to_store(
     A path with a NAR of at least *delta_min_nar_size* goes as a delta when both ends can
     (:func:`~pynixd.store.delta_route.delta_route`), and as a NAR when the delta fails.
 
-    Answers the NAR bytes it moved.
+    Answers the NAR bytes it moved, and adds to *times* where the time went.
     """
+    times = times if times is not None else CopyTimes()
     paths_set = set(paths)
     if not paths_set:
         return 0
@@ -201,11 +225,14 @@ async def stream_paths_store_to_store(
     # 2. Filter out paths already in destination
     closure = referenced_first(infos)
     closure_paths = {info.path for info in closure}
-    check_paths_set = await dst.query_valid_paths(closure_paths, substitute=substitute)
+    with times.fetching() if substitute else contextlib.nullcontext():
+        check_paths_set = await dst.query_valid_paths(closure_paths, substitute=substitute)
     to_transfer: list[ValidPathInfo] = [info for info in closure if info.path not in check_paths_set]
     for _ in range(_SELF_HEAL_ROUNDS):
         if flights is not None:
+            waiting = time.monotonic()
             mine = await flights.others_land(dst.store_id, to_transfer)
+            times.wait += time.monotonic() - waiting
             check_paths_set |= {info.path for info in to_transfer} - {info.path for info in mine}
             to_transfer = mine
         log.debug(
@@ -220,7 +247,7 @@ async def stream_paths_store_to_store(
         try:
             with flights.carrying(dst.store_id, to_transfer) if flights is not None else contextlib.nullcontext():
                 moved = await _stream_checked(
-                    src, dst, to_transfer, cancel_event, peer_store_id, direction, delta_min_nar_size
+                    src, dst, to_transfer, cancel_event, peer_store_id, direction, delta_min_nar_size, times
                 )
         except Exception as e:
             refused = _refused_as_invalid(e)
@@ -251,6 +278,7 @@ async def _stream_checked(
     peer_store_id: str | None,
     direction: Literal["in", "out"] | None,
     delta_min_nar_size: int,
+    times: CopyTimes,
 ) -> int:
     """Steps 3 and 4 of :func:`stream_paths_store_to_store` for one selection, answering the NAR bytes moved."""
     if not to_transfer:
@@ -277,16 +305,21 @@ async def _stream_checked(
     # connection that the read before it gave back. A large path goes alone as a delta when both ends can.
     route = delta_route(src, dst, min_nar_size=delta_min_nar_size)
     sent: list[ValidPathInfo] = []
+    deltas = False
+    started = time.monotonic()
     with detached():
         for by_delta, run in runs(to_transfer, route.takes if route is not None else None):
             if cancel_event and cancel_event.is_set():
                 log.info("stream_paths_transfer_cancelled")
                 break
             if by_delta and route is not None:
+                deltas = True
                 await _send_delta(route, src, dst, run[0], cancel_event, peer_store_id, direction)
             else:
                 await _send_nars(src, dst, run, cancel_event)
             sent += run
+    if sent and not deltas:
+        times.send = time.monotonic() - started
 
     moved = sum(info.info.nar_size for info in sent)
     if peer_store_id is not None and direction is not None:

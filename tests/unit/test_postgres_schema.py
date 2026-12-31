@@ -221,6 +221,9 @@ async def test_a_database_at_the_base_takes_each_step(backend: PostgresBackend, 
                 table = statement.split("EXISTS ")[1].split()[0] if "CREATE TABLE" in statement else None
                 if table is not None:
                     await session.execute(f"DROP TABLE {table}")
+                elif "ADD COLUMN" in statement:
+                    altered, column = statement.split()[2], statement.split("EXISTS ")[1].split()[0]
+                    await session.execute(f"ALTER TABLE IF EXISTS {altered} DROP COLUMN IF EXISTS {column}")
         await session.execute("UPDATE PynixdSchema SET version = %s", (BASE_VERSION,))
         state = await migrate(session)
         assert await session.fetchone("SELECT version FROM PynixdSchema") == (REQUIRED_VERSION,)

@@ -135,7 +135,9 @@ _time:1d name:="placement"
 `totalMs` is what pynixd expected of the store. What the build cost is on `attempt`: `pynixd.build_ms`,
 `pynixd.inputs_ms`, `pynixd.pull_ms`, `pynixd.peak_memory_bytes`, the processor time, the bytes read and written, and
 how long it waited for processor, memory and disk (`pynixd.cpu_stall_ms`, `pynixd.memory_stall_ms`,
-`pynixd.io_stall_ms`). An attempt that failed or ran out of memory has what its builder measured. A build pod that ran out
+`pynixd.io_stall_ms`). `inputs_ms` has parts: the machine downloads from its own caches (`pynixd.fetch_ms`), this
+store gets what it must send (`pynixd.import_ms`), another build sends the same path (`pynixd.wait_ms`), and the bytes
+cross the network (`pynixd.send_ms`). `pynixd.receive_ms` is that last part of `pull_ms`. An attempt that failed or ran out of memory has what its builder measured. A build pod that ran out
 of memory has none.
 
 `attempt` and `placement` belong together when their parent span and their `pynixd.attempt` are the same. The trace alone does

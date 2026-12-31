@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from pynixd.serde import SetOptionsRequest
     from pynixd.service import StoreService
     from pynixd.staging import Staged
+    from pynixd.store.transfer import CopyTimes
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
     from pynixd_store.drv_parser import Derivation
 
@@ -295,8 +296,9 @@ class Streamed:
         direction: Literal["in", "out"] | None = None,
         substitute: bool = False,
         admit: Callable[[ValidPathInfo], bool] | None = None,
+        times: CopyTimes | None = None,
     ) -> int:
-        del cancel_event, peer_store_id, direction
+        del cancel_event, peer_store_id, direction, times
         self.calls.append(Transfer(src, dst, frozenset(paths), substitute, admit))
         if self.before is not None:
             self.before()

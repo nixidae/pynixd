@@ -344,6 +344,13 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
 )""",
         ),
     ),
+    (
+        25,
+        tuple(
+            f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN IF NOT EXISTS {column} BIGINT"
+            for column in ("sendMs", "receiveMs", "fetchMs", "importMs", "waitMs")
+        ),
+    ),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""
 

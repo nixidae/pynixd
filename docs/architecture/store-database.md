@@ -192,13 +192,15 @@ how much processor, memory and disk it used.
   because that changes with each update. It names the package without its version, the system and the
   "shape": a hash of the names of the derivation's attributes. So the next version of a package finds
   the history of the last one.
+  The time of the inputs is there as a whole and in its parts. Only the part in which bytes cross the network
+  tells how fast the connection is.
 - **Written** when a build ends.
 - **Read** for each build that waits for a machine: the median time, the memory, and the speed of the
   connection to each builder.
 - **A lost row:** the estimate is worse. With no row at all, the cost of the build is unknown.
 - **Pruned** at each write: the newest 20 per package, shape and machine stay, and the newest one that
   succeeded. Time does not remove rows, so a rebuild after months still has its estimate.
-- **Size:** about 280 bytes per row, at most 21 rows per package, shape and machine.
+- **Size:** about 290 bytes per row, at most 21 rows per package, shape and machine.
 
 ### `PynixdBuildObservationSample`
 

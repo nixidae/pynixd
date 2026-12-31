@@ -58,8 +58,8 @@ INSERT INTO {BUILD_OBSERVATION_TABLE}
 (name, system, shape, storeId, status, queuedMs, inputsMs, inputsBytes, buildMs,
  cpuUserUs, cpuSystemUs, pullMs, pullBytes, resourceSource, peakMemoryBytes, ioReadBytes, ioWriteBytes,
  cpuStallUs, memoryStallUs, ioStallUs, hostResourceSource, hostCpuUserUs, hostCpuSystemUs, hostPeakMemoryBytes,
- cores, oomKills, finishedAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
+ cores, oomKills, sendMs, receiveMs, fetchMs, importMs, waitMs, finishedAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
 """,
     insert_build_observation_sample=f"""
 INSERT INTO {BUILD_OBSERVATION_SAMPLE_TABLE}
@@ -149,8 +149,9 @@ INSERT INTO {BUILD_OBSERVATION_TABLE}
 (name, system, shape, storeId, status, queuedMs, inputsMs, inputsBytes, buildMs,
  cpuUserUs, cpuSystemUs, pullMs, pullBytes, resourceSource, peakMemoryBytes, ioReadBytes, ioWriteBytes,
  cpuStallUs, memoryStallUs, ioStallUs, hostResourceSource, hostCpuUserUs, hostCpuSystemUs, hostPeakMemoryBytes,
- cores, oomKills, finishedAt)
+ cores, oomKills, sendMs, receiveMs, fetchMs, importMs, waitMs, finishedAt)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+ %s, %s, %s, %s, %s,
  extract(epoch FROM now())::bigint)
 RETURNING id
 """,

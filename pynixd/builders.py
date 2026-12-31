@@ -13,6 +13,7 @@ import functools
 import math
 import time
 import weakref
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -63,6 +64,7 @@ from .pod_size import GROWTH, size_pod
 from .serde import BuildDerivationResponse, BuildMode, QueryValidPathsRequest
 from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
 from .store.realisation_query import query_realisation_over_wire
+from .store.transfer import CopyTimes
 from .tracing import Phase
 
 if TYPE_CHECKING:
@@ -524,6 +526,25 @@ async def outputs_on(conn: BuildConn, build: QueuedBuild) -> dict[str, StorePath
     return outputs if paths <= set(answer.paths) else None
 
 
+def in_ms(seconds: float | None) -> int | None:
+    return None if seconds is None else round(seconds * 1000)
+
+
+@dataclass(slots=True)
+class InputTimes:
+    """Where the time of a build's inputs went (``docs/design/link-speed.md``)."""
+
+    copy: CopyTimes = field(default_factory=CopyTimes)
+    imported: float = 0.0
+    """The seconds in which the local store got what it had to send."""
+
+    def note_on(self, observation: BuildObservation) -> None:
+        observation.send_ms = in_ms(self.copy.send)
+        observation.fetch_ms = in_ms(self.copy.fetch)
+        observation.wait_ms = in_ms(self.copy.wait)
+        observation.import_ms = in_ms(self.imported)
+
+
 class RemoteBuild[T: Talks, L: Answers]:
     """The sequence of a build on a machine that speaks the daemon protocol: the inputs there, the build, the outputs back.
 
@@ -594,9 +615,11 @@ class RemoteBuild[T: Talks, L: Answers]:
                     cores=ran_with(build, target),
                 )
                 inputs_started = time.monotonic()
+                times = InputTimes()
                 with build.trace.phase(Phase.INPUTS):
-                    observation.inputs_bytes = await self.prepare_build(build, target, conn, staged)
+                    observation.inputs_bytes = await self.prepare_build(build, target, conn, staged, times)
                 observation.inputs_ms = ms_since(inputs_started)
+                times.note_on(observation)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
                     resp, log_file, found = await self._execute(
@@ -624,6 +647,7 @@ class RemoteBuild[T: Talks, L: Answers]:
             paths = output_paths(build, resp)
             log.info("pulling_paths", store_id=target.store_id, count=len(paths))
             pull_started = time.monotonic()
+            pull_times = CopyTimes()
             try:
                 with build.trace.phase(Phase.OUTPUTS):
                     if staged is not None:
@@ -635,7 +659,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                         if confined
                         else None
                     )
-                    observation.pull_bytes = await self._pull_with_retries(build, target, paths, admit)
+                    observation.pull_bytes = await self._pull_with_retries(build, target, paths, admit, pull_times)
             except Exception as e:
                 if found:
                     # No answer of the build says that it succeeded, so this ends the attempt and not the build.
@@ -645,6 +669,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                     ) from e
                 return RemoteOutcome(resp, log_file, pull_error=e)
             observation.pull_ms = ms_since(pull_started)
+            observation.receive_ms = in_ms(pull_times.send)
         if charged.builds_here and (observation.inputs_bytes or observation.pull_bytes):
             # Both ends are one store: a byte moved means a validity answer was wrong somewhere.
             log.warning(
@@ -656,8 +681,15 @@ class RemoteBuild[T: Talks, L: Answers]:
             )
         return RemoteOutcome(resp, log_file)
 
-    async def prepare_build(self, build: QueuedBuild, store: T, conn: BuildConn, staged: Staged | None = None) -> int:
-        """Hold the inputs on the builder and send what it lacks; answer the NAR bytes sent.
+    async def prepare_build(
+        self,
+        build: QueuedBuild,
+        store: T,
+        conn: BuildConn,
+        staged: Staged | None = None,
+        times: InputTimes | None = None,
+    ) -> int:
+        """Hold the inputs on the builder and send what it lacks; answer the NAR bytes sent, and add to *times*.
 
         All operations that must happen before the build request is sent
         to the backend daemon. *staged* knows the build's deferred inputs: their closure comes from its view, and
@@ -668,6 +700,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         if await self.has_the_result(build, store, conn):
             return 0
         closures = staged.view if staged is not None else self.local
+        times = times if times is not None else InputTimes()
 
         # The builder substitutes first, and pynixd pushes only what no
         # substituter of the builder holds: a builder next to a cache pulls
@@ -680,7 +713,8 @@ class RemoteBuild[T: Talks, L: Answers]:
             paths_to_check = {StorePath(path=str(p)) for p in input_srcs}
             await self.hold_inputs_on(conn, paths_to_check, build.input_closure, closures)
             try:
-                valid_paths = [str(cp) for cp in await store.query_valid_paths(paths_to_check, substitute=True)]
+                with times.copy.fetching():
+                    valid_paths = [str(cp) for cp in await store.query_valid_paths(paths_to_check, substitute=True)]
                 known = [str(p) for p in input_srcs if str(p) in valid_paths]
             except (BackendError, OSError, ConnectionError) as e:
                 # A builder that fell silent while it substituted is asked
@@ -703,10 +737,18 @@ class RemoteBuild[T: Talks, L: Answers]:
                     )
                 )
         if staged is not None:
+            importing = time.monotonic()
             await staged.into_local(missing_paths, target=store)
+            times.imported = time.monotonic() - importing
         log.debug("build_sending_inputs", build_id=build.build_id, store_id=store.store_id, count=len(missing_paths))
         return await self.stream(
-            self.local, store, missing_paths, peer_store_id=store.store_id, direction="out", substitute=substitute
+            self.local,
+            store,
+            missing_paths,
+            peer_store_id=store.store_id,
+            direction="out",
+            substitute=substitute,
+            times=times.copy,
         )
 
     async def has_the_result(self, build: QueuedBuild, store: T, conn: BuildConn) -> bool:
@@ -1070,6 +1112,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         store: T,
         paths: StorePathSet,
         admit: Callable[[ValidPathInfo], bool] | None = None,
+        times: CopyTimes | None = None,
     ) -> int:
         """The pull, tried again when it fails: the build succeeded, and one dropped stream is no reason to fail it.
 
@@ -1087,7 +1130,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         attempt = 1
         while True:
             try:
-                return await self._pull_outputs(store, paths, admit)
+                return await self._pull_outputs(store, paths, admit, times)
             except Exception as e:
                 if attempt >= _PULL_ATTEMPTS:
                     raise
@@ -1105,7 +1148,11 @@ class RemoteBuild[T: Talks, L: Answers]:
                     store = current
 
     async def _pull_outputs(
-        self, store: T, paths: StorePathSet, admit: Callable[[ValidPathInfo], bool] | None = None
+        self,
+        store: T,
+        paths: StorePathSet,
+        admit: Callable[[ValidPathInfo], bool] | None = None,
+        times: CopyTimes | None = None,
     ) -> int:
         """Bring the outputs of a backend build into the local store, answering the NAR bytes moved.
 
@@ -1149,4 +1196,6 @@ class RemoteBuild[T: Talks, L: Answers]:
             store_id=store.store_id,
             count=len(paths),
         )
-        return await self.stream(store, self.local, paths, peer_store_id=store.store_id, direction="in", admit=admit)
+        return await self.stream(
+            store, self.local, paths, peer_store_id=store.store_id, direction="in", admit=admit, times=times
+        )

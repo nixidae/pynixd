@@ -55,6 +55,16 @@ class BuildObservation:
     cpu_system_us: int | None = None
     pull_ms: int | None = None
     pull_bytes: int | None = None
+    send_ms: int | None = None
+    """The part of :attr:`inputs_ms` in which bytes crossed the link; ``None`` when none did, or a delta did."""
+    receive_ms: int | None = None
+    """The same part of :attr:`pull_ms`."""
+    fetch_ms: int | None = None
+    """The part of :attr:`inputs_ms` in which the builder downloaded what its own caches hold."""
+    import_ms: int | None = None
+    """The part in which the local store got what it had to send."""
+    wait_ms: int | None = None
+    """The part in which another copy sent the same paths. 0 and not ``None`` in each row that has these parts."""
     resource_source: str | None = None
     """How the builder measured the fields below: ``rusage`` or ``cgroup`` (:attr:`BuildResources.source`)."""
     peak_memory_bytes: int | None = None

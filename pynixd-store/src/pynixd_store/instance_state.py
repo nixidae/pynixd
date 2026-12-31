@@ -129,6 +129,11 @@ class InstanceState:
                     observation.host_peak_memory_bytes,
                     observation.cores,
                     observation.oom_kills,
+                    observation.send_ms,
+                    observation.receive_ms,
+                    observation.fetch_ms,
+                    observation.import_ms,
+                    observation.wait_ms,
                 ),
             )
             await db.executemany(
