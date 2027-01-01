@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+import threading
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -77,6 +78,28 @@ async def test_a_second_open_changes_nothing(tmp_path: Path) -> None:
     first = _tree(tmp_path), _db(tmp_path)
     os.close(await anyio.to_thread.run_sync(open_local_store, layout, config, version))
     assert (_tree(tmp_path), _db(tmp_path)) == first
+
+
+async def test_two_that_make_one_new_store_at_once_both_open_it(tmp_path: Path) -> None:
+    """One of them got "database is locked" in about half of the rounds: the switch to WAL needs the database alone,
+    and Nix tries it again (`LocalStore::openDB`)."""
+    opened: list[int] = []
+
+    def opens(layout: StoreLayout, together: threading.Barrier) -> None:
+        together.wait()
+        opened.append(open_local_store(layout, {}, "2.35.0"))
+
+    try:
+        for n in range(20):
+            layout, together = StoreLayout.chroot(tmp_path / str(n)), threading.Barrier(2, timeout=20)
+            async with anyio.create_task_group() as tg:
+                for _ in range(2):
+                    tg.start_soon(anyio.to_thread.run_sync, opens, layout, together)
+            assert (layout.db_path.parent / "schema").read_text() == "10"
+    finally:
+        for lock in opened:
+            os.close(lock)
+    assert len(opened) == 40
 
 
 async def _old_store_held_open(layout: StoreLayout) -> int:

@@ -34,6 +34,7 @@ log = structlog.get_logger(__name__)
 #: ``nixSchemaVersion`` (``local-store.hh:26``).
 SCHEMA_VERSION = 10
 _MIGRATION_RETRY_S: Final = 0.1
+_JOURNAL_RETRY_S: Final = 0.01
 
 #: ``schema.sql``, as Nix 2.35 ships it. SQLite keeps the text of each statement, comments in it too.
 SCHEMA = """
@@ -266,14 +267,41 @@ def _schema(path: Path) -> int:
     return int(text)
 
 
-def _open_db(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *, create: bool) -> sqlite3.Connection:
+def _set_journal_mode(db: sqlite3.Connection, mode: str, check_cancelled: Callable[[], None] | None) -> None:
+    """Switch the journal to *mode*, as ``openDB`` does: again and again while another connection uses the database.
+
+    The switch needs the database alone. Of two that make one new store at once, SQLite tells one "database is locked"
+    at once: its busy timeout does not wait where two would wait for each other.
+    """
+    while True:
+        try:
+            db.execute(f"pragma main.journal_mode = {mode}")
+        except sqlite3.OperationalError as e:
+            # The low byte holds the primary code.
+            if e.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+        else:
+            return
+        time.sleep(_JOURNAL_RETRY_S)
+        if check_cancelled is not None:
+            check_cancelled()
+
+
+def _open_db(
+    layout: StoreLayout,
+    config: Mapping[str, Any],
+    nix_version: str,
+    *,
+    create: bool,
+    check_cancelled: Callable[[], None] | None,
+) -> sqlite3.Connection:
     """``openDB`` (``local-store.cc:503``): the pragmas Nix sets, and the schema on *create*."""
     uri = f"file:{layout.db_path}" + ("" if create else "?mode=rw")
     db = sqlite3.connect(uri, uri=True, isolation_level=None)
     db.execute(f"pragma synchronous = {'normal' if _value(config, 'fsync-metadata', True) else 'off'}")
     mode = "wal" if _value(config, "use-sqlite-wal", True) else "truncate"
     if db.execute("pragma main.journal_mode").fetchone()[0] != mode:
-        db.execute(f"pragma main.journal_mode = {mode}")
+        _set_journal_mode(db, mode, check_cancelled)
     if mode == "wal":
         # Nix also sets `SQLITE_FCNTL_PERSIST_WAL`, which Python's sqlite3 cannot reach.
         db.execute("pragma main.journal_size_limit = 1099511627776")
@@ -360,7 +388,7 @@ def open_local_store(
             raise PynixdError(
                 f"the store's database moved to PostgreSQL ({layout.moved_db_path}): set stores.local.postgres"
             )
-        db = _open_db(layout, config, nix_version, create=current == 0)
+        db = _open_db(layout, config, nix_version, create=current == 0, check_cancelled=check_cancelled)
         try:
             if current == 0:
                 _write_synced(schema_path, f"{SCHEMA_VERSION}".encode())
