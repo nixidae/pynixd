@@ -23,6 +23,7 @@ import aiohttp
 import anyio
 from yarl import URL
 
+from .. import ca_trust
 from .provider import Machine, MachineState, NotFound, ProviderError
 from .ticket import seal, ticket_key
 
@@ -131,7 +132,9 @@ class GhaProvider:
         """One API call: its status, its JSON body (``None`` when it has none) and its ETag."""
         sent = {"Authorization": f"Bearer {await self._token()}", **(headers or {})}
         try:
-            async with self._http.request(method, url, headers=sent, **kwargs) as response:
+            async with self._http.request(
+                method, url, headers=sent, ssl=await ca_trust.context(), **kwargs
+            ) as response:
                 text = await response.text()
                 return response.status, json.loads(text) if text else None, response.headers.get("ETag")
         except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as error:

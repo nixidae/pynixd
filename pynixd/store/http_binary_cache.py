@@ -20,6 +20,7 @@ from pynixd_store.builder.settings import TransferSettings
 from pynixd_store.transfer_retry import ErrorKind, http_error_kind, next_delay_ms, retry_after_ms
 from pynixd_store.url import display_url
 
+from .. import ca_trust
 from ..config import HTTPBinaryCacheSpec
 from ..cooldown import Cooldown
 from ..exceptions import CacheFault, CacheUnopened, NarGone, StoreDirMismatch
@@ -285,6 +286,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             headers=await self._headers(url, asked),
             raise_for_status=False,
             timeout=_TRANSFER_TIMEOUT,
+            ssl=await ca_trust.context(),
         )
 
     async def _stream(self, url: str, compression: str, *, in_ranges: bool) -> AsyncGenerator[bytes]:
@@ -385,7 +387,10 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         url = urljoin(self.url, "nix-cache-info")
         try:
             async with session.get(
-                self._sent(url), headers=await self._headers(url), raise_for_status=False
+                self._sent(url),
+                headers=await self._headers(url),
+                raise_for_status=False,
+                ssl=await ca_trust.context(),
             ) as response:
                 if response.status == 404:
                     raise CacheUnopened(f"'{display_url(self.url)}' does not appear to be a binary cache")
@@ -406,6 +411,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                 headers=await self._headers(url),
                 raise_for_status=False,
                 timeout=_TRANSFER_TIMEOUT,
+                ssl=await ca_trust.context(),
             ) as response:
                 if response.status == 404:
                     return None

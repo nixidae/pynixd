@@ -29,6 +29,7 @@ from yarl import URL
 from pynixd_store.source import CHUNK, Prefixed, read_up_to
 from pynixd_store.url import display_url
 
+from .. import ca_trust
 from ..exceptions import CacheFault
 from .s3_upload import (
     FAST_LEVEL,
@@ -269,6 +270,7 @@ class S3Bucket:
                 raise_for_status=False,
                 timeout=timeout,
                 middlewares=middlewares,
+                ssl=await ca_trust.context(),
             ) as response:
                 return _Answer(response.status, await response.read(), response.headers.get("ETag"))
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
@@ -607,6 +609,7 @@ class S3Bucket:
                 skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
                 raise_for_status=False,
                 timeout=_UPLOAD_TIMEOUT,
+                ssl=await ca_trust.context(),
             ) as response:
                 body = await response.read()
                 etag = response.headers.get("ETag")

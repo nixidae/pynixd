@@ -17,7 +17,7 @@ import structlog
 from google.protobuf.message import DecodeError
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-from . import metrics
+from . import ca_trust, metrics
 from .daemon_extensions.pynixd_take_spans import PynixdTakeSpansRequest
 from .exceptions import error_text
 
@@ -220,7 +220,9 @@ class BuilderSpans:
                     metrics.BUILDER_SPANS_DROPPED.inc(await anyio.to_thread.run_sync(_count, body))
                     continue
                 try:
-                    async with session.post(self._endpoint, data=body, headers=self._headers) as response:
+                    async with session.post(
+                        self._endpoint, data=body, headers=self._headers, ssl=await ca_trust.context()
+                    ) as response:
                         response.raise_for_status()
                 except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as error:
                     metrics.BUILDER_SPANS_DROPPED.inc(await anyio.to_thread.run_sync(_count, body))

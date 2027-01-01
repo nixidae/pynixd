@@ -37,6 +37,7 @@ import anyio
 import structlog
 from pydantic import BaseModel, ConfigDict
 
+from .. import ca_trust
 from .provider import Machine, MachineState, NoCapacity, NotFound, ProviderError
 from .ticket import JoinTicket
 
@@ -211,7 +212,9 @@ class NomacProvider:
             headers["Idempotency-Key"] = key
         url = f"{self._settings.api_url.rstrip('/')}{path}"
         try:
-            async with self._http.request(method, url, headers=headers, **kwargs) as response:
+            async with self._http.request(
+                method, url, headers=headers, ssl=await ca_trust.context(), **kwargs
+            ) as response:
                 text = await response.text()
                 return response.status, json.loads(text) if text else None
         except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as error:

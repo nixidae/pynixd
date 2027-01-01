@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 import structlog
 
+from .. import ca_trust
 from ..exceptions import CacheFault
 
 if TYPE_CHECKING:
@@ -179,7 +180,9 @@ class GhaCacheApi:
         url = f"{self.credentials.results_url.rstrip('/')}/twirp/{_SERVICE}/{method}"
         headers = {"Authorization": f"Bearer {self.credentials.runtime_token}", "Content-Type": "application/json"}
         try:
-            async with self.session.post(url, data=json.dumps(body), headers=headers) as response:
+            async with self.session.post(
+                url, data=json.dumps(body), headers=headers, ssl=await ca_trust.context()
+            ) as response:
                 text = await response.text()
                 if response.status == 429:
                     self._note_rate_limit(response.status, response.headers, method)
@@ -271,7 +274,9 @@ class GhaCacheApi:
     async def _blob(self, method: str, url: str, params: Mapping[str, str], body: bytes) -> None:
         headers = {"x-ms-version": _BLOB_VERSION, "Content-Length": str(len(body))}
         try:
-            async with self.session.request(method, url, params=params, data=body, headers=headers) as response:
+            async with self.session.request(
+                method, url, params=params, data=body, headers=headers, ssl=await ca_trust.context()
+            ) as response:
                 if response.status == 429 or response.status == 503:
                     self._note_rate_limit(response.status, response.headers, f"blob {params.get('comp')}")
                 if response.status not in (200, 201):
@@ -288,7 +293,7 @@ class GhaCacheApi:
         """
         headers = {"x-ms-version": _BLOB_VERSION, "x-ms-range": f"bytes={start}-{end}"}
         try:
-            async with self.session.get(url.url, headers=headers) as response:
+            async with self.session.get(url.url, headers=headers, ssl=await ca_trust.context()) as response:
                 if response.status not in (200, 206):
                     raise CacheFault(f"blob read: HTTP {response.status}")
                 yield response.content

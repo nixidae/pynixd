@@ -33,6 +33,7 @@ from botocore.parsers import create_parser
 from botocore.serialize import create_serializer
 from botocore.session import Session
 
+from .. import ca_trust
 from ..end_notice import EC2
 from .provider import OWNER_TAG, Machine, MachineState, NoCapacity, NotFound, ProviderError, StillHeld
 
@@ -523,7 +524,9 @@ class Ec2Provider:
             request = AWSRequest(method="POST", url=self._endpoint, data=wire["body"], headers=wire["headers"])
             SigV4Auth(await self._frozen(), "ec2", self._settings.region).add_auth(request)
             prepared = request.prepare()
-            async with self._http.post(self._endpoint, data=prepared.body, headers=dict(prepared.headers)) as response:
+            async with self._http.post(
+                self._endpoint, data=prepared.body, headers=dict(prepared.headers), ssl=await ca_trust.context()
+            ) as response:
                 body = await response.read()
                 status = response.status
                 headers = dict(response.headers)
