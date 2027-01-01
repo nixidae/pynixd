@@ -63,6 +63,9 @@ class _Daemon:
         self.sessions = 0
         self.serves: Callable[[NixReader, NixWriter], Awaitable[None]] = _silent
         self.finished: list[str] = []
+        self.takes_at_least = 0
+        """The bytes that :func:`_waits_for_a_lock` reads however slowly they come. On a busy machine they pause for longer than the
+        silence that ends the rest, and a large body that nobody reads waits for ever."""
 
     async def session(self, r: NixReader, w: NixWriter) -> None:
         self.sessions += 1
@@ -237,6 +240,8 @@ async def _takes_all(r: NixReader, w: NixWriter) -> None:
 
 async def _waits_for_a_lock(daemon: _Daemon, r: NixReader, w: NixWriter) -> None:
     await anyio.sleep(4 * LIMIT)
+    for _ in range(daemon.takes_at_least // SMALL):
+        await r.readexactly(SMALL)
     await _takes_all(r, w)
     daemon.finished.append("lock")
 
@@ -270,6 +275,7 @@ async def test_an_upload_that_waits_for_a_lock_of_the_store_goes_on(
     store: DaemonStore, daemon: _Daemon, size: int
 ) -> None:
     daemon.serves = functools.partial(_waits_for_a_lock, daemon)
+    daemon.takes_at_least = size
 
     await _upload(store, size)
 
