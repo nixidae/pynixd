@@ -39,16 +39,25 @@ async def test(vms: Machines) -> None:
     assert view["state"] in ("terminated", "failed"), view
     console = (vms.artifacts.parent / "console" / f"{first['id']}.log").read_text()
     said = [line for line in console.splitlines() if "pynixd-bootstrap:" in line]
-    assert said and "powering off" in said[0], said
-    print(f"[test] {first['id']} failed its bootstrap and powered itself off: {said[0].strip()}")
+    assert said and "powering off" in said[-1], said
+    print(f"[test] {first['id']} failed its bootstrap and powered itself off: {said[-1].strip()}")
 
-    rows = json.loads(
-        (
-            await controller.succeed(
-                f"sqlite3 -json {await records_db(controller)} \"SELECT providerId, state, storeId, endReason FROM {TABLE} WHERE pool = 'broken'\""
-            )
-        ).stdout
-    )
+    async def records() -> list[dict[str, str | None]]:
+        listed: list[dict[str, str | None]] = json.loads(
+            (
+                await controller.succeed(
+                    f"sqlite3 -json {await records_db(controller)} \"SELECT providerId, state, storeId, endReason FROM {TABLE} WHERE pool = 'broken'\""
+                )
+            ).stdout
+        )
+        return listed
+
+    async def noticed() -> bool:
+        return all(one["state"] == "ended" for one in await records() if one["providerId"] == first["id"])
+
+    # The machine ended just now, and the provisioner sees it at its next look.
+    await until(noticed, 60)
+    rows = await records()
     [row] = [one for one in rows if one["providerId"] == first["id"]]
     assert (row["state"], row["storeId"], row["endReason"]) == ("ended", None, "gone"), row
     print(f"[test] the provisioner ended it as gone, never registered; {len(later)} relaunch(es) followed: {rows}")

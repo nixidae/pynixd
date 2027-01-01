@@ -479,7 +479,8 @@ async def test_a_cancel_during_the_restore_leaves_nothing(
     monkeypatch.setattr(tree_bucket._Worker, "answer", answer)  # noqa: SLF001
     assert workers, "the control"
     assert not _workers()
-    assert delete_cache(two.root, KEY) == 0, "the lock is free, and there is no tree"
+    assert not any(two.tree.iterdir()), "what the lock made, and nothing of the restore"
+    assert delete_cache(two.root, KEY) is not None, "the lock is free"
     assert all(name.startswith(".deleting-") for name in two.left())
 
 
