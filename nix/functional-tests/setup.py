@@ -63,8 +63,20 @@ def count_containing(text: str, needle: str) -> int:
 #
 # One test made 16,451 processes in under two minutes, and the machine went
 # into swap.
-DAEMON_LAUNCH = "    PATH=$DAEMON_PATH nix --extra-experimental-features 'nix-command' daemon &"
-DAEMON_LAUNCH_PATCHED = "    PATH=$DAEMON_PATH NIX_REMOTE= nix --extra-experimental-features 'nix-command' daemon &"
+#
+# The options and the redirection of the line differ between the versions of
+# Nix, so the anchor is its start, and its two other words.
+DAEMON_LAUNCH = "    PATH=$DAEMON_PATH nix "
+#
+# The `repl` suite of 2.36 sets BASH_ENV, and each bash then runs `init.sh`,
+# which starts a daemon. Each shim is a bash script, so it started itself
+# without an end.
+DAEMON_LAUNCH_PATCHED = "    PATH=$DAEMON_PATH BASH_ENV= NIX_REMOTE= nix "
+
+
+def is_daemon_launch(line: str) -> bool:
+    return line.startswith(DAEMON_LAUNCH) and " daemon " in line and line.rstrip("\n").endswith("&")
+
 
 # --- Patch 2: give the daemon the store again after a wipe ----------------
 #
@@ -82,11 +94,11 @@ RESTART_AFTER_CLEAR = """\
 def patch_functions(text: str) -> str:
     """Patches 1 and 2, to `common/functions.sh`."""
     lines = _lines(text)
-    launches = [i for i, line in enumerate(lines) if line.rstrip("\n") == DAEMON_LAUNCH]
+    launches = [i for i, line in enumerate(lines) if is_daemon_launch(line)]
     if len(launches) != 1:
         msg = "holds no startDaemon launch line; the patch is stale"
         raise StalePatchError(msg)
-    lines[launches[0]] = DAEMON_LAUNCH_PATCHED + "\n"
+    lines[launches[0]] = lines[launches[0]].replace(DAEMON_LAUNCH, DAEMON_LAUNCH_PATCHED)
     return insert_after("".join(lines), "    clearProfiles", RESTART_AFTER_CLEAR, "doClearStore's clearProfiles call")
 
 
