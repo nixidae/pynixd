@@ -74,6 +74,9 @@ async def test_builds_run_below_the_named_cgroup_and_pynixd_does_not(
         used = cgroup.fields((placed / "cpu.stat").read_text())["usage_usec"]
         assert used > 0, "the build ran elsewhere"
         assert not moves, "pynixd left the cgroup it started in"
+        own = cgroup.own_cgroup(Path("/proc/self/cgroup").read_text())
+        assert own is not None
+        assert not (cgroup.ROOT / own.lstrip("/")).is_relative_to(parent), "pynixd is among its builds"
 
         # As a stop of the unit does: a build outside it would have the weight of pynixd.
         placed.rmdir()
