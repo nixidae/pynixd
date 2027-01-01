@@ -518,8 +518,9 @@ async def test_a_slow_cache_shows_its_answer_and_its_download_apart() -> None:
     finally:
         observe(None)
     seconds = {kind: part.seconds for part in told for kind in part.spent}
-    assert seconds[Kind.CACHE_ANSWER] >= 0.05
-    assert 0.06 <= seconds[Kind.CACHE_DOWNLOAD] < 0.2
+    # uvloop counts in whole milliseconds: a sleep can end up to one early when something else wakes the loop.
+    assert seconds[Kind.CACHE_ANSWER] >= 0.049
+    assert 0.058 <= seconds[Kind.CACHE_DOWNLOAD] < 0.2
 
 
 @pytest.mark.anyio
