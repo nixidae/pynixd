@@ -148,6 +148,7 @@ class PoolStoreWriter:
         self._catalog = catalog
         self._conninfo = conninfo
         self._keeper: PoolKeeper | None = None
+        self.wait_for_limit: Callable[[float], Awaitable[None]] = anyio.sleep
         self._stopped = False
         """Holds until the round has ended: a build can begin and end between two looks."""
         self._ends = False
@@ -181,7 +182,7 @@ class PoolStoreWriter:
 
         async def stop_in_time() -> None:
             nonlocal timed_out
-            await anyio.sleep(seconds)
+            await self.wait_for_limit(seconds)
             # After a build began, the limit counts from the end of that one.
             timed_out = not self._stopped
             self.stop()

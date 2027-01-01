@@ -398,23 +398,31 @@ async def test_a_build_that_begins_just_before_the_limit_keeps_the_notes(
 ) -> None:
     """The controller counts its limit from the end of that build."""
     monkeypatch.setattr(shared_pool, "UPLOADS_AT_ONCE", 1)
-    rented.work.limit_seconds = 0.8
-    reached = anyio.Event()
+    reached, limit, limit_over, go_on = anyio.Event(), anyio.Event(), anyio.Event(), anyio.Event()
 
     async def slow(path: str) -> None:
         if path == LIBC and not reached.is_set():
             reached.set()
-            await anyio.sleep(1.2)
+            await go_on.wait()
 
+    async def wait_for_limit(_seconds: float) -> None:
+        if limit_over.is_set():
+            await anyio.sleep_forever()
+        await limit.wait()
+        limit_over.set()
+
+    rented.writer.wait_for_limit = wait_for_limit
     rented.local.reading = slow
     async with _running(rented):
         await rented.build([BIG])
         with anyio.fail_after(10):
             await reached.wait()
         rented.work.build_began()
-        await anyio.sleep(1.5)
+        limit.set()
+        with anyio.fail_after(10):
+            await limit_over.wait()
+        go_on.set()
         assert rented.work.state is HousekeepingState.WORKING
-        rented.work.limit_seconds = 600
         rented.work.build_ended()
         said = await rented.done()
     assert rented.there() == {LIBC, TOOL, BIG}
