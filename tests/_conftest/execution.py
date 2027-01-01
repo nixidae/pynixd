@@ -90,8 +90,10 @@ class FakeLocal:
         del paths
         return list(self.infos)
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        del drv_path
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
+        del drv_path, check_sigs
         self.realisations[realisation.id] = realisation
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
@@ -172,8 +174,10 @@ class FakeSandbox:
         del paths
         return []
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        del realisation, drv_path
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
+        del realisation, drv_path, check_sigs
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         del drv_store_path

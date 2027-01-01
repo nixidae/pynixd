@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import anyio
 import pytest
 
+from pynixd.store.wire_methods import WireWrites
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, run_subproc
 from tests.functional._nixft import Arm, ArmStore, arm_store, clear_store, file_url
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pynixd.nix_config import NixConfig
+    from pynixd.serde import Realisation
+    from pynixd_store.store_path import StorePath
 
 __all__ = ["_keep_store_dirs"]
 
@@ -92,8 +95,21 @@ async def _nix(store: ArmStore, *args: str | Path, expected: int | None = 0) -> 
 
 
 @pytest.mark.parametrize("arm", list(Arm))
-async def test_ca_outputs_substitute_with_their_realisations(tmp_path: Path, arm: Arm) -> None:
-    """`ca/substitute.sh:16`, `:23`, `:25`, `:28`: `-j0` fetches the outputs, and each keeps its realisation."""
+async def test_ca_outputs_substitute_with_their_realisations(
+    tmp_path: Path, arm: Arm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ca/substitute.sh:16`, `:23`, `:25`, `:28`: `-j0` fetches the outputs, and each keeps its realisation.
+
+    What the cache says goes to the store as an entry to check, as `derivation-goal.cc:109` of Nix 2.36 has it."""
+    asked_to_check: set[str] = set()
+    register = WireWrites.register_drv_output
+
+    async def spy(store: WireWrites, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True) -> None:
+        if check_sigs:
+            asked_to_check.add(drv_path.name.partition("-")[2])
+        await register(store, realisation, drv_path, check_sigs=check_sigs)
+
+    monkeypatch.setattr(WireWrites, "register_drv_output", spy)
     builds = tmp_path / "content-addressed.nix"
     builds.write_text(BUILDS)
     cache = file_url(tmp_path / "cache")
@@ -108,5 +124,7 @@ async def test_ca_outputs_substitute_with_their_realisations(tmp_path: Path, arm
             store, "build", "--file", builds, "-L", "--no-link", "--substitute", "--substituters", cache, *sigs, "-j0",
             "transitivelyDependentCA", "dependentCA",
         )  # fmt: skip
+        if arm is Arm.pynixd:
+            assert asked_to_check >= {"transitively-dependent.drv", "dependent.drv"}
         await _nix(store, "store", "build-trace", "info", "--file", builds, "transitivelyDependentCA")
         await _nix(store, "realisation", "info", "--file", builds, "dependentCA")

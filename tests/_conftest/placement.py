@@ -202,8 +202,10 @@ class FakeStore:
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         return await Store.query_closure_with_info(cast("Store", self), paths)
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        await WireWrites.register_drv_output(cast("Any", self), realisation, drv_path)
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
+        await WireWrites.register_drv_output(cast("Any", self), realisation, drv_path, check_sigs=check_sigs)
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)

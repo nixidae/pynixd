@@ -8,22 +8,28 @@ client's read failed with "cannot operate on output 'out' of the unbuilt derivat
 
 from __future__ import annotations
 
+import contextlib
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
+import anyio
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings, StoreRankingSettings
+from pynixd.exceptions import StoreUnreachable
 from pynixd.store import local_store_for
+from pynixd.store.local_daemon import LocalStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
+from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import CLIENT_BIN, STORE_PREFIX, TEST_NIX, make_test_spec, rmtree_robust, run_subproc
 from tests.functional.test_reverse_store import _keypair, _wait_for_builder
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
 CA_NIX_CONFIG = for_ca_derivations(substituters=host_daemon_substituters())
@@ -75,6 +81,66 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
     finally:
         rmtree_robust(local_path)
         rmtree_robust(builder_path)
+
+
+@contextlib.asynccontextmanager
+async def _relay_with_a_builder(tmp_path: Path) -> AsyncIterator[str]:
+    """The URI of a pynixd in front of a Nix daemon that requires signatures, and that builds nothing itself."""
+    relay_path, builder_path = STORE_PREFIX / "relay-local", STORE_PREFIX / "relay-builder"
+    rmtree_robust(relay_path)
+    rmtree_robust(builder_path)
+    signed = SESSION_NIX_CONFIG.model_copy(update={"require_sigs": True, "trusted_users": ["*"]})
+    spec = make_test_spec(store_id="local", store_path=relay_path, nix_config=signed, no_probe=True, feature_matrix={})
+    builder = local_store_for(
+        make_test_spec(store_id="builder", store_path=builder_path, nix_config=SESSION_NIX_CONFIG, no_probe=True)
+    )
+    socket = tmp_path / "pynixd.sock"
+    try:
+        async with (
+            relayed_daemon(spec) as relay,
+            Server(
+                stores={StoreId("local"): LocalStore(relay), StoreId("builder"): builder},
+                unix_path=socket,
+                ssh_port=None,
+                http_port=None,
+            ),
+        ):
+            yield f"unix://{socket}?root={relay_path}"
+    finally:
+        rmtree_robust(relay_path)
+        rmtree_robust(builder_path)
+
+
+@pytest.mark.ca_derivations
+@pytest.mark.parametrize("attr", ATTRS)
+async def test_a_build_elsewhere_reads_back_through_a_relay(tmp_path: Path, attr: str) -> None:
+    """A Nix 2.36 daemon takes an entry from a client only with a signature it trusts (nixidae/nixidae#2504)."""
+    async with _relay_with_a_builder(tmp_path) as uri:
+        await _build_then_read(uri, attr, "builder")
+
+
+@pytest.mark.ca_derivations
+@pytest.mark.parametrize(
+    "fault", [StoreUnreachable("no greeting"), RuntimeError("no socket"), TimeoutError()], ids=repr
+)
+async def test_a_record_that_fails_does_not_cost_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: Exception
+) -> None:
+    async def refused(_store: LocalStore) -> NoReturn:
+        raise fault
+
+    async with _relay_with_a_builder(tmp_path) as uri:
+        # Not before: the start opens one too.
+        monkeypatch.setattr(LocalStore, "open_hold", refused)
+        by_attr = ["--impure", "--file", str(TEST_NIX), "ca.simple"]
+        with anyio.fail_after(60):  # a build that waits for its store to answer waits for many minutes
+            _, _, built, _ = await run_subproc(
+                [str(CLIENT_BIN), "build", "--store", uri, *by_attr, "--no-link"],
+                nix_config=CA_NIX_CONFIG,
+                expected_retcode=None,
+            )
+    assert built.count("pynixd: building ") == 1, built
+    assert "retrying" not in built, built
 
 
 @pytest.mark.ca_derivations

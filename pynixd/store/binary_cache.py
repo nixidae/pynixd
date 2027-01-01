@@ -607,13 +607,16 @@ class CacheWrites(BinaryCacheStore, WritableStore):
             await self.add_to_store(info, source)
         return str(info.path)
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
         """``BinaryCacheStore::registerDrvOutput``, in both layouts :meth:`find_realisation` reads.
 
         Nix 2.34 writes ``realisations/<drvOutput>.doi`` (``binary-cache-store.cc:554``), 2.35
         ``build-trace-v2/<drv>/<output>.doi`` (``binary-cache-store.cc:705``), and each reads only its own. pynixd writes
-        both, so a client of either version finds the realisation.
+        both, so a client of either version finds the realisation. No cache checks a signature.
         """
+        del check_sigs
         self._refuse_writes()
         if realisation.out_path is None:
             raise ValueError(f"realisation {realisation.id} has no output path")

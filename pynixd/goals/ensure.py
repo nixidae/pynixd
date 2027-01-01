@@ -1261,6 +1261,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 if name in hashes and path is not None and path.base()
             ),
             drv_path=resolved_path,
+            check_sigs=False,
         )
 
     async def _substitute_realisations(
@@ -1271,7 +1272,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         ``DerivationGoal::haveDerivation`` (``derivation-goal.cc:105``): a
         ``DrvOutputSubstitutionGoal`` reads the realisation, a path substitution
         fetches the path it names, and the store records the realisation
-        with no signature check (the one-argument ``registerDrvOutput``); the
+        (``registerDrvOutput``, with ``CheckSigs`` from Nix 2.36 on); the
         path substitution checks the path. False when an output has no
         realisation or no substituter holds its path, and the caller builds.
         A substituter that failed gives the failure of :meth:`_substitutes_failed`.
@@ -1300,7 +1301,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 log.debug("realisation_path_substitution_failed", drv_output=str(realisation.id))
                 failure = self._substitutes_failed()
                 return failure if failure is not None else False
-        await self._register_realisations(search.found.values(), drv_path=drv_path)
+        await self._register_realisations(search.found.values(), drv_path=drv_path, check_sigs=True)
         return True
 
     async def _under_the_original_id(self, result: GoalResult, parsed: Derivation) -> GoalResult:
@@ -1411,15 +1412,18 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 if signer is None
                 else await signer.sign_realisations(answer.values(), None if named is None else named.split())
             )
-            await self._register_realisations(registered)
+            await self._register_realisations(registered, check_sigs=False)
         if changed:
             result.result = result.result.model_copy(update={"built_outputs": answer})
         return result
 
     async def _register_realisations(
-        self, realisations: Iterable[Realisation], drv_path: StorePath | None = None
+        self, realisations: Iterable[Realisation], drv_path: StorePath | None = None, *, check_sigs: bool
     ) -> None:
-        """Put each realisation in the local store, under the id it now carries, keyed by *drv_path* or the goal's."""
+        """Put each realisation in the local store, under the id it now carries, keyed by *drv_path* or the goal's.
+
+        *check_sigs* for what a substituter says, as ``derivation-goal.cc:109`` of Nix 2.36 has it.
+        """
         keyed_drv = drv_path or self.derived_path.base_store_path()
         for realisation in realisations:
             if realisation.out_path is None:
@@ -1435,7 +1439,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 continue
             try:
                 with unmarked(), detached():
-                    await self.engine.ctx.local_store.register_drv_output(realisation, StorePath(path=str(keyed_drv)))
+                    await self.engine.ctx.local_store.register_drv_output(
+                        realisation, StorePath(path=str(keyed_drv)), check_sigs=check_sigs
+                    )
             except Exception:
                 log.warning("register_drv_output_failed", drv_output=str(realisation.id), exc_info=True)
 
@@ -2035,7 +2041,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return result
 
         if parsed.needs_realisations:
-            await self._register_realisations(built.values())
+            await self._register_realisations(built.values(), check_sigs=False)
 
         answer = result.copy()
         answer.result = answer.result.model_copy(update={"built_outputs": built})

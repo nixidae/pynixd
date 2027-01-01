@@ -156,7 +156,9 @@ class Reads(Named, Protocol):
 class Answers(Reads, Protocol):
     """The local store, as execution reads and writes it: it also takes the realisations of what was built."""
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None: ...
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None: ...
     async def query_valid_derivers(self, path: StorePath) -> set[StorePath]: ...
 
@@ -1335,8 +1337,17 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         built it held that realisation, and the local store did not: "cannot operate on output 'out' of the unbuilt
         derivation". nixidae/nixidae#1719.
 
-        No signatures: a builder signed under its own key shape, which may not be this store's.
+        No signatures: a builder signed under its own key shape, which may not be this store's. And no check of them, as
+        in Nix: this pynixd had it built.
+
+        The outputs are here, so no fault of the record costs the build: the client then lacks the record and not the work.
         """
+        try:
+            await self._record_the_build_trace(build, resp)
+        except Exception:
+            log.warning("build_trace_not_recorded", build_id=build.build_id, exc_info=True)
+
+    async def _record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
         derivation = build.request.derivation
         if not result_succeeded(resp.result) or derivation.has_impure or not self.ca_derivations():
             return
@@ -1345,11 +1356,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             if realisation.out_path:
                 paths[name] = StorePath(str(realisation.out_path)).with_store_prefix()
         paths = {name: path for name, path in paths.items() if path}
-        try:
-            valid = await self.local.query_valid_paths(paths.values())
-        except BackendError as e:
-            log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
-            return
+        valid = await self.local.query_valid_paths(paths.values())
         hashes = await basic_output_hashes(derivation)
         drv_path = build.request.drv_path
         for name, path in paths.items():
@@ -1357,7 +1364,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             if path not in valid or await self.local.find_realisation(key, drv_path, by_path=False) is not None:
                 continue
             try:
-                await self.local.register_drv_output(Realisation(id=key, out_path=path), StorePath(str(drv_path)))
+                await self.local.register_drv_output(
+                    Realisation(id=key, out_path=path), StorePath(str(drv_path)), check_sigs=False
+                )
             except BackendError as e:
                 log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
 

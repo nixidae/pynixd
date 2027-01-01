@@ -84,8 +84,14 @@ class WritableStore(Ability):
             await self.add_to_store(info, nar, repair=repair, dont_check_sigs=dont_check_sigs)
 
     @abstractmethod
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """Nix's ``registerDrvOutput``: *realisation* of an output of *drv_path*."""
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
+        """Nix's ``registerDrvOutput``: *realisation* of an output of *drv_path*.
+
+        *check_sigs* is Nix's ``CheckSigs``: false for what this pynixd built or found valid itself, true for what
+        anybody else says. A store that checks no entry takes both.
+        """
 
     @abstractmethod
     async def add_text_to_store(

@@ -85,9 +85,11 @@ async def register_over_execute(
     store: Any,  # noqa: ANN401 -- any fake with an `execute` that answers RegisterDrvOutput
     realisation: Realisation,
     drv_path: StorePath,
+    *,
+    check_sigs: bool = True,
 ) -> None:
     """`Store.register_drv_output` for such a fake: `register_drv_output = register_over_execute`."""
-    await WireWrites.register_drv_output(cast("Any", store), realisation, drv_path)
+    await WireWrites.register_drv_output(cast("Any", store), realisation, drv_path, check_sigs=check_sigs)
 
 
 async def temp_root_over_execute(

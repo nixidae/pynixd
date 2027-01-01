@@ -32,6 +32,23 @@ if TYPE_CHECKING:
     from ..serde import Realisation
 
 
+def register_request(realisation: Realisation, drv_path: StorePath) -> RegisterDrvOutputRequest:
+    """RegisterDrvOutput in both wire shapes: the codec writes the one the peers agreed on
+    (``realisation-with-path-not-hash``)."""
+    if realisation.out_path is None:
+        raise ValueError(f"realisation {realisation.id} has no output path")
+    return RegisterDrvOutputRequest(
+        realisation=realisation,
+        keyed_drv_output=KeyedDrvOutput(drv_path=drv_path, output_name=realisation.id.output_name),
+        # The whole path: `Realisation` carries the bare `<hash>-<name>`,
+        # and the feature shape writes a `StorePath`. The bare name made the
+        # daemon answer "not an absolute path", and `ca:build-cache` read it.
+        unkeyed_realisation=UnkeyedRealisation(
+            out_path=StorePath(str(realisation.out_path)), signatures=set(realisation.signatures)
+        ),
+    )
+
+
 class WireWrites(WritableStore):
     """:class:`WritableStore` over the daemon: op 39 and op 44 through :class:`DaemonWrites`, op 42 through :meth:`execute`."""
 
@@ -58,22 +75,12 @@ class WireWrites(WritableStore):
             raise Unsupported(f"store {self.store_id} has no daemon to write to")
         await DaemonWrites(client).add_multiple_to_store(count, paths, repair=repair, dont_check_sigs=dont_check_sigs)
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """The request carries both wire shapes, and the codec writes the one the peers agreed on
-        (``realisation-with-path-not-hash``)."""
-        if realisation.out_path is None:
-            raise ValueError(f"realisation {realisation.id} has no output path")
-        request = RegisterDrvOutputRequest(
-            realisation=realisation,
-            keyed_drv_output=KeyedDrvOutput(drv_path=drv_path, output_name=realisation.id.output_name),
-            # The whole path: `Realisation` carries the bare `<hash>-<name>`,
-            # and the feature shape writes a `StorePath`. The bare name made the
-            # daemon answer "not an absolute path", and `ca:build-cache` read it.
-            unkeyed_realisation=UnkeyedRealisation(
-                out_path=StorePath(str(realisation.out_path)), signatures=set(realisation.signatures)
-            ),
-        )
-        _answered(await self.execute(request))
+    async def register_drv_output(
+        self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
+    ) -> None:
+        """The store behind the wire decides what it checks: op 42 has no word for *check_sigs*."""
+        del check_sigs
+        _answered(await self.execute(register_request(realisation, drv_path)))
 
 
 class WireIndex(IndexedStore):

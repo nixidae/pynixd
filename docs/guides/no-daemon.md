@@ -125,6 +125,11 @@ services.pynixd.settings.stores.local.managed = false;
 pynixd still takes the commands of every user, plans the builds and chooses the machine
 for each one. nix-daemon does the work on the store and the builds on this machine.
 
+pynixd must be a trusted user of nix-daemon. It runs as root, and nix-daemon trusts root
+unless `trusted-users` leaves it out. Without that trust, nix-daemon 2.36 does not record
+which path a content-addressed build on another machine made. The client then fails with
+`cannot operate on output 'out' of the unbuilt derivation`.
+
 ## Get paths from nixkube in a pod
 
 pynixd in a pod can use nixkube's store-request socket as a substituter. nixkube

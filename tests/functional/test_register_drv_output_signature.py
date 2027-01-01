@@ -18,10 +18,11 @@ from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
-from pynixd.exceptions import PynixdError
+from pynixd.exceptions import BackendError, PynixdError
 from pynixd.store import local_store_for
 from pynixd_store.signing import SecretKey, hash_keyed_realisation_fingerprint, realisation_fingerprint
 from tests._conftest.nix_config import for_ca_derivations
+from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 from tests.functional._delta import client
 
@@ -103,3 +104,23 @@ async def test_a_trusted_client_names_one_unsigned(tmp_path: Path) -> None:
 async def test_a_store_without_require_sigs_asks_for_none(tmp_path: Path) -> None:
     async with _peer(tmp_path, trusted=False, require_sigs=False) as (peer, out):
         await peer.register_drv_output(_entry(peer, out, None), DRV)
+
+
+async def test_a_relay_signs_its_own_entries_alone(tmp_path: Path) -> None:
+    """Nix 2.36 asks a trusted client for the signature too: pynixd's own entry has one that the daemon trusts for one
+    connection, and what a substituter says has none (nixidae/nixidae#2504)."""
+    config = for_ca_derivations(substituters=(), require_sigs=True).model_copy(update={"trusted_users": ["*"]})
+    spec = make_test_spec(store_id="local", store_path=tmp_path / "store", no_probe=True, nix_config=config)
+    async with daemon_client(spec) as relay:
+        out = StorePath(await relay.add_text_to_store("made", b"made elsewhere\n", set()))
+        own, heard = DrvOutput(f"{HASH}!out"), DrvOutput(f"{HASH}!dev")
+        with pytest.raises(BackendError, match=REFUSED):
+            await relay.register_drv_output(Realisation(id=heard, out_path=out), DRV)
+        await relay.register_drv_output(Realisation(id=own, out_path=out), DRV, check_sigs=False)
+        found = await relay.find_realisation(own, DRV, by_path=True)
+        assert found is not None and found.out_path == out
+        # The same key on a connection of the pool: the daemon does not know it there.
+        signature = Signature(relay._own_key.sign_fingerprint(realisation_fingerprint(DRV.name, "dev", out.name)))
+        with pytest.raises(BackendError, match=REFUSED):
+            await relay.register_drv_output(Realisation(id=heard, out_path=out, signatures=[signature]), DRV)
+        assert await relay.find_realisation(heard, DRV, by_path=True) is None
