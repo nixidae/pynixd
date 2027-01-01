@@ -403,6 +403,16 @@ async def _asks(server: Server, line: str, into: list[object], scope: anyio.Canc
             into.append(e)
 
 
+async def _until_waiting(server: Server, clients: int) -> None:
+    """Return once *clients* clients wait for a start that runs. Not ``wait_all_tasks_blocked``: each client reads its
+    line in a thread first, and a task that waits for a thread counts as blocked."""
+    with anyio.fail_after(10):
+        while (
+            sum(start.done.statistics().tasks_waiting for start in server.builders._starts._running.values()) != clients
+        ):
+            await anyio.sleep(0.001)  # no event says that a client waits
+
+
 async def test_a_silent_machine_holds_up_no_client_that_names_another(background: Background, tmp_path: Path) -> None:
     """nixidae/nixidae#2386: one lock covered every start, so each client with `builders` waited for it."""
     server = SilentMachines(background, tmp_path)
@@ -430,9 +440,9 @@ async def test_a_client_that_leaves_ends_its_own_wait_for_a_machine(background: 
         tg.start_soon(_asks, server, line, left, leaves)
         await server.reached.wait()
         tg.start_soon(_asks, server, line, stayed)
-        await anyio.wait_all_tasks_blocked()
+        await _until_waiting(server, 2)
         leaves.cancel()
-        await anyio.wait_all_tasks_blocked()
+        await _until_waiting(server, 1)
         speaks.set()
     assert left == []
     assert [type(answer) for answer in stayed] == [SessionTarget]
@@ -447,8 +457,7 @@ async def test_clients_of_a_dead_machine_wait_for_one_start(background: Backgrou
     async with anyio.create_task_group() as tg:
         for _ in range(5):
             tg.start_soon(_asks, server, f"{tmp_path}/dead - - 1 1", answers)
-        await server.reached.wait()
-        await anyio.wait_all_tasks_blocked()
+        await _until_waiting(server, 5)
         speaks.set()
     assert [type(answer) for answer in answers] == [SessionBuilderError] * 5
     assert len(server.added) == 1
