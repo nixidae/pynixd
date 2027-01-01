@@ -1,6 +1,6 @@
 # A build that gets nowhere for lack of memory
 
-Status: proposed 2027-01-01 (nixidae/nixidae#2502, the second question). Not built.
+Status: built 2027-01-01 (nixidae/nixidae#2502, the second question), after a review of the design.
 
 ## The problem
 
@@ -13,20 +13,22 @@ build that is in this state already.
 
 ## The sign
 
-**What the build read from the disk in 30 minutes, against what the builds of that store may hold.** More than 50 times that limit, and at least
-100 GiB.
+**What the build read from the disk, against what the builds of its store could hold.** In each of three parts of ten minutes in a row, more than a third
+of 50 times that memory, and more than a third of 100 GiB.
 
 | | read in its worst 30 minutes |
 | --- | --- |
 | the 34 good builds on dynhetz of 30 minutes or longer with samples | at most 70 GiB |
 | a build that does not fit | hundreds of times the limit in an hour |
 
-- **30 minutes, no less.** A kernel build read 3,251 GiB in ten minutes and was done after 17.5. In a window of 10 minutes the rule ends it.
-- **At least 100 GiB.** With the 50 times alone, a limit of 1 GiB would have ended 3 of the 34.
+- **Three parts, each of them.** A kernel build read 3,251 GiB in ten minutes and was done after 17.5. On a slower machine such a burst would
+  fill one window of 30 minutes. And the newest part counts, so a build that gets on again is left alone.
+- **At least 100 GiB.** With the 50 times alone, 1 GiB of memory would have ended 3 of the 34.
 - **Pressure is refuted.** The disk answers fast, so each wait is short. Reproduced with a limit of 2 GiB: 30 times slower, and it waited for
   memory 1.4 % of the time.
-- The limit is `SystemHealth.room.mem_total`: the tightest limit over the cgroup of the builds and its ancestors, or the memory of the host. It moves
-  with the memory floor, so the largest one of the window counts.
+- **What the builds could hold** is what they keep now and the kernel cannot drop, plus what they may still use (`SystemHealth.room`). It is the measure that
+  placement uses for the other store. The limit of a cgroup is not: the tightest level can be one that other work fills, and without a limit it would
+  be the whole memory of a host that other work uses. The mean over the part counts, as the memory floor moves it ten times a second.
 
 34 builds are few. So a wrong answer has to cost little, and the next section makes it so.
 
@@ -42,94 +44,87 @@ exist, and no build fails by this rule. It is looked at again with each sample, 
 
 ## The design
 
-**The builder reports.** `SystemHealth` gets one field, `reads`: for each running build that has read more than the limit of the
-builds so far, the name of its derivation and the bytes (`io.stat` of its cgroup). Few builds are in it, so a sample stays small. The sample
-goes to the scheduler every two seconds today. The local store makes its own in the same way.
+**The builder watches** (`read_watch.py`). It has the cgroups, and a new attempt on fewer cores has a new one. Each sample of its health names the builds that show the sign now, with what they
+read and what the builds could hold (`SystemHealth.stuck`). It goes to the scheduler every two seconds, as today. The local store makes its own in the same way.
 
-**The scheduler watches.** For each build that runs on the store of the sample, it keeps the start of a window, the bytes at that time and
-the largest limit since. After 30 minutes it compares, notes whether the sign is there, and begins the next window. A build that
-starts to read in the middle of a window is found in the next one, so after an hour at most.
+**The scheduler takes one build back** (`Scheduler.look_at_the_stuck`), the one that read most, when all of this holds:
 
-**It takes the build back** when all of this holds:
-
-1. The sign was there in the last whole window, and the newest sample still names the build. Once the builder is done, it does not.
-2. Another store may take the build: in its reach, with its system and features, not blocked, with no failure of this build. It has a free place now.
-3. That store has twice the limit of the first one free, less what its running builds are expected to need (`memory_room`, `most_growth`).
+1. Another store would take it now (`Placer.has_roomier_store`). This asks the ranking itself, so reach, system, features, disk, silence and last resorts count as for a
+   new build. The store has a free place, has not failed this build, and the client's own limits allow it.
+   A pool that claims the build is asked too, as the pass that follows gives it to no other store then.
+2. That store has twice what the builds could hold here free, or twice what the build held when memory ended it before, if that is more. It counts less what its running builds are expected to need. Beside other builds it is twice as much again for each time that this
+   build was squeezed out, as placement asks.
+3. No other build waits for memory now. It may take the same place.
 4. The build did not leave this store for this reason before.
-5. It is a normal build, not a check or a repair, and no rule gives it a memory limit as small as the store's. Another machine would have that limit too.
+5. It is a normal build that does not prefer the local store, and no rule gives it a memory limit as small. Another machine would have that limit too.
+6. No new process takes over. It takes each queued build before any ranking, and could put it back on this machine.
 
-Then the build is queued again as after a kill for memory: placement wants twice the limit free for it, for ten minutes at most
-(`takes_after_kill`). Its clients read why:
+Then the build is queued again as after a kill for memory: placement wants that room for it, for ten minutes at most
+(`takes_after_kill`). The store that it left ranks last from then on, as one that failed it does. Its clients read why:
 
 ```
-pynixd: sg1-n2 has too little memory for this build: it read 412 GiB from the disk in 30 minutes, 103 times what builds may hold there; building again on a store with more
+pynixd: sg1-n2 has too little memory for this build: it read 412 GiB from the disk in 30 minutes, and builds can hold 4096 MiB there; building again on a store with more
 ```
 
-A metric counts these ends by store, and the log has the bytes, the limit and the store that had room.
+**For 20 minutes no further build leaves that store.** Under one limit all of them read much, and what stays may fit now. After that time at least one whole part is from after the
+first one left.
 
-**Nothing is counted as a failure**, of the build or of the store.
+The metric `pynixd_builds_got_nowhere_total` counts these ends by store, and the log has them as `build_got_nowhere`. **Nothing is counted as a failure**, of the build or of the store.
 
 ## What exists
 
-- `Scheduler.take_back`: ends the worker of a build and queues it again. Today for all builds of a store. It gets the one build as an argument.
+- `Scheduler.take_back`: ends the workers of a store and queues their builds again. This does the same for one build.
 - `SystemHealth`, its stream to the scheduler, and `sample_listeners`.
 - `ActiveBuilds`: the running builds of a store with their cgroups and derivations.
-- `retryable_elsewhere`: which other store may try a build. Its list of stores becomes a function that both use.
-- `takes_after_kill`, `memory_room`, `most_growth`, `room_wanted_since`.
-- None found for the sign itself: no code acts on a build that was not killed. Searched: refault, thrash, stall, `io_read`, `max-silent-time`.
+- `memory_floor.held`, `takes_after_kill`, `memory_room`, `most_growth`, `room_wanted_since`.
+- `Cache` in `memory_floor.py` reads `workingset_refault_file`, for the page cache of other work. See under Refused.
+- For a build that was not killed, nothing acts on its memory. Searched: refault, thrash, stall, `io_read`, `max-silent-time`.
 
 ## Each case
 
 | The build | What happens |
 | --- | --- |
 | alone, and another store has the room | it moves |
-| beside others under the same limit | each one that reads that much moves, one for each sample. What is left may then fit |
+| beside others under the same limit | the one that read most moves. The others are looked at after 20 minutes |
 | no store has the room, or all are full | it runs on. Looked at with each sample |
-| the store with room is taken by another build before it starts there | it waits for ten minutes at most, then any store may take it, the first one too. It does not leave that one again |
+| the store with room is taken by another build in the moment between | it waits for ten minutes at most, then any store may take it, the first one last. It does not leave that one again |
 | the next store is too small as well | the same rule there. Each store at most once, so it ends |
-| a pool could rent a machine with the room | it runs on. The rule rents nothing. Possible later |
-| its client has left, or it ended in the last two seconds | nothing: it is done, or the sample does not name it |
-| it is at the pull of its outputs | nothing: the builder does not name it |
-| the scheduler restarts | the window begins again |
-| the samples stop | nothing is judged. The bytes are a total since the start of the build, so a gap does no harm |
+| a pool could rent a machine with the room, or claims the build and has none | it runs on. Possible later |
+| the store with room is a rented machine | only when no build runs there. Who shares one is settled only as a build is placed |
+| it is done, and only its outputs are on their way | nothing: the builder does not name it, and a late sample meets `only_sends` |
+| the builder is silent | its sample is empty, so nothing happens. The builder itself watches on |
+| nobody looked for 20 minutes | the parts begin again |
 | it was wrong: the build reads that much and gets on | it loses its time so far, once for each store, and goes to a machine with at least twice the memory |
+
+A build that ends in the two seconds before its last sample can be ended by this, when the builder is local or the answer is late. It is built again then.
 
 ## Not covered
 
-- **Builds in a VM.** The guest drops and reads files below its own limit. Its reads reach the host, but the limit of the host is not what binds.
+- **A slow disk.** With 16 GiB for builds the sign is 455 MiB/s for 30 minutes. A cloud disk does not reach that, and neither does a store whose builds give way to other
+  work (`yield_disk_ms`). Such a build hangs as today. A lower number would take good builds for stuck ones.
+- **Builds in a VM.** The guest drops and reads files below its own limit, and it has the same one on another store. They are left out (`ActiveBuild.in_vm`), and only what they hold counts for the others.
 - **Build pods.** Each has its own limit, and no health sample of its own.
 - **A store on ZFS, or a host with no `io` controller.** The kernel counts no reads for the cgroup there.
-- **A Nix daemon** as builder. It names no reads.
+- **A Nix daemon** as builder. It names no builds.
 
 In each of them it is as today.
 
 ## Upgrade
 
-No table, setting or operation changes. `reads` has an empty default. An older scheduler ignores the field, and from an older builder a newer
+No table, setting or operation changes. `stuck` has an empty default. An older scheduler ignores the field, and from an older builder a newer
 scheduler gets none. Both are as today. The fields `leaving` and `ends_in` came in the same way.
 
 ## Refused
 
 | | why |
 | --- | --- |
-| A window that moves with each sample | 900 samples kept for each build, to find it at most 30 minutes earlier |
+| Pages that the kernel read again after it dropped them (`workingset_refault_file`) | the most direct sign, but it counts too few with the multi-generational LRU: 164 MiB/s in the reproduction, where the disk gave 800 |
+| The scheduler keeps the window | it would lose it with each gap in the samples, and a host that thrashes has gaps |
 | Fewer cores on the same store | `webkitgtk` links one large library in the end, and one linker alone does not fit |
-| A setting for 50, 100 GiB and 30 minutes | nobody has a second case. A setting comes with one |
+| A setting for 50, 100 GiB and ten minutes | nobody has a second case. A setting comes with one |
 | Only a log line for the first days | the cost of a wrong end is small, and the sign is rare. The log and the metric tell of each one |
 
 ## Tests
 
-| test | planted fault |
-| --- | --- |
-| A build that read 51 times the limit in 30 minutes moves to the store with room | the rule left out |
-| 49 times; 60 times a limit of 1 GiB; 51 times in 29 minutes: it stays | each number left out |
-| The limit grew in the window: the largest counts | the last one counts |
-| No other store; one that is full, too small by one byte, blocked, out of reach, lacks a feature, or failed it: it runs on, and its worker is not ended | each check left out |
-| The store gets free an hour later: it moves then | only looked at when the window ends |
-| It came back to the first store: it stays | not remembered |
-| The newest sample does not name it: it stays | the check left out |
-| Its rule gives it a limit as small as the store's; a check build: it stays | each check left out |
-| No failure is counted, and placement wants twice the limit | `reset_for_retry` in its place |
-| A sample names only builds over the limit, and survives a cgroup that goes while it is read | the error ends the monitor |
-| A sample of today without the field, and one with an unknown field, are read | |
-| One real run: a build in a cgroup with a small limit reads a file again and again, with the numbers set low, and ends on the second store | |
+`tests/unit/test_read_watch.py` holds the sign, `tests/unit/test_build_leaves_for_memory.py` the decision, with a real `Scheduler`, and
+`tests/functional/test_stuck_builds_here.py` that a store asks about its own builds. Each condition above has a planted fault that one of them finds.

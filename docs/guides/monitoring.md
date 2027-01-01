@@ -59,6 +59,7 @@ Start with these:
 | `pynixd_drv_hash_rows_total` | the hashes of derivations that pynixd keeps over a restart. After a restart, `result="read"` rises and `missing` stays low. If `failed` rises, look for `drv_hash_table_failed` and `drv_hash_rows_not_written` in the log: pynixd works, but the first evaluation after a start is slow |
 | `pynixd_unsynced_paths` | the new paths that are not on the disk yet. It falls each minute. If it only rises, the disk is too slow. If it stays at one number above 0, a sync failed: look for `background_sync_failed` in the log |
 | `pynixd_builds_completed_total` | builds that worked and failed |
+| `pynixd_builds_got_nowhere_total` | builds that pynixd took from a store with too little memory for them: they read their own files from its disk again and again ([how](../design/builds-that-get-nowhere.md)) |
 | `pynixd_store_healthy` | 0 for a store that pynixd cannot use |
 | `pynixd_store_build_limit` | the build limit of each store |
 | `pynixd_store_build_memory_available_bytes` | the memory that the builds of each store may still use. `pynixd_store_build_memory_bytes` is the most they may use. Compare it with `pynixd_store_memory_available_bytes`, the free memory of the whole machine: if that is much higher, the limit of the builds' cgroup holds the builds back |

@@ -74,7 +74,7 @@ a busy workstation to a machine that is rented already.
 
 - **When the store with room is full**, the build goes to the small one, as today, and can hang there. To wait in its place
   would make a build wait for a guess.
-- **A build that already gets nowhere** is not ended. nixidae/nixidae#2502 stays open for that.
+- **A build that already gets nowhere** has a rule of its own: [](builds-that-get-nowhere.md).
 
 ## Refused
 

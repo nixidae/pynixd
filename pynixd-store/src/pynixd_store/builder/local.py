@@ -1347,7 +1347,7 @@ async def build(
 
             def running(pid: int) -> contextlib.AbstractContextManager[None]:
                 main_uid = os.getuid() if user is None else user.uid
-                build = ActiveBuild(pid, main_uid, cgroup, start, drv_path.name)
+                build = ActiveBuild(pid, main_uid, cgroup, start, drv_path.name, in_vm=not site.samples_on_host)
                 return engine.active_builds.running(build)
 
             # An external builder, and darwin's helper after its profile, end the set-up with `\2`.

@@ -1161,9 +1161,11 @@ class Placer[S: PlacedStore]:
         # tried, so a retry does not land on the same broken machine.
         # nixidae/nixidae#1015.
         # Before those goes a store that did not say what the build costs there: unknown counts as free.
-        if build.store_failures or build.unanswered:
+        # One where the build got nowhere would hold it for hours again.
+        last = build.store_failures.keys() | build.left_for_memory
+        if last or build.unanswered:
             ranked = RankedStores(
-                sorted(ranked, key=lambda c: (c.store_id in build.store_failures, c.store_id in build.unanswered)),
+                sorted(ranked, key=lambda c: (c.store_id in last, c.store_id in build.unanswered)),
                 ranked.excluded,
             )
         if lane:
@@ -1549,6 +1551,7 @@ class Placer[S: PlacedStore]:
                 c.store_id
                 for c in usable
                 if c.store_id not in build.store_failures
+                and c.store_id not in build.left_for_memory
                 and c.store_id not in build.unanswered
                 and (c.store_id == self.local_id or c.store_id in build.inputs_measured)
             },
@@ -1575,6 +1578,7 @@ class Placer[S: PlacedStore]:
             # A pool's machine has a new id each time: it always looks unmeasured, and its rows end with it.
             if (
                 candidate.store_id in build.store_failures
+                or candidate.store_id in build.left_for_memory
                 or candidate.store_id in build.unanswered
                 or candidate.store.pool is not None
                 or candidate.store_id in measuring
@@ -1630,6 +1634,43 @@ class Placer[S: PlacedStore]:
             ):
                 return candidate
         return None
+
+    def has_roomier_store(self, build: QueuedBuild, needs_bytes: int, running_builds: Mapping[StoreId, int]) -> bool:
+        """Whether a store other than the one of *build*, which runs, would take it now and has *needs_bytes* for it.
+
+        ``False`` while another build waits for memory: it may take the same place.
+        """
+        others, now = self.queue.by_id.values(), time.monotonic()
+        if self.handoff() is not None or any(b.waits_for_room(now) for b in others):
+            return False
+        reserved = reserved_memory(others)
+        for other in self.queue.building:
+            # What a build that memory ended before will hold shows in the figures of its store only after a while.
+            if other.started_at is not None and now >= other.started_at + ROOM_WAIT:
+                continue
+            if (wanted := other.needs_room_bytes) is not None and (on := other.assigned_store_id) is not None:
+                reserved[on] = reserved.get(on, 0) + wanted
+        here_is_barred = client_forbids_local(self.queue, build) or local_slot_is_full(self.queue, self.local_id, build)
+        ranked = self.ranking.rank_stores(build, {}, running_builds=running_builds, estimates=build.estimates)
+        free = {
+            c.store.pool for c in ranked if c.store.pool is not None and self._has_room(c.store, running_builds, {})
+        }
+        expected = expected_build_seconds(build, self.local_id)
+        # The pass that follows gives it to no store outside that pool.
+        claimed = self.claim(build, expected, self._pool_load(running_builds, {}), free)
+        return any(
+            c.store_id != build.assigned_store_id
+            and c.store_id not in build.store_failures
+            and not (c.store_id == self.local_id and here_is_barred)
+            and (claimed is None or c.store.pool == claimed)
+            and not c.store.own_pods
+            # Who else may use a rented machine is settled only as a build is placed.
+            and not (c.store.pool is not None and running_builds.get(c.store_id, 0))
+            and self._has_room(c.store, running_builds, {})
+            and (room := memory_room(c.store, reserved.get(c.store_id, 0))) is not None
+            and room >= (build.beside_others(needs_bytes) if running_builds.get(c.store_id, 0) else needs_bytes)
+            for c in ranked
+        )
 
     def _has_room(
         self, store: S, running_builds: Mapping[StoreId, int], assigned_this_pass: Mapping[StoreId, int]

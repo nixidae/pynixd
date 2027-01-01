@@ -165,6 +165,12 @@ BUILDS_COMPLETED = Counter(
     ["status"],  # success, failure
 )
 
+BUILDS_GOT_NOWHERE = Counter(
+    "pynixd_builds_got_nowhere_total",
+    "Builds taken from a store with too little memory for them, by what they read from its disk",
+    ["store_id"],
+)
+
 ROUTES = Counter(
     "pynixd_routes_total",
     "Answers of rules for single builds, by whose rule it was, and what became of them (docs/design/build-routes.md)",

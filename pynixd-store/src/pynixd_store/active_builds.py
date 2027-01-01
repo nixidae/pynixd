@@ -41,6 +41,8 @@ class ActiveBuild:
     start_time: int
     derivation: str
     """The derivation's base name: ``StorePath::to_string`` (``active-builds.cc:146``)."""
+    in_vm: bool = False
+    """The cgroup holds a VMM, so it says nothing about the memory that the build has."""
 
 
 def _user(uid: int) -> dict[str, Any]:

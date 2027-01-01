@@ -20,6 +20,7 @@ from pynixd_store.store_path import StorePath
 from . import metrics, wire
 from .activity import next_activity_id
 from .answer import Answer
+from .blocked import ROOM_WAIT, Blocked
 from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
@@ -41,7 +42,6 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildObservation, StoreEstimate
     from pynixd_store.memory_model import MemoryModel
 
-    from .blocked import Blocked
     from .connection import ClientConn
     from .deferred import DeferredPath
     from .limits import Limit, SetLimit
@@ -174,6 +174,8 @@ class QueuedBuild:
         """The attempts that ended because others took the memory of the machine."""
         self.kills_in_company = 0
         """The attempts that the memory of a store ended while other builds ran there."""
+        self.left_for_memory: set[StoreId] = set()
+        """The stores that this build was taken from because it got nowhere there. It leaves each one once."""
         self.pod_unplaced = False
         """No node took a pod of this build at its history's size: the next pod asks for the template's."""
         self.expected_peak_bytes: int | None = None
@@ -603,6 +605,18 @@ class QueuedBuild:
         self.worker = None
         self.trace.attempt_ended(Ending.RETRIED, "again with more memory")
 
+    def reset_for_more_memory(self, store_id: StoreId, could_hold_bytes: int) -> None:
+        """Queue the build again after it got nowhere on *store_id*, where builds could hold *could_hold_bytes*: for a store
+        with more. Neither failed."""
+        self.retries += 1
+        self.left_for_memory.add(store_id)
+        self.was_killed_for_room(could_hold_bytes)
+        # Left from an earlier kill, this lets any store take it that runs nothing, also the one it leaves.
+        self.outgrew = False
+        self.started_at = None
+        self.worker = None
+        self.trace.attempt_ended(Ending.RETRIED, "again with more memory: it got nowhere")
+
     @property
     def needs_room_bytes(self) -> int | None:
         """The free memory a store needs to take this build after a kill, with no other build there."""
@@ -614,7 +628,14 @@ class QueuedBuild:
     def needs_room_beside_others(self) -> int | None:
         """The same with other builds there, which grow too: twice as much again after each kill beside them."""
         needs = self.needs_room_bytes
-        return None if needs is None else int(needs * 2 ** max(0, self.kills_in_company - 1))
+        return None if needs is None else self.beside_others(needs)
+
+    def beside_others(self, needs_bytes: int) -> int:
+        return needs_bytes << max(0, self.kills_in_company - 1)
+
+    def waits_for_room(self, now: float) -> bool:
+        """Whether it is queued for a store with more memory. After :data:`~pynixd.blocked.ROOM_WAIT` any store may take it."""
+        return self.is_pending and self.room_wanted_since is not None and now < self.room_wanted_since + ROOM_WAIT
 
     def was_killed_at(self, held_bytes: int) -> None:
         if held_bytes > 0:

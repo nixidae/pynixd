@@ -144,6 +144,7 @@ class LocalHost(ScheduledStore):
         )
         monitor.disk_fn = self.disk_sampler()
         monitor.build_memory_fn = self.build_memory_sampler()
+        monitor.stuck_fn = self.stuck_builds
         self.monitor = monitor
 
     def build_memory_sampler(self) -> Callable[[], Awaitable[CgroupMemory | None]] | None:
@@ -158,6 +159,7 @@ class LocalHost(ScheduledStore):
     def _replace_monitor(self, monitor: ResourceMonitor) -> None:
         monitor.disk_fn = self.disk_sampler()
         monitor.build_memory_fn = self.build_memory_sampler()
+        monitor.stuck_fn = self.stuck_builds
         self.monitor = monitor
         monitor.start(self._background)
 

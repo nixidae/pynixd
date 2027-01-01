@@ -56,8 +56,10 @@ from .placement import (
     request_has_a_local_slot,
 )
 from .placement_trace import PlacementTrace, sweep_the_tables
+from .pod_size import most_growth
 from .provisioning.decide import Want, pool_of
 from .reach import ANYWHERE, Reach
+from .read_watch import PART_SECONDS, PARTS
 from .serde import (
     BuildDerivationRequest,
     BuildDerivationResponse,
@@ -74,7 +76,7 @@ from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
-from .system_features import KNOWN_FEATURES, derivation_features, effective_required_features
+from .system_features import KNOWN_FEATURES, derivation_features, effective_required_features, terms_of
 from .terms import NO_TERMS, RULE_PLUGINS_FEATURE, TERM_FEATURES, TREE_NAMES_FEATURE, Terms
 from .tracing import NO_TRACING
 from .unvouched import UnvouchedPaths
@@ -92,7 +94,7 @@ if TYPE_CHECKING:
     from .connection import ClientConn
     from .context import PynixdContext
     from .deferred import DeferredPath
-    from .psi import SystemHealth
+    from .psi import StuckBuild, SystemHealth
     from .routes import PoolRoute, Route
     from .serde import (
         BasicDerivation,
@@ -246,6 +248,8 @@ class Scheduler:
         """Whether the last pass left a build waiting for a store."""
         self.pass_listeners: list[Callable[[], None]] = []
         """Called after each pass: a provisioner reads what it left waiting."""
+        self._rests_until: dict[StoreId, float] = {}
+        """Until when, as :func:`time.monotonic`, no further build is taken from a store for lack of memory."""
         self.launchable: Callable[[QueuedBuild], bool] = lambda _build: False
         """Whether a provisioning pool may launch a machine for a build; a provisioner sets it."""
         self.single_use: Callable[[Builder], bool] = lambda _builder: False
@@ -406,6 +410,7 @@ class Scheduler:
             self._builders.pop(store_id, None)
         self.allocator.discard_store(store_id)
         self.queue.holds.store_left()
+        self._rests_until.pop(store_id, None)
 
     def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
         """The configured builders that cannot take a build now: each whose start failed, and each whose first start
@@ -532,6 +537,7 @@ class Scheduler:
         store.on_capacity = self.trigger
         store.builds_running = functools.partial(self.running_on, store.store_id)
         store.sample_listeners.add(self.on_sample)
+        store.sample_listeners.add(functools.partial(self.look_at_the_stuck, store.store_id))
 
     def running_on(self, store_id: StoreId) -> int:
         """The builds that count against the build limit of *store_id* now."""
@@ -1091,6 +1097,60 @@ class Scheduler:
         del health
         if self.builds_waiting:
             self.trigger()
+
+    def look_at_the_stuck(self, store_id: StoreId, health: SystemHealth) -> None:
+        """Take a build back that gets nowhere on *store_id* for lack of memory, while another store has the room.
+
+        One, and then none of that store for a while: what stays may fit. ``docs/design/builds-that-get-nowhere.md``.
+        """
+        if not health.stuck or time.monotonic() < self._rests_until.get(store_id, 0.0):
+            return
+        here = {
+            build.request.drv_path.base_name(): build
+            for build in self.queue.building
+            if build.assigned_store_id == store_id and build.started_at is not None and not build.is_done
+        }
+        for name, stuck in sorted(health.stuck.items(), key=lambda item: -item[1].read_bytes):
+            build = here.get(name)
+            if build is not None and self._leaves_for_memory(build, store_id, stuck):
+                self._take_back_for_memory(build, store_id, stuck)
+                return
+
+    def _leaves_for_memory(self, build: QueuedBuild, store_id: StoreId, stuck: StuckBuild) -> bool:
+        # As placement asks after the reset: an earlier kill may have shown that it needs more.
+        most = max(stuck.could_hold_bytes, build.killed_at_bytes or 0)
+        needs = most_growth(most, terms_of(build.request).memory)
+        return (
+            store_id not in build.left_for_memory
+            and not build.only_sends
+            and build.request.build_mode == BuildMode.NORMAL
+            # Without the local store such a build waits for it.
+            and not build.request.derivation.build_local
+            # Else its own limit holds it on another store too.
+            and needs > stuck.could_hold_bytes
+            and self.placer.has_roomier_store(build, needs, running_builds(self.queue.queue))
+        )
+
+    def _take_back_for_memory(self, build: QueuedBuild, store_id: StoreId, stuck: StuckBuild) -> None:
+        log.warning(
+            "build_got_nowhere",
+            build_id=build.build_id,
+            drv=str(build.request.drv_path),
+            store_id=store_id,
+            read_bytes=stuck.read_bytes,
+            could_hold_bytes=stuck.could_hold_bytes,
+        )
+        metrics.BUILDS_GOT_NOWHERE.labels(store_id=store_id).inc()
+        self._rests_until[store_id] = time.monotonic() + 2 * PART_SECONDS
+        build.cancel_worker()
+        build.reset_for_more_memory(store_id, stuck.could_hold_bytes)
+        build.assigned_store_id = None
+        build.notices.append(
+            f"{store_id} has too little memory for this build: it read {stuck.read_bytes // 2**30} GiB from the disk in "
+            f"{PARTS * PART_SECONDS / 60:.0f} minutes, and builds can hold {stuck.could_hold_bytes // 2**20} MiB there; "
+            "building again on a store with more"
+        )
+        self.trigger()
 
     async def stop(self) -> None:
         """Stop the scheduler loop, which cancels every build."""

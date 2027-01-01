@@ -191,6 +191,16 @@ class CgroupMemory:
     """The build cgroup's own ``io.pressure``."""
 
 
+@dataclass(frozen=True)
+class StuckBuild:
+    """A build that reads its own files from the disk again and again (:mod:`pynixd.read_watch`)."""
+
+    read_bytes: int
+    """What it read in the last 30 minutes."""
+    could_hold_bytes: int
+    """The memory that all builds of its store together could have then."""
+
+
 class HousekeepingState(StrEnum):
     """What a rented machine does after its builds (:mod:`pynixd.housekeeping`), as its controller reads it."""
 
@@ -212,6 +222,8 @@ class SystemHealth:
     """The store's filesystem, when the monitor can see it. nixidae/nixidae#1013."""
     build_memory: CgroupMemory | None = None
     """The cgroup the store's builds run in, when the monitor knows it."""
+    stuck: dict[str, StuckBuild] = field(default_factory=dict)
+    """The builds here that get nowhere for lack of memory, by their derivation's base name (:mod:`pynixd.read_watch`)."""
     leaving: bool = False
     """The host's pynixd stops once its builds end: a pynixd controller gives it no new one (:meth:`Server.leave`)."""
     housekeeping: HousekeepingState | None = None

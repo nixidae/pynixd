@@ -25,6 +25,7 @@ from ..constants import FEATURE_REALISATION_WITH_PATH
 from ..exceptions import BackendError
 from ..monitor import build_volume, local_disk
 from ..pressure import BuildLimit
+from ..read_watch import ReadWatch, used_by
 from ..serde import DrvOutput, Realisation, StorePath
 from ..system_features import BUILTIN_SYSTEM
 from ..terms import TERM_FEATURES
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     from ..config import StoreSpecBase
     from ..connection import Connection
     from ..monitor import ResourceMonitor
-    from ..psi import CgroupMemory, CpuUtil, DiskSpace, MemInfo, ReclaimSample, SystemHealth
+    from ..psi import CgroupMemory, CpuUtil, DiskSpace, MemInfo, ReclaimSample, StuckBuild, SystemHealth
     from ..serde import SetOptionsRequest
     from .pool import ConnectionPool
 
@@ -199,6 +200,7 @@ class ScheduledStore(Store):
         """The ``min-free`` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
         self.build_cores: int | None = None
         """The ``cores`` of this store's Nix, when it declares one: no build gets more."""
+        self.read_watch = ReadWatch()
         self.disk_reclaim: ReclaimSample | None = None
         """The last GC plan's free and reclaimable bytes; each disk sample of its host turns it into room."""
         self.sample_listeners: set[Callable[[SystemHealth], None]] = set()
@@ -233,6 +235,12 @@ class ScheduledStore(Store):
     def build_memory_sampler(self) -> Callable[[], Awaitable[CgroupMemory | None]] | None:
         """A sampler of the cgroup this store's builds run in; ``None`` unless the store is on this machine."""
         return None
+
+    async def stuck_builds(self, available_bytes: int) -> dict[str, StuckBuild]:
+        """The builds here that get nowhere for lack of memory, where builds may use *available_bytes* more."""
+        builds = () if self.active_builds is None else self.active_builds.snapshot()
+        used = await anyio.to_thread.run_sync(used_by, builds) if builds else {}
+        return self.read_watch.look(used, available_bytes, time.monotonic())
 
     # ── What the store builds ─────────────────────────────────────────────
 
