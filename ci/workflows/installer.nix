@@ -185,7 +185,8 @@ let
           # A refusal prints GitHub's answer: `X-Accepted-GitHub-Permissions` names what the token lacks.
           ''(gh api -i -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true > "$RUNNER_TEMP/tag-move" || { grep -iE "^(HTTP/|x-accepted-github-permissions|x-github-request-id)|message" "$RUNNER_TEMP/tag-move" >&2; false; })''
           ''echo "publish: upload" >&2''
-          ''gh release upload "$TAG" pynixd-*.tar.* --clobber''
+          # `--clobber` deletes the old files first. An upload that fails after that leaves the pools with no installer.
+          ''(gh release upload "$TAG" pynixd-*.tar.* --clobber || { sleep 15; gh release upload "$TAG" pynixd-*.tar.* --clobber; } || { sleep 60; gh release upload "$TAG" pynixd-*.tar.* --clobber; })''
           ''echo "publish: notes" >&2''
           ''gh release edit "$TAG" --notes "pynixd as the only Nix daemon of a machine: nixidae/nixidae#1365. Built from $GITHUB_SHA."''
         ];
