@@ -1097,7 +1097,7 @@ class EngineStore(Store):
         asked.forget(paths - told_paths(request, response), noted)
         return response
 
-    async def hold(self, paths: Collection[str], holder: Hashable) -> None:
+    async def hold(self, paths: Collection[str], holder: Hashable | None) -> None:
         await self.engine.asked.note(paths, holder)
 
     def held_by(self, holder: Hashable) -> frozenset[str]:

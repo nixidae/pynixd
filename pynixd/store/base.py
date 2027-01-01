@@ -474,8 +474,11 @@ class Store(ABC):
         del key, paths
         return set()
 
-    async def hold(self, paths: Collection[str], holder: Hashable) -> None:
-        """Keep *paths* from a collection until *holder* is released, as :func:`for_client` does for a request it answers."""
+    async def hold(self, paths: Collection[str], holder: Hashable | None) -> None:
+        """Keep *paths* from a collection until *holder* is released, as :func:`for_client` does for a request it answers.
+
+        With no *holder*, only for the time after an answer.
+        """
         del paths, holder
 
     def held_by(self, holder: Hashable) -> frozenset[str]:

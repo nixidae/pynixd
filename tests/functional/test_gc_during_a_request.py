@@ -21,7 +21,7 @@ from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.requests import BuildPathsWithResultsGoal
 from pynixd.store import local_store_for
 from pynixd.store.engine_store import EngineStore
-from pynixd_store.asked import AskedPaths
+from pynixd_store.asked import HOLD_SECONDS, AskedPaths
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, TEST_NIX, make_test_spec, run_subproc
@@ -47,7 +47,7 @@ class _HoldsNothing(AskedPaths):
 
 
 @asynccontextmanager
-async def _pressed(tmp_path: Path) -> AsyncIterator[tuple[Server, str]]:
+async def _pressed(tmp_path: Path, asked: AskedPaths | None = None) -> AsyncIterator[tuple[Server, str]]:
     """A server whose store no collection can bring under its target, so a pass takes every dead path."""
     store = tmp_path / "store"
     socket = tmp_path / "pynixd.sock"
@@ -68,7 +68,7 @@ async def _pressed(tmp_path: Path) -> AsyncIterator[tuple[Server, str]]:
         # The client named every path here in this session. That hold would hide a missing root.
         local = server.ctx.local_store
         assert isinstance(local, EngineStore)
-        local.engine.asked = _HoldsNothing()
+        local.engine.asked = asked or _HoldsNothing()
         yield server, f"unix://{socket}?root={store}"
 
 
@@ -128,6 +128,26 @@ async def test_a_collection_during_the_request_leaves_the_drv_it_made_again(
     assert dead.strip() in swept[0], "the pass left a dead path, so it proves nothing"
     assert rc == 0, f"the read after a pass during its request failed:\n{stdboth}"
     assert stdout.strip() == "hello", stdout
+
+
+@pytest.mark.parametrize("command", ["nix build", "nix-store --realise"])
+@pytest.mark.parametrize("seconds", [HOLD_SECONDS, 0])
+async def test_the_output_of_a_build_stays_for_who_reads_it_next(tmp_path: Path, seconds: float, command: str) -> None:
+    """A program builds, disconnects, and names the path somewhere else a moment later (nixidae/nixidae#1223)."""
+    expression = f'''(derivation {{
+      name = "read-later"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo hi > $out" ];
+      tag = "{tmp_path.name}";
+    }}).drvPath'''
+    async with _pressed(tmp_path, AskedPaths(hold_seconds=seconds)) as (server, uri):
+        nix = [str(CLIENT_BIN), "--option", "builders", "", "--store", uri]
+        _, drv, _, _ = await run_subproc([*nix, "eval", "--impure", "--raw", "--expr", expression])
+        if command == "nix build":
+            build = [*nix, "build", "--no-link", "--print-out-paths", f"{drv.strip()}^out"]
+        else:
+            build = [str(CLIENT_BIN.with_name("nix-store")), *nix[1:], "--realise", drv.strip()]
+        _, out, _, _ = await run_subproc(build)
+        done = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+    assert (out.strip() in {str(path) for path in done.store_paths}) is (seconds == 0)
 
 
 async def test_a_collection_after_the_check_leaves_an_input_that_was_valid(

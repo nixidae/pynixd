@@ -99,7 +99,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 
-def _realised_paths(response: BuildPathsWithResultsResponse) -> list[StorePath]:
+def realised_paths(response: BuildPathsWithResultsResponse) -> list[StorePath]:
     """Each output path a successful entry names, and each opaque path that succeeded."""
     paths: list[StorePath] = []
     for item in response.results:
@@ -595,7 +595,10 @@ class GoalEngine:
                 response = await BuildPathsWithResultsGoal(self, request, client).result()
             if hold is not None:
                 with op_trace.stage("hold"):
-                    await hold(list(_realised_paths(response)))
+                    outputs = realised_paths(response)
+                    await hold(outputs)
+                    # The session's roots end with it, and who reads the outputs next may come after that.
+                    await self.ctx.local_store.hold({str(path) for path in outputs}, None)
             return response
 
     async def _the_store_answers(

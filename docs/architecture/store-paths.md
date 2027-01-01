@@ -112,7 +112,7 @@ deleted, and never deleted after the client was told that it is held.
 
 A client that substitutes from pynixd asks for no temporary root. It asks whether a path is
 valid, and copies it later. When pynixd manages the store, it holds each path that a client
-names, with what the path refers to, in two ways:
+names, and each output that it built for one, with what the path refers to, in two ways:
 
 - *Until the client disconnects*, every collection keeps the path. pynixd names it in a
   second file of temporary roots, so the collector of another process reads it too. A

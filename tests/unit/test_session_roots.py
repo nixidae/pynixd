@@ -16,7 +16,7 @@ from typing import Any, cast
 import pytest
 
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd.goals.engine import _realised_paths  # noqa: PLC2701 -- the selection is the unit
+from pynixd.goals.engine import realised_paths
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import (
     AddTempRootRequest,
@@ -56,7 +56,7 @@ def test_every_realised_output_and_opaque_path_is_held() -> None:
         ]
     )
 
-    assert {str(path) for path in _realised_paths(response)} == {OUT, OPAQUE}
+    assert {str(path) for path in realised_paths(response)} == {OUT, OPAQUE}
 
 
 class UnwritableRoots:
