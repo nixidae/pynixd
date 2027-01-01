@@ -19,9 +19,10 @@ import pytest
 from pynixd.exceptions import CacheFault
 from pynixd.store.shared_pool import LISTED_OBJECT, Added, SharedPoolStore, Strays, narinfo_name
 from pynixd_store.bucket_content import ID_OBJECT
+from pynixd_store.database import DatabaseError
 from pynixd_store.errors import BucketFault, ForeignBucket
 from pynixd_store.shared_catalog import CatalogGone, CommitUnknown, Limits, SharedCatalog
-from tests._conftest.shared_pool import Catalog, Held, Wire, closure, faults_at_rest, machine, store_path
+from tests._conftest.shared_pool import PATIENT, Catalog, Held, Wire, closure, faults_at_rest, machine, store_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -756,21 +757,30 @@ async def test_machines_that_start_at_once_agree_on_the_id(postgres_conninfo: st
 # ── A catalog that does not answer ──────────────────────────────────
 
 
+HASTY = Limits(answer=1.0)
+"""Only while a server that says nothing is asked: on a busy host an answer can take longer."""
+
+
 def _catalog(conninfo: str) -> SharedCatalog:
     async def ask() -> str:
         return conninfo
 
-    return SharedCatalog(ask, limits=Limits(connect=20.0, answer=1.0, statement=0.5, lock=0.4))
+    return SharedCatalog(ask, limits=PATIENT)
 
 
 async def test_a_statement_has_a_limit_and_the_next_one_goes_on(postgres_conninfo: str) -> None:
     async with _catalog(postgres_conninfo) as catalog:
-        for options in ("", "SET statement_timeout = 0"):
+        async with catalog._session() as session:  # noqa: SLF001 -- what the server was told
+            assert await session.fetchone("SHOW statement_timeout") == ("90s",)
+            assert await session.fetchone("SHOW lock_timeout") == ("80s",)
+        for server, client, said in ((500, PATIENT, "statement timeout"), (0, HASTY, "no answer")):
+            async with catalog._session() as session:  # noqa: SLF001 -- as above
+                await session.execute(f"SET statement_timeout = {server}")
+            catalog.limits = client
             async with catalog._session() as session:  # noqa: SLF001 -- no public statement is slow
-                if options:
-                    await session.execute(options)
-                with pytest.raises(Exception, match=r"statement timeout|no answer"), anyio.fail_after(5):
-                    await session.execute("SELECT pg_sleep(30)")
+                with pytest.raises(DatabaseError, match=said):
+                    await session.execute("SELECT pg_sleep(300)")
+            catalog.limits = PATIENT
             assert await catalog.now() > 0
 
 
@@ -795,8 +805,9 @@ async def test_a_server_that_freezes_holds_nobody(postgres_conninfo: str, at: st
             row = await session.fetchone("SELECT pg_backend_pid()")
         assert row is not None
         pid = int(row[0])
+        catalog.limits = HASTY
         try:
-            with anyio.fail_after(30):
+            with anyio.fail_after(110):
                 if at == "a statement":
                     os.kill(pid, signal.SIGSTOP)
                     with pytest.raises(CatalogGone):
@@ -807,6 +818,7 @@ async def test_a_server_that_freezes_holds_nobody(postgres_conninfo: str, at: st
                             await session.fetchone("SELECT 1")
                             os.kill(pid, signal.SIGSTOP)
                 # A new connection.
+                catalog.limits = PATIENT
                 assert await catalog.now() > 0
         finally:
             os.kill(pid, signal.SIGCONT)

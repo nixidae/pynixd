@@ -18,7 +18,7 @@ from pynixd.store.s3_upload import FileDigest
 from pynixd.store.shared_pool import SharedPoolStore, named_object, narinfo_name
 from pynixd_store import register
 from pynixd_store.bucket_content import Listed, StoredFile
-from pynixd_store.shared_catalog import Claimed, Leftover, SharedCatalog
+from pynixd_store.shared_catalog import Claimed, Leftover, Limits, SharedCatalog
 from pynixd_store.source import CHUNK, Pieces
 from tests.unit.test_bucket_content import _info, _nar
 
@@ -209,6 +209,11 @@ def use_seam(store: SharedPoolStore, objects: dict[str, Held], seam: Seam) -> No
     store.bucket = Wire(objects, seam)
 
 
+PATIENT = Limits(answer=100.0, statement=90.0, lock=80.0, idle_in_transaction=90.0)
+"""All machines of a test run in one process. When it gets no CPU for some seconds, the one that holds a lock stands still, and
+the limits of a real machine would then end the statement of another."""
+
+
 @asynccontextmanager
 async def machine(
     conninfo: str, objects: dict[str, Held], seam: Seam = straight, *, claim_seconds: int = 900
@@ -216,7 +221,7 @@ async def machine(
     async def ask() -> str:
         return conninfo
 
-    async with Catalog(ask, claim_seconds=claim_seconds) as catalog:
+    async with Catalog(ask, limits=PATIENT, claim_seconds=claim_seconds) as catalog:
         store = SharedPoolStore(catalog, Wire(objects), label="pool", compression="none", ask_again=0.05)
         await store.claim()
         # From here on: the claim of the bucket has tests of its own.
