@@ -82,6 +82,7 @@ design/node-drain
 design/reserved-nodes
 design/small-builds-at-a-full-store
 design/unseen-builds
+design/builds-that-get-nowhere
 design/exploration-by-age
 design/link-speed
 design/prices-in-groups
