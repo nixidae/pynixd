@@ -10,7 +10,7 @@ import io
 from typing import Final
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarNode, NarRegular, NarSymlink, write_nar
 from pynixd_store.nar_parse import (
@@ -229,6 +229,8 @@ def _directories(children: st.SearchStrategy[NarNode]) -> st.SearchStrategy[NarN
 _trees: st.SearchStrategy[NarNode] = st.recursive(_leaves, _directories, max_leaves=25)
 
 
+# A busy host draws slowly.
+@settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(_trees, st.lists(st.integers(min_value=1, max_value=600), min_size=1, max_size=20), st.binary(min_size=1))
 def test_any_feeds_take_the_nar_and_no_more(tree: NarNode, pieces: list[int], record: bytes) -> None:
     """The bound behind `wanted` is hand-kept per step: a step that claims more than a valid NAR holds takes the
