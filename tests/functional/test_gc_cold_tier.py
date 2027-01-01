@@ -132,8 +132,9 @@ async def _server(
 async def _start_the_cold_store_again(server: Server, tmp_path: Path) -> ColdTier:
     """Give the cold store its key, and wait until it serves."""
     await _key(tmp_path)
-    failed = server.ctx.failed_starts[StoreId("cold")]
-    failed.again()
+    # The server's own retry can start the store as soon as the key is there.
+    if (failed := server.ctx.failed_starts.get(StoreId("cold"))) is not None:
+        failed.again()
     with anyio.fail_after(30):
         while server.ctx.stores.get(StoreId("cold")) is None:  # noqa: ASYNC110 -- no event says a store came
             await anyio.sleep(0.01)
