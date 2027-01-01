@@ -91,7 +91,9 @@ When a path was last used.
 ### `PynixdGCRoot`
 
 The links that keep a path alive, such as a profile or a `result` link, and the path that each one
-names.
+names. An object of Kubernetes has the same name
+([GC roots from Kubernetes objects](../design/kubernetes-gc-roots.md)). It is not this table: nixkube makes links for it, and a link
+gets its row here as each link does.
 
 - **Why:** each pass of the collector compares the links on the disk with this table. When none changed,
   and no path came or went, the set of needed paths from the last pass is still right, and pynixd does

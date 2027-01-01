@@ -104,6 +104,7 @@ Designs that no code follows yet.
 
 design/database-access
 design/build-routes
+design/kubernetes-gc-roots
 design/builder-version
 design/derivation-hash-table
 design/liveness
