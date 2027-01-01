@@ -202,6 +202,22 @@ Compare its time with a slow operation or build. Its attributes start with
 `stall_traceback_seconds = 0` turns off these traces and the metric
 `pynixd_python_gc_duration_seconds`.
 
+### When pynixd stands still
+
+When its event loop does not run for some seconds, pynixd writes the stack of each
+thread to its log, or to `stall_traceback_path`. The second line says where the time went:
+
+```
+In the last 3.1s the loop's thread ran for 0.1s, waited 2.6s for a free CPU and 0.3s for the disk, and read 212 pages of memory back from the disk
+```
+
+- It ran: the stack names what computes.
+- It waited for a CPU: the machine has more to do than it can, and the builds take the time.
+- It waited for the disk, or read pages back: the machine is short of memory, and a part of pynixd was swapped out or dropped.
+- None of these: another thread held Python's lock, or the call in the stack waits.
+
+The time for the disk is unknown unless the kernel counts it (`kernel.task_delayacct = 1`).
+
 ## Time after the build
 
 A builder still has work when the build program ends: it scans the outputs for

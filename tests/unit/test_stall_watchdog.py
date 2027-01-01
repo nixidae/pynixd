@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 import io
+import re
 import signal
 import sys
 import threading
@@ -241,6 +242,58 @@ async def test_it_fires_against_a_real_cpu_bound_stall() -> None:
     assert dog.dumps >= 1, "a one second CPU-bound stall produced no dump"
     assert "has not run a callback" in out.getvalue()
     assert threading.current_thread() is threading.main_thread()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the counters come from /proc")
+async def test_a_dump_says_whether_the_thread_ran() -> None:
+    """A loop that computes and one that sleeps in a call give the same dump but for this line."""
+    ran: dict[str, float] = {}
+    for how in ("computes", "sleeps"):
+        out = io.StringIO()
+        dog = StallWatchdog(threshold=0.3, interval=0.05, stream=out)
+        dog.beat()
+        thread = dog.start()
+        try:
+            if how == "sleeps":
+                time.sleep(0.8)  # noqa: ASYNC251 -- the stall
+            else:
+                deadline = time.thread_time() + 0.5
+                while time.thread_time() < deadline:
+                    sum(range(2000))
+        finally:
+            dog.stop()
+            thread.join(timeout=5)
+        [said] = re.findall(r"the loop's thread ran for ([0-9.]+)s, waited [0-9.]+s for a free CPU", out.getvalue())
+        ran[how] = float(said)
+    assert ran["sleeps"] <= 0.1 < ran["computes"], ran
+
+
+def test_the_times_count_from_the_look_before_the_stall() -> None:
+    out = io.StringIO()
+    dog = StallWatchdog(threshold=1.0, stream=out)
+    dog._last_beat = now = time.monotonic()
+    dog._looks.extend(
+        [
+            health._ThreadTimes(now - 1.5, 1.0, 1.0, 1.0, 100),
+            health._ThreadTimes(now - 0.5, 2.0, 2.0, 2.0, 200),
+            health._ThreadTimes(now + 0.5, 2.1, 2.2, 2.0, 205),
+            health._ThreadTimes(now + 2.5, 2.1, 4.2, 2.3, 250),
+        ]
+    )
+    dog.dump()
+    assert "In the last 3.0s the loop's thread ran for 0.1s, waited 2.2s for a free CPU and " in out.getvalue()
+    assert "read 50 pages of memory back from the disk" in out.getvalue()
+
+
+@pytest.mark.parametrize(("setting", "said"), [("1\n", "0.5s for the disk"), ("0\n", "an unknown time for the disk")])
+def test_a_wait_for_the_disk_that_nobody_counts_is_not_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str, said: str
+) -> None:
+    accounting = tmp_path / "task_delayacct"
+    accounting.write_text(setting)
+    monkeypatch.setattr(health, "DELAY_ACCOUNTING", accounting)
+    line = health._what_it_waited_for(health._ThreadTimes(1, 0, 0, 0, 0), health._ThreadTimes(2, 0, 0, 0.5, 0))
+    assert said in line
 
 
 async def _stall_child(tmp_path: Path, mode: str) -> tuple[str, str]:

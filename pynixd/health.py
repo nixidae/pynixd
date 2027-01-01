@@ -72,6 +72,49 @@ class HealthReport:
         return f"{head}\n{body}\n" if body else f"{head}\n"
 
 
+DELAY_ACCOUNTING: Final = Path("/proc/sys/kernel/task_delayacct")
+"""``1`` when the kernel counts how long a thread waits for the disk."""
+TICKS_PER_SECOND: Final = os.sysconf("SC_CLK_TCK")
+
+
+class _ThreadTimes(NamedTuple):
+    """What the kernel counted for one thread until *at*. Times in seconds."""
+
+    at: float
+    on_cpu: float
+    queued: float
+    """Ready to run, and no CPU was free for it."""
+    disk: float
+    pages: int
+    """Pages of memory that a read from the disk brought back."""
+
+
+def _thread_times(native_id: int, at: float) -> _ThreadTimes | None:
+    """The kernel's counters of a thread of this process; ``None`` where no ``/proc`` has them, as on macOS."""
+    task = Path(f"/proc/self/task/{native_id}")
+    try:
+        # proc_pid_stat(5) counts its fields from 1. The name, field 2, may hold spaces and brackets.
+        fields = (task / "stat").read_text().rpartition(")")[2].split()
+        on_cpu, queued, _ = (task / "schedstat").read_text().split()
+    except OSError:
+        return None
+    return _ThreadTimes(at, int(on_cpu) / 1e9, int(queued) / 1e9, int(fields[39]) / TICKS_PER_SECOND, int(fields[9]))
+
+
+def _what_it_waited_for(before: _ThreadTimes, after: _ThreadTimes) -> str:
+    """One line on where the time of a thread went between two looks."""
+    try:
+        counted = DELAY_ACCOUNTING.read_text().strip() == "1"
+    except OSError:
+        counted = False
+    disk = f"{after.disk - before.disk:.1f}s for the disk" if counted else "an unknown time for the disk"
+    return (
+        f"In the last {after.at - before.at:.1f}s the loop's thread ran for {after.on_cpu - before.on_cpu:.1f}s, "
+        f"waited {after.queued - before.queued:.1f}s for a free CPU and {disk}, "
+        f"and read {after.pages - before.pages} pages of memory back from the disk"
+    )
+
+
 class _Collection(NamedTuple):
     """One run of Python's memory collector, on the clock of :func:`time.perf_counter_ns`."""
 
@@ -147,6 +190,10 @@ class StallWatchdog:
     **A collection also becomes a trace span**, so that it lines up with the builds and operations it stopped
     (nixidae/nixidae#2169). :meth:`_on_gc` only notes the times; :meth:`_report_collections` does the rest on this thread.
 
+    **A stack does not say why a thread stands still.** On a busy machine the loop's thread was at another
+    harmless line in each of 21 dumps (nixidae/nixidae#2511). So the dump also says how much of the time the thread
+    ran, and how much it waited for a CPU or for the disk. What is left is a wait for the GIL or a lock.
+
     One dump per stall, not one per check, or a ten-minute stall writes
     hundreds.
     """
@@ -181,6 +228,10 @@ class StallWatchdog:
         self.sink_skipped = 0
         self._reported_full = False
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: int | None = None
+        """The kernel's id of the loop's thread, once started."""
+        self._looks: deque[_ThreadTimes] = deque(maxlen=max(4, int(threshold / interval) + 4))
+        """The loop's thread at the last checks, back to before the beat that a dump counts from."""
         self._fault_stream: TextIO | None = None
         self._owned_fault_stream: TextIO | None = None
         self.long_collections = 0
@@ -279,6 +330,7 @@ class StallWatchdog:
         lines = [
             f"pynixd: {datetime.now(tz=UTC).isoformat()} event loop has not run a "
             f"callback for {stalled_for:.1f}s; stacks of every thread follow",
+            *self._where_the_time_went(),
         ]
         for ident, frame in sys._current_frames().items():  # noqa: SLF001
             lines.append(f"Thread {names.get(ident, '<unknown>')} ({ident}):")
@@ -288,6 +340,20 @@ class StallWatchdog:
         print(text, file=stream, flush=True)
         self._write_sink(text)
         self.dumps += 1
+
+    def _look(self) -> None:
+        """Note the counters of the loop's thread."""
+        if self._loop_thread is not None and (now := _thread_times(self._loop_thread, time.monotonic())) is not None:
+            self._looks.append(now)
+
+    def _where_the_time_went(self) -> list[str]:
+        """What the loop's thread did since the last look before the stall; nothing without a look."""
+        self._look()
+        if len(self._looks) < 2:  # noqa: PLR2004 -- a difference needs two
+            return []
+        *earlier, now = self._looks
+        before = next((one for one in reversed(earlier) if one.at <= self._last_beat), earlier[0])
+        return [_what_it_waited_for(before, now)]
 
     def _running_task_stack(self) -> list[str]:
         """The await chain of the task the loop is running, outermost first.
@@ -363,6 +429,8 @@ class StallWatchdog:
         while not self._stop.wait(self._interval):
             if self._check(time.monotonic()):
                 self.dump()
+            elif self._armed:
+                self._look()
             self._try_to_report_collections()
         self._try_to_report_collections()
 
@@ -401,8 +469,10 @@ class StallWatchdog:
         return stream
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None, tracing: Tracing = NO_TRACING) -> threading.Thread:
-        """Start the thread. Call it on the loop's thread, which SIGALRM prefers."""
+        """Start the thread. Call it on the loop's thread, which SIGALRM prefers and whose times a dump gives."""
         self._loop = loop
+        self._loop_thread = threading.get_native_id()
+        self._look()
         self._tracing = tracing
         if self.threshold > 0:
             gc.callbacks.append(self._on_gc)
