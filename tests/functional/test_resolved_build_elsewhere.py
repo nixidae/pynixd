@@ -14,7 +14,6 @@ import re
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
-import aiosqlite
 import anyio
 import pytest
 
@@ -30,6 +29,7 @@ from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.signing import PublicKey, SecretKey, realisation_fingerprint, verified
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
+from tests._conftest.postgres import store_rows
 from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import CLIENT_BIN, STORE_PREFIX, TEST_NIX, make_test_spec, rmtree_robust, run_subproc
 from tests.functional.test_reverse_store import _keypair, _wait_for_builder
@@ -150,8 +150,8 @@ async def test_a_store_that_gets_a_key_signs_the_entries_it_has(tmp_path: Path) 
 
 async def _each_entry_is_signed(database: Path, key: SecretKey) -> None:
     """Every build-trace entry in *database* has a signature of *key* in the shape of Nix 2.36."""
-    async with aiosqlite.connect(database) as db:
-        rows = list(await db.execute_fetchall("select drvPath, outputName, outputPath, signatures from BuildTraceV3"))
+    query = "SELECT drvPath, outputName, outputPath, signatures FROM BuildTraceV3"
+    rows = await anyio.to_thread.run_sync(store_rows, database, query)
     assert rows, "no entry, so this proves nothing"
     public = {key.name: PublicKey.parse(key.public_key_string())}
     for drv, name, out, signatures in rows:
