@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import structlog
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk._shared_internal import BatchProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
@@ -439,6 +440,32 @@ class _Counting(SpanExporter):
         return self._inner.force_flush(timeout_millis)
 
 
+class _Batches(BatchProcessor["ReadableSpan"]):
+    """The SDK's queue and thread, for a process that forks.
+
+    The SDK starts its thread again in each child of ``os.fork``. The children of pynixd set up a build's namespaces and
+    end no span, and Linux refuses ``unshare(CLONE_NEWUSER)`` with EINVAL to a process with two threads.
+    """
+
+    def _at_fork_reinit(self) -> None:
+        """Nothing: a child sends no span."""
+
+
+class _Processor(BatchSpanProcessor):
+    def __init__(self, exporter: SpanExporter, settings: TracingSettings) -> None:
+        """Without the constructor of the SDK's class: it makes the queue itself, and takes its counters only from a meter
+        provider and an environment variable."""
+        self._batch_processor = _Batches(
+            _Counting(exporter),
+            schedule_delay_millis=settings.schedule_delay * 1000,
+            max_export_batch_size=min(_BATCH, settings.queue_size),
+            export_timeout_millis=settings.export_timeout * 1000,
+            max_queue_size=settings.queue_size,
+            exporting="Span",
+            metrics=_Drops(settings.queue_size),
+        )
+
+
 def headers(settings: TracingSettings) -> dict[str, str]:
     """What the collector wants to see of this pynixd. Reads a file."""
     if settings.bearer_token_file is None:
@@ -465,16 +492,7 @@ class OtelTracing(Tracing):
             resource=Resource.create({"service.name": settings.service_name}),
             shutdown_on_exit=False,
         )
-        processor = BatchSpanProcessor(
-            _Counting(exporter),
-            max_queue_size=settings.queue_size,
-            max_export_batch_size=min(_BATCH, settings.queue_size),
-            schedule_delay_millis=settings.schedule_delay * 1000,
-            export_timeout_millis=settings.export_timeout * 1000,
-        )
-        # The SDK's own way asks for a meter provider and an environment variable, and gives no Prometheus counter.
-        processor._batch_processor._metrics = _Drops(settings.queue_size)  # noqa: SLF001
-        provider.add_span_processor(processor)
+        provider.add_span_processor(_Processor(exporter, settings))
         tracing = cls(provider, settings.shutdown_timeout, settings.slow_op_seconds)
         # The SDK's first span imports and compiles what the loop must not. A provider with no processor sends
         # nothing.

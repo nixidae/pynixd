@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -40,6 +41,28 @@ async def test_the_controller_takes_each_span_once() -> None:
     store.tracing.span("two", 1, 2, {})
     assert _names(await store.take(EVERYTHING)) == ["two"]
     assert await store.take(EVERYTHING) == (b"", 0)
+
+
+async def test_a_forked_child_has_one_thread() -> None:
+    """The SDK starts its thread again in each forked child. ``unshare(CLONE_NEWUSER)`` then fails with EINVAL, and each
+    build with a saved tree failed on a rented machine. nixidae/nixidae#2494."""
+    store = await _started()
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.write(write, str(len(os.listdir("/proc/self/task"))).encode())  # noqa: ASYNC240 -- in the child
+        finally:
+            os._exit(0)
+    os.close(write)
+    try:
+        assert os.read(read, 16) == b"1"
+    finally:
+        os.close(read)
+        os.waitpid(pid, 0)
+    # The thread of this process goes on.
+    store.tracing.span("one", 1, 2, {})
+    assert _names(await store.take(EVERYTHING)) == ["one"]
 
 
 async def test_batches_together_are_one_request() -> None:
