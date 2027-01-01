@@ -19,7 +19,7 @@ import structlog
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from pynixd_store.builder import cpu_yield, disk_yield, memory_floor, swap_hold
-from pynixd_store.builder.cgroup import BUILDS, delegation, place_below, placed
+from pynixd_store.builder.cgroup import BUILDS, builds, delegation, place_below, placed
 from pynixd_store.builder.machine_memory import Request
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
@@ -96,6 +96,9 @@ class NoDaemonStore(LocalHost):
             await anyio.to_thread.run_sync(place_below, parent)
             if self.monitor is not None:
                 self.monitor.build_memory_fn = self.build_memory_sampler()
+        else:
+            # Before pynixd grows: the kernel can swap out what it got in the cgroup that it started in.
+            await anyio.to_thread.run_sync(builds)
         settings = self.pressure_settings
         other_end = None if settings.machine_memory_socket is None else Request(settings.machine_memory_socket)
         if (floor := self.memory_floor) is not None:

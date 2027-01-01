@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import anyio
 import pytest
 
-from pynixd_store.builder import cgroup, sibling
+from pynixd_store.builder import cgroup, memory_floor, sibling
 from pynixd_store.builder.cgroup import (
     cgroup_cores,
     io_bytes,
@@ -89,6 +89,50 @@ def test_a_build_does_not_start_when_its_limit_cannot_be_written(base: Path, mon
     monkeypatch.setattr(type(base), "rmdir", lambda path: [each.unlink() for each in path.iterdir()])
     with pytest.raises(cgroup.MemoryLimitError, match="Permission denied"):
         cgroup._make(100 << 20)
+
+
+@pytest.mark.parametrize(
+    ("limits", "swap"),
+    [
+        pytest.param({"unit/memory.max": "max", "unit/memory.high": "max"}, "0", id="no-limit"),
+        pytest.param({"unit/memory.max": "4294967296"}, "max", id="memory.max"),
+        pytest.param({"unit/memory.high": "4294967296"}, "max", id="memory.high"),
+        pytest.param({"unit/memory.max": "max", "memory.max": "4294967296"}, "max", id="of-the-slice"),
+    ],
+)
+@pytest.mark.parametrize("before", ["max", "0"])
+def test_pynixd_itself_swaps_only_below_a_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, str], swap: str, before: str
+) -> None:
+    """A collection of Python's memory reads a swapped heap back, and stops pynixd for seconds (#2169).
+
+    The cgroup stays over a hand-over, with what the last pynixd wrote.
+    """
+    unit = tmp_path / "unit"
+    (unit / cgroup.LEAF).mkdir(parents=True)
+    files = {"cgroup.controllers": "cpu io memory pids", "cgroup.procs": "", "cgroup.subtree_control": ""}
+    for name, text in ({f"unit/{name}": text for name, text in files.items()} | limits).items():
+        (tmp_path / name).write_text(text + "\n")
+    of_pynixd = unit / cgroup.LEAF / "memory.swap.max"
+    of_pynixd.write_text(before)
+    monkeypatch.setattr(cgroup, "ROOT", tmp_path)
+    monkeypatch.setattr(cgroup, "delegation", lambda _: unit)
+    assert cgroup._base.__wrapped__() == unit
+    assert of_pynixd.read_text() == swap
+    assert not (unit / "memory.swap.max").exists()
+
+
+def test_a_kernel_without_swap_has_no_such_file(tmp_path: Path) -> None:
+    """The kernel refuses to make a file in a cgroup, and a plain directory does not."""
+    cgroup._never_swap(tmp_path, tmp_path)
+    memory_floor._no_swap(tmp_path)
+    assert not (tmp_path / "memory.swap.max").exists()
+
+
+def test_builds_keep_their_cgroup_when_the_swap_cannot_be_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "memory.swap.max").mkdir()
+    monkeypatch.setattr(cgroup, "ROOT", tmp_path)
+    cgroup._never_swap(tmp_path, tmp_path)
 
 
 @pytest.mark.parametrize(

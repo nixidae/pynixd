@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -173,3 +174,34 @@ def test_a_cgroup_that_holds_a_process_itself_is_refused(parent: Path) -> None:
         with pytest.raises(cgroup.CgroupParentError, match="holds processes itself"):
             cgroup.place_below(busy)
         inside.kill()
+
+
+@pytest.mark.parametrize("limit", ["max", str(1 << 30)])
+def test_the_kernel_keeps_pynixd_itself_out_of_swap(limit: str) -> None:
+    """On real cgroups: the file is there only once the unit has given its children the controller (#2169)."""
+    (cgroup.ROOT / "cgroup.subtree_control").write_text(" ".join(f"+{name}" for name in cgroup.CONTROLLERS))
+    unit = cgroup.ROOT / f"no-swap-{ROOT.name}"
+    unit.mkdir()
+    (unit / "memory.high").write_text(limit)
+    program = (
+        "import os, pathlib, sys; unit = pathlib.Path(sys.argv[1]);"
+        " (unit / 'cgroup.procs').write_text(str(os.getpid()));"
+        " from pynixd_store.builder import cgroup;"
+        " assert cgroup.builds() == unit / 'builds';"
+        " print((unit / 'pynixd/memory.swap.max').read_text().strip())"
+    )
+    try:
+        found = subprocess.run([sys.executable, "-c", program, str(unit)], capture_output=True, text=True, check=True)
+    finally:
+        assert cgroup._remove_tree(unit)
+    assert found.stdout.strip() == ("max" if cgroup._memory_limited(cgroup.ROOT) or limit != "max" else "0")
+
+
+async def test_pynixd_has_its_own_cgroup_from_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kernel can swap out what pynixd got before it is in its own cgroup."""
+    moves: list[str] = []
+    monkeypatch.setattr(cgroup, "_placed", None)
+    monkeypatch.setattr(cgroup, "_own_builds", lambda: moves.append("moved"))
+    rmtree_robust(HERE)
+    async with serve(Side.pynixd, make_test_spec(store_path=HERE / "store", no_probe=True), tmp_path / "pynixd.sock"):
+        assert moves == ["moved"]

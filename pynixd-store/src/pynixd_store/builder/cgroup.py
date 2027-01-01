@@ -135,6 +135,38 @@ def cgroup_cores(root: Path, path: str) -> int | None:
     return quota_cores(texts)
 
 
+def _never_swap(own: Path, leaf: Path) -> None:
+    """Keep the memory of pynixd itself, in *leaf*, out of swap.
+
+    A full collection of Python's memory reads the whole heap, and holds the interpreter lock for all of it. Measured with
+    340 MB that the kernel had swapped out: 2.2 s, against 0.12 s. On dynhetz it stopped pynixd for up to 7.9 s
+    (nixidae/nixidae#2169).
+
+    Not below a limit of memory. A pynixd that outgrows one then swaps, where it would else be killed (``memory.max``) or
+    throttled until it stands still (``memory.high``).
+    """
+    swap = leaf / "memory.swap.max"
+    try:
+        if swap.exists():
+            # The leaf stays for the next pynixd of a hand-over, and a limit can have come since.
+            swap.write_text("max" if _memory_limited(own) else "0")
+    except OSError as e:
+        _log.warning("pynixd_may_be_swapped", cgroup=str(leaf), error=str(e))
+
+
+def _memory_limited(path: Path) -> bool:
+    """Whether the cgroup *path* or a visible ancestor has a limit of memory."""
+    for level in (path, *path.parents):
+        for name in ("memory.max", "memory.high"):
+            # The root of a machine has neither file.
+            with contextlib.suppress(FileNotFoundError):
+                if (level / name).read_text().strip() != "max":
+                    return True
+        if level == ROOT:
+            break
+    return False
+
+
 @functools.cache
 def _base() -> Path | None:
     """The delegated cgroup that build cgroups go below, made ready once per process; ``None`` when there is none."""
@@ -169,6 +201,7 @@ def _base() -> Path | None:
                     raise
                 time.sleep(SETTLE_PAUSE)
                 continue
+            _never_swap(own, leaf)
             return own
     except OSError as e:
         _log.warning("build_cgroups_off", cgroup=str(own), error=str(e))

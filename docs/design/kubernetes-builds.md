@@ -283,6 +283,29 @@ node's own values back. A `vm.swappiness` that is 0 already stays, and then pyni
 write them back, so they are in a file (`swap_hold.saved`), and the next pynixd does it. The change takes the kernel about 35 ms.
 Work that needs more memory than the node has still swaps: beside a service that grew past it, the build ended, and no other process.
 
+**pynixd's own memory stays out of swap** (nixidae/nixidae#2169). Python's own memory collection reads the whole heap, except what the
+start made, and nothing else of pynixd runs meanwhile. What the kernel has swapped out comes back in small pieces:
+
+| | one full collection |
+| --- | --- |
+| 340 MB of objects, in memory | 0.12 s |
+| the same, swapped out before it, on a quiet disk | 2.2 s |
+| a busy build machine, 15 collections of 7,078 | 2 to 7.9 s |
+
+So pynixd writes 0 to `memory.swap.max` of the cgroup `pynixd`, which it makes for its own processes beside that of the builds
+(`pynixd_store/builder/cgroup.py`, `_never_swap`). There is no setting. Other work loses the memory that pynixd would have given up, and
+pynixd had 1.1 to 1.5 GB on that machine. The swap hold does not replace it: the machine also swaps while no build runs, and the hold is off by
+default.
+
+- **Below a limit of memory, pynixd may swap.** The limit can be on its unit or on any cgroup above it that it sees. Without swap, a
+  pynixd that outgrows `memory.max` while no build runs is killed. Just under a `memory.high` of 100 MB, a program without swap took 9.5 s for what takes
+  0.2 s with swap. While builds run, the kernel takes a build first at `memory.max`, and on a machine that has no memory left: each builder raises
+  its own `oom_score_adj`.
+- **The start makes the cgroup**, because memory stays charged to the cgroup where a process got it. What pynixd had before that can still be swapped out: its
+  modules and its settings.
+- **Hooks and the helpers of builds** are in the same cgroup, and do not swap either.
+- With `pressure.builds_parent`, or without a delegated cgroup, pynixd makes no cgroup for itself, and may swap.
+
 Two facts about the kernel cost a wrong result each. A write to `cpu.max` or `io.max` is no harmless repeat: ten each second
 gave builds with 0.05 of a core a whole one, and held some I/Os back for ever. So pynixd writes a limit only when it changes.
 And a partition's `stat` counts no flushes, which are most of an `fdatasync` on a disk with a write cache. pynixd reads those
