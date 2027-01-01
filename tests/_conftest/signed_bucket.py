@@ -73,6 +73,8 @@ class SignedBucket:
     asked: list[tuple[str, str]] = field(default_factory=list)
     instead: Callable[[str, str], web.StreamResponse | Awaitable[None] | None] = lambda _method, _key: None
     endpoint: str = ""
+    cut: int = 0
+    """How many of the next requests get no answer: the connection ends."""
     parts: dict[str, dict[int, bytes]] = field(default_factory=dict)
     """The uploads in parts that nobody ended, by key."""
 
@@ -80,6 +82,10 @@ class SignedBucket:
         body = await request.read()
         key = unquote(request.rel_url.raw_path).removeprefix("/cache/")
         self.asked.append((request.method, key))
+        if self.cut and request.transport is not None:
+            self.cut -= 1
+            request.transport.close()
+            return web.Response()
         if not signed_well(request, body):
             return web.Response(status=403)
         if (other := self.instead(request.method, key)) is not None:

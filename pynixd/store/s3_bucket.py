@@ -251,6 +251,7 @@ class S3Bucket:
         content_type: str | None = None,
         condition: Mapping[str, str] | None = None,
         timeout: aiohttp.ClientTimeout = _UPLOAD_TIMEOUT,  # noqa: ASYNC109 -- aiohttp's own, for one request
+        middlewares: Sequence[aiohttp.ClientMiddlewareType] | None = None,
     ) -> _Answer:
         """*query* is already encoded; yarl keeps a valid ``%XX`` as it is, so the signature covers the sent string."""
         url += f"?{query}" if query else ""
@@ -267,6 +268,7 @@ class S3Bucket:
                 skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
                 raise_for_status=False,
                 timeout=timeout,
+                middlewares=middlewares,
             ) as response:
                 return _Answer(response.status, await response.read(), response.headers.get("ETag"))
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
@@ -337,9 +339,23 @@ class S3Bucket:
             return status == 200
         raise CacheFault(f"HEAD {name} in '{self.label}': HTTP {status}", status=status)
 
-    async def delete(self, name: str) -> None:
-        """Remove object *name*. S3 answers 204 whether or not it was there; :exc:`CacheFault` when it refuses."""
-        await self.expect("DELETE", name)
+    async def delete(self, name: str) -> bool:
+        """Remove object *name*. S3 answers 204 whether or not it was there; :exc:`CacheFault` when it refuses.
+
+        aiohttp sends a DELETE again when the connection ends with no answer. Then this answers ``False``: the bucket did
+        the second one, and the first can still arrive.
+        """
+        sent = 0
+
+        async def count(request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType) -> aiohttp.ClientResponse:
+            nonlocal sent
+            sent += 1
+            return await handler(request)
+
+        async with self.writing(name):
+            answer = await self._request("DELETE", urljoin(self.url, name), middlewares=(count,))
+        self._checked("DELETE", name, answer.status, answer.body)
+        return sent == 1
 
     async def _small(
         self,

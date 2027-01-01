@@ -374,10 +374,10 @@ class _Failing:
         self._maybe("put_log")
         await self._cache.put_log(drv, log)
 
-    async def delete_file(self, name: str) -> None:
+    async def delete_file(self, name: str) -> bool:
         if name.startswith("nar/"):
             self._maybe("delete_nar")
-        await self._cache.delete_file(name)
+        return await self._cache.delete_file(name)
 
 
 def _objects(cache: LocalBinaryCacheStore) -> list[str]:
@@ -1195,6 +1195,172 @@ async def test_an_add_that_lost_its_lock_removes_no_row_of_the_next_holder(tmp_p
         assert await _read(second, HELLO) == nar
 
 
+class _LateDelete:
+    """A bucket whose object deletes get no answer, and arrive only when the test says so. With *again* a second request
+    does the work, and the first one is still on its way."""
+
+    def __init__(self, bucket: NarBucket, *, hangs: bool = False, again: bool = False) -> None:
+        self._bucket, self._hangs, self._again = bucket, hangs, again
+        self.late: list[str] = []
+        self.asked = anyio.Event()
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 -- every other call goes to the bucket as it is
+        return getattr(self._bucket, name)
+
+    async def delete_file(self, name: str) -> bool:
+        if name.endswith(".narinfo"):
+            return await self._bucket.delete_file(name)
+        self.late.append(name)
+        self.asked.set()
+        if self._hangs:
+            await anyio.sleep_forever()
+        if self._again:
+            return not await self._bucket.delete_file(name)
+        raise BucketFault("no answer")
+
+    async def arrive(self) -> None:
+        for name in self.late:
+            await self._bucket.delete_file(name)
+
+
+@pytest.mark.parametrize("path", [HELLO, TWIN], ids=["same-path", "other-path"])
+@pytest.mark.parametrize("ends", ["error", "cancelled", "lease", "sent-again"])
+async def test_a_delete_with_no_answer_removes_no_object_of_a_later_add(tmp_path: Path, path: str, ends: str) -> None:
+    """The delete arrived after an add put the object again under its key, and the valid path lost its NAR."""
+    nar = _nar(b"deleted, and put again at once\n")
+    async with _lab(tmp_path) as (engine, _cache):
+        content = _content(engine)
+        if ends == "lease":
+            content.lease = _Lease(taken=1, bucket_seconds=0.05)
+        await _add(engine, await _info(HELLO, nar), nar)
+        first = await engine.db.bucket_nar.find(HELLO)
+        assert first is not None
+        await engine.db.nix.invalidate_path(HELLO)
+        bucket = content.bucket
+        late = _LateDelete(bucket, hangs=ends in {"cancelled", "lease"}, again=ends == "sent-again")
+        content.bucket = late  # type: ignore[assignment]  # a stand-in bucket
+        if ends == "cancelled":
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(engine.delete_store_path, StorePath(path=HELLO).name)
+                await late.asked.wait()
+                tg.cancel_scope.cancel()
+        elif ends == "sent-again":
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+        else:
+            with pytest.raises(BucketFault):
+                await engine.delete_store_path(StorePath(path=HELLO).name)
+        assert late.late == [first.url]
+        content.bucket = bucket
+
+        await _add(engine, await _info(path, nar), nar)
+        await late.arrive()
+
+        assert await _read(engine, path) == nar
+
+
+async def test_a_repair_s_delete_with_no_answer_removes_no_object_of_a_later_add(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repair under another name deletes the old object, with no answer. Then another path brings the old name back."""
+    nar = _nar(b"repaired under another name\n")
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        bucket, compression = content.bucket, cache.compression
+        late = _LateDelete(bucket)
+        content.bucket = late  # type: ignore[assignment]  # a stand-in bucket
+        monkeypatch.setattr(cache, "compression", "none")
+        with pytest.raises(BucketFault):
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=True)
+        assert len(late.late) == 1
+        content.bucket = bucket
+        monkeypatch.setattr(cache, "compression", compression)
+
+        await _add(engine, await _info(TWIN, nar), nar)
+        await late.arrive()
+
+        assert await _read(engine, HELLO) == await _read(engine, TWIN) == nar
+
+
+async def test_an_add_that_waited_on_a_delete_with_no_answer_takes_another_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The add chose its key before the delete ended, and waited for the lock of that key."""
+    nar = _nar(b"an add in the queue of a delete\n")
+    async with _lab(tmp_path) as (engine, _cache):
+        content = _content(engine)
+        await _add(engine, await _info(HELLO, nar), nar)
+        await engine.db.nix.invalidate_path(HELLO)
+        bucket = content.bucket
+        late = _LateDelete(bucket, hangs=True)
+        content.bucket = late  # type: ignore[assignment]  # a stand-in bucket
+        scope = anyio.CancelScope()
+        queued, hold = anyio.Event(), content.locks.hold
+
+        def spied(key: str) -> contextlib.AbstractAsyncContextManager[None]:
+            if late.late == [key]:
+                queued.set()
+            return hold(key)
+
+        monkeypatch.setattr(content.locks, "hold", spied)
+
+        async def delete() -> None:
+            with scope:
+                await engine.delete_store_path(StorePath(path=HELLO).name)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(delete)
+            await late.asked.wait()
+            tg.start_soon(_add, engine, await _info(TWIN, nar), nar)
+            with anyio.fail_after(ENTERS):
+                await queued.wait()
+            scope.cancel()
+        await late.arrive()
+
+        assert await _read(engine, TWIN) == nar
+
+
+async def test_paths_share_the_object_that_stands_in_for_a_doubted_one(tmp_path: Path) -> None:
+    """A bucket that answers no delete does not cost an object for each path. Once it answers, the doubted object goes."""
+    nar = _nar(b"one object for two paths, under another key\n")
+    third = "/nix/store/" + "3" * 32 + "-third"
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        await _add(engine, await _info(HELLO, nar), nar)
+        await engine.db.nix.invalidate_path(HELLO)
+        bucket = content.bucket
+        content.bucket = _LateDelete(bucket)  # type: ignore[assignment]  # a stand-in bucket
+        with pytest.raises(BucketFault):
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+        content.bucket = bucket
+
+        await _add(engine, await _info(TWIN, nar), nar)
+        await _add(engine, await _info(third, nar), nar)
+        twin, other = await engine.db.bucket_nar.find(TWIN), await engine.db.bucket_nar.find(third)
+        assert twin is not None
+        assert other is not None
+        assert twin.url == other.url
+        assert len(list((cache.path / "nar").iterdir())) == 2
+
+        await content.finish(StorePath(path=HELLO).name)
+        assert [found.name for found in (cache.path / "nar").iterdir()] == [twin.url.removeprefix("nar/")]
+        assert await _read(engine, TWIN) == nar
+
+
+async def test_a_delete_with_an_answer_keeps_the_plain_key(tmp_path: Path) -> None:
+    nar = _nar(b"deleted whole, then added again\n")
+    async with _lab(tmp_path) as (engine, cache):
+        info = await _info(HELLO, nar)
+        for _ in range(2):
+            await _add(engine, info, nar)
+            row = await engine.db.bucket_nar.find(HELLO)
+            assert row is not None
+            assert row.url == cache.nar_object(info)
+            await engine.db.nix.invalidate_path(HELLO)
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+
+
 class _StallsAfter:
     """A bucket that stops after a narinfo delete until *go*: the lock goes before the next request starts."""
 
@@ -1204,11 +1370,12 @@ class _StallsAfter:
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 -- every other call goes to the bucket as it is
         return getattr(self._bucket, name)
 
-    async def delete_file(self, name: str) -> None:
-        await self._bucket.delete_file(name)
+    async def delete_file(self, name: str) -> bool:
+        answered = await self._bucket.delete_file(name)
         if name.endswith(".narinfo") and not self._at.is_set():
             self._at.set()
             await self._go.wait()
+        return answered
 
 
 @pytest.mark.parametrize("lost", [True, False], ids=["lost", "control"])

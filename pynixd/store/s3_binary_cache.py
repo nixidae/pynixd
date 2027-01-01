@@ -166,8 +166,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def _put_file(self, name: str, data: bytes, *, content_type: str) -> None:
         await self.bucket.expect("PUT", name, data, content_type=content_type)
 
-    async def _delete_file(self, name: str) -> None:
-        await self.bucket.delete(name)
+    async def _delete_file(self, name: str) -> bool:
+        return await self.bucket.delete(name)
 
     def listing(self) -> AsyncGenerator[Listed]:
         return self.bucket.listing()

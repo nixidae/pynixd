@@ -147,8 +147,9 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         await self._write_cache_info()
         await self._io(_write_whole, self.file(name), data)
 
-    async def _delete_file(self, name: str) -> None:
+    async def _delete_file(self, name: str) -> bool:
         await self._io(self.file(name).unlink, True)
+        return True
 
     async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
         del size

@@ -587,6 +587,16 @@ The narinfo stays keyed by the path's hash part, as a binary cache needs. A stal
 reach a client that reads the bucket as a plain cache: a miss, or a narinfo whose object is gone, which that
 client's fetch reports. pynixd reads its rows, not the narinfos, so its own reads stay right.
 
+**A late delete of this process.** A delete that ends with no answer (an error, a limit, a cancelled caller, a
+connection that aiohttp replaces to send it again) can still arrive, and the epoch is the same (nixidae/nixidae#2500). A second delete that the bucket answers proves nothing
+about the first, so a lock held until then does not close the gap. The process remembers the key instead, and its next
+add of these bytes uses another one: `nar/r<random>-<NAR hash>.nar`. It remembers the key until it ends. The object of
+the old key goes with the row that names it, as before.
+
+Accepted: a process does not know the deletes of another one. Without a lease, the next process can use the key of a
+delete that the last one sent just before its end. With a lease its epoch is another. Also, a repair after a restart
+puts the plain key again, and when its registration fails, the object under the other key stays with no row.
+
 A NAR put that lands late writes bytes its key already names, or leaves an object no row names: a leak, not a
 wrong read.
 

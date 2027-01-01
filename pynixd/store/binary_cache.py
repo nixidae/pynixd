@@ -411,8 +411,8 @@ class BinaryCacheStore(NativeStore):
         del data, content_type
         raise CacheFault(f"{self.store_id} cannot write {name}", status=403)
 
-    async def _delete_file(self, name: str) -> None:
-        """Delete file *name*; a file that is gone is no error."""
+    async def _delete_file(self, name: str) -> bool:
+        """Delete file *name*; a file that is gone is no error. ``False``: an earlier request can still arrive."""
         raise CacheFault(f"{self.store_id} cannot delete {name}", status=403)
 
     async def _has_file(self, name: str) -> bool:
@@ -522,10 +522,11 @@ class BinaryCacheStore(NativeStore):
         self._refuse_writes()
         await self._put_file(f"log/{drv}", log, content_type=LOG_TYPE)
 
-    async def delete_file(self, name: str) -> None:
-        """Delete file *name* of a writable cache; a file that is gone is no error."""
+    async def delete_file(self, name: str) -> bool:
+        """Delete file *name* of a writable cache; a file that is gone is no error. ``False``: an earlier request can still
+        arrive."""
         self._refuse_writes()
-        await self._delete_file(name)
+        return await self._delete_file(name)
 
     async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
         """Put the NAR of *info* that *nar* gives, as ``nar/<NAR hash>.nar`` and the extension."""

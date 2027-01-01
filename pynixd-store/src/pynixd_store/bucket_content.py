@@ -20,6 +20,9 @@ Several instances on one store hold a lease (:attr:`BucketContent.lease`, docs/d
 lease"). The epoch is then in each new NAR key, so a stale delete names no key a later holder wrote, and two paths
 share an object only within one epoch. A delete or a narinfo put starts only with :attr:`BucketLease.bucket_seconds`
 left to the local deadline, and has that long.
+
+A delete of an object that ended with no answer can still reach the bucket, in one process too. Its key is then not
+used again (:meth:`BucketContent._delete_object`).
 """
 
 from __future__ import annotations
@@ -148,8 +151,11 @@ class NarBucket(Protocol):
         """The NAR of object *url*, decompressed."""
         ...
 
-    async def delete_file(self, name: str) -> None:
-        """Delete object *name*; one that is gone already is no error."""
+    async def delete_file(self, name: str) -> bool:
+        """Delete object *name*; one that is gone already is no error.
+
+        ``False`` when an earlier request for it got no answer, so it can still arrive.
+        """
         ...
 
     async def has_file(self, name: str) -> bool:
@@ -204,6 +210,13 @@ def epoch_key(url: str, epoch: int) -> str:
     return f"{head}/{epoch}-{name}" if head else f"{epoch}-{name}"
 
 
+def spare_key(url: str) -> str:
+    """*url* with a random part in front of its base name. The part starts with a letter, so it is no epoch."""
+    head, _, name = url.rpartition("/")
+    spare = f"r{secrets.token_hex(4)}-{name}"
+    return f"{head}/{spare}" if head else spare
+
+
 class BucketContent(Attached):
     """The NARs of a store, in a bucket: the catalog's ``PynixdBucketNar`` names each path's object.
 
@@ -222,6 +235,10 @@ class BucketContent(Attached):
         self.lost_nars = LostNars()
         #: The instance's lease when several share the store; ``None`` for one instance alone.
         self.lease: BucketLease | None = None
+        #: The objects whose delete ended with no answer: it can still arrive. No later answer proves that it did not.
+        self._doubted: set[str] = set()
+        #: The key that an add uses in place of a doubted one.
+        self._spare: dict[str, str] = {}
 
     async def _still_held(self, what: str, *keys: str) -> None:
         """Raise :exc:`SharedLockLost` when this process lost a lock of *keys*: the write would race another process.
@@ -256,14 +273,47 @@ class BucketContent(Attached):
             raise BucketFault(f"store {self._name}: {what} took longer than {lease.bucket_seconds}s") from exc
 
     def _key(self, info: ValidPathInfo) -> str:
-        """The key of the object, with the epoch of the lease. None without the lease: the object could be another holder's."""
+        """The key of the object, with the epoch of the lease. None without the lease: the object could be another holder's.
+
+        Never a key whose delete can still arrive.
+        """
         url = self.bucket.nar_object(info)
-        if self.lease is None:
-            return url
-        epoch = self.lease.taken
-        if epoch is None or self.lease.remaining() <= 0:
-            raise BucketFault(f"store {self._name}: this process holds no lease, and '{magenta(info.path)}' needs one")
-        return epoch_key(url, epoch)
+        if self.lease is not None:
+            epoch = self.lease.taken
+            if epoch is None or self.lease.remaining() <= 0:
+                raise BucketFault(
+                    f"store {self._name}: this process holds no lease, and '{magenta(info.path)}' needs one"
+                )
+            url = epoch_key(url, epoch)
+        key = self._spare.get(url, url)
+        if key in self._doubted:
+            key = self._spare[url] = spare_key(url)
+        return key
+
+    @asynccontextmanager
+    async def _hold_object(self, info: ValidPathInfo) -> AsyncIterator[str]:
+        """The key of *info*'s object, under its lock."""
+        while True:
+            url = self._key(info)
+            async with self.locks.hold(url):
+                # A delete that held the lock until now may have ended with no answer.
+                if url not in self._doubted:
+                    yield url
+                    return
+
+    async def _delete_object(self, url: str, *held: str) -> None:
+        """Delete NAR object *url*, whose lock the caller holds. Without an answer, no add uses *url* again.
+
+        The request may be on its way when its caller stops, by an error, a limit or a cancellation. It would then
+        remove what a later add put under the same key (nixidae/nixidae#2500).
+        """
+        async with self._fenced("an object delete", *held, url):
+            answered = False
+            try:
+                answered = await self.bucket.delete_file(url)
+            finally:
+                if not answered:
+                    self._doubted.add(url)
 
     async def claim(self, *, writable: bool) -> None:
         """Check that the catalog wrote this bucket, before the store writes or deletes in it; adopt it when *writable*.
@@ -411,8 +461,7 @@ class BucketContent(Attached):
         async with self.locks.hold(nar.url):
             freed = 0
             if not await db.bucket_nar.sharers(nar.url, path):
-                async with self._fenced("an object delete", path, nar.url):
-                    await self.bucket.delete_file(nar.url)
+                await self._delete_object(nar.url, path)
                 freed = nar.file_size or 0
             await self._still_held("a row removal", path, nar.url)
             await db.bucket_nar.forget(path)
@@ -453,13 +502,12 @@ class BucketContent(Attached):
             # An add or a delete of this path stopped part way: it is finished first.
             await self.remove_locked(path)
         info = self.bucket.sign(info)
-        url = self._key(info)
         positions = engine.hashes_self_reference_positions
         old = await db.bucket_nar.find(path) if valid else None
         before = await db.nix.path_info(path) if valid else None
         # Not the keys of the objects: one epoch's key is not another's, for the same bytes.
         other_bytes = before is not None and self.bucket.nar_object(before) != self.bucket.nar_object(info)
-        async with self.locks.hold(url):
+        async with self._hold_object(info) as url:
             if not valid:
                 await db.bucket_nar.intend(path, url, self.bucket.compression)
             present = None if valid else await db.bucket_nar.stored_at(url)
@@ -507,8 +555,7 @@ class BucketContent(Attached):
                 async with self.locks.hold(old.url):
                     if not await db.bucket_nar.sharers(old.url, path):
                         try:
-                            async with self._fenced("an object delete", old.url):
-                                await self.bucket.delete_file(old.url)
+                            await self._delete_object(old.url)
                         except SharedLockLost:
                             # The path is registered: the add stands, and the old object stays as a stray.
                             log.warning("bucket_old_object_kept", store_id=self._name, url=old.url, exc_info=True)

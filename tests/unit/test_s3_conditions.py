@@ -141,6 +141,16 @@ async def test_a_condition_that_the_bucket_could_not_check_is_asked_again(
         await bucket.delete_version("a", '"x"')
 
 
+async def test_a_delete_that_was_sent_twice_says_so(on_signed: tuple[SignedBucket, S3Bucket]) -> None:
+    """aiohttp sends it again when the connection ends with no answer. The first request can still do its work later."""
+    there, bucket = on_signed
+    assert await bucket.delete("a")
+    there.cut = 1
+    there.asked.clear()
+    assert not await bucket.delete("a")
+    assert there.asked == [("DELETE", "store/a")] * 2
+
+
 async def test_a_refusal_is_not_asked_again(on_signed: tuple[SignedBucket, S3Bucket]) -> None:
     there, bucket = on_signed
     there.instead = lambda _method, _key: web.Response(status=403)
