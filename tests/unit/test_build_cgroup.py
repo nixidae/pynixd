@@ -98,6 +98,7 @@ def test_a_build_does_not_start_when_its_limit_cannot_be_written(base: Path, mon
         pytest.param({"unit/memory.max": "4294967296"}, "max", id="memory.max"),
         pytest.param({"unit/memory.high": "4294967296"}, "max", id="memory.high"),
         pytest.param({"unit/memory.max": "max", "memory.max": "4294967296"}, "max", id="of-the-slice"),
+        pytest.param({"unit/memory.max": "max", "memory.max": "max"}, "max", id="root-of-a-container"),
     ],
 )
 @pytest.mark.parametrize("before", ["max", "0"])
@@ -106,7 +107,8 @@ def test_pynixd_itself_swaps_only_below_a_limit(
 ) -> None:
     """A collection of Python's memory reads a swapped heap back, and stops pynixd for seconds (#2169).
 
-    The cgroup stays over a hand-over, with what the last pynixd wrote.
+    The cgroup stays over a hand-over, with what the last pynixd wrote. In a container the limit can be out of sight:
+    two test workers of 300 MB each were killed in a guest of 3 GB that had read "no limit".
     """
     unit = tmp_path / "unit"
     (unit / cgroup.LEAF).mkdir(parents=True)

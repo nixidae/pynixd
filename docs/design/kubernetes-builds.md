@@ -297,7 +297,8 @@ So pynixd writes 0 to `memory.swap.max` of the cgroup `pynixd`, which it makes f
 pynixd had 1.1 to 1.5 GB on that machine. The swap hold does not replace it: the machine also swaps while no build runs, and the hold is off by
 default.
 
-- **Below a limit of memory, pynixd may swap.** The limit can be on its unit or on any cgroup above it that it sees. Without swap, a
+- **Below a limit of memory, pynixd may swap.** The limit can be on its unit or on any cgroup above it that it sees. In a
+  container, the limit of the pod or the service is out of sight, so there pynixd may always swap. Without swap, a
   pynixd that outgrows `memory.max` while no build runs is killed. Just under a `memory.high` of 100 MB, a program without swap took 9.5 s for what takes
   0.2 s with swap. While builds run, the kernel takes a build first at `memory.max`, and on a machine that has no memory left: each builder raises
   its own `oom_score_adj`.

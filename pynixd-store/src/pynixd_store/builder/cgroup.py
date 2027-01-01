@@ -155,12 +155,15 @@ def _never_swap(own: Path, leaf: Path) -> None:
 
 
 def _memory_limited(path: Path) -> bool:
-    """Whether the cgroup *path* or a visible ancestor has a limit of memory."""
+    """Whether the cgroup *path* or an ancestor has a limit of memory, or can have one that pynixd does not see.
+
+    The root of a machine has no file for a limit. A :data:`ROOT` with one is the root of a container, and the limit of
+    its pod or its service is above, out of sight.
+    """
     for level in (path, *path.parents):
         for name in ("memory.max", "memory.high"):
-            # The root of a machine has neither file.
             with contextlib.suppress(FileNotFoundError):
-                if (level / name).read_text().strip() != "max":
+                if (level / name).read_text().strip() != "max" or level == ROOT:
                     return True
         if level == ROOT:
             break
