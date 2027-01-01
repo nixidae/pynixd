@@ -152,13 +152,13 @@ class _Machine:
         self.work = Housekeeping(LargeResults(ctx, LARGE, inputs_from), self._temp_roots, self.writer)
         self.use()
 
-    def use(self, seam: Seam | None = None) -> None:
+    def use(self, seam: Seam | None = None, *, claim_seconds: int = 900) -> None:
         async def ask() -> str:
             self.connected += 1
             return self.conninfo
 
         store = SharedPoolStore(
-            Catalog(ask),
+            Catalog(ask, claim_seconds=claim_seconds),
             Wire(self.objects),
             label="pool",
             compression="none",
@@ -266,6 +266,17 @@ async def test_a_result_goes_in_with_all_that_it_refers_to(rented: _Machine) -> 
     assert rented.there() == {LIBC, TOOL, BIG, DEV, SOURCE}
     assert "put 5 paths" in said
     assert rented.connected == 1, "one round for all"
+    await rented.check()
+
+
+async def test_it_says_what_it_finished_for_a_machine_that_is_gone(rented: _Machine) -> None:
+    async with machine(rented.conninfo, rented.objects, claim_seconds=0) as gone:
+        await gone.catalog.claim(SOURCE, "ab-x.nar", "none")
+    rented.use(claim_seconds=0)
+    async with _running(rented):
+        await rented.build([BIG])
+        said = await rented.done()
+    assert "cleaned up 1 unfinished" in said
     await rented.check()
 
 

@@ -253,6 +253,8 @@ class QueuedBuild:
         """:attr:`share` when it started: a client that joins later changes nothing on the machine."""
         self.guest_on: frozenset[StoreId] = frozenset()
         """The machines that take it now although it lacks a feature their pool requires (:mod:`~pynixd.sharing`)."""
+        self.no_guest_room_on: frozenset[StoreId] = frozenset()
+        """The machines that would be in :attr:`guest_on`, and are full. For the reason in the trace only."""
         self.guest = False
         """Whether it started on one of :attr:`guest_on`: it does not keep the machine."""
         self.wishes: dict[RequestId | None, Reach] = {}

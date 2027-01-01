@@ -203,6 +203,8 @@ class PoolStoreWriter:
                 said.append(
                     f"put {len(sent)} paths, {size / 1e9:.2f} GB, into the store of the pool in {seconds_taken:.0f} s"
                 )
+        if done.swept:
+            said.append(f"cleaned up {done.swept} unfinished adds or deletes in the store of the pool")
         if done.collected is not None and done.collected.paths:
             freed = done.collected.size_before - done.collected.size_after
             said.append(f"deleted {done.collected.paths} old paths, {freed / 1e9:.1f} GB, from the store of the pool")

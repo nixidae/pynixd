@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .allocator import steered_features
+from .allocator import steered_features, waived_features
 from .serde import BuildMode
 from .system_features import effective_required_features
 
@@ -66,7 +66,7 @@ class Sharing:
         has_room: Callable[[S], bool],
     ) -> dict[StoreId, str]:
         """The machines that *build* must leave to others now, and why; sets the ones that take it as a guest."""
-        build.guest_on = frozenset()
+        build.guest_on = build.no_guest_room_on = frozenset()
         if build.share is None and not self._answers and not self._waiting:
             return {}
         machines = [store for store in stores if store.pool is not None and store.is_healthy and not store.draining]
@@ -76,17 +76,17 @@ class Sharing:
                 there.get(other.assigned_store_id, []).append(other)
         barred: dict[StoreId, str] = {}
         welcome: set[StoreId] = set()
+        full: set[StoreId] = set()
         for store in machines:
             if (reason := self._bars(build, store, there[store.store_id])) is not None:
                 barred[store.store_id] = reason
             elif (
                 self._answers.get(store.store_id)
                 and _may_be_a_guest(build, store)
-                and has_room(store)
                 and self.takes_guests(store.store_id)
             ):
-                welcome.add(store.store_id)
-        build.guest_on = frozenset(welcome)
+                (welcome if has_room(store) else full).add(store.store_id)
+        build.guest_on, build.no_guest_room_on = frozenset(welcome), frozenset(full)
         return barred
 
     def _bars(self, build: QueuedBuild, store: PlacedStore, there: Collection[QueuedBuild]) -> str | None:
@@ -103,11 +103,13 @@ class Sharing:
 def _may_be_a_guest(build: QueuedBuild, store: PlacedStore) -> bool:
     """Not one that requires what the pool requires: that one would rent the machine itself. A build with builders or
     pools of its own stays with them, unless a rule lets it run elsewhere too, and a check runs here."""
+    required = effective_required_features(build.request)
     return (
         build.builders is None
         and store.pool not in build.pools
         and build.request.build_mode == BuildMode.NORMAL
-        and not store.mandatory_features <= effective_required_features(build.request)
+        and not store.mandatory_features <= required
+        and store.supports_derivation(build.request.derivation.platform, waived_features(store, required))
     )
 
 

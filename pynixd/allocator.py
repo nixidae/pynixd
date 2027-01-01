@@ -129,6 +129,8 @@ class Placeable(Protocol):
     @property
     def guest_on(self) -> frozenset[StoreId]: ...
     @property
+    def no_guest_room_on(self) -> frozenset[StoreId]: ...
+    @property
     def external_systems(self) -> frozenset[str]: ...
     @property
     def leaves_machine(self) -> bool: ...
@@ -726,11 +728,16 @@ def outside_its_reach(store: SessionMember, build: Placeable, *, local: bool) ->
     return outside_the_session(store, build)
 
 
+def waived_features(store: Steered, features: set[str]) -> set[str]:
+    """*features*, plus those that naming the pool of *store* waives (:func:`pool_asks`)."""
+    return features | (store.mandatory_features - pool_asks(store.mandatory_features, named=True))
+
+
 def steered_features(store: Steered, build: Placeable, features: set[str]) -> set[str]:
     """*features*, plus those that naming a pool waives (:func:`pool_asks`), for a builder of a pool the client named, or
     a machine that takes *build* as a guest (:mod:`~pynixd.sharing`)."""
     if store.pool is not None and (store.pool in build.pools or store.store_id in build.guest_on):
-        return features | (store.mandatory_features - pool_asks(store.mandatory_features, named=True))
+        return waived_features(store, features)
     return features
 
 
@@ -774,6 +781,9 @@ async def can_build_locally(
     return can_build_here(platform, features, local, await external_systems())
 
 
+NO_GUEST_ROOM = "has no room now, and a build without a rule does not wait for a machine that a client's rule rented"
+
+
 class TakesBuilds(Protocol):
     """What :func:`takes_no_build_now` reads of a store."""
 
@@ -809,6 +819,8 @@ def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, 
     if not (local and builds_externally(build)) and not store.supports_derivation(
         build.request.derivation.platform, steered_features(store, build, features)
     ):
+        if store.store_id in build.no_guest_room_on:
+            return NO_GUEST_ROOM
         return "lacks the system or a required feature"
     if build.is_blacklisted(store.store_id):
         return "failed this build too often"

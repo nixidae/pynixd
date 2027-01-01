@@ -13,7 +13,7 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
-from pynixd.allocator import steered_features
+from pynixd.allocator import NO_GUEST_ROOM, incapable_reason, steered_features
 from pynixd.config import PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.pressure import BuildLimit
@@ -180,6 +180,19 @@ async def test_who_is_no_guest(opened: Callable[..., World], features: str, mode
     world = opened()
     await world.rented()
     assert (await world.build(reach, features, mode)).assigned_store_id is None
+
+
+@pytest.mark.parametrize(("features", "full"), [(set(), True), ({"kvm"}, False)], ids=["a-guest", "another-feature"])
+async def test_a_full_machine_says_that_it_is_full(
+    opened: Callable[..., World], features: set[str], *, full: bool
+) -> None:
+    """To a build that could be a guest there. To one that needs more than the machine has, it says that."""
+    world = opened(slots=1)
+    machine, _ = await world.rented()
+    refused = await world.build(features=" ".join(features))
+    store = world.scheduler.stores[machine]
+    assert refused.assigned_store_id is None
+    assert (incapable_reason(store, refused, features) == NO_GUEST_ROOM) is full
 
 
 def test_a_guest_still_needs_a_pool_with_a_sandbox() -> None:

@@ -256,6 +256,7 @@ class FakeBuild:
     pools: tuple[str, ...] = ()
     not_here: bool = False
     guest_on: frozenset[StoreId] = frozenset()
+    no_guest_room_on: frozenset[StoreId] = frozenset()
     leaves_machine: bool = False
     last_resort_from: float | None = None
 

@@ -227,7 +227,7 @@ them off, for a measurement or a build that needs all cores.
 - **It is a guest** (`QueuedBuild.guest`) only when the pool would refuse it otherwise. A build that has the pool's
   `mandatory_features`, or any build for a pool that requires none, uses and rents the machine as before.
 - **It never waits for the machine.** The waiver counts only while the machine has room. A build that no other store takes
-  then fails at once, as it does with no machine.
+  then fails at once, as it does with no machine. The trace then says that the machine has no room.
 - **Builds with a route go first.** A scheduling pass places them before the others, and while one still waits for a machine that it
   could use, nothing else starts there. The builds that this keeps off wait as for a full machine, and count as demand only
   after the pool's `pressure_wait`.

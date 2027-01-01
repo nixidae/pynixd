@@ -1,6 +1,6 @@
 # Machines of a pool share one managed store
 
-Status (2027-01-01): steps 1 to 5 are built. Two pools of one host use it since today, with Aurora Serverless v2, and step 6 goes on. nixidae/nixidae#2444, nixidae/nixidae#2465.
+Status (2027-01-01): steps 1 to 6 are done. Two pools of one host use it since today, with Aurora Serverless v2. Step 7 comes later. nixidae/nixidae#2444, nixidae/nixidae#2465.
 
 Rented machines keep large results and inputs in [a binary cache in S3](cache-in-a-bucket.md). A rule of the bucket deletes each object 30 days after
 its write. This page puts a database beside that cache. The database knows each path, its size and its last use, so the machines can delete what nobody uses.
