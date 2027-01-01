@@ -57,8 +57,13 @@ async def _build(url: str, name: str) -> tuple[int, str]:
     return rc, err
 
 
-async def test_builds_run_below_the_named_cgroup_and_pynixd_does_not(tmp_path: Path, parent: Path) -> None:
-    before = Path("/proc/self/cgroup").read_text()
+async def test_builds_run_below_the_named_cgroup_and_pynixd_does_not(
+    tmp_path: Path, parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `_own_builds` alone moves pynixd. The cgroup of this process says nothing: the suite's workers share one, and the
+    # first build of another worker moves every process in it.
+    moves: list[str] = []
+    monkeypatch.setattr(cgroup, "_own_builds", lambda: moves.append("moved"))
     spec = make_test_spec(store_path=HERE / "store", no_probe=True, pressure=PressureSettings(builds_parent=parent))
     async with serve(Side.pynixd, spec, tmp_path / "pynixd.sock"):
         url = f"unix://{tmp_path}/pynixd.sock?root={HERE}/store"
@@ -68,7 +73,7 @@ async def test_builds_run_below_the_named_cgroup_and_pynixd_does_not(tmp_path: P
         assert rc == 0, err
         used = cgroup.fields((placed / "cpu.stat").read_text())["usage_usec"]
         assert used > 0, "the build ran elsewhere"
-        assert Path("/proc/self/cgroup").read_text() == before
+        assert not moves, "pynixd left the cgroup it started in"
 
         # As a stop of the unit does: a build outside it would have the weight of pynixd.
         placed.rmdir()
