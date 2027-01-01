@@ -162,6 +162,9 @@ HAND_OFF_LIMIT: Final = 60.0
 processes ran no pass for up to 146 minutes, and their clients waited in silence (nixidae/nixidae#2379)."""
 HAND_OFF_CHECK: Final = 10.0
 """Seconds between two looks at the builds that wait in a draining process."""
+_BUILD_POD_TEMPLATES: Final = "build pod templates"
+"""Who holds the paths that the templates of the build pods name."""
+
 _PATH_ACCESS_PRUNE_S: Final = 3600.0
 """Between two prunes of ``PynixdPathAccess`` (:meth:`LocalStoreDB.prune_path_access`)."""
 _AGE_STEPS: Final = 24
@@ -766,6 +769,8 @@ class Server:
         queue = self.ctx.scheduler.substitution_queue if self.ctx.scheduler is not None else None
 
         async def held(paths: set[StorePath]) -> set[StorePath]:
+            # Before the question, so no collection takes one between the answer and the hold.
+            await local.hold({str(path) for path in paths}, _BUILD_POD_TEMPLATES)
             # Not `local.execute` with `substitute=1`: an engine store ignores the flag, so nothing would substitute.
             return await valid_substituting(GoalEngine(self.ctx, Role.ADMIN), local, queue, paths)
 

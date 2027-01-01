@@ -205,7 +205,8 @@ class BuildPodStore(ScheduledStore):
 
         A store whose pods take a farm refuses to start here, not at its first build: a template without the
         farm's volume, or a store path a template names that central cannot give a node, fails every build.
-        *held* answers which paths central's store holds once it substituted them.
+        *held* answers which paths central's store holds once it substituted them, and keeps them from every
+        collection until pynixd ends.
         """
         self.grants = grants
         self.central_host_key = host_key

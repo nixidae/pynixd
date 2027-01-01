@@ -611,6 +611,18 @@ Two more steps are for clusters that want them:
 To go back from a step, set its options back. Central then starts Jobs or build pods, as before. Central's rules of step 3 have no option, and step 7 removes code:
 there the way back is the older release.
 
+## The paths of the templates
+
+A pod template names store paths: pynixd, its configuration, the sandbox's Python. Each build gives them to the pod in its farm, so central
+needs them for as long as it runs. Only some are in the closure of central's own environment. The configuration file is not, and a
+collection deleted it. Each build pod then failed until a restart (nixidae/nixidae#2514).
+
+At its start central fetches what its templates name, and refuses to start without one of them. From that moment it also holds
+them, as an open session holds the paths that its client named (`pynixd_store/asked.py`). Every collection keeps those: of a client, of
+`min-free`, by age, and for a full disk. The hold ends with the process. The next start fetches what went in between.
+
+exists: `AskedPaths.note`, which `PynixdGCRoot` uses too. Not a link under `gcroots`: a path of an old template would stay until somebody removes its link.
+
 ## Unknowns
 
 - **More than one node.** The tests have one or two nodes. How central spreads 500 builds over ten builders is not measured.
