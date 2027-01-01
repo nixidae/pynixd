@@ -11,6 +11,8 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
+import time
 import tty
 from typing import TYPE_CHECKING
 
@@ -90,11 +92,45 @@ def test_one_empty_look_at_the_builders_group_does_not_end_the_helper(monkeypatc
     looks = iter([True, False, True, False, False])
     monkeypatch.setattr(child, "_others_in_group", lambda _leader: next(looks))
     monkeypatch.setattr(child, "GROUP_POLL_SECONDS", 0.001)
-    # The group is this worker's own: a SIGTERM that waits here would end the worker, and no report would say why.
-    monkeypatch.setattr(child, "_kill_group", lambda _leader: pytest.fail("a SIGTERM was waiting for this process"))
+    # The group is this worker's own: a kill would end the worker, and no report would say why.
+    monkeypatch.setattr(child, "_kill_group", lambda _leader: pytest.fail("the group was ended"))
     before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
         child._end_group(os.getpid())
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
     assert list(looks) == []
+
+
+def test_another_signal_does_not_end_what_the_builder_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only SIGTERM says that the log ended. `sigtimedwait` answers with no signal at all when another one interrupts it."""
+    answers: list[object] = []
+    wait = signal.sigtimedwait
+
+    def waited(signals: set[int], seconds: float) -> object:
+        answers.append(wait(signals, seconds))
+        return answers[-1]
+
+    monkeypatch.setattr(signal, "sigtimedwait", waited)
+    monkeypatch.setattr(child, "_others_in_group", lambda _leader: len(answers) < 200)
+    monkeypatch.setattr(child, "GROUP_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(child, "_kill_group", lambda _leader: pytest.fail("the group was ended"))
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    # The handler outlasts the wait, as it does on a busy machine.
+    handler = signal.signal(signal.SIGUSR1, lambda *_: time.sleep(0.002))
+    ended = threading.Event()
+
+    def interrupt() -> None:
+        while not ended.wait(0.005):  # slower than the handler, or the handler runs in itself
+            signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGUSR1)
+
+    sender = threading.Thread(target=interrupt)
+    sender.start()
+    try:
+        child._end_group(os.getpid())
+    finally:
+        ended.set()
+        sender.join()
+        signal.signal(signal.SIGUSR1, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    assert any(answer is not None for answer in answers), "the control: CPython has the flaw"

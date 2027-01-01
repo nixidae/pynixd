@@ -797,7 +797,10 @@ def _end_group(pid: int) -> None:
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     # Twice: one look misses a process that forks and exits between the listing and the read of its own `stat`.
     while _others_in_group(pid) or _others_in_group(pid):
-        if signal.sigtimedwait({signal.SIGTERM}, GROUP_POLL_SECONDS) is not None:
+        came = signal.sigtimedwait({signal.SIGTERM}, GROUP_POLL_SECONDS)
+        # CPython returns a record that nobody filled, and not None, when another signal interrupts the wait and the
+        # time is over by then (`signalmodule.c:1258` of 3.14.10).
+        if came is not None and came.si_signo == signal.SIGTERM:
             _kill_group(pid)
             break
 
