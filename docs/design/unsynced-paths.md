@@ -120,7 +120,7 @@ SQLite admits one writer at a time, so a new write must be worth its turn ([data
 | a row of `PynixdUnsynced` | the registration, in its transaction | nobody | a step of any pynixd on the store, after its `syncfs`; the start, after its check |
 | the barrier | a process whose `syncfs` failed, or whose store directory is not mounted | nobody | the start that is alone, after its check |
 | a process's lock file | each process at start | nobody | the kernel frees the lock when the process ends. The process, or the next start that is alone, removes the file |
-| the descriptor for `syncfs` | `EngineStore`, at start | nobody | its close |
+| the descriptor for `syncfs` | `EngineStore`, at start | nobody | its close, or a `syncfs` that outlives the close |
 | the step | one task of `EngineStore` in each process | | the stop, after one last step |
 | the paths deleted since the last sync of the log | each delete, in memory | | a sync of the log |
 

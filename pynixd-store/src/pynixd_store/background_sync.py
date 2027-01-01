@@ -151,6 +151,12 @@ class BackgroundSync:
         self._barrier_due = False
 
     def _syncfs(self) -> None:
+        try:
+            self._syncfs_alone()
+        finally:
+            self._close_if_last()
+
+    def _syncfs_alone(self) -> None:
         with self._syncing:
             if self._closed:
                 raise _ClosedError
@@ -163,10 +169,17 @@ class BackgroundSync:
                 raise OSError(self._error.errno, self._error.strerror, str(self._store_dir))
 
     def close(self) -> None:
-        """No more steps. A ``syncfs`` that still runs keeps the directory open: the number would go to another file."""
+        """No more steps. A ``syncfs`` that still runs closes the directory when it ends: the number would go to another
+        file before that."""
         self._closed = True
-        if self._syncing.acquire(blocking=False):
+        self._close_if_last()
+
+    def _close_if_last(self) -> None:
+        # Both sides call it with the lock free, so one of them always gets it.
+        if self._closed and self._syncing.acquire(blocking=False):
             try:
-                os.close(self._fd)
+                fd, self._fd = self._fd, -1
+                if fd >= 0:
+                    os.close(fd)
             finally:
                 self._syncing.release()

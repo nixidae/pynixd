@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +20,6 @@ from tests.unit.test_unsynced_statements import HELLO, LIBC, _registration
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pynixd_store.local_store_db import LocalStoreDB
 
@@ -35,6 +36,15 @@ def _steps(db: LocalStoreDB, store_dir: Path, *, background: bool = True) -> Bac
 
 def _syncfs(monkeypatch: pytest.MonkeyPatch, call: Callable[[], None]) -> None:
     monkeypatch.setattr(background_sync, "sync_filesystem_of", lambda _fd, _directory: call())
+
+
+def _open_at(directory: Path) -> int:
+    """How many descriptors of this process are *directory*."""
+    found = 0
+    for link in Path("/proc/self/fd").iterdir():
+        with contextlib.suppress(OSError):  # The listing's own descriptor is closed by now.
+            found += link.readlink() == directory
+    return found
 
 
 def _broken() -> None:
@@ -180,12 +190,14 @@ async def test_a_step_that_waited_behind_the_last_one_does_nothing(
             await anyio.wait_all_tasks_blocked()
             # The bound of the last step has passed, so the store closes beside the `syncfs`.
             await anyio.to_thread.run_sync(steps.close)
+            assert _open_at(tmp_path) == 1, "the `syncfs` uses it"
             await _new(store_db, HELLO)
             ends.set()
             while len(done) < 2:
                 await anyio.sleep(0.01)
     assert (done, len(calls)) == ([True, False], 1)
     assert (await store_db.unsynced.paths(), steps.failed) == ([HELLO], False)
+    assert _open_at(tmp_path) == 0, "the `syncfs` ended last, so it closes the directory"
 
 
 async def test_a_syncfs_after_the_close_deletes_nothing_and_blocks_nobody(
