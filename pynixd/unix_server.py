@@ -153,6 +153,10 @@ async def start_unix_server(
     return server
 
 
+GREETING_SECONDS = 2.0
+"""How long a user that may not connect has to greet, before pynixd refuses it and closes. Nix's client greets at once."""
+
+
 def serve_unix_clients(
     server: UnixServer,
     ctx: PynixdContext,
@@ -185,7 +189,10 @@ def serve_unix_clients(
             # client then names `allowed-users`, and an upstream one says "protocol mismatch"
             # (`worker-protocol-connection.cc:170`). Reverse it if a client must read end-of-file.
             log.warning("unix_client_refused", pid=peer.pid, uid=peer.uid, reason=str(ex))
-            with contextlib.suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            with contextlib.suppress(anyio.BrokenResourceError, anyio.ClosedResourceError, anyio.EndOfStream):
+                # After its greeting: a client that still writes to a closed socket reads no refusal, only "Broken pipe".
+                with anyio.move_on_after(GREETING_SECONDS):
+                    await stream.receive()
                 await stream.send(WORKER_MAGIC_ACCESS_DENIED.to_bytes(8, "little"))
             await stream.aclose()
             return
