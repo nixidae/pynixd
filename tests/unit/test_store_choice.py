@@ -20,6 +20,7 @@ from nix_daemon_protocol.query_substitutable_paths import (
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.allocator import (
     SHORT_OF_DISK,
+    UNSEEN_ROOM,
     BuildAllocator,
     CoreChoice,
     ExcludedStore,
@@ -31,6 +32,7 @@ from pynixd.allocator import (
     explore_store,
     fit_memory,
     pick_store,
+    prefer_room,
     score_store,
 )
 from pynixd.build_queue import BuildQueue
@@ -71,9 +73,10 @@ from tests._conftest.placement import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from pynixd.build_queue import QueuedBuild
+    from pynixd.placement import Estimates
     from pynixd.wire import NixWriter
     from pynixd_store.build_stats import DerivationIdentity
 
@@ -767,6 +770,171 @@ class TestTheMemoryFit:
         assert [c.store_id for c in fit.stores] == [OTHER, REMOTE]
         assert fit.short == {}
         assert fit.reason == "no candidate has memory for an expected peak of 4096 MiB; the most room goes first"
+
+    @pytest.mark.parametrize(
+        ("rooms", "seconds", "kept"),
+        [
+            pytest.param((3, 9, 10), (0, 0, 0), [1, 2], id="a store known to have little"),
+            pytest.param((9, 3, 10), (0, 0, 0), [0, 2], id="also behind the first, for the draw to explore"),
+            pytest.param((2, 7, 3), (0, 0, 0), [0, 1, 2], id="nobody has enough, so the ranking stays"),
+            pytest.param((3, None, 2), (0, 0, 0), [0, 1, 2], id="a store with no figure takes no place"),
+            pytest.param((None, 3, 8), (0, 0, 0), [0, 2], id="and keeps its own"),
+            pytest.param((3, 9), (0, None), [0, 1], id="nor does one that may not take the build"),
+            pytest.param((3, 9), (0, 61), [0, 1], id="nor one that costs a minute more"),
+            pytest.param((3, 9), (100, 160), [1], id="the price counts against that of the first"),
+            pytest.param((3, 9, 9), (0, 61, 60), [2, 1], id="the one that is cheap enough comes first"),
+            pytest.param((3, None, 9), (0, 0, 40), [2, 1], id="before one with no figure"),
+        ],
+    )
+    def test_a_build_with_no_history_leaves_the_stores_with_little_room(
+        self, rooms: tuple[int | None, ...], seconds: tuple[float | None, ...], kept: list[int]
+    ) -> None:
+        ranked = [_with_memory(StoreId(f"s{n}"), None) for n in range(len(rooms))]
+        room = {StoreId(f"s{n}"): None if free is None else free * GIB for n, free in enumerate(rooms)}
+        price = {StoreId(f"s{n}"): one for n, one in enumerate(seconds) if one is not None}
+
+        fit = prefer_room(ranked, room, price, price, UNSEEN_ROOM)
+
+        assert fit.stores == [ranked[n] for n in kept]
+        assert fit.short.keys() == {c.store_id for c in ranked} - {c.store_id for c in fit.stores}
+
+
+class AllPriced(NoEstimates):
+    """The inputs of each build cost 1 s on OTHER."""
+
+    async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
+        build.inputs_measured.add(OTHER)
+        return {OTHER: 1.0}
+
+
+async def _first_of_its_name(
+    change: Callable[[QueuedBuild], None] = lambda _build: None,
+    *,
+    request: BuildDerivationRequest | None = None,
+    seconds: int | None = None,
+    low: StoreId = REMOTE,
+    high: StoreId = OTHER,
+    explore: bool = False,
+    estimator: Estimates | None = None,
+) -> Spawned:
+    """One build, where *low* ranks first with 3 GiB of room, before *high* with 63."""
+    queue = BuildQueue()
+    build_id, _ = await queue.enqueue(request or _request(1), expected_duration=seconds)
+    change(queue.by_id[build_id])
+    ranked = [_with_memory(low, 3 * GIB), _with_memory(high, 63 * GIB)]
+    spawned = Spawned()
+    placer = fake_placer(
+        queue,
+        FixedRanking(lambda _build: list(ranked)),
+        spawned,
+        settings=StoreRankingSettings(explore_share=1.0 if explore else 0.0),
+        rng=FixedRng(0.0),
+        estimator=estimator or AllPriced(),
+    )
+    await placer.assign([queue.by_id[build_id]], {})
+    return spawned
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("explore", [False, True])
+async def test_a_build_with_no_history_goes_where_memory_is(explore: bool) -> None:
+    assert (await _first_of_its_name(explore=explore)).stores == [OTHER]
+
+
+@pytest.mark.anyio
+async def test_a_build_with_no_history_leaves_for_the_local_store_too() -> None:
+    assert (await _first_of_its_name(high=LOCAL_STORE_ID)).stores == [LOCAL_STORE_ID]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("seconds", [0, 200_000])
+async def test_a_build_with_a_time_and_no_peak_keeps_its_ranking(seconds: int) -> None:
+    """Most of these are too short for a sample of their memory."""
+    assert (await _first_of_its_name(seconds=seconds)).stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_limit_from_a_rule_is_all_the_room_that_a_build_with_no_history_needs() -> None:
+    limited = with_terms(_request(1), Terms(memory=2 * GIB))
+    assert (await _first_of_its_name(request=limited)).stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_prefer_local_build_with_no_history_does_not_wait_for_room() -> None:
+    request = _request(1, {"preferLocalBuild": "1"})
+    assert (await _first_of_its_name(request=request, low=LOCAL_STORE_ID)).stores == [LOCAL_STORE_ID]
+
+
+@pytest.mark.anyio
+async def test_a_store_that_failed_the_build_pushes_no_untried_one_out() -> None:
+    assert (await _first_of_its_name(lambda build: build.store_failures.update({OTHER: 1}))).stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_store_that_did_not_answer_for_its_price_pushes_nobody_out() -> None:
+    assert (await _first_of_its_name(lambda build: build.unanswered.add(OTHER))).stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_store_whose_price_is_not_known_pushes_nobody_out() -> None:
+    assert (await _first_of_its_name(estimator=NoEstimates())).stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_full_local_slot_of_the_client_pushes_nobody_out() -> None:
+    """The local store has the room, and this client may build nothing more there: the build would wait."""
+    queue = BuildQueue()
+    request = RequestId(1)
+    running_id, _ = await queue.enqueue(_request(2), from_goal_path=True, goal_request_id=request, options=options(1))
+    running = queue.by_id[running_id]
+    running.assigned_store_id = LOCAL_STORE_ID
+    running.worker = anyio.CancelScope()
+    build_id, _ = await queue.enqueue(_request(1), from_goal_path=True, goal_request_id=request, options=options(1))
+    ranked = [_with_memory(REMOTE, 3 * GIB), _with_memory(LOCAL_STORE_ID, 63 * GIB)]
+    spawned = Spawned()
+
+    await fake_placer(queue, FixedRanking(lambda _build: list(ranked)), spawned).assign([queue.by_id[build_id]], {})
+
+    assert spawned.stores == [REMOTE]
+
+
+@pytest.mark.anyio
+async def test_a_burst_with_no_history_does_not_fill_the_one_store_with_room() -> None:
+    """Each build counts as 8 GiB there until the store has had a minute to show what it holds, one with a limit as
+    that."""
+    queue = BuildQueue()
+    builds = [queue.by_id[(await queue.enqueue(_request(n)))[0]] for n in range(6)]
+    ranked = [_with_memory(REMOTE, 3 * GIB), _with_memory(OTHER, 30 * GIB)]
+    spawned = Spawned()
+    placer = fake_placer(queue, FixedRanking(lambda _build: list(ranked)), spawned, estimator=AllPriced())
+    for build in builds[:4]:
+        await placer.assign([build], {})
+    assert spawned.stores == [OTHER, OTHER, OTHER, REMOTE]
+
+    for build in builds[:3]:
+        build.started_at = time.monotonic() - 30
+    await placer.assign([builds[4]], {})
+    assert spawned.stores[4:] == [REMOTE]
+
+    builds[0].started_at = time.monotonic() - 61
+    await placer.assign([builds[5]], {})
+    assert spawned.stores[5:] == [OTHER]
+
+
+@pytest.mark.anyio
+async def test_a_running_build_with_a_limit_counts_as_its_limit() -> None:
+    queue = BuildQueue()
+    limited = [queue.by_id[(await queue.enqueue(with_terms(_request(n), Terms(memory=GIB))))[0]] for n in range(4)]
+    last = queue.by_id[(await queue.enqueue(_request(4)))[0]]
+    for build in limited:
+        build.assigned_store_id, build.worker = OTHER, anyio.CancelScope()
+    ranked = [_with_memory(REMOTE, 3 * GIB), _with_memory(OTHER, 12 * GIB)]
+    spawned = Spawned()
+
+    placer = fake_placer(queue, FixedRanking(lambda _build: list(ranked)), spawned, estimator=AllPriced())
+    await placer.assign([last], {})
+
+    assert spawned.stores == [OTHER]
 
 
 @pytest.mark.anyio

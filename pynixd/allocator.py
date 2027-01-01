@@ -6,7 +6,7 @@ import math
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 import structlog
 
@@ -14,7 +14,7 @@ from .config import StoreRankingSettings
 from .system_features import PYNIXD_HANDLED_FEATURES, Derived, effective_required_features, pool_asks
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Container, Iterable, Iterator, Mapping, Sequence
 
     from nix_daemon_protocol.ids import StoreId
     from pynixd_store.build_stats import StoreEstimate
@@ -553,6 +553,16 @@ class MemoryFit[S: Candidate]:
     """Set when no candidate fits and the most room decides instead."""
 
 
+UNSEEN_ROOM: Final = 8 * 1024 * MIB
+"""The room that a build with no history should have. Of 470 first builds of a name on dynhetz, nine in ten peaked under
+5.3 GiB. ``docs/design/unseen-builds.md``."""
+UNSEEN_MORE_SECONDS: Final = 60.0
+"""How much more a delegation of such a build may cost to a store with that room."""
+UNSEEN_SETTLES_SECONDS: Final = 60.0
+"""How long such a build counts as :data:`UNSEEN_ROOM` on its store. After that, the store's own figure shows what it
+holds."""
+
+
 def small_build(expected_peak_bytes: int, small_bytes: int) -> bool:
     """Whether a build is small enough that the reservations of other builds do not hold it back.
 
@@ -605,6 +615,49 @@ def fit_memory[S: Candidate](
     )
 
 
+def prefer_room[S: Candidate](
+    ranked: list[RankedStore[S]],
+    room: Mapping[StoreId, int | None],
+    seconds: Mapping[StoreId, float],
+    takers: Container[StoreId],
+    needs: int,
+) -> MemoryFit[S]:
+    """For a build that the history knows nothing of: when the first of *ranked* is known to have less room than *needs*,
+    put the best of *takers* in its place that has that much and costs at most :data:`UNSEEN_MORE_SECONDS` more.
+
+    ``webkitgtk`` ran for 7 hours on a builder with a few GiB, beside an idle one with far more (nixidae/nixidae#2502).
+    *seconds* is what a delegation costs beside the build; a store without a price counts as free. With no such taker the
+    ranking stays. Else the other stores known to have little room go too, so that no draw to explore takes one.
+    """
+    low = {c.store_id for c in ranked if (free := room[c.store_id]) is not None and free < needs}
+    if not ranked or not low:
+        return MemoryFit(ranked, {})
+    first = ranked[0]
+    if first.store_id in low:
+        most = seconds.get(first.store_id, 0.0) + UNSEEN_MORE_SECONDS
+        better = next(
+            (
+                c
+                for c in ranked
+                if c.store_id in takers
+                and c.store_id not in low
+                and room[c.store_id] is not None
+                and seconds.get(c.store_id, 0.0) <= most
+            ),
+            None,
+        )
+        if better is None:
+            return MemoryFit(ranked, {})
+        first = better
+    return MemoryFit(
+        [first, *(c for c in ranked if c is not first and c.store_id not in low)],
+        {
+            store_id: f"{_mib(max(0, room[store_id] or 0))} MiB free for a build with no history, which may need more"
+            for store_id in low
+        },
+    )
+
+
 @dataclass(frozen=True)
 class CoreChoice:
     """The cores a build gets on its store, and the peak memory reserved for it there."""
@@ -640,6 +693,11 @@ def choose_cores(
         return CoreChoice(sent, at_most(model.peak(ceiling or 1), most_memory))
     cores = model.most_cores_within(room_bytes, ceiling) or 1
     return CoreChoice(None if cores == ceiling and sent is None else cores, at_most(model.peak(cores), most_memory))
+
+
+def unseen_room(limit: int | None) -> int:
+    """The room for a build with no history, whose own memory limit is *limit*: it never holds more."""
+    return min(UNSEEN_ROOM, limit or UNSEEN_ROOM)
 
 
 def at_most(count: int | None, limit: int | None) -> int | None:

@@ -403,6 +403,11 @@ class QueuedBuild:
         """Whether a worker runs this build, or is about to."""
         return self.worker is not None
 
+    @property
+    def is_unseen(self) -> bool:
+        """Whether the history gave neither a time nor a peak: nothing says what the build needs."""
+        return self.expected_duration is None and self.memory_model is None
+
     def note_that_it_only_sends(self) -> None:
         """The build of this worker succeeded, and only its outputs are still on their way."""
         self._sender = self.worker

@@ -81,6 +81,7 @@ design/kubernetes-ha-routing
 design/node-drain
 design/reserved-nodes
 design/small-builds-at-a-full-store
+design/unseen-builds
 design/exploration-by-age
 design/link-speed
 design/prices-in-groups

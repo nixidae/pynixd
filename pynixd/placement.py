@@ -10,6 +10,7 @@ import contextlib
 import functools
 import math
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import batched, takewhile
 from typing import TYPE_CHECKING, Protocol
@@ -33,8 +34,10 @@ from ._lazy import ssh_errors
 from .allocator import (
     NO_NODE_NOW,
     SHORT_OF_DISK,
+    UNSEEN_SETTLES_SECONDS,
     Candidate,
     ExcludedStore,
+    MemoryFit,
     PreferLocal,
     RankedStore,
     RankedStores,
@@ -51,9 +54,11 @@ from .allocator import (
     never_fits,
     outside_its_reach,
     pick_store,
+    prefer_room,
     reserved_memory,
     steered_features,
     takes_no_build_now,
+    unseen_room,
 )
 from .blocked import ABSENT, ROOM_WAIT, Blocked, blocked_by, leaves_builds_nothing
 from .coming_builders import matrix_supports
@@ -1235,6 +1240,7 @@ class Placer[S: PlacedStore]:
                     notes.end(Outcome.WAITING, text)
                     await build.tell_wait(text)
                     return True
+            notes.local_slot_full = local_slot_is_full(self.queue, self.local_id, build)
             fit = fit_memory(
                 roomy,
                 at_most(build.memory_model.peak(1) if build.memory_model else None, terms_of(build.request).memory),
@@ -1242,9 +1248,13 @@ class Placer[S: PlacedStore]:
                 small_bytes=self.settings.memory_headroom_bytes,
                 placed=self._placed_bytes,
             )
+            # Left out, the local store would make a `preferLocalBuild` build wait.
+            if build.is_unseen and not prefer_local:
+                fit = self._with_room_for_the_unseen(
+                    build, roomy, transfer, reserved, local_slot_full=notes.local_slot_full
+                )
             roomy = fit.stores
             notes.short_of_memory = fit.short
-            notes.local_slot_full = local_slot_is_full(self.queue, self.local_id, build)
             rs = pick_store(
                 roomy,
                 self.local_id,
@@ -1513,6 +1523,37 @@ class Placer[S: PlacedStore]:
             if not await self._assign_or_fail(build, running_builds, assigned_this_pass, reserved, lane=True):
                 self.held_by_pressure.discard(build.build_id)
                 self.wants_lane.pop(build.build_id, None)
+
+    def _with_room_for_the_unseen(
+        self,
+        build: QueuedBuild,
+        roomy: list[RankedStore[S]],
+        transfer: Mapping[StoreId, float],
+        reserved: Mapping[StoreId, int],
+        *,
+        local_slot_full: bool,
+    ) -> MemoryFit[S]:
+        """:func:`prefer_room` for *build*, which has no history."""
+        since = time.monotonic() - UNSEEN_SETTLES_SECONDS
+        new: Counter[StoreId | None] = Counter()
+        for other in self.queue.building:
+            if other.is_unseen and (other.started_at is None or other.started_at > since):
+                new[other.assigned_store_id] += unseen_room(terms_of(other.request).memory)
+        # `pick_store` takes no local store whose slot is full, so the next one is the first.
+        usable = [c for c in roomy if c.store_id != self.local_id or not local_slot_full]
+        return prefer_room(
+            usable,
+            {c.store_id: memory_room(c.store, reserved.get(c.store_id, 0) + new[c.store_id]) for c in usable},
+            transfer,
+            {
+                c.store_id
+                for c in usable
+                if c.store_id not in build.store_failures
+                and c.store_id not in build.unanswered
+                and (c.store_id == self.local_id or c.store_id in build.inputs_measured)
+            },
+            unseen_room(terms_of(build.request).memory),
+        )
 
     def _to_measure(
         self, build: QueuedBuild, roomy: Iterable[RankedStore[S]], chosen: RankedStore[S]
