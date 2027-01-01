@@ -61,12 +61,20 @@ def test_the_oom_killer_takes_a_whole_build(base: Path) -> None:
 
 
 def test_a_memory_limit_counts_the_swap(base: Path) -> None:
+    made = cgroup._make()
+    assert made is not None and not (made / "memory.max").exists()
+    (made / "memory.swap.max").write_text("max")
+    cgroup._limit_memory(made, 100 << 20)
+    assert (made / "memory.max").read_text() == str(100 << 20)
+    assert (made / "memory.swap.max").read_text() == "0"
+
+
+def test_a_build_on_a_kernel_without_swap_gets_its_limit(base: Path) -> None:
+    """Such a cgroup has no file for swap. The kernel refuses to make one, with EACCES, and a plain directory does not."""
     made = cgroup._make(100 << 20)
     assert made is not None
     assert (made / "memory.max").read_text() == str(100 << 20)
-    assert (made / "memory.swap.max").read_text() == "0"
-    without = cgroup._make()
-    assert without is not None and not (without / "memory.max").exists()
+    assert not (made / "memory.swap.max").exists()
 
 
 def test_a_build_does_not_start_when_its_limit_cannot_be_written(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

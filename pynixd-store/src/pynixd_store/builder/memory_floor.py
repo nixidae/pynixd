@@ -352,5 +352,6 @@ def _lift(builds: Path) -> None:
 
 def _no_swap(builds: Path) -> None:
     """A build that swaps takes the disk from the machine's other work, and hides its size from the limit."""
-    with contextlib.suppress(FileNotFoundError):
-        (builds / "memory.swap.max").write_text("0")
+    # A kernel without swap has no such file, and answers EACCES to one who would make it.
+    if (swap := builds / "memory.swap.max").exists():
+        swap.write_text("0")

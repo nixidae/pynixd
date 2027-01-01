@@ -348,8 +348,9 @@ def _limit_memory(path: Path, most_bytes: int) -> None:
     """Hold the cgroup *path* to *most_bytes*, swap included: with swap, a build at its limit gets slow and does not end."""
     try:
         (path / "memory.max").write_text(str(most_bytes))
-        with contextlib.suppress(FileNotFoundError):  # a kernel without swap
-            (path / "memory.swap.max").write_text("0")
+        # A kernel without swap has no such file, and answers EACCES to one who would make it.
+        if (swap := path / "memory.swap.max").exists():
+            swap.write_text("0")
     except OSError as e:
         raise MemoryLimitError(f"cannot write the memory limit of the build in '{path}': {e.strerror}") from e
 
