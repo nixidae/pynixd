@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from ..config import StoreSpecBase
     from ..connection import Connection
     from ..monitor import ResourceMonitor
-    from ..psi import CgroupMemory, CpuUtil, DiskSpace, MemInfo, ReclaimSample, StuckBuild, SystemHealth
+    from ..psi import BuildsSample, CgroupMemory, CpuUtil, DiskSpace, MemInfo, ReclaimSample, SystemHealth
     from ..serde import SetOptionsRequest
     from .pool import ConnectionPool
 
@@ -236,11 +236,12 @@ class ScheduledStore(Store):
         """A sampler of the cgroup this store's builds run in; ``None`` unless the store is on this machine."""
         return None
 
-    async def stuck_builds(self, available_bytes: int) -> dict[str, StuckBuild]:
-        """The builds here that get nowhere for lack of memory, where builds may use *available_bytes* more."""
+    async def sample_builds(self, available_bytes: int) -> BuildsSample:
+        """What the builds here hold, and which get nowhere for lack of memory, where builds may use *available_bytes*
+        more."""
         builds = () if self.active_builds is None else self.active_builds.snapshot()
         used = await anyio.to_thread.run_sync(used_by, builds) if builds else {}
-        return self.read_watch.look(used, available_bytes, time.monotonic())
+        return self.read_watch.sample(used, available_bytes, time.monotonic())
 
     # ── What the store builds ─────────────────────────────────────────────
 

@@ -52,13 +52,15 @@ async def test_its_monitor_asks_for_the_builds_that_run_on_the_host(
             while client.active_builds is None or not client.active_builds.busy:
                 await anyio.sleep(0.05)
         assert client.monitor is not None
-        assert client.monitor.stuck_fn is not None
-        assert await client.monitor.stuck_fn(2**30) == {}
+        assert client.monitor.builds_fn is not None
+        sample = await client.monitor.builds_fn(2**30)
+        assert sample.stuck == {}
         assert len(client.read_watch._watches) == (0 if in_vm else 1)
         [running] = client.active_builds.snapshot()
         assert server.ctx.scheduler is not None
         [build] = server.ctx.scheduler.queue.building
         assert running.derivation == build.sample_name, "else the scheduler finds no build of a sample"
+        assert sample.held[build.sample_name] > 0
         tg.cancel_scope.cancel()
 
 
@@ -68,4 +70,4 @@ async def test_a_monitor_that_takes_over_asks_too(tmp_path: Path) -> None:
         client = store.daemon_client
         other = DummyResourceMonitor(client.pressure_settings, client.on_pressure_sample)
         client._replace_monitor(other)
-        assert other.stuck_fn == client.stuck_builds
+        assert other.builds_fn == client.sample_builds

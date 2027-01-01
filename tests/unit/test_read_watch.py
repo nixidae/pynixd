@@ -10,7 +10,7 @@ import pytest
 from pynixd.config import PressureSettings
 from pynixd.daemon_extensions.pynixd_host_health import HEALTH_JSON
 from pynixd.monitor import GenericResourcePoller
-from pynixd.psi import CgroupMemory, StuckBuild, SystemHealth
+from pynixd.psi import BuildsSample, CgroupMemory, StuckBuild, SystemHealth
 from pynixd.read_watch import PART_SECONDS, ReadWatch, Used, used_by
 from pynixd_store.active_builds import ActiveBuild
 
@@ -99,7 +99,8 @@ def _cgroup(path: Path) -> Path:
     path.mkdir()
     (path / "io.stat").write_text("8:0 rbytes=5 wbytes=70 rios=1\n8:16 rbytes=6 wbytes=0 rios=1\n")
     (path / "memory.current").write_text("100\n")
-    (path / "memory.stat").write_text("anon 60\nactive_file 10\ninactive_file 30\n")
+    stat = "anon 40\nfile 45\nshmem 5\nslab_reclaimable 15\nactive_file 10\ninactive_file 30\n"
+    (path / "memory.stat").write_text(stat)
     return path
 
 
@@ -112,7 +113,10 @@ def test_what_a_build_used_comes_from_its_cgroup(tmp_path: Path) -> None:
         ActiveBuild(1, 0, _cgroup(tmp_path / "vm"), 0, "vm.drv", in_vm=True),
     )
 
-    assert used_by(builds) == {here: ("a.drv", Used(11, 60)), tmp_path / "vm": ("vm.drv", Used(None, 60))}
+    used = used_by(builds)
+
+    assert used == {here: ("a.drv", Used(11, 60, 45)), tmp_path / "vm": ("vm.drv", Used(None, 60, 45))}
+    assert ReadWatch().sample(used, GIB, 0.0) == BuildsSample({"a.drv": 45, "vm.drv": 45}, {})
 
 
 def test_a_build_in_a_vm_counts_for_the_memory_alone() -> None:
@@ -124,33 +128,36 @@ def test_a_build_in_a_vm_counts_for_the_memory_alone() -> None:
 
 
 @pytest.mark.parametrize("fails", [False, True])
-async def test_a_sample_names_the_stuck_builds(*, fails: bool) -> None:
-    """And a sample goes out also when nobody can say which ones."""
+async def test_a_sample_names_the_builds(*, fails: bool) -> None:
+    """And a sample goes out also when nobody can say what they hold."""
     asked: list[int] = []
 
     async def none(path: str) -> str | None:
         del path
         return None
 
-    async def stuck(available: int) -> dict[str, StuckBuild]:
+    async def builds(available: int) -> BuildsSample:
         asked.append(available)
         if fails:
             raise OSError("gone")
-        return {"a.drv": StuckBuild(3, 2)}
+        return BuildsSample({"b.drv": 7}, {"a.drv": StuckBuild(3, 2)})
 
     heard: list[SystemHealth] = []
     monitor = GenericResourcePoller(PressureSettings(), heard.append, none)
-    monitor.stuck_fn = stuck
+    monitor.builds_fn = builds
     await monitor._publish_sample(SystemHealth(build_memory=CgroupMemory(limit_bytes=4 * GIB, available_bytes=GIB)))
 
     [health] = heard
     assert asked == [GIB]
     assert health.stuck == ({} if fails else {"a.drv": StuckBuild(3, 2)})
-    assert HEALTH_JSON.validate_json(HEALTH_JSON.dump_json(health)).stuck == health.stuck
+    assert health.held == ({} if fails else {"b.drv": 7})
+    got = HEALTH_JSON.validate_json(HEALTH_JSON.dump_json(health))
+    assert (got.stuck, got.held) == (health.stuck, health.held)
 
 
 def test_a_sample_from_another_release_is_read() -> None:
     sent = json.loads(HEALTH_JSON.dump_json(SystemHealth(load1=3.0)))
-    del sent["stuck"]
+    del sent["stuck"], sent["held"]
 
-    assert HEALTH_JSON.validate_json(json.dumps(sent)).stuck == {}
+    got = HEALTH_JSON.validate_json(json.dumps(sent))
+    assert (got.stuck, got.held) == ({}, {})

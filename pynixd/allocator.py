@@ -148,6 +148,10 @@ class Running(Protocol):
     def assigned_store_id(self) -> StoreId | None: ...
     @property
     def expected_peak_bytes(self) -> int | None: ...
+    @property
+    def sample_name(self) -> str: ...
+    @property
+    def only_sends(self) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -526,8 +530,8 @@ def disk_wait(
 
 
 def memory_room(store: Monitored, reserved_bytes: int) -> int | None:
-    """The memory the store's builds may use less what its running builds are expected to peak at; ``None`` when
-    unmeasured. The builds' cgroup bounds it (:attr:`SystemHealth.room`)."""
+    """The memory the store's builds may use less what its running builds may still grow by (:func:`reserved_memory`);
+    ``None`` when unmeasured. The builds' cgroup bounds it (:attr:`SystemHealth.room`)."""
     monitor = store.monitor
     meminfo = monitor.health.room if monitor is not None else None
     if meminfo is None:
@@ -535,12 +539,21 @@ def memory_room(store: Monitored, reserved_bytes: int) -> int | None:
     return meminfo.mem_available * 1024 - reserved_bytes
 
 
-def reserved_memory(builds: Iterable[Running]) -> dict[StoreId, int]:
-    """The expected peak bytes of the running builds, summed per store."""
+def reserved_memory(builds: Iterable[Running], stores: Mapping[StoreId, Monitored]) -> dict[StoreId, int]:
+    """What the running builds may still grow by, summed per store: the expected peak of each less what it holds.
+
+    What a build holds is missing from the store's available memory, and both are of one sample. A build that the sample
+    does not name counts with its whole peak. One that only sends its outputs holds nothing and needs nothing.
+    ``docs/design/reserved-memory.md``.
+    """
     reserved: dict[StoreId, int] = {}
     for build in builds:
-        if build.is_building and build.assigned_store_id is not None and build.expected_peak_bytes:
-            reserved[build.assigned_store_id] = reserved.get(build.assigned_store_id, 0) + build.expected_peak_bytes
+        on = build.assigned_store_id
+        if on is None or not build.is_building or build.only_sends or not build.expected_peak_bytes:
+            continue
+        monitor = store.monitor if (store := stores.get(on)) is not None else None
+        held = monitor.health.held.get(build.sample_name, 0) if monitor is not None else 0
+        reserved[on] = reserved.get(on, 0) + max(0, build.expected_peak_bytes - held)
     return reserved
 
 
@@ -660,6 +673,11 @@ def prefer_room[S: Candidate](
     )
 
 
+FREE_CORES_BYTES: Final = 256 * MIB
+"""A build gets each core that raises its expected peak by no more than this in all, whatever the room. At one core it took
+10 times as long, and held its memory as long. ``docs/design/reserved-memory.md``."""
+
+
 @dataclass(frozen=True)
 class CoreChoice:
     """The cores a build gets on its store, and the peak memory reserved for it there."""
@@ -677,14 +695,17 @@ def choose_cores(
     hard_ceiling: int | None,
     most_memory: int | None = None,
 ) -> CoreChoice:
-    """The most cores whose expected peak fits *room_bytes*, at most the store's, the client's and *hard_ceiling*.
+    """The most cores whose expected peak fits *room_bytes*, at most the store's, the client's and *hard_ceiling*. Never
+    fewer than :data:`FREE_CORES_BYTES` over its peak at 1 core gives: to take those away saves next to no memory.
 
     *hard_ceiling* is sent whatever the choice: a kill's, or the cores the store's Nix declares, which the client's
     ``cores`` would otherwise override on the builder. Without a model or a room, it alone. A build that fits at no
-    count gets 1 core: placement gave it the store with the most room. nixidae/nixidae#1558, #1568. With a model, more
+    count still starts: placement gave it the store with the most room. nixidae/nixidae#1558, #1568. With a model, more
     client cores than the store has are capped too: the memory is reserved for the store's. *most_memory* is the build's
     own limit: it never holds more, so more is neither its room nor reserved for it.
     """
+    if room_bytes is not None and model is not None:
+        room_bytes = max(room_bytes, model.peak(1) + FREE_CORES_BYTES)
     room_bytes = at_most(room_bytes, most_memory) if room_bytes is not None else most_memory
     ceiling = min((c for c in (store_cores, client_cores, hard_ceiling) if c), default=None)
     if model is None:

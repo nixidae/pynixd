@@ -191,6 +191,16 @@ class CgroupMemory:
     """The build cgroup's own ``io.pressure``."""
 
 
+@dataclass
+class BuildsSample:
+    """What a store sees of the builds that run on it, by the name of their derivation with its hash."""
+
+    held: dict[str, int]
+    """As :attr:`SystemHealth.held`."""
+    stuck: dict[str, StuckBuild]
+    """As :attr:`SystemHealth.stuck`."""
+
+
 @dataclass(frozen=True)
 class StuckBuild:
     """A build that reads its own files from the disk again and again (:mod:`pynixd.read_watch`)."""
@@ -225,6 +235,9 @@ class SystemHealth:
     stuck: dict[str, StuckBuild] = field(default_factory=dict)
     """The builds here that get nowhere for lack of memory, by the name of their derivation with its hash
     (:mod:`pynixd.read_watch`)."""
+    held: dict[str, int] = field(default_factory=dict)
+    """The bytes that each build here holds, and so are missing from :attr:`room`, by the name of its derivation with its
+    hash. An older pynixd names none."""
     leaving: bool = False
     """The host's pynixd stops once its builds end: a pynixd controller gives it no new one (:meth:`Server.leave`)."""
     housekeeping: HousekeepingState | None = None

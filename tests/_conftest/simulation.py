@@ -74,6 +74,8 @@ class Work:
     arrives: float = 0.0
     client: int = 1
     peak_bytes: int = 100 * MIB
+    grows_after: float = 0.0
+    """The seconds after its start in which it holds nothing yet. Then it holds its peak until its end."""
     expected_seconds: float | None = None
     """What the history expects; ``None`` with :attr:`known`: what the build does."""
     known: bool = True
@@ -249,8 +251,16 @@ class Simulation:
 
     @property
     def free_bytes(self) -> int:
-        held = sum(self._work[build.build_id].peak_bytes for build in self._running_on(LOCAL_STORE_ID))
+        held = sum(self._holds(build) for build in self._running_on(LOCAL_STORE_ID))
         return self.machine.memory_bytes - self.machine.others_bytes - held
+
+    def _holds(self, build: QueuedBuild) -> int:
+        work = self._work[build.build_id]
+        grown = build.started_at is not None and self.now >= build.started_at + work.grows_after
+        return work.peak_bytes if grown else 0
+
+    async def _note_free(self) -> None:
+        self.lowest_free_bytes = min(self.lowest_free_bytes, self.free_bytes)
 
     def _running_on(self, store_id: StoreId | None) -> list[QueuedBuild]:
         return [build for build in self.queue.building if build.assigned_store_id == store_id]
@@ -311,7 +321,7 @@ class Simulation:
         ran.store = build.assigned_store_id
         ran.beside = len(self._running_on(ran.store)) - 1
         ran.limit = self.limit.limit
-        self.lowest_free_bytes = min(self.lowest_free_bytes, self.free_bytes)
+        self._at(self.elapsed + work.grows_after, self._note_free)
         scope = build.worker
         if scope is None:
             raise RuntimeError("the placer started a build with no worker")
@@ -341,6 +351,7 @@ class Simulation:
             ),
             meminfo=MemInfo(mem_total=self.machine.memory_bytes // 1024, mem_available=max(0, self.free_bytes) // 1024),
             cores=float(self.machine.cores),
+            held={build.sample_name: self._holds(build) for build in self._running_on(LOCAL_STORE_ID)},
             # Its default holds the real clock, taken when the class was made.
             timestamp=self.now,
         )

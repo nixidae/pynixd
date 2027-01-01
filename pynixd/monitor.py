@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from pynixd_store.background import Background
 
     from .config import PressureSettings
-    from .psi import StuckBuild
+    from .psi import BuildsSample
 
 log = structlog.get_logger(__name__)
 
@@ -95,8 +95,9 @@ class ResourceMonitor(ABC):
         nixidae/nixidae#1013."""
         self.build_memory_fn: Callable[[], Awaitable[CgroupMemory | None]] | None = None
         """Samples the cgroup the store's builds run in; the store sets it when it knows one."""
-        self.stuck_fn: Callable[[int], Awaitable[dict[str, StuckBuild]]] | None = None
-        """The builds of the store that get nowhere, given the bytes that builds may still use; the store sets it."""
+        self.builds_fn: Callable[[int], Awaitable[BuildsSample]] | None = None
+        """What the builds of the store hold, and which get nowhere, given the bytes that builds may still use; the store
+        sets it."""
 
     @property
     def interval(self) -> float:
@@ -131,11 +132,12 @@ class ResourceMonitor(ABC):
                 health.build_memory = await self.build_memory_fn()
             except Exception:
                 log.warning("build_memory_sample_failed", exc_info=True)
-        if self.stuck_fn is not None and (room := health.room) is not None:
+        if self.builds_fn is not None and (room := health.room) is not None:
             try:
-                health.stuck = await self.stuck_fn(room.mem_available * 1024)
+                builds = await self.builds_fn(room.mem_available * 1024)
+                health.held, health.stuck = builds.held, builds.stuck
             except Exception:
-                log.warning("stuck_builds_sample_failed", exc_info=True)
+                log.warning("builds_sample_failed", exc_info=True)
         self._publish(health)
 
     def _publish(self, health: SystemHealth, *, silent: bool = False) -> None:

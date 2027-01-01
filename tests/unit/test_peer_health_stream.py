@@ -19,7 +19,15 @@ from pynixd.config import PressureSettings
 from pynixd.daemon_extensions.pynixd_host_health import HEALTH_JSON, PynixdHostHealthStreamRequest
 from pynixd.handlers.pynixd_host_health import PynixdHostHealthStreamHandler
 from pynixd.monitor import PeerHealthMonitor, local_disk
-from pynixd.psi import CgroupMemory, DiskSpace, HousekeepingState, PsiMetric, StuckBuild, SystemHealth
+from pynixd.psi import (
+    BuildsSample,
+    CgroupMemory,
+    DiskSpace,
+    HousekeepingState,
+    PsiMetric,
+    StuckBuild,
+    SystemHealth,
+)
 from pynixd.serde import LogNext
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
@@ -70,14 +78,16 @@ CAPPED = CgroupMemory(limit_bytes=20 * 1024**3, available_bytes=0, pressure=PsiM
 
 STUCK = {"webkitgtk.drv": StuckBuild(400 * 1024**3, 4 * 1024**3)}
 
+HELD = {"webkitgtk.drv": 3 * 1024**3}
+
 
 async def _capped() -> CgroupMemory:
     return CAPPED
 
 
-async def _stuck(available_bytes: int) -> dict[str, StuckBuild]:
+async def _builds(available_bytes: int) -> BuildsSample:
     assert available_bytes == CAPPED.available_bytes
-    return STUCK
+    return BuildsSample(HELD, STUCK)
 
 
 def _local(monitor: Any, tmp_path: Path) -> Any:
@@ -87,7 +97,7 @@ def _local(monitor: Any, tmp_path: Path) -> Any:
         pressure_settings=PressureSettings(),
         disk_sampler=lambda: local_disk(tmp_path, lambda: FLOOR),
         build_memory_sampler=lambda: _capped,
-        stuck_builds=_stuck,
+        sample_builds=_builds,
     )
     return SimpleNamespace(daemon_client=client)
 
@@ -215,6 +225,7 @@ async def test_the_peer_samples_itself_when_its_monitor_cannot_serve(tmp_path: P
     assert client.samples[0].disk.floor_bytes == FLOOR, "the controller must learn the peer's min-free"
     assert client.samples[0].build_memory == CAPPED, "the controller must learn the room under the peer's cap"
     assert client.samples[0].stuck == STUCK, "the controller must learn which builds get nowhere (nixidae/nixidae#2502)"
+    assert client.samples[0].held == HELD, "and what each holds (nixidae/nixidae#2516)"
     assert local.daemon_client.sample_listeners == set()
 
 

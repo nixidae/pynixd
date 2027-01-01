@@ -41,7 +41,7 @@ from . import cgroup
 from .steer import IDLE_SECONDS, busy, steer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
 MEMINFO: Final = Path("/proc/meminfo")
 MIB: Final = 1024 * 1024
@@ -109,9 +109,14 @@ def builds_limit(
     return max(0, builds.kept + room)
 
 
+def held_by(current: int, stat: Mapping[str, int]) -> Held:
+    """From a cgroup's ``memory.current`` and the fields of its ``memory.stat``."""
+    return Held(current, stat["active_file"] + stat["inactive_file"])
+
+
 def held(path: Path) -> Held:
     stat = cgroup.fields((path / "memory.stat").read_text())
-    return Held(int((path / "memory.current").read_text()), stat["active_file"] + stat["inactive_file"])
+    return held_by(int((path / "memory.current").read_text()), stat)
 
 
 def meminfo_bytes(meminfo: str, name: str) -> int:

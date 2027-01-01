@@ -917,7 +917,7 @@ class Placer[S: PlacedStore]:
         """
         waiting_slot: list[QueuedBuild] = []
         assigned_this_pass: dict[StoreId, int] = {}
-        reserved = reserved_memory(self.queue.by_id.values())
+        reserved = reserved_memory(self.queue.by_id.values(), self.stores())
         self._lane_in_use = {
             store.store_id
             for build in schedulable
@@ -1643,7 +1643,7 @@ class Placer[S: PlacedStore]:
         others, now = self.queue.by_id.values(), time.monotonic()
         if self.handoff() is not None or any(b.waits_for_room(now) for b in others):
             return False
-        reserved = reserved_memory(others)
+        reserved = reserved_memory(others, self.stores())
         for other in self.queue.building:
             # What a build that memory ended before will hold shows in the figures of its store only after a while.
             if other.started_at is not None and now >= other.started_at + ROOM_WAIT:

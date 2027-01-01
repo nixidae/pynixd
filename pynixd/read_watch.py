@@ -10,10 +10,10 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from pynixd_store.builder.cgroup import io_bytes
-from pynixd_store.builder.memory_floor import held
+from pynixd_store.builder.cgroup import fields, io_bytes
+from pynixd_store.builder.memory_floor import held_by
 
-from .psi import StuckBuild
+from .psi import BuildsSample, StuckBuild, reclaimable_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -37,6 +37,9 @@ class Used:
     read_bytes: int | None
     """``None`` for a build in a VM: its guest drops and reads files below a limit of its own."""
     kept_bytes: int
+    held_bytes: int = 0
+    """What is missing from the memory that the kernel calls available: less than :attr:`kept_bytes` by the slab that it
+    takes back."""
 
 
 def used_by(builds: Iterable[ActiveBuild]) -> dict[Path, tuple[str, Used]]:
@@ -47,7 +50,10 @@ def used_by(builds: Iterable[ActiveBuild]) -> dict[Path, tuple[str, Used]]:
             # The build may have ended since: an open file of a removed cgroup answers ENODEV.
             with contextlib.suppress(OSError):
                 read, _written = io_bytes((build.cgroup / "io.stat").read_text())
-                used[build.cgroup] = build.derivation, Used(None if build.in_vm else read, held(build.cgroup).kept)
+                current = int((build.cgroup / "memory.current").read_text())
+                stat = fields((build.cgroup / "memory.stat").read_text())
+                kept, missing = held_by(current, stat).kept, max(0, current - reclaimable_bytes(stat))
+                used[build.cgroup] = build.derivation, Used(None if build.in_vm else read, kept, missing)
     return used
 
 
@@ -88,6 +94,12 @@ class ReadWatch:
 
     def __init__(self) -> None:
         self._watches: dict[Path, _Watch] = {}
+
+    def sample(self, used: Mapping[Path, tuple[str, Used]], available_bytes: int, now: float) -> BuildsSample:
+        """What the builds of *used* hold, and :meth:`look`."""
+        return BuildsSample(
+            {name: one.held_bytes for name, one in used.values()}, self.look(used, available_bytes, now)
+        )
 
     def look(self, used: Mapping[Path, tuple[str, Used]], available_bytes: int, now: float) -> dict[str, StuckBuild]:
         """The builds of *used* that get nowhere, by derivation. The builds here may use *available_bytes* more.
