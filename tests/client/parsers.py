@@ -8,6 +8,7 @@ deletes or replaces characters drawn from `TRICKY`.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import string
@@ -279,18 +280,68 @@ NO_DASH = "can't name a store path because the hash part is not followed by a '-
 _BASE_NAME = re.compile(r"store path basename|illegal base-32 character|can't name a store path|too short to be")
 
 
+def _build_trace_refusal(signature: str) -> str:
+    """What this lane's Nix says to a build-trace entry with *signature*, and nothing when it reads it."""
+    try:
+        huggorm.parse_build_trace_value(json.dumps({"outPath": f"{'0' * 32}-x", "signatures": [signature]}))
+    except NixError as error:
+        return text_of(error)
+    return ""
+
+
+CHECKS_KEY_NAMES = _build_trace_refusal("a b:AA==") != ""
+"""Whether this lane's Nix refuses a key name with a space or a control character, as pynixd does. Nix up to 2.36
+takes any name (the NIX-DEFECT of `check_key_name`)."""
+
+
+def reads_the_key_name(ours: str) -> bool:
+    """Whether pynixd stopped, with *ours*, at a key name that this lane's Nix reads. That Nix accepts the value or
+    refuses a later part, so the two verdicts say nothing about each other."""
+    return not CHECKS_KEY_NAMES and ours.startswith("invalid key name")
+
+
+def _names_a_path_as_spelled() -> bool:
+    try:
+        huggorm.Store("dummy://").parse_store_path("x")
+    except NixError as error:
+        return "is not in the Nix store" in text_of(error)
+    raise AssertionError("Nix accepted the store path 'x'")
+
+
+NAMES_A_PATH_AS_SPELLED = _names_a_path_as_spelled()
+"""Whether this lane's Nix names a path outside the store as the client spelled it, a relative one too: Determinate."""
+
+# What `parse_colon_base64` says of a signature with no usable key name or data.
+#   matches: signature with key name 'k' has no base64-encoded data after the ':'
+#   rejects: key has an empty key name
+_SIGNATURE_FAULT = re.compile(
+    r"signature (?:is missing a key name|has an empty key name|with key name '.*' has ).*", re.DOTALL
+)
 _BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
 _NOT_IN_STORE = re.compile(r'path "(.*)" is not in the Nix store', re.DOTALL)
+
+
+def _refuses_a_signature(ours: str) -> bool:
+    return _SIGNATURE_FAULT.fullmatch(ours) is not None or ours.startswith(
+        ("invalid key name", "invalid character in Base64 string")
+    )
 
 
 def as_nix_words(ours: str, theirs: str) -> str:
     """*ours* as this lane's Nix words it. The NIX-DEFECT of `decode_base64` (Lillecarl/nix#441): Nix names the
     colour code's first byte, and not the character it refuses.
 
-    Determinate 2.35 names a path outside the store as the client spelled it, a relative one too. Every other lane
-    names what `canonPath` makes of it, or says that it is not absolute, as pynixd does. So the words are equal when
-    they are pynixd's about the path Determinate names."""
-    named = None if MASTER_WORDS else _NOT_IN_STORE.fullmatch(theirs)
+    `NAMES_A_PATH_AS_SPELLED`: every other lane names what `canonPath` makes of the path, or says that it is not
+    absolute, as pynixd does. So the words are equal when they are pynixd's about the path that lane names.
+
+    Nix up to 2.36 has one sentence for each fault of a signature that master, and pynixd, name apart."""
+    if theirs == "signature is corrupt" and _SIGNATURE_FAULT.fullmatch(ours):
+        return theirs
+    if theirs in {"EOF", "string is too long"} and CHECKS_KEY_NAMES and _refuses_a_signature(ours):
+        # Master reads each signature off the wire before it looks at the first one, and one of them cannot be read.
+        # pynixd names the bad one that came before it.
+        return theirs
+    named = _NOT_IN_STORE.fullmatch(theirs) if NAMES_A_PATH_AS_SPELLED else None
     if named is not None and ("refused", ours) == _wire_verdict(lambda: StorePath.in_store(named[1], STORE)):
         return theirs
     return _BASE64_CHAR.sub("\\1\x1b", ours) if "Base64 string: '\x1b'" in theirs else ours

@@ -12,7 +12,6 @@ depend on it.
 from __future__ import annotations
 
 import base64
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -35,9 +34,11 @@ from tests.client.parsers import (
     TOO_BIG,
     Give,
     Lengths,
+    as_nix_words,
     enc,
     frame,
     master_only_wire_refusal,
+    reads_the_key_name,
     text_of,
     words_compare,
 )
@@ -216,9 +217,6 @@ def pynixd(case: Case) -> Read | Refusal:
     )
 
 
-_BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
-
-
 def compare(case: Case) -> None:
     ours = pynixd(case)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
@@ -231,13 +229,13 @@ def compare(case: Case) -> None:
         # The NIX-DEFECT of `check_base`: Nix 2.34 reads a hash with no `-` after it, and reads on past where pynixd
         # stopped, so neither guard above holds for what it reads next. Nix is not asked.
         return
+    if isinstance(ours, Refusal) and reads_the_key_name(ours.why):
+        return
     theirs = nix(case)
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
         if words_compare(theirs.why):
-            # The NIX-DEFECT of `decode_base64` (Lillecarl/nix#441): Nix names the colour code's first byte.
-            mine = _BASE64_CHAR.sub("\\1\x1b", ours.why) if "Base64 string: '\x1b'" in theirs.why else ours.why
-            assert mine == theirs.why
+            assert as_nix_words(ours.why, theirs.why) == theirs.why
         return
     assert ours == theirs
 
@@ -266,6 +264,7 @@ V38 = (1 << 8) | 38
         Case(_info(ca="fixed:git:sha1:" + "1" * 32), V38, frozenset()),
         Case(_info(ca="fixed:git:sha1:" + "1" * 32), V38, frozenset({"git-hashing"})),
         Case(_info(sigs=("k",)), V38, frozenset()),
+        Case(_info(sigs=("", SIG))[:-96], V38, frozenset()),  # master reads on to the cut, pynixd does not
         Case(_info(time=1 << 63), V38, frozenset()),
         Case(_info(ultimate=2), V38, frozenset()),
         Case(_info()[:-8], V38, frozenset()),

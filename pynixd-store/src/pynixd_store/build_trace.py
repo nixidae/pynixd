@@ -13,6 +13,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from nix_daemon_protocol.signature import check_key_name
 from nix_daemon_protocol.store_path import check_base
 
 from .content_address import parse_any_prefixed
@@ -108,12 +109,13 @@ def _value_at(obj: dict[str, Any], key: str) -> object:
 
 
 def _signature(value: object) -> str:
-    """``adl_serializer<Signature>::from_json`` (``local-keys.cc:187`` of 2.35): ``Signature::parse`` of a string, or an
-    object of ``keyName`` and a Base64 ``sig``."""
+    """``adl_serializer<NamedSignatures>::from_json`` of Nix master (``named-key.cc:283``): ``Signature::parse`` of a
+    string, or an object of ``keyName`` and a Base64 ``sig``. The NIX-DEFECT of :func:`check_key_name` is here too."""
     if isinstance(value, str):
         return parse_signature(value)
     obj = _get_object(value)
     name = _get_string(_value_at(obj, "keyName"))
+    check_key_name(name)
     raw = decode_base64(_get_string(_value_at(obj, "sig")))
     return f"{name}:{base64.b64encode(raw).decode()}"
 

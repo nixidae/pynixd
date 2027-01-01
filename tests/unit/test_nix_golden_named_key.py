@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import base64
+import json
+import re
 
 import pytest
 from hypothesis import given, strategies as st
 
 from nix_daemon_protocol.signature import Signature, check_key_name, parse_signature
+from pynixd_store.build_trace import parse_build_trace_value
+from pynixd_store.hintfmt import magenta
 from pynixd_store.signing import PublicKey, SecretKey, verified
 from tests._conftest.nix_golden import unaccounted, unit_test_data
 
@@ -95,6 +99,29 @@ def test_keys_and_signatures_are_checked() -> None:
         Signature(parse_signature(f"a b:{ENCODED}"))
     with pytest.raises(ValueError, match="invalid key name"):
         PublicKey.parse(f"a\tb:{base64.b64encode(bytes(32)).decode()}")
+    for name in ("a b", "a:b", ""):
+        with pytest.raises(ValueError, match="invalid key name"):
+            parse_build_trace_value(
+                json.dumps({"outPath": f"{'0' * 32}-x", "signatures": [{"keyName": name, "sig": ENCODED}]})
+            )
+
+
+@pytest.mark.parametrize(
+    ("given", "why"),
+    [
+        ("k", "is missing a key name (expected `<key-name>:<Base64>`)"),
+        ("", "is missing a key name (expected `<key-name>:<Base64>`)"),
+        (":AAAA", "has an empty key name"),
+        ("k:", f"with key name '{magenta('k')}' has no base64-encoded data after the ':'"),
+        ("k:=", f"with key name '{magenta('k')}' has data after the ':' that, once base64 decoded, is empty"),
+    ],
+)
+def test_each_fault_has_the_words_of_nix(given: str, why: str) -> None:
+    """``parseColonBase64`` (`named-key.cc:47`): the kind has no colour, and the name has."""
+    with pytest.raises(ValueError, match=f"^signature {re.escape(why)}$"):
+        parse_signature(given)
+    with pytest.raises(ValueError, match=f"^key {re.escape(why)}$"):
+        PublicKey.parse(given)
 
 
 def test_a_key_verifies_only_under_its_name() -> None:

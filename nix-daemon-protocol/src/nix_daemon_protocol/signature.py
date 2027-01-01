@@ -72,14 +72,20 @@ def check_key_name(name: str) -> None:
 
 
 def parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
-    """``parseColonBase64`` at ``local-keys.cc:21``, and :func:`check_key_name`."""
+    """``parseColonBase64`` of Nix master (``named-key.cc:47``), in its words. Nix up to 2.36 says only that *kind* is corrupt."""
     name, sep, data = text.partition(":")
-    if not sep or not name:
-        raise ValueError(f"{magenta(kind)} is corrupt")
+    if not sep:
+        raise ValueError(f"{kind} is missing a key name (expected `<key-name>:<Base64>`)")
+    if not name:
+        raise ValueError(f"{kind} has an empty key name")
     check_key_name(name)
+    if not data:
+        raise ValueError(f"{kind} with key name '{magenta(name)}' has no base64-encoded data after the ':'")
     raw = decode_base64(data)
     if not raw:
-        raise ValueError(f"{magenta(kind)} is corrupt")
+        raise ValueError(
+            f"{kind} with key name '{magenta(name)}' has data after the ':' that, once base64 decoded, is empty"
+        )
     return name, raw
 
 

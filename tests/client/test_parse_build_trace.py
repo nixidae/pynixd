@@ -33,8 +33,10 @@ from tests.client.parsers import (
     STANDARD,
     Accepted,
     Refused,
+    as_nix_words,
     base_skips_the_dash,
     mutated,
+    reads_the_key_name,
     text_of,
 )
 
@@ -112,8 +114,6 @@ READS_SIGNATURE_OBJECTS = _reads_signature_objects()
 """Whether this lane's Nix reads a signature written as an object, as pynixd does. Nix 2.34 reads a string only
 (`local-keys.cc:184` of 2.34)."""
 
-_BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
-
 
 def nix(text: str) -> Accepted[Parts] | Refused:
     try:
@@ -167,8 +167,7 @@ def _lane_reads_less[T](ours: Accepted[T] | Refused, theirs: Accepted[T] | Refus
 def _words(ours: Refused, theirs: Refused, text: str) -> tuple[str, str]:
     """Both refusals' words, as far as this lane compares them: not for what nlohmann refuses, nor for a base name
     on a Nix without master's words (`MASTER_WORDS`), nor beside a signature object on a Nix that refuses one at a
-    field pynixd reads. Nix names a bad Base64 character as the ESC of its colour (the
-    NIX-DEFECT of `decode_base64`), so pynixd's character is named the same way here."""
+    field pynixd reads. `as_nix_words` holds the other differences."""
     if JSON in {ours.why, theirs.why} or theirs.why == NOT_TEXT:
         return "", ""
     if not READS_SIGNATURE_OBJECTS and _signature_non_strings(text):
@@ -179,14 +178,26 @@ def _words(ours: Refused, theirs: Refused, text: str) -> tuple[str, str]:
     if isinstance(out_path, str) and base_skips_the_dash(out_path):
         # This lane's Nix reads the base name, so it refuses a later field.
         return "", ""
-    if "Base64 string: '\x1b'" in theirs.why:
-        return _BASE64_CHAR.sub("\\1\x1b", ours.why), theirs.why
-    return ours.why, theirs.why
+    return _by_value(as_nix_words(ours.why, theirs.why)), _by_value(theirs.why)
+
+
+# A JSON number with an exponent, as a refusal prints the whole value.
+#   matches: 2.2237759117457438e+25
+#   rejects: 222377591
+_EXPONENT = re.compile(r"\d(?:\.\d+)?e[+-]\d+")
+
+
+def _by_value(words: str) -> str:
+    """*words* with each such number as Python prints it. nlohmann's last digit can be another one of the same number:
+    it prints 22237759117457435352104961 as `2.2237759117457438e+25`, and Python as `2.2237759117457437e+25`."""
+    return _EXPONENT.sub(lambda found: repr(float(found[0])), words)
 
 
 def compare(text: str) -> None:
     ours, theirs = pynixd(text), nix(text)
     if ours != theirs and _lane_reads_less(ours, theirs, text):
+        return
+    if isinstance(ours, Refused) and reads_the_key_name(ours.why):
         return
     assert ours == theirs
     if isinstance(ours, Refused) and isinstance(theirs, Refused):
@@ -198,6 +209,8 @@ def compare(text: str) -> None:
 @given(text=texts)
 @example(text=json.dumps({"outPath": f"{'0' * 32}-x"}) + "\0junk")  # nlohmann ends the input at a NUL
 @example(text='{"outPath": "\0"}')
+@example(text=json.dumps({"outPath": f"{'0' * 32}-x", "signatures": [{"keyName": "", "sig": "AA=="}]}))
+@example(text=json.dumps({"outPath": f"{'0' * 32}-x", "signatures": [{"keyName": "a b", "sig": "*"}]}))
 def test_a_build_trace_value_reads_the_same_sample(text: str) -> None:
     compare(text)
 
@@ -309,6 +322,8 @@ def compare_entry(text: str) -> None:
     ours, theirs = pynixd_entry(text), nix_entry(text)
     if ours != theirs and _lane_reads_less(ours, theirs, text):
         return
+    if isinstance(ours, Refused) and reads_the_key_name(ours.why):
+        return
     assert ours == theirs
     if isinstance(ours, Refused) and isinstance(theirs, Refused):
         mine, other = _words(ours, theirs, text)
@@ -318,6 +333,7 @@ def compare_entry(text: str) -> None:
 @by_hash
 @STANDARD
 @given(text=entry_texts)
+@example(text='{"id": 5, "outPath": 22237759117457435352104961}')
 def test_a_realisation_reads_the_same_sample(text: str) -> None:
     compare_entry(text)
 

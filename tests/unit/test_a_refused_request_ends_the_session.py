@@ -51,7 +51,7 @@ async def _handle(handler: Any, body: bytes) -> None:
     [
         (AddToStoreNarHandler, _add_to_store_nar("nope"), "has wrong length for hash algorithm"),
         (AddToStoreNarHandler, _add_to_store_nar("0" * 64).replace(b"/nix/store/a", b"/nix/store/e", 1), "base-32"),
-        (AddSignaturesHandler, _add_signatures("k"), "is corrupt"),
+        (AddSignaturesHandler, _add_signatures("k"), "is missing a key name"),
     ],
     ids=["nar hash", "store path", "signature"],
 )

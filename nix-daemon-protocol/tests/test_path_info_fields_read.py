@@ -70,7 +70,7 @@ async def test_the_largest_numbers_that_fit_are_read() -> None:
 @pytest.mark.usefixtures("codec")
 @pytest.mark.parametrize("sig", ["k", "k:", ":AAAA", "k:@@@@", "k:="])
 async def test_a_signature_nix_cannot_parse_is_refused(sig: str) -> None:
-    with pytest.raises(ValueError, match=r"corrupt|Base64") as refused:
+    with pytest.raises(ValueError, match=r"key name|Base64") as refused:
         await _read(_path_info(sigs=(sig,)))
     assert "signature" in str(refused.value) or "Base64" in str(refused.value)
 

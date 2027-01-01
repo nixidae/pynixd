@@ -108,8 +108,7 @@ def test_a_secret_key_file_gives_its_public_half(tmp_path: Path) -> None:
 def test_a_bad_public_key_is_refused() -> None:
     with pytest.raises(ValueError, match="public key is not valid"):
         PublicKey.parse("test-1:AAAA")
-    # `FormatError("%s is corrupt", typeName)` (`local-keys.cc:25`): `HintFmt` colours the argument.
-    with pytest.raises(ValueError, match=re.escape(f"{magenta('key')} is corrupt")):
+    with pytest.raises(ValueError, match="key is missing a key name"):
         PublicKey.parse("no-colon")
 
 

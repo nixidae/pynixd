@@ -86,6 +86,7 @@ from tests.client.parsers import (
     every_lane,
     frame,
     master_only_wire_refusal,
+    reads_the_key_name,
     skips_the_dash,
     text_of,
     words_compare,
@@ -703,6 +704,8 @@ def test_a_set_options_reads_the_same_sample(case: Case) -> None:
 def _same_verdict(ours: Read | Refusal, theirs: Read | Refusal) -> None:
     if isinstance(ours, Refusal) and ours.master_only:
         # This lane reads a store path off the wire as Nix before 2.37 did, so its verdict is not pynixd's.
+        return
+    if isinstance(ours, Refusal) and reads_the_key_name(ours.why):
         return
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):

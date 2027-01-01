@@ -41,7 +41,7 @@ class TestSecretKeyParse:
             SecretKey._parse("bad:" + base64.b64encode(raw).decode())
 
     def test_parse_empty_key(self) -> None:
-        with pytest.raises(ValueError, match="is corrupt"):
+        with pytest.raises(ValueError, match="has no base64-encoded data after the"):
             SecretKey._parse("empty:")
 
     def test_public_key_derivation(self) -> None:

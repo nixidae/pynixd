@@ -32,6 +32,7 @@ from tests.client.parsers import (
     as_nix_words,
     base_skips_the_dash,
     mutated,
+    reads_the_key_name,
     skips_the_dash,
     text_of,
 )
@@ -221,6 +222,8 @@ def compare(store: huggorm.Store, text: str) -> None:
     # 2.34's `canonPath` asserts a non-empty path: an empty `StorePath:` would end the test run.
     assume(not (EMPTY_PATH_ABORTS and _EMPTY_STORE_PATH.search(text)))
     ours, theirs = pynixd(text), nix(store, text)
+    if isinstance(ours, Refused) and reads_the_key_name(ours.why):
+        return
     if (
         isinstance(ours, Refused)
         and isinstance(theirs, Accepted)
