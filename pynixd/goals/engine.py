@@ -154,7 +154,6 @@ class GoalEngine:
         self._lock = anyio.Lock()
         self._goals: dict[Any, Goal[Any]] = {}
         self._background: session.SharedGroup | None = None
-        self.substitution_import_limiter = anyio.Semaphore(4)
         self._contents: dict[str, bool] = {}
         """``Worker::pathContentsGoodCache`` (``worker.cc:556``): a path's contents are checked once per request."""
         self._rules: dict[Rule, RequestRule] = {}
