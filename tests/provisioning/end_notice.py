@@ -23,8 +23,10 @@ async def test(vms: Machines) -> None:
     cloud, controller = vms.cloud, vms.controller
     assert cloud is not None
     held = feature_expression(vms.settings, "notice-held", "echo held > $out")
-    # One slot: it runs after `held`, and `last` waits for both.
-    slow = feature_expression(vms.settings, "notice-slow", "${bb}/bin/sleep 20; echo slow > $out")
+    # It needs `held`, so `held` is built once it runs: of two builds that are ready, either one may take the slot first.
+    slow = feature_expression(
+        vms.settings, "notice-slow", "read -r a < $held; ${bb}/bin/sleep 20; echo slow > $out", extra="inherit held;"
+    )
     names = " ".join(f"{name} = {text};" for name, text in (("held", held), ("slow", slow)))
     last = feature_expression(
         vms.settings,
