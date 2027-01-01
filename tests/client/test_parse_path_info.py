@@ -265,6 +265,7 @@ V38 = (1 << 8) | 38
         Case(_info(ca="fixed:git:sha1:" + "1" * 32), V38, frozenset({"git-hashing"})),
         Case(_info(sigs=("k",)), V38, frozenset()),
         Case(_info(sigs=("", SIG))[:-96], V38, frozenset()),  # master reads on to the cut, pynixd does not
+        Case(_info(sigs=("", "k"))[:-9] + b"\x01" + bytes(8), V38, frozenset()),  # the same, to the padding of "k"
         Case(_info(time=1 << 63), V38, frozenset()),
         Case(_info(ultimate=2), V38, frozenset()),
         Case(_info()[:-8], V38, frozenset()),

@@ -337,7 +337,7 @@ def as_nix_words(ours: str, theirs: str) -> str:
     Nix up to 2.36 has one sentence for each fault of a signature that master, and pynixd, name apart."""
     if theirs == "signature is corrupt" and _SIGNATURE_FAULT.fullmatch(ours):
         return theirs
-    if theirs in {"EOF", "string is too long"} and CHECKS_KEY_NAMES and _refuses_a_signature(ours):
+    if theirs in {"EOF", "string is too long", "non-zero padding"} and CHECKS_KEY_NAMES and _refuses_a_signature(ours):
         # Master reads each signature off the wire before it looks at the first one, and one of them cannot be read.
         # pynixd names the bad one that came before it.
         return theirs
