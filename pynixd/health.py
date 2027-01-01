@@ -190,8 +190,9 @@ class StallWatchdog:
     **A collection also becomes a trace span**, so that it lines up with the builds and operations it stopped
     (nixidae/nixidae#2169). :meth:`_on_gc` only notes the times; :meth:`_report_collections` does the rest on this thread.
 
-    **A stack does not say why a thread stands still.** On a busy machine the loop's thread was at another
-    harmless line in each of 21 dumps (nixidae/nixidae#2511). So the dump also says how much of the time the thread
+    **A stack does not say why a thread stands still.** CPython runs a collection, and gives up the GIL, between two
+    instructions. So this thread first sees the loop's thread at the line after the stall: 14 of 21 dumps named a harmless
+    line, in the same second as a full collection (nixidae/nixidae#2511). So the dump also says how much of the time the thread
     ran, and how much it waited for a CPU or for the disk. What is left is a wait for the GIL or a lock.
 
     One dump per stall, not one per check, or a ten-minute stall writes

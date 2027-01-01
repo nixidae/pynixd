@@ -216,6 +216,10 @@ In the last 3.1s the loop's thread ran for 0.1s, waited 2.6s for a free CPU and 
 - It waited for the disk, or read pages back: the machine is short of memory, and a part of pynixd was swapped out or dropped.
 - None of these: another thread held Python's lock, or the call in the stack waits.
 
+Look for a line `garbage collection of generation 2 took` with the same time. Python's own memory collection then was the
+stall, and the stack only names the line where the thread went on after it. A collection takes seconds when a part of
+pynixd's memory is in swap.
+
 The time for the disk is unknown unless the kernel counts it (`kernel.task_delayacct = 1`).
 
 ## Time after the build
