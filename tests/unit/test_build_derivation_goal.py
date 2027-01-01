@@ -187,7 +187,9 @@ async def test_the_inputs_that_a_build_lost_are_in_its_result() -> None:
     scheduler = FakeScheduler()
     lost = frozenset({StorePath(path=OUTPUT_PATH)})
     goal = BuildDerivationGoal(cast("GoalEngine", FakeEngine(scheduler)), _request())
-    queued = SimpleNamespace(request=goal.request, options=None, limits=None, held_outputs={}, lost_inputs=lost)
+    queued = SimpleNamespace(
+        request=goal.request, options=None, limits=None, held_outputs={}, lost_inputs=lost, goes_on_for=frozenset()
+    )
     scheduler.queue.by_id[BuildId(1)] = queued
 
     async with goals_running(goal.engine):

@@ -14,7 +14,7 @@ from pynixd_store.store_path import StorePath
 from .. import metrics
 from ..build_result import result_succeeded
 from ..exceptions import DelegationLoopError
-from ..limits import what_ended
+from ..limits import BUILDS_AGAIN, timeout_of, what_ended
 from ..reach import RouteSource
 from ..routes import RouteResult
 from ..serde import (
@@ -56,15 +56,6 @@ _LOST_MACHINE_RECHECK_S = 0.1
 """The shortest pause between two looks at a build whose wait for a machine is nearly over."""
 
 
-def _timeout_of(options: SetOptionsRequest) -> int:
-    """``timeout`` reaches the daemon as an override; Nix also reads ``build-timeout``."""
-    raw = options.overrides.get("timeout", options.overrides.get("build-timeout", "0"))
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return 0
-
-
 def _tighter(mine: int, owner: int) -> int:
     """My limit, when the owner's does not already end the build first."""
     return mine if mine and (not owner or mine < owner) else 0
@@ -79,10 +70,10 @@ def limits_the_owner_leaves(mine: SetOptionsRequest | None, owner: SetOptionsReq
     if mine is None or mine is owner:
         return 0, 0
     if owner is None:
-        return int(mine.max_silent_time), _timeout_of(mine)
+        return int(mine.max_silent_time), timeout_of(mine)
     return (
         _tighter(int(mine.max_silent_time), int(owner.max_silent_time)),
-        _tighter(_timeout_of(mine), _timeout_of(owner)),
+        _tighter(timeout_of(mine), timeout_of(owner)),
     )
 
 
@@ -281,59 +272,13 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         # client that sent nothing waits without the times of this host, which only the build gets.
         runs_with = limited(options, self.limits, self.engine.ctx.daemon_header)
         waits_with = runs_with if options is not None else limited(None, self.limits, DaemonHeader())
+        scheduler = self.engine.ctx.scheduler
         try:
-            build_id, answer = await self.engine.ctx.scheduler.build_derivation(
-                self.request,
-                from_goal_path=True,
-                goal_request_id=self.engine.request_id,
-                options=options,
-                delegated=any(c.delegated for c in self._subscribers),
-                askers=list(self._subscribers),
-                absent_inputs=self.absent_inputs,
-                outputs_here=self._wants_here is not False,
-                route=self.route,
-                runs_with=runs_with,
-            )
+            response, queued = await self._build_once(scheduler, options, runs_with, waits_with)
+            while queued is not None and self.engine.request_id in queued.goes_on_for:
+                response, queued = await self._build_once(scheduler, options, runs_with, waits_with)
         except DelegationLoopError as exc:
             return goal_failure(str(exc))
-        queued = self.engine.ctx.scheduler.queue.by_id.get(build_id)
-        if queued is not None and queued.request is self.request:
-            queued.limits = self.limits
-        elif queued is not None and (mine := terms_of(self.request)) != (theirs := terms_of(queued.request)):
-            log.info("build_terms_of_another", build_id=int(build_id), terms=theirs.words(), left=mine.words())
-            text = (
-                f"pynixd: this build started before, for another request, with {theirs.words()}. Your request has "
-                f"{mine.words()}\n"
-            )
-            for client in list(self._subscribers):
-                await client.send(LogNext(text=text))
-        # The build is on the queue now, so the next root goal of the request
-        # may enqueue behind it and the order of the queue decides. Issue nixidae/nixidae#246.
-        self._reached_the_queue.set()
-        async with self._lock:
-            self._build_id = build_id
-            if queued is not None and self._wants_here:
-                # A goal that said so before `_build_id` named the build: `wanted` could not reach it then.
-                queued.wants_here = True
-            subscribers = list(self._subscribers)
-            self._subscribers.clear()
-
-        for client in subscribers:
-            await self._subscribe_active(build_id, client)
-
-        try:
-            response = await self._wait_within_my_limits(build_id, answer, waits_with)
-            async with self._lock:
-                active_subscribers = list(self._active_subscribers)
-            for client in active_subscribers:
-                await self.engine.log_sent(build_id, client)
-        finally:
-            async with self._lock:
-                self._finished = True
-                active_subscribers = list(self._active_subscribers)
-                self._active_subscribers.clear()
-            for client in active_subscribers:
-                await self.engine.unsubscribe_build(build_id, client)
 
         resolved: dict[str, StorePath] = {}
         produced: set[StorePath] = set()
@@ -384,6 +329,82 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
             absent=held,
             lost_inputs=frozenset() if queued is None else queued.lost_inputs,
         )
+
+    async def _build_once(
+        self,
+        scheduler: Scheduler,
+        options: SetOptionsRequest | None,
+        runs_with: SetOptionsRequest | None,
+        waits_with: SetOptionsRequest | None,
+    ) -> tuple[BuildDerivationResponse, QueuedBuild | None]:
+        """Queue the build, or join the one that is there, and wait for its end.
+
+        After a build that another client's time limit ended (:attr:`QueuedBuild.goes_on_for`), a second call queues a new
+        one: it runs with this client's options, or joins that of a client which waited too. Nix does the same: the second
+        client waits for the output lock, and builds when the first one gave up (``derivation-building-goal.cc:421``). Each
+        attempt ends the wait of the client whose options it had, so there are never more attempts than clients.
+        nixidae/nixidae#2427.
+        """
+        build_id, answer = await scheduler.build_derivation(
+            self.request,
+            from_goal_path=True,
+            goal_request_id=self.engine.request_id,
+            options=options,
+            delegated=any(c.delegated for c in self._subscribers),
+            askers=list(self._subscribers),
+            absent_inputs=self.absent_inputs,
+            outputs_here=self._wants_here is not False,
+            route=self.route,
+            runs_with=runs_with,
+        )
+        queued = scheduler.queue.by_id.get(build_id)
+        if queued is not None and queued.request is self.request:
+            queued.limits = self.limits
+        elif queued is not None and (mine := terms_of(self.request)) != (theirs := terms_of(queued.request)):
+            log.info("build_terms_of_another", build_id=int(build_id), terms=theirs.words(), left=mine.words())
+            text = (
+                f"pynixd: this build started before, for another request, with {theirs.words()}. Your request has "
+                f"{mine.words()}\n"
+            )
+            for client in list(self._subscribers):
+                await client.send(LogNext(text=text))
+        # The build is on the queue now, so the next root goal of the request
+        # may enqueue behind it and the order of the queue decides. Issue nixidae/nixidae#246.
+        self._reached_the_queue.set()
+        async with self._lock:
+            self._build_id = build_id
+            if queued is not None and self._wants_here:
+                # A goal that said so before `_build_id` named the build: `wanted` could not reach it then.
+                queued.wants_here = True
+            subscribers = list(self._subscribers)
+            self._subscribers.clear()
+
+        for client in subscribers:
+            await self._subscribe_active(build_id, client)
+
+        again = False
+        try:
+            response = await self._wait_within_my_limits(build_id, answer, waits_with)
+            async with self._lock:
+                active_subscribers = list(self._active_subscribers)
+            for client in active_subscribers:
+                await self.engine.log_sent(build_id, client)
+            again = queued is not None and self.engine.request_id in queued.goes_on_for
+        finally:
+            async with self._lock:
+                self._finished = not again
+                active_subscribers = list(self._active_subscribers)
+                self._active_subscribers.clear()
+                if again:
+                    self._build_id = None
+                    self._subscribers.extend(active_subscribers)
+            for client in active_subscribers:
+                await self.engine.unsubscribe_build(build_id, client)
+        if again:
+            log.info("build_again_within_own_limits", build_id=int(build_id), error=str(response.result.error_msg))
+            for client in dict.fromkeys(active_subscribers):
+                await client.send(LogNext(text=BUILDS_AGAIN))
+        return response, queued
 
     async def _wait_within_my_limits(
         self,

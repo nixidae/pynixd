@@ -195,7 +195,7 @@ only one has the key:
 | a place | the wish that waits for nothing wins, as today |
 | `throw` | only the client whose rule throws fails; the build goes on for the other |
 | `cores` | the first client's, as with its option `cores` today |
-| `timeout`, `maxSilent` | the first client's end the build, for all. A later client with a shorter one leaves alone. Both as with the options today |
+| `timeout`, `maxSilent` | the first client's end the build. Each client with a longer one, or with none, then builds it again. A later client with a shorter one leaves alone. Both as with the options today |
 | `memory` | the first client's, as `cores` |
 | `sandbox.plugins` | the first client's. The other one reads that its own do not count. [Why no error](build-terms.md#two-clients) |
 
@@ -323,7 +323,7 @@ A client's rule that names neither a place nor a limit "says nothing about any o
 Limits that stay:
 
 - The first client's options run a shared build. A second client's rule changes only that client's own wait, and only when its time is shorter. So its plan can name a limit that does not count.
-- The first client's `timeout` ends the build also for a client that joined and has none (nixidae/nixidae#2427). It ends it for a client that another Nix speaks for (`BuildDerivation`) too.
+- When the first client's `timeout` or `max-silent-time` ends a shared build, each client with a longer one builds it again (`outlasts`, nixidae/nixidae#2427), and the time spent is lost. Nix does the same: the second client waits for the output lock, and then builds with its own options. The client reads that the build starts again, and a wait for a machine (`pool.timeout`) starts from zero. A time limit that the machine has in its own `nix.conf` ends the build for all but the clients that sent a longer one.
 - When the first client leaves, its limits stay with the build.
 - A build that another build starts (recursive Nix) has an untrusted client, so no rule limits it.
 

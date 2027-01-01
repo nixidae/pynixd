@@ -23,6 +23,7 @@ from .answer import Answer
 from .blocked import ROOM_WAIT, Blocked
 from .coming_builders import COMING_BUILDER_WAITS, PROVISIONED_PREFIX
 from .exceptions import DelegationLoopError
+from .limits import outlasts
 from .output_holds import OutputHolds
 from .pod_size import most_growth
 from .reach import ANYWHERE, Reach, agreed, place_words
@@ -211,6 +212,11 @@ class QueuedBuild:
         with the builder's info: :attr:`DeferredPath.held_by` names it."""
         self._sender: anyio.CancelScope | None = None
         """The worker that has only outputs left to pull (:attr:`only_sends`)."""
+        self.wanted_with: dict[RequestId, SetOptionsRequest | None] = {}
+        """What each goal request would build this with, were it the first to ask."""
+        self.goes_on_for: frozenset[RequestId] = frozenset()
+        """The holders that build it again: a time limit of the first client ended it, and theirs would not have
+        (:func:`~pynixd.limits.outlasts`)."""
         self.lost_inputs: frozenset[StorePath] = frozenset()
         """The inputs that a builder held for this build and that went with it: the goals build them again
         (``docs/design/end-notice.md``)."""
@@ -1177,6 +1183,7 @@ class BuildQueue:
             if (
                 delegated
                 and existing is not None
+                and not existing.is_done
                 and existing.is_building
                 and existing.assigned_store_id not in (None, LOCAL_STORE_ID)
             ):
@@ -1197,6 +1204,7 @@ class BuildQueue:
                 # the two calls, by another request that let go in that moment.
                 if from_goal_path and goal_request_id is not None:
                     self._hold_locked(existing, goal_request_id)
+                    existing.wanted_with.setdefault(goal_request_id, runs_with or options)
                 if goal_request_id is None:
                     existing.standalone += 1
                 existing.wish(goal_request_id, reach)
@@ -1237,6 +1245,7 @@ class BuildQueue:
             build.trace = self.tracing.build(build, next((a.traceparent for a in askers if a.traceparent), ""))
             if from_goal_path and goal_request_id is not None:
                 self._hold_locked(build, goal_request_id)
+                build.wanted_with[goal_request_id] = build.options
             if goal_request_id is None:
                 build.standalone += 1
             self.next_id += 1
@@ -1452,6 +1461,11 @@ class BuildQueue:
                     if b.answer.done():
                         return
                     b.finished_at = time.monotonic()
+                    b.goes_on_for = frozenset(
+                        holder
+                        for holder in b.holders
+                        if outlasts(b.wanted_with.get(holder), b.options, response.result)
+                    )
                     b.answer.set(response)
                     b.close_log_if_unread()
                     self._note_a_request_that_gave_up(b, response.result.status)
@@ -1540,7 +1554,8 @@ class BuildQueue:
         # Each holder by its own option: `keepGoing` belongs to one worker
         # (`worker.cc:173`). The build's own options are the first asker's.
         # nixidae/nixidae#1012.
-        stopped = {holder for holder in build.holders if not self._keeps_going.get(holder, True)} - self._given_up
+        stopped = {holder for holder in build.holders if not self._keeps_going.get(holder, True)}
+        stopped -= self._given_up | build.goes_on_for
         self._given_up |= stopped
         for build_id in {held for holder in stopped for held in self._held.get(holder, ())}:
             other = self._by_id.get(build_id)

@@ -457,9 +457,10 @@ def test_of_two_limits_the_one_that_passed_is_named() -> None:
     ],
 )
 async def test_a_client_that_joins_reads_whose_rule_ended_the_build(owner: RouteSource, says: str) -> None:
+    """Its own limit is the same, or it would build again (``test_holder_limits.py``)."""
     scheduler = _QueueScheduler()
     starts = _goal(scheduler, "a", {Limit.TIMEOUT: SetLimit(3, "/r.nix", owner)}, 1)
-    joins = _goal(scheduler, "a", _set(cores=2), 2)
+    joins = _goal(scheduler, "a", _set(timeout=3), 2)
     with anyio.fail_after(10):
         async with goals_running(starts.engine), goals_running(joins.engine):
             for goal in (starts, joins):
@@ -492,20 +493,21 @@ async def test_a_rule_for_the_cores_gives_a_client_without_options_no_time_to_wa
 
 @pytest.mark.parametrize(
     ("ran", "says"),
-    [(10, "timed out after 5 seconds\n'pynixd-rule' sets timeout = 5"), (1, "timed out after 3 seconds")],
+    [(10, "timed out after 5 seconds\n'pynixd-rule' sets timeout = 5"), (1, "timed out after 3 seconds of silence")],
 )
 async def test_a_client_that_joins_leaves_at_its_rules_time_and_blames_no_rule_for_the_others(
     ran: float, says: str
 ) -> None:
     scheduler = _QueueScheduler()
     build_id, shared = await scheduler.queue.enqueue(
-        request("a"), from_goal_path=True, goal_request_id=RequestId(99), options=set_options()
+        request("a"), from_goal_path=True, goal_request_id=RequestId(99), options=set_options(max_silent_time=3)
     )
     build = scheduler.queue.by_id[build_id]
     build.started_at = build.last_output_at = time.monotonic() - ran
-    goal = _goal(scheduler, "a", _set(timeout=5))
+    # The same silence as the first client's, or this one would build again.
+    goal = _goal(scheduler, "a", _set(timeout=5, maxSilent=3))
     if ran < 5:
-        ended = BuildResult(status=BuildResultStatus.TIMED_OUT, error_msg="timed out after 3 seconds")
+        ended = BuildResult(status=BuildResultStatus.TIMED_OUT, error_msg="timed out after 3 seconds of silence")
         async with goals_running(goal.engine):
             await goal.start()
             await goal.wait_until_it_reached_the_queue()

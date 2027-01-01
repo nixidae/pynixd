@@ -9,6 +9,7 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.derivation_env import off_loop, text_size
+from nix_daemon_protocol.logs import LogNext
 from pynixd_store.store_path import StorePath
 
 from ..build_beat import beating
@@ -16,6 +17,7 @@ from ..build_result import already_valid, failure, result_succeeded
 from ..daemon_extensions import BuildWithTermsRequest
 from ..exceptions import ClosingError, DelegationLoopError, PynixdError
 from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basic_derivation
+from ..limits import BUILDS_AGAIN, outlasts
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResultStatus
 from ..serde.auth import Role
 from ..serde.context import ReadContext
@@ -31,7 +33,7 @@ if TYPE_CHECKING:
 
     from ..build_queue import QueuedBuild
     from ..scheduler import Scheduler
-    from ..serde import BuildResult
+    from ..serde import BuildResult, SetOptionsRequest
     from ..serde.context import RequestContext
 
 logger = structlog.get_logger(__name__)
@@ -161,8 +163,24 @@ class BuildDerivationHandler(Handler):
         # does (`remote-store.cc:129`): `max-silent-time` and `timeout` apply.
         options = ctx.proxy.client.options if ctx.proxy.client is not None else None
         delegated = ctx.proxy.client is not None and ctx.proxy.client.delegated
+        response = None
+        while response is None:
+            response = await self._build_once(ctx, ctx.proxy.scheduler, self_req, options, delegated=delegated)
+        return response
+
+    async def _build_once(
+        self,
+        ctx: RequestContext,
+        scheduler: Scheduler,
+        self_req: BuildDerivationRequest,
+        options: SetOptionsRequest | None,
+        *,
+        delegated: bool,
+    ) -> BuildDerivationResponse | None:
+        """Queue the build, or join the one that is there, and wait for its end. ``None``: a time limit of another client
+        ended it, and not this one's, so this client builds it again (:func:`~pynixd.limits.outlasts`)."""
         try:
-            build_id, answer = await ctx.proxy.scheduler.build_derivation(
+            build_id, answer = await scheduler.build_derivation(
                 self_req,
                 options=options,
                 delegated=delegated,
@@ -174,22 +192,30 @@ class BuildDerivationHandler(Handler):
             raise _SessionError(str(exc)) from exc
         # No wait since the enqueue. Outputs that are held already stay so until this client has them here; a build that
         # did not end yet sees that this client needs them.
-        build = ctx.proxy.scheduler.queue.by_id.get(build_id)
-        claim = None if build is None else ctx.proxy.scheduler.queue.claim_held(build)
+        build = scheduler.queue.by_id.get(build_id)
+        claim = None if build is None else scheduler.queue.claim_held(build)
         subscribed = False
         try:
             if ctx.proxy.client is not None:
-                subscribed = await ctx.proxy.scheduler.queue.subscribe(build_id, ctx.proxy.client)
+                subscribed = await scheduler.queue.subscribe(build_id, ctx.proxy.client)
             logger.info(
                 "build_derivation_enqueued",
                 build_id=build_id,
                 drv_path=self_req.drv_path,
                 required_count=len(self_req.derivation.input_srcs),
             )
-            response = await _brought_here(ctx.proxy.scheduler, build, await answer.wait())
+            ended = await answer.wait()
+            if build is not None and outlasts(options, build.options, ended.result):
+                logger.info("build_again_within_own_limits", build_id=build_id, error=str(ended.result.error_msg))
+                if ctx.proxy.client is not None:
+                    if subscribed:
+                        await scheduler.queue.log_sent(build_id, ctx.proxy.client)
+                    await ctx.proxy.client.send(LogNext(text=BUILDS_AGAIN))
+                return None
+            response = await _brought_here(scheduler, build, ended)
             await _hold_realised(ctx, response)
             if subscribed and ctx.proxy.client is not None:
-                await ctx.proxy.scheduler.queue.log_sent(build_id, ctx.proxy.client)
+                await scheduler.queue.log_sent(build_id, ctx.proxy.client)
             logger.debug("responded_op")
             # **The backend and this client negotiate their features apart.**
             # A backend that offers `realisation-with-path-not-hash` fills one
@@ -204,13 +230,13 @@ class BuildDerivationHandler(Handler):
             # ends a build nobody else wants. Issue #91.
             with anyio.CancelScope(shield=True):
                 if subscribed and ctx.proxy.client is not None:
-                    await ctx.proxy.scheduler.queue.unsubscribe(build_id, ctx.proxy.client)
-                await ctx.proxy.scheduler.queue.release_standalone(build_id)
+                    await scheduler.queue.unsubscribe(build_id, ctx.proxy.client)
+                await scheduler.queue.release_standalone(build_id)
                 if claim is not None:
-                    await ctx.proxy.scheduler.queue.holds.release(claim)
+                    await scheduler.queue.holds.release(claim)
                 # The request answered and this client left the stream: a finished
                 # build nobody else streams can go, log buffer and all.
-                await ctx.proxy.scheduler.queue.prune()
+                await scheduler.queue.prune()
 
 
 class BuildWithTermsHandler(BuildDerivationHandler):

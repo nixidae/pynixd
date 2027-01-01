@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
+from nix_daemon_protocol.build_result import BuildResultStatus
 from pynixd_store.builder.cgroup import size_words
 from pynixd_store.builder.plugin import SHARED_TREE
 
@@ -14,8 +15,10 @@ from .reach import RouteSource
 from .terms import Terms
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
+    from nix_daemon_protocol.build_result import BuildResult
+    from nix_daemon_protocol.set_options import SetOptionsRequest
     from pynixd_store.builder.plugin import SavedTree
 
 
@@ -88,11 +91,62 @@ def plan_words(builds: Iterable[tuple[str, Mapping[Limit, SetLimit]]]) -> list[t
     return said
 
 
-_TIMED_OUT: Final = re.compile(r"timed out after (\d+) seconds( of silence)?")
-"""Nix's words (``derivation-building-goal.cc``), and those of pynixd's sandbox, which say which limit it was."""
+_TIMED_OUT: Final = re.compile(
+    r"timed\ out\ after\ "
+    r"(?:\x1b\[[0-9;]*m)*"  # Nix gives each argument a colour
+    r"(\d+)"
+    r"(?:\x1b\[[0-9;]*m)*"
+    r"\ seconds(\ of\ silence)?",
+    re.VERBOSE,
+)
+"""Nix's words (``build/goal.cc``), and those of pynixd's sandbox: the seconds, and whether it was the silence.
+
+It matches ``timed out after 5 seconds`` and ``timed out after \\x1b[35;1m5\\x1b[0m seconds of silence``, and not
+``no machine took the build within 5 seconds``.
+"""
+
+BUILDS_AGAIN: Final = "pynixd: a time limit of another client ended this build, and not yours. It starts again\n"
+"""What a client reads whose own limits :func:`outlasts` says."""
 
 _AT_THE_MEMORY_LIMIT: Final = re.compile(r"\nReason: (?:\x1b\[[0-9;]*m)*ended by the memory limit of (.+?), on ")
 """:func:`~pynixd_store.builder.local.memory_limit_message`, of this host or of a builder."""
+
+
+def timeout_of(options: SetOptionsRequest) -> int:
+    """``timeout`` reaches the daemon as an override; Nix also reads ``build-timeout``."""
+    raw = options.overrides.get("timeout", options.overrides.get("build-timeout", "0"))
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def _silence_of(options: SetOptionsRequest) -> int:
+    return int(options.max_silent_time)
+
+
+def outlasts(mine: SetOptionsRequest | None, owner: SetOptionsRequest | None, result: BuildResult) -> bool:
+    """Whether a time limit ended a build with *result* that ran with the options of *owner*, and with *mine* would not have.
+
+    A limit that *owner* did not send is the machine's own (its ``nix.conf``). Only a client that sends a longer one
+    replaces it: with no limit of its own, the next attempt would end there too.
+    """
+    if mine is owner or result.status != BuildResultStatus.TIMED_OUT:
+        return False
+    ended = _TIMED_OUT.search(str(result.error_msg))
+    seconds = 0 if ended is None else int(ended[1])
+    if ended is None or not seconds:
+        return False
+    limits = (_silence_of,) if ended[2] else (timeout_of, _silence_of)
+    for limit_of in limits:
+        if _sent(owner, limit_of) == seconds:
+            own = _sent(mine, limit_of)
+            return own == 0 or own > seconds
+    return _sent(owner, limits[0]) == 0 and _sent(mine, limits[0]) > seconds
+
+
+def _sent(options: SetOptionsRequest | None, limit_of: Callable[[SetOptionsRequest], int]) -> int:
+    return 0 if options is None else limit_of(options)
 
 
 def what_ended(

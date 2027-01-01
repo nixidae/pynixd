@@ -241,7 +241,12 @@ class _Scheduler(FakeScheduler):
         super().__init__()
         self.outputs_here: bool | None = None
         self.queued = SimpleNamespace(
-            wants_here=False, held_outputs=held, lost_inputs=frozenset(), options=None, limits={}
+            wants_here=False,
+            held_outputs=held,
+            lost_inputs=frozenset(),
+            options=None,
+            limits={},
+            goes_on_for=frozenset(),
         )
         self.queue = SimpleNamespace(by_id={BuildId(1): self.queued})
 
