@@ -402,6 +402,13 @@ mod _native {
     fn sync_tree(py: Python<'_>, path: PathBuf, threads: usize) -> PyResult<(usize, usize)> {
         let counts = py.detach(|| {
             let (files, directories) = sync::walk(&path)?;
+            if files.len() > 1 {
+                for result in in_parallel(files.len(), threads, |index, _| {
+                    sync::start_write(&files[index])
+                }) {
+                    result?;
+                }
+            }
             for result in in_parallel(files.len(), threads, |index, _| {
                 sync::fsync(&files[index], false)
             }) {

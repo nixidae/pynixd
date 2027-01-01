@@ -32,7 +32,11 @@ A setting with two values:
 - `path`: sync each path before its row. Today's behaviour and the default.
   Nothing else changes in it: no task, no mark, today's heartbeat and time
   check. A file system with much other dirty data (dynhetz holds VM images)
-  pays no `syncfs` each minute.
+  pays no `syncfs` each minute. On Linux the native extension starts the writes
+  of all files of a path before its first `fsync` (`sync_file_range`). Each file
+  still has its own `fsync`, and a write that fails to start fails the add. In a guest with ext4,
+  the syncs of 14 paths with 3,572 files took 2.1 s in place of 16.6 s. On
+  btrfs there is no difference.
 - `background`: register at once. A background task runs `syncfs` and records
   how far the disk is known to hold.
 

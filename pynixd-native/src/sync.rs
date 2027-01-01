@@ -39,11 +39,56 @@ pub fn walk(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Failure> {
 }
 
 pub fn fsync(path: &Path, directory: bool) -> Result<(), Failure> {
-    let io = |error| Failure::Io(path.to_path_buf(), error);
+    open(path, directory)?
+        .sync_all()
+        .map_err(|error| Failure::Io(path.to_path_buf(), error))
+}
+
+/// Start to write a file's data, and do not wait for the writes to end: `startFsync` (`fs-sink.cc:233`). It makes
+/// nothing durable.
+///
+/// Called for every file before the first [`fsync`]: a file system with a journal then commits many of them at once,
+/// where each `fsync` alone waits for a commit of its own. On ext4, 1,875 files with 3 MB in total took 0.2 s and not
+/// 6.4 s; btrfs gains nothing.
+///
+/// An error of this call is a failed sync. Where ext4 finds no blocks for the data, it drops the pages and tells only the
+/// call that started the write (`mpage_map_and_submit_extent`): the `fsync` after it finds nothing to write, and succeeds.
+#[cfg(target_os = "linux")]
+pub fn start_write(path: &Path) -> Result<(), Failure> {
+    use std::os::fd::AsRawFd;
+
+    let file = open(path, false)?;
+    // SAFETY: the descriptor is open for the whole call, which takes no pointer.
+    let done = unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE) };
+    if done == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // No such call here, or a seccomp filter refuses it; or the data is still to write. The `fsync` does all of it.
+        Some(
+            libc::ENOSYS
+            | libc::EOPNOTSUPP
+            | libc::EPERM
+            | libc::ENOMEM
+            | libc::EAGAIN
+            | libc::EINTR,
+        ) => Ok(()),
+        _ => Err(Failure::Io(path.to_path_buf(), error)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn start_write(_path: &Path) -> Result<(), Failure> {
+    Ok(())
+}
+
+fn open(path: &Path, directory: bool) -> Result<File, Failure> {
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc_flags(directory));
-    let file: File = options.open(path).map_err(io)?;
-    file.sync_all().map_err(io)
+    options
+        .open(path)
+        .map_err(|error| Failure::Io(path.to_path_buf(), error))
 }
 
 /// `O_NOFOLLOW`, and `O_DIRECTORY` for a directory, as `pynixd_store.add._fsync` opens them. From `libc`: their

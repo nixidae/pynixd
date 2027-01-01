@@ -1081,8 +1081,8 @@ def recursive_sync(path: Path) -> tuple[int, int]:
     """``recursiveSync`` (``file-system.cc:336``): each regular file under *path*, then each directory, the last visited
     first. A symlink is not synced. Returns how many files and directories it synced.
 
-    With the extension the files sync on several threads, then the directories: each ``fsync`` stands alone, and all
-    of them end before the path registers.
+    With the extension the writes of all files start first (on Linux), then the files sync on several threads, then the
+    directories: each ``fsync`` stands alone, and all of them end before the path registers.
     """
     if (built := native.module) is not None:
         counts: tuple[int, int] = built.sync_tree(path, native.threads())
@@ -1114,8 +1114,9 @@ def recursive_sync(path: Path) -> tuple[int, int]:
 def sync_store_path(path: Path) -> None:
     """``recursiveSync`` and ``syncParent`` (``file-system.cc:326``), as ``fsync-store-paths`` asks before registration.
 
-    Nix also starts the writeback of each file as it restores (``startFsync``, ``fs-sink.cc:233``). That is a hint
-    with no effect on what reaches the disk, and Python has no ``sync_file_range``.
+    Nix also starts the writeback of each file as it restores (``startFsync``, ``fs-sink.cc:233``). That makes nothing
+    durable, but the syncs after it wait less. The extension does it on Linux before its first ``fsync``; the Python path does
+    not, as Python has no ``sync_file_range``.
     """
     recursive_sync(path)
     _fsync(path.parent, os.O_RDONLY | os.O_DIRECTORY, follow=True)
