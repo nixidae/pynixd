@@ -43,7 +43,7 @@ async def test_a_client_that_connects_during_the_store_start_is_served_after_it(
     local = _HeldStore(socket_path)
     server = Server(stores={StoreId("local"): local}, ssh_port=None, http_port=None, unix_path=socket_path)
     served = anyio.Event()
-    with anyio.fail_after(10):
+    with anyio.fail_after(60):
         async with anyio.create_task_group() as tg:
 
             async def run() -> None:

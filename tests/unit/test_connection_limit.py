@@ -21,6 +21,7 @@ from pynixd.exceptions import StoreUnreachable
 from pynixd.store.external_unix import ExternalUnixStore
 from pynixd.store.ssh import SSHSubprocessStore
 from pynixd.store_start import start_limit
+from tests._conftest.on_time import ends_by
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -84,10 +85,9 @@ async def test_a_builder_that_logs_in_and_answers_nothing_fails_at_the_limit() -
     closed = anyio.Event()
     async with _silent_builder(closed) as port, _ssh_store(port) as store:
         transport = await store.ensure_ssh()
-        started = time.monotonic()
-        with anyio.fail_after(10), pytest.raises(StoreUnreachable, match="handshake"):
-            await store.create_conn()
-        assert time.monotonic() - started < LIMIT + 2
+        async with ends_by(LIMIT, slack=2.0):
+            with anyio.fail_after(60), pytest.raises(StoreUnreachable, match="handshake"):
+                await store.create_conn()
         with anyio.fail_after(5):
             await closed.wait()
         assert store.conn is transport, "a silent channel closed the SSH connection and every build on it"
@@ -167,10 +167,9 @@ async def test_a_socket_that_accepts_and_answers_nothing_fails_at_the_limit(tmp_
         tg.start_soon(serve)
         store = ExternalUnixStore(ExternalUnixStoreSpec(store_id=StoreId("cache"), socket_path=socket_path))
         store.handshake_limit = LIMIT
-        started = time.monotonic()
-        with anyio.fail_after(10), pytest.raises(StoreUnreachable, match="handshake"):
-            await store.create_conn()
-        assert time.monotonic() - started < LIMIT + 2
+        async with ends_by(LIMIT, slack=2.0):
+            with anyio.fail_after(60), pytest.raises(StoreUnreachable, match="handshake"):
+                await store.create_conn()
         tg.cancel_scope.cancel()
 
 

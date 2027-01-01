@@ -843,6 +843,25 @@ ENDS = {
 }
 
 
+async def _ends(pid: int) -> bool:
+    """Whether *pid* ends within 10 s; it is killed when not.
+
+    The kernel ends a killed process some time after the ``kill``, and on a busy host after the build's answer.
+    """
+    try:
+        pidfd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    try:
+        with anyio.move_on_after(10):
+            await anyio.wait_readable(pidfd)
+            return True
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        return False
+    finally:
+        os.close(pidfd)
+
+
 @pytest.mark.parametrize("end", list(ENDS))
 @pytest.mark.parametrize("side", list(Side))
 async def test_a_build_with_no_build_user_leaves_no_process_of_its_group(
@@ -868,14 +887,6 @@ echo $! > {left}
             nix_config=ALONE,
             expected_retcode=None,
         )
-        pid = int(left.read_text())
-        try:
-            state = await anyio.Path(f"/proc/{pid}/stat").read_text()
-        except (FileNotFoundError, ProcessLookupError):
-            alive = False
-        else:
-            alive = state.rpartition(")")[2].split()[0] not in "ZX"
-        if alive:
-            os.kill(pid, signal.SIGKILL)
+        alive = not await _ends(int(left.read_text()))
     assert (rc == 0) == (end == "done"), err
     assert not alive

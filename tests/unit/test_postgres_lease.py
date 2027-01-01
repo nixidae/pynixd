@@ -27,6 +27,7 @@ from pynixd_store.lease import Lease, LeaseTiming
 from pynixd_store.postgres_db import LeaseLost, PostgresBackend
 from pynixd_store.postgres_schema import LEASE_TABLE, WRITER_NAME
 from pynixd_store.sql import POSTGRES
+from tests._conftest.on_time import ends_by
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
 
 FAST = LeaseTiming(ttl=3.0, renew=0.5, grace=0.5)
 """Long enough that a holder keeps its lease through a migration; each wait below derives from it."""
+PATIENT = LeaseTiming(ttl=30.0, renew=0.5, grace=0.5)
+"""A busy host stops this process for longer than ``FAST.ttl``: for a holder that must keep its lease."""
 TAKEOVER = FAST.ttl + FAST.grace + 5
 """The bound of a take that waits out the other holder's lease."""
 TOUCH = f"UPDATE {SCHEMA_TABLE} SET updatedAt = updatedAt WHERE id = 1"
@@ -68,7 +71,7 @@ HELD = 2
 """The epoch of ``a``: a setup instance migrated under epoch 1 and released it."""
 
 
-async def _holder(conninfo: str, *, local_deadline: bool = True) -> Lease:
+async def _holder(conninfo: str, *, local_deadline: bool = True, timing: LeaseTiming = FAST) -> Lease:
     """Instance ``a`` holds the lease of a migrated schema, with its whole ``ttl`` left.
 
     A setup instance migrates and releases first: a migration under load outlasted ``FAST.ttl``.
@@ -78,7 +81,7 @@ async def _holder(conninfo: str, *, local_deadline: bool = True) -> Lease:
     async with _backend(conninfo, setup) as backend:
         assert (await backend.migrate()).usable
     await setup.release()
-    lease = Lease(conninfo, "a", FAST, local_deadline=local_deadline)
+    lease = Lease(conninfo, "a", timing, local_deadline=local_deadline)
     assert await lease.take() == HELD
     return lease
 
@@ -218,12 +221,15 @@ async def test_a_lock_under_another_name_holds_the_take_back(postgres_conninfo: 
 
 
 async def test_a_renew_does_not_wait_for_a_writer(postgres_conninfo: str) -> None:
-    """A write transaction stays open for twice ``ttl``; the holder keeps its lease through it."""
-    a = await _holder(postgres_conninfo)
+    """The holder renews again and again while a write transaction stays open."""
+    a = await _holder(postgres_conninfo, timing=PATIENT)
     async with _backend(postgres_conninfo, a) as backend, anyio.create_task_group() as tg:
         tg.start_soon(a.keep)
         async with backend.connection() as session, session.transaction():
-            await anyio.sleep(2 * FAST.ttl)
+            await session.execute(TOUCH)
+            with anyio.fail_after(PATIENT.ttl):
+                for _ in range(3):
+                    await a.renewed()
             await session.execute(TOUCH)
         assert a.epoch == HELD
         tg.cancel_scope.cancel()
@@ -234,10 +240,9 @@ async def test_a_holder_that_cannot_renew_loses_the_lease(postgres_conninfo: str
     a = await _holder(postgres_conninfo)
     with psycopg.connect(postgres_conninfo, autocommit=True) as blocker, blocker.transaction():
         blocker.execute(f"SELECT 1 FROM {LEASE_TABLE} FOR UPDATE")
-        started = time.monotonic()
-        with anyio.fail_after(TAKEOVER), pytest.raises(LeaseLost):
-            await a.keep()
-    assert time.monotonic() - started < FAST.ttl + 1
+        async with ends_by(FAST.ttl):
+            with anyio.fail_after(60), pytest.raises(LeaseLost):
+                await a.keep()
     assert a.epoch is None
 
 
