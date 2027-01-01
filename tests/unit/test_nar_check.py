@@ -26,14 +26,14 @@ from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.store_dir_config import content_addressed_path
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarNode, NarRegular, NarSymlink, write_nar
-from pynixd_store import nar_check
+from pynixd_store import add, nar_check
 from pynixd_store.add import AddError, content_hash
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.nar_check import CheckedSource, NarCheck, check_source
-from pynixd_store.nar_fs import dump_path, restore_path
+from pynixd_store.nar_check import CheckedSource, NarCheck, addressed_by_nar_hash, check_source
+from pynixd_store.nar_fs import archive_settings, dump_path, restore_path
 from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
 HASH_PART = "0" * 31 + "1"
 PATH = f"/nix/store/{HASH_PART}-checked"
-GIT_HASHING = frozenset({"git-hashing"})
+FEATURES = frozenset({"git-hashing", "blake3-hashes"})
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CONFIG: dict[str, Any] = {
     name: {"value": value}
@@ -91,7 +91,7 @@ async def _info(
 ) -> ValidPathInfo:
     refs: list[bytes | int] = [1, path.encode()] if refers_to_itself else [0]
     wire = _raw(path.encode(), b"", nar_hash.hex().encode(), *refs, 0, nar_size, 0, 0, ca.encode())
-    context = ReadContext(reader=BytesReader(wire), version=(1 << 8) | 38, experimental_features=GIT_HASHING)
+    context = ReadContext(reader=BytesReader(wire), version=(1 << 8) | 38, experimental_features=FEATURES)
     return await ValidPathInfo.from_reader(context)
 
 
@@ -210,6 +210,11 @@ def _cases(tmp_path: Path, positions: bool) -> dict[str, Case]:
         "wrong-hash": Case(tree, nar_hash=bytes(32)),
         "wrong-size": Case(tree, nar_size=len(tree) + 8),
         "nar-ca": _addressed(tmp_path / "nar", Method.NAR, _tree, positions=positions, refers_to_itself=True),
+        "source-ca": _addressed(
+            tmp_path / "source", Method.NAR, lambda _: _tree("1" * 32), positions=positions, refers_to_itself=False
+        ),
+        # The address is the plain hash of files that name the path, and it gives another path.
+        "names-itself": Case(tree, ca=ContentAddress(Method.NAR, "sha256", hashlib.sha256(tree).digest()).render()),
         "flat-ca": _addressed(
             tmp_path / "flat", Method.FLAT, lambda _: FILE, positions=positions, refers_to_itself=False
         ),
@@ -220,7 +225,7 @@ def _cases(tmp_path: Path, positions: bool) -> dict[str, Case]:
             tmp_path / "git", Method.GIT, lambda _: _tree(PLACEHOLDER), positions=positions, refers_to_itself=False
         ),
     }
-    for method in ("nar", "flat", "text", "git"):
+    for method in ("nar", "source", "flat", "text", "git"):
         cases[f"{method}-ca-wrong"] = replace(cases[f"{method}-ca"], ca=_wrong(cases[f"{method}-ca"].ca))
     cases.update({name: Case(nar) for name, nar in GRAMMAR.items()})
     return cases
@@ -232,6 +237,9 @@ NAMES = [
     "wrong-size",
     "nar-ca",
     "nar-ca-wrong",
+    "source-ca",
+    "source-ca-wrong",
+    "names-itself",
     "flat-ca",
     "flat-ca-wrong",
     "text-ca",
@@ -251,8 +259,83 @@ async def test_the_stream_and_the_files_agree(name: str, positions: bool, tmp_pa
     info = await _info(nar_hash, nar_size, case.ca, case.path, refers_to_itself=case.refers_to_itself)
     on_disk = await _on_disk(tmp_path, info, case.nar, positions=positions)
     assert _streamed(info, case.nar, positions=positions) == on_disk
-    good = name in {"plain", "nar-ca", "flat-ca", "text-ca", "git-ca"}
+    good = name in {"plain", "nar-ca", "source-ca", "flat-ca", "text-ca", "git-ca"}
     assert (on_disk is None) == good, on_disk
+
+
+@pytest.mark.parametrize(
+    ("name", "slow"),
+    [("plain", 0), ("source-ca", 0), ("source-ca-wrong", 1), ("nar-ca", 1), ("names-itself", 1), ("flat-ca", 1)],
+)
+async def test_a_source_takes_the_native_hash(
+    name: str, slow: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only files that can hold the path's own hash part, and other kinds of address, take the hash under the GIL."""
+    case = _cases(tmp_path / "cases", True)[name]
+    counted: list[Path] = []
+
+    def counting(ca: ContentAddress, path: Path, *args: Any, **options: Any) -> bytes:  # passed on untouched
+        counted.append(path)
+        return content_hash(ca, path, *args, **options)
+
+    monkeypatch.setattr(add, "content_hash", counting)
+    nar_hash = hashlib.sha256(case.nar).digest()
+    info = await _info(nar_hash, len(case.nar), case.ca, case.path, refers_to_itself=case.refers_to_itself)
+    await _on_disk(tmp_path, info, case.nar, positions=True)
+    assert len(counted) == slow
+
+
+@pytest.mark.parametrize(
+    "address",
+    [ContentAddress(Method.FLAT, "sha256", b"d" * 32), ContentAddress(Method.NAR, "blake3", b"d" * 32)],
+    ids=str,
+)
+async def test_only_a_sha256_of_the_nar_is_the_nar_hash(address: ContentAddress) -> None:
+    """Another kind of address with the same digest gives its path too, and is no NAR hash."""
+
+    async def info(address: ContentAddress) -> ValidPathInfo:
+        path = content_addressed_path(address, "checked", (), "/nix/store")
+        return await _info(address.digest, 8, address.render(), path)
+
+    plain = await info(ContentAddress(Method.NAR, "sha256", address.digest))
+    assert addressed_by_nar_hash(plain, address.digest)
+    assert not addressed_by_nar_hash(plain, bytes(32))
+    assert not addressed_by_nar_hash(await info(address), address.digest)
+
+
+async def _add_source(engine: StoreEngine, node: NarNode, *, auto_optimise: bool) -> None:
+    nar = write_nar(node)
+    nar_hash = hashlib.sha256(nar).digest()
+    address = ContentAddress(Method.NAR, "sha256", nar_hash)
+    path = content_addressed_path(address, "checked", (), "/nix/store")
+    info = await _info(nar_hash, len(nar), address.render(), path)
+    await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False, auto_optimise=auto_optimise, fsync=False)
+
+
+async def test_a_damaged_link_entry_gives_no_valid_source(tmp_path: Path) -> None:
+    """The unpack takes a file of the right size from `.links` and never reads it, so its hash does not show the damage."""
+    good = NarDirectoryEntry("a", NarRegular(b"good contents"))
+    async with _engine(tmp_path, positions=True) as engine:
+        await _add_source(engine, NarDirectory(entries=[good]), auto_optimise=True)
+        (entry,) = [link for link in engine.layout.links_dir.iterdir() if link.read_bytes() == b"good contents"]
+        entry.chmod(0o644)
+        entry.write_bytes(b"evil contents")
+        with pytest.raises(AddError, match="ca hash mismatch"):
+            await _add_source(
+                engine, NarDirectory(entries=[good, NarDirectoryEntry("b", NarRegular(b"b"))]), auto_optimise=True
+            )
+
+
+async def test_a_name_that_the_case_hack_changes_gives_no_valid_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`archive.cc:80`: the dump of the files strips the suffix, so they are not what the NAR says."""
+    monkeypatch.setattr(archive_settings, "use_case_hack", True)
+    monkeypatch.setitem(CONFIG, "use-case-hack", {"value": True})
+    hacked = NarDirectory(entries=[NarDirectoryEntry("a~nix~case~hack~1", NarRegular(b"x"))])
+    async with _engine(tmp_path, positions=True) as engine:
+        with pytest.raises(AddError, match="ca hash mismatch"):
+            await _add_source(engine, hacked, auto_optimise=False)
 
 
 async def test_the_check_takes_the_stores_positions(tmp_path: Path) -> None:

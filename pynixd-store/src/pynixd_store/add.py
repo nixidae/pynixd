@@ -49,6 +49,7 @@ from .nar_check import (
     AddError as AddError,
     GitMode as GitMode,
     HashModulo as HashModulo,
+    addressed_by_nar_hash,
     git_blob_prefix as git_blob_prefix,
     git_tree as git_tree,
     refuse_ca,
@@ -699,11 +700,16 @@ async def stage_into_place(
         refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), done.nar_hash, done.nar_size, info.info.nar_size)
         if info.info.ca:
             specified_ca = ContentAddress.parse(str(info.info.ca))
-            hash_part = path.rsplit("/", 1)[-1][:32]
-            positions = engine.hashes_self_reference_positions
-            actual = await anyio.to_thread.run_sync(
-                lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
-            )
+            if addressed_by_nar_hash(info, done.nar_hash):
+                # The files are read again all the same: a damaged ``.links`` entry or a name that the case hack
+                # changes gives other files than the NAR had.
+                actual, _ = await anyio.to_thread.run_sync(_nar_hash, staged)
+            else:
+                hash_part = path.rsplit("/", 1)[-1][:32]
+                positions = engine.hashes_self_reference_positions
+                actual = await anyio.to_thread.run_sync(
+                    lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
+                )
             refuse_ca(path, specified_ca, actual)
         # From here on a repair has the new files under the old row. The caller goes on with a shield of its own.
         with anyio.CancelScope(shield=placement.repair):

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Final
 
 import anyio.to_thread
 
-from .content_address import ContentAddress, Method, new_hash, parse_any_sha256
+from .content_address import ContentAddress, Method, is_content_addressed, new_hash, parse_any_sha256
 from .errors import PynixdError
 from .hintfmt import magenta
 from .nar_parse import ArchiveError, Contents, Directory, End, Entry, NarEvent, NarParser, Regular, Symlink
@@ -135,6 +135,25 @@ def refuse_ca(path: str, specified: ContentAddress, actual: bytes) -> None:
             f"  specified: {magenta(f'{specified.algo}:{nix32_encode(specified.digest)}')}\n"
             f"  got:       {magenta(f'{specified.algo}:{nix32_encode(actual)}')}"
         )
+
+
+def addressed_by_nar_hash(info: ValidPathInfo, nar_hash: bytes) -> bool:
+    """Whether the content address of *info* is its plain NAR hash, *nar_hash*: then nothing in it is zeroed.
+
+    ``addToStore`` always hashes with the path's own hash part zeroed (``local-store.cc:1059``), which takes
+    :class:`HashModulo` and the GIL. The two hashes differ only for files that have that hash part. They cannot have it
+    when the address is their plain hash and gives the path: the path would be in its own hash. So the native hash of
+    the files answers. A source of 719 MB four times at once: 10.0 s with :class:`HashModulo`, 0.7 s with it
+    (nixidae/nixidae#2513).
+    """
+    if not info.info.ca:
+        return False
+    address = ContentAddress.parse(str(info.info.ca))
+    if address.method is not Method.NAR or address.algo != "sha256" or address.digest != nar_hash:
+        return False
+    path = str(info.path)
+    references = [str(reference) for reference in info.info.references]
+    return is_content_addressed(path, str(info.info.ca), references, path.rsplit("/", 1)[0])
 
 
 @dataclass(frozen=True, slots=True)

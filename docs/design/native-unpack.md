@@ -78,6 +78,11 @@ registers a valid path with wrong contents, and a wrong link name goes into `.li
 there into other paths. Only the tests stand against that: they read each tree back as a NAR,
 and hash each file again for its link name.
 
+Nix reads one kind of path back: one with a content address, to check that address. pynixd does too, and for a
+source with a recursive SHA-256 it reads the files with `NarDump`'s code, which has no need of the GIL. In Python, 719 MB in 52,300
+files took 1.5 s alone and 10.0 s four times at once. In Rust it is 0.7 s in both cases (dynhetz, from the page cache,
+nixidae/nixidae#2513). An address of another kind, and a path that can hold its own hash part, still go through Python.
+
 ## What must stay the same
 
 1. **The tree.** Files with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0666,
