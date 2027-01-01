@@ -25,6 +25,12 @@ _WORDS: Final = {
 }
 
 
+def _row_id(text: str) -> int:
+    if (row := int(text)) < 0:
+        raise ValueError(text)
+    return row
+
+
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the ``sign-build-trace`` subcommand on the root argument parser."""
     parser = subparsers.add_parser(
@@ -33,11 +39,21 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         description="Sign each entry of the build trace whose output has a signature of this store, with the keys of "
         "'secret-key-files'. An entry says which output a derivation has. pynixd signs the new ones by itself.",
     )
-    parser.add_argument(
+    unproven = parser.add_mutually_exclusive_group()
+    unproven.add_argument(
         "--unproven",
-        action="store_true",
+        action="store_const",
+        const=0,
+        dest="unproven_after",
         help="Also sign an entry whose derivation does not name the output, as for a floating content-addressed output. "
         "Only when you trust everybody who recorded entries in this store",
+    )
+    unproven.add_argument(
+        "--unproven-after",
+        type=_row_id,
+        metavar="ID",
+        help="As --unproven, but only for the entries whose id in the database is higher than ID: a later entry has a "
+        "higher id",
     )
     parser.add_argument("--dry-run", action="store_true", help="Count, and sign nothing")
     parser.add_argument("--json", action="store_true", help="Print the counts as one JSON object")
@@ -56,7 +72,11 @@ async def _sign_build_trace_main(args: argparse.Namespace) -> None:
     async with open_pynixd(settings, args.socket, PynixdSignBuildTraceRequest.name) as daemon:
         try:
             response = await daemon.call(
-                PynixdSignBuildTraceRequest(unproven=args.unproven, dry_run=args.dry_run),
+                PynixdSignBuildTraceRequest(
+                    unproven=args.unproven_after is not None,
+                    unproven_after=args.unproven_after or 0,
+                    dry_run=args.dry_run,
+                ),
                 raise_on_error=True,
                 sink=StderrLines(),
             )

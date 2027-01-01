@@ -34,7 +34,9 @@ class PynixdSignBuildTraceHandler(Handler):
             if signer is None:
                 raise PynixdError("pynixd does not manage this store, so it has no build trace to sign")
             counts = await signer.sign_recorded(
-                unproven=request.unproven, dry_run=request.dry_run, progress=_Progress().step
+                unproven_after=request.unproven_after if request.unproven else None,
+                dry_run=request.dry_run,
+                progress=_Progress().step,
             )
         except PynixdError as exc:
             await ctx.proxy.send_error(str(exc))

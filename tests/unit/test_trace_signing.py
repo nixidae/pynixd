@@ -145,7 +145,7 @@ async def _sign(
     store: _Store | None = None,
     unvouched: Collection[str] = (),
     by_path: bool = True,
-    unproven: bool = True,
+    unproven_after: int | None = 0,
     dry_run: bool = False,
 ) -> Counter[Verdict]:
     async def among(paths: Collection[StorePath]) -> set[StorePath]:
@@ -156,7 +156,7 @@ async def _sign(
         keys or (KEY,),
         among,
         by_path=by_path,
-        unproven=unproven,
+        unproven_after=unproven_after,
         dry_run=dry_run,
         progress=_progress,
     )
@@ -180,9 +180,20 @@ async def test_only_the_operator_can_vouch_for_what_the_derivation_does_not_name
     await _derivation(store_db, "misnamed", output="lib")
     await _derivation(store_db, "swapped", made="real")
 
-    assert await _sign(store_db, unproven=False) == {Verdict.SIGNED: 1, Verdict.UNPROVEN: 3}
+    assert await _sign(store_db, unproven_after=None) == {Verdict.SIGNED: 1, Verdict.UNPROVEN: 3}
     assert {drv for drv, signed in (await _signatures(store_db)).items() if signed} == {_drv("proven")}
     assert await _sign(store_db) == {Verdict.SIGNED: 3, Verdict.ALREADY_SIGNED: 1}
+
+
+async def test_the_operator_can_vouch_for_the_entries_after_one(store_db: LocalStoreDB) -> None:
+    """A store that took entries from anybody until some day: only those recorded later are the operator's to vouch for."""
+    for name in ("first", "second", "third"):
+        await _valid(store_db, name, KEY)
+        await _entry(store_db, name)
+    rows = [entry.row for entry in await _Store(store_db).build_trace_after(0, 10, by_path=True)]
+    assert await _sign(store_db, unproven_after=rows[1]) == {Verdict.SIGNED: 1, Verdict.UNPROVEN: 2}
+    signed = [bool(entry.signatures) for entry in await _Store(store_db).build_trace_after(0, 10, by_path=True)]
+    assert signed == [False, False, True]
 
 
 async def test_what_the_store_did_not_sign_stays_unsigned(store_db: LocalStoreDB) -> None:
@@ -324,7 +335,7 @@ async def test_the_table_of_nix_2_34_is_signed_in_its_shape(tmp_path: Path) -> N
         await _entry(db, "made", by_path=False)
 
         # The table has the hash of the derivation, which proves nothing.
-        assert await _sign(db, by_path=False, unproven=False) == {Verdict.UNPROVEN: 1}
+        assert await _sign(db, by_path=False, unproven_after=None) == {Verdict.UNPROVEN: 1}
         assert await _sign(db, by_path=False) == {Verdict.SIGNED: 1}
         expected = await _expected(tmp_path, "made", KEY, by_path=False)
         assert await _signatures(db, by_path=False) == {_drv("made", by_path=False): tuple(expected)}
@@ -354,7 +365,12 @@ class _Proxy:
 
 
 async def _handle(
-    db: LocalStoreDB, key_file: Path | None, *, role: Role = Role.ADMIN, managed: bool = True, unproven: bool = True
+    db: LocalStoreDB,
+    key_file: Path | None,
+    *,
+    role: Role = Role.ADMIN,
+    managed: bool = True,
+    unproven_after: int | None = 0,
 ) -> tuple[_Proxy, object | None]:
     async def key_files() -> list[str]:
         return [] if key_file is None else [str(key_file)]
@@ -368,7 +384,9 @@ async def _handle(
         build_trace=_Store(db),
     )
     writer = BytesWriter("test")
-    await PynixdSignBuildTraceRequest(unproven=unproven).to_writer(WriteContext(writer=writer, version=0x126))
+    await PynixdSignBuildTraceRequest(
+        unproven=unproven_after is not None, unproven_after=unproven_after or 0
+    ).to_writer(WriteContext(writer=writer, version=0x126))
     proxy = _Proxy(writer.get_bytes()[8:], SimpleNamespace(signer=signer if managed else None))
     answer = await PynixdSignBuildTraceHandler().handle(cast("Any", SimpleNamespace(proxy=proxy, role=role)))
     return proxy, answer
@@ -384,9 +402,11 @@ async def test_the_daemon_signs_with_its_own_keys_and_answers_the_counts(
         await _entry(store_db, name)
     await store_db.held_by.record(UNVOUCHED, [_path("plugin")], 1)
 
-    proxy, careful = await _handle(store_db, file, unproven=False)
+    proxy, careful = await _handle(store_db, file, unproven_after=None)
     assert proxy.errors == []
     assert careful == PynixdSignBuildTraceResponse(unproven=1, unvouched=1)
+    _proxy, older = await _handle(store_db, file, unproven_after=1_000_000)
+    assert older == careful
 
     _proxy, answer = await _handle(store_db, file)
     assert answer == PynixdSignBuildTraceResponse(signed=1, unvouched=1)
@@ -469,8 +489,19 @@ async def test_a_dry_run_says_to_sign_also_when_there_is_nothing(
 ) -> None:
     [request] = await _command(monkeypatch, "--dry-run", "--unproven", answer=PynixdSignBuildTraceResponse())
 
-    assert (request.unproven, request.dry_run) == (True, True)
+    assert (request.unproven, request.unproven_after, request.dry_run) == (True, 0, True)
     assert capsys.readouterr().out.split(maxsplit=1) == ["0", "to sign\n"]
+
+
+async def test_the_command_sends_the_id_that_the_operator_gives(monkeypatch: pytest.MonkeyPatch) -> None:
+    [request] = await _command(monkeypatch, "--unproven-after", "36", answer=PynixdSignBuildTraceResponse())
+    assert (request.unproven, request.unproven_after) == (True, 36)
+
+
+@pytest.mark.parametrize("given", [["--unproven-after", "-1"], ["--unproven-after", "3", "--unproven"]])
+async def test_the_command_refuses_an_id_that_says_nothing(monkeypatch: pytest.MonkeyPatch, given: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        await _command(monkeypatch, *given, answer=PynixdSignBuildTraceResponse())
 
 
 async def test_json_has_every_verdict(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

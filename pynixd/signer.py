@@ -127,7 +127,7 @@ class Signer:
         return await self._signed(realisations, await self._key_files(), fingerprint)
 
     async def sign_recorded(
-        self, *, unproven: bool, dry_run: bool, progress: Callable[[int], Awaitable[None]]
+        self, *, unproven_after: int | None, dry_run: bool, progress: Callable[[int], Awaitable[None]]
     ) -> Counter[Verdict]:
         """Sign the build-trace entries that the store has already: :func:`~pynixd.trace_signing.sign_the_build_trace`."""
         if self._build_trace is None or self._unvouched is None:
@@ -139,13 +139,13 @@ class Signer:
         if not keys:
             raise PynixdError("'secret-key-files' names no key, so there is nothing to sign with")
         names = [key.name for key in keys]
-        log.info("build_trace_signing", keys=names, unproven=unproven, dry_run=dry_run)
+        log.info("build_trace_signing", keys=names, unproven_after=unproven_after, dry_run=dry_run)
         counts = await sign_the_build_trace(
             self._build_trace,
             keys,
             self._unvouched.among,
             by_path=FEATURE_REALISATION_WITH_PATH in self.store.features,
-            unproven=unproven,
+            unproven_after=unproven_after,
             dry_run=dry_run,
             progress=progress,
         )

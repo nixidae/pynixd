@@ -61,6 +61,10 @@ cache of its own. `--unproven` signs these too. Use it only when you trust every
 store ([the trust page](../trust.md)). Without the option the command is still no wall against a trusted client, who can
 also add a derivation.
 
+If you trust those who recorded entries only since some day, use `--unproven-after ID`. It signs the unproven entries
+whose `id` in the table `BuildTraceV3` is higher. A later entry has a higher `id`, so the highest one in a backup of
+that day is the value to give.
+
 You can stop the command at any time, and run it again for the rest. It looks at the entries of this store only, and
 not at those of a store under it.
 

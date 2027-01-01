@@ -20,7 +20,7 @@ class PynixdSignBuildTraceResponse(WireResponse):
     path_not_signed: int = 0
     """The output has no signature of a key of this store."""
     unproven: int = 0
-    """The output has one, and the derivation does not name the output itself. Zero when the request asks for these too."""
+    """The output has one, and the derivation does not name the output itself, and the request does not ask for it."""
     changed: int = 0
     """Deleted, or recorded with another output, during the run."""
 
@@ -37,4 +37,6 @@ class PynixdSignBuildTraceRequest(WireRequest):
 
     unproven: bool = False
     """Also the entries whose derivation does not name the output: the operator knows who recorded them."""
+    unproven_after: int = 0
+    """With :attr:`unproven`: only those with a higher id. A later entry has a higher id, so 0 means all of them."""
     dry_run: bool = False

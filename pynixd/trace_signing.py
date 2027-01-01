@@ -108,13 +108,13 @@ async def sign_the_build_trace(
     unvouched_among: Callable[[Collection[StorePath]], Awaitable[set[StorePath]]],
     *,
     by_path: bool,
-    unproven: bool,
+    unproven_after: int | None,
     dry_run: bool,
     progress: Callable[[int], Awaitable[None]],
 ) -> Counter[Verdict]:
     """Sign each entry whose output path one of *keys* signed; how many entries got each verdict.
 
-    With *unproven*, also those whose derivation does not name the output. Only the store's own table: an entry that a
+    With *unproven_after*, also those with a higher id whose derivation does not name the output. Only the store's own table: an entry that a
     store under it or a seed has is not looked at. A stop in the middle keeps what is signed, and the next run signs the rest.
     """
     counts = Counter[Verdict]()
@@ -136,7 +136,7 @@ async def sign_the_build_trace(
                     entry,
                     infos.get(entry.out_path),
                     unvouched=entry.out_path in unvouched,
-                    proven=unproven or entry.row in named,
+                    proven=entry.row in named or (unproven_after is not None and entry.row > unproven_after),
                     keys=keys,
                     by_path=by_path,
                 )
