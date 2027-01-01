@@ -399,6 +399,8 @@ class Server:
             settings=settings,
             _stores=stores,
         )
+        self._configured: set[StoreId] = set()
+        """The ids that :meth:`add_store` refuses: those of the configured stores, also while one is down and starts again."""
         self._mark_starting(stores)
         cold = [store for store in stores.values() if is_s3_binary_cache(store) and store.gc_cold]
         if len(cold) > 1:
@@ -551,7 +553,10 @@ class Server:
         admit: Callable[[Store], Awaitable[bool]] | None = None,
         limit_s: float | None = None,
     ) -> bool:
-        """Start *store* and serve from it until :meth:`remove_store` or shutdown.
+        """Start *store*, which no configuration names, and serve from it until :meth:`remove_store` or shutdown.
+
+        The id of a configured store is refused. A reverse builder picks its own id: with the id of a store that was
+        down, it ended that store's restarts. nixidae/nixidae#2507.
 
         With *dynamic*, the scheduler remembers the store's feature matrix
         (:meth:`Scheduler.remember_builder <pynixd.scheduler.Scheduler.remember_builder>`), so a build it supports
@@ -561,6 +566,19 @@ class Server:
         store it refuses closes. A start that takes longer than *limit_s* seconds fails. Answers whether the
         store was added.
         """
+        if store.store_id in self._configured:
+            log.warning("store_id_taken", store_id=store.store_id)
+            return False
+        return await self._start_store(store, dynamic, admit, limit_s)
+
+    async def _start_store(
+        self,
+        store: Store,
+        dynamic: bool = False,
+        admit: Callable[[Store], Awaitable[bool]] | None = None,
+        limit_s: float | None = None,
+    ) -> bool:
+        """:meth:`add_store` for any id: the way in of the configured stores."""
         # Wire reconnect callback before start so the loop is ready
         captured_dynamic = dynamic
         client = store.daemon_client
@@ -576,11 +594,7 @@ class Server:
 
         start = _start_of(store)
         attempted_at = start.since
-        held = self.ctx.starting.get(store.store_id)
-        # A configured store that still starts keeps its mark: a reverse builder that dials under its id would make it
-        # read as started, and placement would send it builds (nixidae/nixidae#1572). `_host_store` refuses the id.
-        if held is None or held.store is store or self.ctx._stores.get(store.store_id) is not held.store:
-            self.ctx.starting[store.store_id] = start
+        self.ctx.starting[store.store_id] = start
         limit = anyio.CancelScope(deadline=math.inf if limit_s is None else anyio.current_time() + limit_s)
         try:
             with limit:
@@ -671,7 +685,8 @@ class Server:
             host.done.set()
 
     def _mark_starting(self, stores: Mapping[StoreId, Store]) -> None:
-        """Count each of *stores* but the local one as starting until :meth:`add_store` hosts it."""
+        """Count each of *stores*, which are configured, but the local one as starting until it is hosted."""
+        self._configured |= stores.keys()
         for store_id, store in stores.items():
             if store_id != LOCAL_STORE_ID:
                 self.ctx.starting[store_id] = _start_of(store)
@@ -699,6 +714,7 @@ class Server:
             await self.ctx.builder_spans.last(store_id)
 
         store = self.ctx._stores.pop(store_id, None)
+        self._configured.discard(store_id)
         if store is not None and self.scheduler:
             self.scheduler.forget_store(store_id)
         return store
@@ -1209,7 +1225,7 @@ class Server:
         # Not in a draining process: the drain has cancelled the singletons already, so a loop spawned now would run
         # until the process ends. The successor opens its own stores.
         if (
-            not await self.add_store(store, False, None, await start_limit(store))
+            not await self._start_store(store, limit_s=await start_limit(store))
             and self._failed(store)
             and not self.draining
         ):
@@ -1237,7 +1253,7 @@ class Server:
             self._start_again.pop(store.store_id, None)
             delay = min(delay * 2, STORE_START_BACKOFF[1])
             store = store.spec.to_store(str(store.store_id))
-            if await self.add_store(store, False, None, await start_limit(store)):
+            if await self._start_store(store, limit_s=await start_limit(store)):
                 log.info("store_start_recovered", store_id=store.store_id)
                 self._start_cold_tier()
 

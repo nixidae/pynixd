@@ -42,6 +42,14 @@ async def test_a_store_named_like_a_serving_one_is_refused(taken: str) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_removed_store_frees_its_id() -> None:
+    async with _server(MockStore("builder", feature_matrix=SYSTEMS)) as server:
+        await server._stores_opened()
+        await server.remove_store(StoreId("builder"), drain_timeout=0)
+        assert await server.add_store(MockStore("builder", feature_matrix=SYSTEMS))
+
+
+@pytest.mark.anyio
 async def test_a_free_id_is_added() -> None:
     async with _server(MockStore("builder", feature_matrix=SYSTEMS)) as server:
         await server._stores_opened()

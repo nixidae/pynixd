@@ -482,9 +482,9 @@ keeps its records.
     so a failure raises out of `Server.start` and the daemon ends with the
     error; systemd starts it again. A migration that makes progress is never
     cut off. `pynixd state` cannot answer yet, so the journal shows the wait.
-  - One start of another configured store (`add_store` from `_open_stores`
-    or `_restart`; a store that a client names has the same limit,
-    [](waits.md), change 6): ends when it succeeds, when it raises, or after
+  - One start of another configured store (`_start_store` from `_open_stores`
+    or `_restart`, and `add_store` refuses its id until it is removed; a store
+    that a client names has the same limit, [](waits.md), change 6): ends when it succeeds, when it raises, or after
     `STORE_START_LIMIT` (120 s) for a store that dials:
     every store but an `EngineStore`. The limit counts the dial: connect,
     login, remote command, handshake. Every engine store that writes migrates

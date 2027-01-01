@@ -472,6 +472,7 @@ async def test_the_last_question_comes_after_the_last_build() -> None:
     server = SimpleNamespace(
         scheduler=SimpleNamespace(drain_store=drain_store, forget_store=lambda _: did.append("forget")),
         ctx=SimpleNamespace(builder_spans=SimpleNamespace(last=last), _stores={NAME: object()}),
+        _configured=set[StoreId](),
     )
     await Server._forget_store(cast("Any", server), NAME, 5.0)
     assert did == ["drain 5.0", "last", "forget"]

@@ -41,7 +41,8 @@ refuses a builder at another address, and logs `reverse_builder_unpinned_remote`
 ```
 
 - `store_id` is the name of the builder in the state and the metrics of the
-  controller.
+  controller. The controller refuses the name of a store in its own
+  configuration, also while that store is down.
 - `system_features` offers a feature. A label, which is a name of your own or one such as
   `big-parallel`, needs nothing more when pynixd manages the store of the builder. A builder
   that gives its builds to a Nix daemon needs it in `nix.settings.system-features` too, or that

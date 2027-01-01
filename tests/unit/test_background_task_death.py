@@ -414,6 +414,37 @@ async def test_a_start_that_never_ends_fails_and_starts_again(monkeypatch: pytes
     assert failed == ["its start took longer than 0.05 s"]
 
 
+@pytest.mark.parametrize("newcomer", [MockStore, _RefusesStart])
+@pytest.mark.anyio
+async def test_a_store_that_dials_under_a_failed_id_does_not_end_the_restarts(
+    monkeypatch: pytest.MonkeyPatch, newcomer: type[MockStore]
+) -> None:
+    """A reverse builder that dialled under the id of a configured store whose start had failed took the id, and the
+    configured store never started again. A builder whose own start failed ended the restarts too.
+    nixidae/nixidae#2507."""
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (30.0, 30.0))
+    _STARTS[:] = [False, True]
+    flaky = StoreId("flaky")
+    server = Server(
+        stores={StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}), flaky: _Flaky()},
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    async with server:
+        await server._stores_opened()
+        assert server.scheduler is not None
+        failure = server.ctx.failed_starts[flaky]
+        assert not await server.add_store(newcomer("flaky", feature_matrix={"aarch64-darwin": set()}), True)
+        assert server.ctx.failed_starts[flaky] is failure
+        assert flaky not in server.scheduler.stores
+        failure.again()
+        with anyio.fail_after(5):
+            while flaky not in server.scheduler.stores:  # noqa: ASYNC110 -- no event says a store came
+                await anyio.sleep(0.01)
+        assert isinstance(server.ctx.stores[flaky], _Flaky)
+
+
 @pytest.mark.parametrize("asked", [True, False])
 @pytest.mark.anyio
 async def test_a_waiting_build_cuts_the_restart_s_sleep_short(monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
