@@ -43,7 +43,7 @@ async def test_its_monitor_asks_for_the_builds_that_run_on_the_host(
     client = store.daemon_client
     command = [NIX_BIN, "build", "--store", f"unix://{socket}?root={root}", "--no-link", "--impure", "--expr", FOR_EVER]
     async with (
-        Server(stores={StoreId("local"): store}, unix_path=socket, ssh_port=None, http_port=None),
+        Server(stores={StoreId("local"): store}, unix_path=socket, ssh_port=None, http_port=None) as server,
         anyio.create_task_group() as tg,
     ):
         tg.start_soon(run_subproc, command)
@@ -55,6 +55,10 @@ async def test_its_monitor_asks_for_the_builds_that_run_on_the_host(
         assert client.monitor.stuck_fn is not None
         assert await client.monitor.stuck_fn(2**30) == {}
         assert len(client.read_watch._watches) == (0 if in_vm else 1)
+        [running] = client.active_builds.snapshot()
+        assert server.ctx.scheduler is not None
+        [build] = server.ctx.scheduler.queue.building
+        assert running.derivation == build.sample_name, "else the scheduler finds no build of a sample"
         tg.cancel_scope.cancel()
 
 

@@ -88,7 +88,7 @@ class Farm:
 
     def sample(self, *builds: QueuedBuild) -> None:
         """A sample of the small store that names *builds*, or the one of this farm."""
-        named = {build.request.drv_path.base_name(): STUCK for build in builds or (self.build,)}
+        named = {build.request.drv_path.name: STUCK for build in builds or (self.build,)}
         self.small.on_pressure_sample(_health(GIB, **named))
 
     @property
@@ -157,7 +157,7 @@ async def test_a_store_that_failed_it_is_no_reason() -> None:
 async def test_a_sample_that_does_not_name_it_ends_nothing() -> None:
     farm = await Farm.of()
     farm.small.on_pressure_sample(_health(GIB))
-    farm.large.on_pressure_sample(_health(8 * GIB, **{farm.build.request.drv_path.base_name(): STUCK}))
+    farm.large.on_pressure_sample(_health(8 * GIB, **{farm.build.request.drv_path.name: STUCK}))
     assert not farm.left
 
 
@@ -278,7 +278,7 @@ async def test_the_one_that_read_most_leaves_first() -> None:
     beside = await Farm.runs(farm.scheduler, "2", SMALL)
     assert beside.worker is not None
     most = StuckBuild(900 * GIB, 4 * GIB)
-    names = farm.build.request.drv_path.base_name(), beside.request.drv_path.base_name()
+    names = farm.build.request.drv_path.name, beside.request.drv_path.name
     worker = beside.worker
     farm.small.on_pressure_sample(_health(GIB, **{names[0]: STUCK, names[1]: most}))
     assert worker.cancel_called

@@ -1106,7 +1106,7 @@ class Scheduler:
         if not health.stuck or time.monotonic() < self._rests_until.get(store_id, 0.0):
             return
         here = {
-            build.request.drv_path.base_name(): build
+            build.sample_name: build
             for build in self.queue.building
             if build.assigned_store_id == store_id and build.started_at is not None and not build.is_done
         }

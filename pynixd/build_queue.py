@@ -409,6 +409,12 @@ class QueuedBuild:
         return place_words(self.builders, self.pools, not_here=self.not_here)
 
     @property
+    def sample_name(self) -> str:
+        """What a sample of its store calls this build: :attr:`ActiveBuild.derivation
+        <pynixd_store.active_builds.ActiveBuild.derivation>`."""
+        return self.request.drv_path.name
+
+    @property
     def is_building(self) -> bool:
         """Whether a worker runs this build, or is about to."""
         return self.worker is not None

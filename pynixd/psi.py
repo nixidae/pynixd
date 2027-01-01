@@ -223,7 +223,8 @@ class SystemHealth:
     build_memory: CgroupMemory | None = None
     """The cgroup the store's builds run in, when the monitor knows it."""
     stuck: dict[str, StuckBuild] = field(default_factory=dict)
-    """The builds here that get nowhere for lack of memory, by their derivation's base name (:mod:`pynixd.read_watch`)."""
+    """The builds here that get nowhere for lack of memory, by the name of their derivation with its hash
+    (:mod:`pynixd.read_watch`)."""
     leaving: bool = False
     """The host's pynixd stops once its builds end: a pynixd controller gives it no new one (:meth:`Server.leave`)."""
     housekeeping: HousekeepingState | None = None
