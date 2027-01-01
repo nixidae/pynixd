@@ -684,3 +684,29 @@ async def test_a_dynamic_input_gets_a_warning_and_no_bucket() -> None:
     assert [message.text for message in response.logs.messages if isinstance(message, LogNext)] == [
         f"warning: Ignoring dynamic derivation {producer}^out while querying missing paths; not yet implemented\n",
     ]
+
+
+async def test_a_plan_warns_of_an_export_graph_that_is_no_object() -> None:
+    """`structured-attrs.sh:112`: the build goes on, and the client reads why its graph is not there."""
+    top = "/nix/store/11111111111111111111111111111111-top.drv"
+    parsed = Derivation(
+        outputs=[DrvOutput(output_name="out", path="", hash_algo="", hash_value="")],
+        env={"__json": '{"exportReferencesGraph":["foo","bar"]}'},
+    )
+    store = FakeLocalStore(valid_paths=set(), derivations={top: parsed})
+    ctx = cast(
+        "PynixdContext",
+        SimpleNamespace(
+            local_store=store,
+            scheduler=SimpleNamespace(substitution_queue=FakeSubstitutionQueue({})),
+        ),
+    )
+
+    response = await GoalEngine(ctx, Role.ADMIN).query_missing(
+        QueryMissingRequest(derived_paths=_derived_path_set(f"{top}!out"))
+    )
+
+    assert {str(path) for path in response.will_build} == {top}
+    assert [message.text for message in response.logs.messages if isinstance(message, LogNext)] == [
+        "warning: 'exportReferencesGraph' in structured attrs is not a JSON object, ignoring\n"
+    ]

@@ -394,6 +394,17 @@ def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
     return None
 
 
+async def ignored_export_graph(env: Mapping[str, str]) -> bool:
+    """Whether Nix warns that it ignores ``exportReferencesGraph``: structured attrs hold it, and it is no object.
+
+    A plan asks this of each build, and ``__json`` can have many megabytes: it is read only when it has the name.
+    """
+    if "exportReferencesGraph" not in env.get(STRUCTURED_ATTRS, ""):
+        return False
+    await read_builder_attrs(env)
+    return not isinstance(builder_attrs(env).get("exportReferencesGraph", {}), dict)
+
+
 def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[StorePath]]:
     """``DerivationOptions::exportReferencesGraph``: each name and its store paths, in Nix's ``std::map`` order.
 
@@ -403,10 +414,9 @@ def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[St
     requests: dict[str, set[str]] = {}
     if "__json" in env:
         graph = builder_attrs(env).get("exportReferencesGraph")
-        if graph is None:
-            return {}
+        # `derivation-options.cc:298` ignores a value that is no object, with a warning (`ignored_export_graph`).
         if not isinstance(graph, dict):
-            raise _Unreproduced("a value that is not an object")
+            return {}
         for key, value in graph.items():
             requests[key] = set(_flatten(value))
     else:

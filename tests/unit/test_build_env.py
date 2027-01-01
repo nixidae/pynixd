@@ -14,6 +14,7 @@ from pynixd_store.builder.env import (
     dump_json,
     export_requests,
     hash_placeholder,
+    ignored_export_graph,
     structured_attrs_reason,
     write_shell,
 )
@@ -209,13 +210,22 @@ def test_an_export_of_a_path_inside_a_store_path_names_that_store_path() -> None
         {"exportReferencesGraph": "a /etc/passwd"},
         {"exportReferencesGraph": f"a {A}^out"},
         {"exportReferencesGraph": f"a\x0b{A}"},
-        {"__json": '{"exportReferencesGraph":["x"]}'},
         {"__json": '{"exportReferencesGraph":{"g":[1]}}'},
     ],
 )
-def test_an_export_nix_refuses_or_warns_about_goes_to_the_daemon(env: dict[str, str]) -> None:
+def test_an_export_nix_refuses_goes_to_the_daemon(env: dict[str, str]) -> None:
     with pytest.raises(ValueError, match=r"."):
         export_requests(env, "/nix/store")
+
+
+@pytest.mark.parametrize("value", ['["x"]', '"x"', "null", "3"])
+async def test_an_export_of_structured_attrs_that_is_no_object_is_ignored(value: str) -> None:
+    """`derivation-options.cc:298`. `structured-attrs.sh:112` builds one and reads the warning."""
+    env = {"__json": f'{{"exportReferencesGraph":{value}}}'}
+    assert export_requests(env, "/nix/store") == {}
+    assert await ignored_export_graph(env)
+    for other in ({"__json": '{"exportReferencesGraph":{}}'}, {"__json": "{}"}, {"exportReferencesGraph": "x"}):
+        assert not await ignored_export_graph(other)
 
 
 def test_structured_output_checks_are_per_output_and_keep_self_references() -> None:

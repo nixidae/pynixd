@@ -15,7 +15,7 @@ from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsNames
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
-from pynixd_store.builder.env import export_graph_error
+from pynixd_store.builder.env import export_graph_error, ignored_export_graph
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
@@ -57,6 +57,9 @@ _FACTS_AT_ONCE = 50
 for the largest."""
 
 _NAMES_IN_A_LINE = 10
+
+EXPORT_GRAPH_IGNORED = "'exportReferencesGraph' in structured attrs is not a JSON object, ignoring"
+"""``derivation-options.cc:298``."""
 
 
 @dataclass
@@ -373,6 +376,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         # `misc.cc:233`: the options are parsed once an output is invalid or has no known path.
         if (error := export_graph_error(parsed.env, current_store_dir())) is not None:
             raise PynixdError(error).with_trace(f"while parsing derivation '{magenta(drv_path)}'")
+        if await ignored_export_graph(parsed.env):
+            walk.warnings.append(EXPORT_GRAPH_IGNORED)
         allowed = substitutes_allowed(parsed, self.client)
         if realised is None and allowed:
             realised = await self._substitutable_paths(parsed, unnamed, drv_path)
