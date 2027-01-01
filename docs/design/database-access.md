@@ -804,7 +804,6 @@ Left out on purpose:
 
 - Limits for PostgreSQL: nixidae/nixidae#2400. Until then an operator ends the stopped server process.
 - The other writes stay statement by statement (part B). They are in the queue, and the lock is held for longer than needed.
-- Synchronous reads on the event loop without a WAL: nixidae/nixidae#2397.
 - A line to a client that waits for a long time. Until then the log says it.
 
 Until this is built, an operator who sees `db_write_lock_timeout` finds the process in that line, and can end it.

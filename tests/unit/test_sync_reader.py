@@ -16,9 +16,11 @@ not wait behind the query of another. `DaemonProxy` creates it and closes it.
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import closing
 from typing import TYPE_CHECKING, Any, cast
 
+import anyio
 import pytest
 from cachetools import TTLCache
 
@@ -160,6 +162,35 @@ class TestTheStoreUsesTheSessionReader:
 
             assert held.valid is True
             assert gone.valid is False
+
+
+@pytest.mark.anyio
+async def test_the_pool_waits_for_the_lock_of_another_process(tmp_path: Path) -> None:
+    """Without a WAL a reader waits behind a COMMIT, and this one has the event loop in hand (nixidae/nixidae#2397)."""
+    path = _store_db(tmp_path)
+    async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
+        reader = db.sync_reader()
+        assert reader is not None
+        assert reader.is_valid_path(HELLO) is True
+        answers: list[bool] = []
+
+        async def ask() -> None:
+            answers.append(await _store(db, tmp_path).engine.is_valid_path(HELLO, reader=reader))
+
+        with closing(sqlite3.connect(path, isolation_level=None)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            asked = time.monotonic()
+            assert reader.is_valid_path(HELLO) is None
+            assert reader.query_path_info(HELLO) is None
+            assert time.monotonic() - asked < 2
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(ask)
+                await anyio.sleep(0.05)
+                assert answers == []
+                other.execute("ROLLBACK")
+        assert answers == [True]
+        assert reader.is_valid_path(HELLO) is True
+        reader.close()
 
 
 @pytest.mark.anyio

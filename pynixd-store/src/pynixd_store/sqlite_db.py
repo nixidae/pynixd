@@ -658,15 +658,14 @@ class SyncReader:
     reads, and SQLite serialises statements on one connection, so a shared
     connection would let one client's slow query wait behind another's. One
     connection for each client keeps that wait out of the other sessions, and
-    it is what makes running the query on the event loop safe in the first
-    place: the only work it can block is the client that asked for it.
+    an open read of one session never touches another's.
 
-    The connection is read-only, and it reads a store database that holds a
-    rollback journal or a WAL. In WAL a reader never blocks the writer; in a
-    rollback journal a running ``SELECT`` takes a shared lock that a writer
-    waits behind. A single statement over an indexed ``path`` is short, and the
-    write path of :mod:`pynixd` is on the same event loop, so the lock is held for
-    as long as a Python call and not for a thread hop.
+    **It runs on the event loop, so a slow one holds up every client.** A thread for each session costs more: a request
+    took 77 us in place of 55, and four clients that keep pynixd busy waited 345 us in place of 195. One machine answers
+    98 million of them in a day (nixidae/nixidae#2511).
+
+    **It never waits for a lock.** With a WAL a reader waits for nobody. With a rollback journal, or while another
+    process recovers the WAL, it would wait behind that process with the event loop in hand. The pool waits in a thread.
     """
 
     def __init__(self, db_path: Path, sql: NixSql = nix_sql.SQLITE, *, immutable: bool = False) -> None:
@@ -681,11 +680,9 @@ class SyncReader:
             return None
         if self._conn is None:
             try:
-                conn = sqlite3.connect(database_uri(self.db_path, read_only=True, immutable=self.immutable), uri=True)
-                # A read must never be what stops a store from working. The
-                # write path of the store is Nix's, and pynixd waits behind it
-                # here rather than failing the query.
-                conn.execute("PRAGMA busy_timeout = 5000")
+                conn = sqlite3.connect(
+                    database_uri(self.db_path, read_only=True, immutable=self.immutable), uri=True, timeout=0
+                )
             except sqlite3.Error as exc:
                 self._unavailable = True
                 log.warning(
