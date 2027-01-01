@@ -13,8 +13,72 @@ let
       }
       // args
     );
+
+  allSuites = lib.attrNames (builtins.fromTOML (builtins.readFile ../../tests/suites.toml));
 in
-{
+rec {
+  /**
+    The jobs of `suites` for one run of several suites: one job for each
+    suite of `alone`, and `<job>-rest` for the others. A runner has four
+    processors: all eight guests on one took 43 minutes, and apart they take
+    about 12.
+
+    # Inputs
+
+    `job`
+    : Start of each job's name, and of its artifact's after `pynixd-`
+
+    `of`
+    : The suites of the run, all of them by default
+
+    `alone`
+    : The suites with a runner of their own
+
+    `name`, `env`, `pytestArguments`, `timeoutMinutes`
+    : As `suites` takes them; `pytestArguments` go to each suite's pytest
+
+    # Type
+
+    ```
+    apart :: AttrSet -> AttrSet
+    ```
+  */
+  apart =
+    {
+      job,
+      of ? allSuites,
+      alone,
+      name,
+      env ? { },
+      pytestArguments ? "",
+      timeoutMinutes,
+    }:
+    let
+      runs = lib.genAttrs alone (suite: [ suite ]) // {
+        rest = lib.subtractLists alone of;
+      };
+    in
+    lib.mapAttrs' (
+      run: members:
+      lib.nameValuePair "${job}-${run}" (suites {
+        inherit env timeoutMinutes;
+        name = "${name}: ${lib.concatStringsSep ", " members}";
+        arguments =
+          lib.concatMapStringsSep " " (suite: "--only ${suite}") members
+          + lib.optionalString (pytestArguments != "") " -- ${pytestArguments}";
+        artifact = "pynixd-${job}-${run}";
+      })
+    ) runs;
+
+  /**
+    A build VM in a QEMU guest on a runner, a VM itself: it took from 88 s to
+    over 600 s there, and 13 s on a host with one level less
+    (nixidae/nixidae#2350). While it runs, all else in its guest nearly
+    stands: a read of the database took 40 s, and the tests beside it failed
+    (nixidae/nixidae#2503).
+  */
+  withoutTheNestedVm = "--deselect=tests/root/test_build_vm_users.py";
+
   /**
     A job that runs suites in the guests a developer runs: the driver on the
     runner, in container guests.
