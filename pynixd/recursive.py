@@ -68,7 +68,7 @@ from .build_result import result_succeeded
 from .exceptions import BackendError, ClosingError, PynixdError
 from .goals.engine import _build_failure_message
 from .handlers.nar_from_path import NarFromPathHandler
-from .proxy import BUILDER_ONLY_OPS, DaemonProxy
+from .proxy import DaemonProxy
 from .serde.auth import Role
 from .service import served
 from .unix_socket import as_link
@@ -113,6 +113,9 @@ BUILDER_RPC_FEATURES = frozenset(
     {FEATURE_REALISATION_WITH_PATH, FEATURE_DISABLE_SET_OPTIONS, FEATURE_ADD_TO_STORE_SCANNING, FEATURE_SUBMIT_OUTPUT}
 )
 """The features of ``WorkerProto::builderRpcV0`` (``worker-protocol.cc:42``)."""
+
+RECURSIVE_FEATURES = frozenset({FEATURE_DISABLE_SET_OPTIONS, FEATURE_ADD_TO_STORE_SCANNING})
+"""What ``processConnection`` adds for a recursive build from Nix 2.36 on (``daemon.cc:1171``)."""
 
 
 class RestrictedError(PynixdError):
@@ -166,10 +169,10 @@ class RestrictedProxy(DaemonProxy):
         return self.restriction.repairing
 
     def honourable_features(self) -> frozenset[str]:
-        """``builderRpcV0`` names its own features (``daemon.cc:1170``); recursive mode names those of the stores."""
+        """``builderRpcV0`` names its own features (``daemon.cc:1170``); recursive mode adds its own to those of the stores."""
         if self.restriction.submitting:
             return BUILDER_RPC_FEATURES
-        return super().honourable_features()
+        return super().honourable_features() | RECURSIVE_FEATURES
 
     def server_features(self, honourable: frozenset[str]) -> set[str]:
         """The protocol features alone: none of pynixd's own operations, and not ``queryActiveBuilds``.
@@ -204,12 +207,11 @@ class RestrictedProxy(DaemonProxy):
                 raise ClosingError(f"Operation {magenta(str(op_num))} not allowed inside derivation")
             if op_num == SubmitOutputRequest.op:
                 return self._submit(await SubmitOutputRequest.from_reader(self.read_context))
-            if op_num == AddToStoreScanningRequest.op:
-                return await self._add_scanning(await AddToStoreScanningRequest.from_reader(self.read_context))
-        elif op_num in BUILDER_ONLY_OPS:
-            # `daemon.cc:353`: `SubmitOutput` is `RecursiveSubmitted`'s alone, and `Recursive` of Nix 2.35 has no
-            # `AddToStoreScanning`.
+        elif op_num == SubmitOutputRequest.op:
+            # `daemon.cc:353`: it is `RecursiveSubmitted`'s alone.
             raise ClosingError(f"invalid operation {op_num}")
+        if op_num == AddToStoreScanningRequest.op:
+            return await self._add_scanning(await AddToStoreScanningRequest.from_reader(self.read_context))
         if op_num in _ADDS:
             return await self._add(op_num)
         if op_num in _PASSED:

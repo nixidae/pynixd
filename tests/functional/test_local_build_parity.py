@@ -2551,6 +2551,8 @@ in derivation {
     echo foobar > foobar
     foobar=$(nix $opts store add-path ./foobar)
     nix $opts path-info $foobar
+    echo $foobar $dummy > names
+    scanned=$(nix $opts store add --scan --name parity-scanned ./names)
     n=0
     for p in $(nix $opts path-info --all); do n=$((n+1)); done
     inner1=$(nix $opts build --no-link --print-out-paths --file $inner)
@@ -2559,6 +2561,7 @@ in derivation {
     echo "$foobar $inner1 $n" > $out
     nix $opts path-info --json $inner1 >> $out
     echo "$signed" >> $out
+    echo "scanned: $(nix-store -q --references $scanned)" >> $out
   '') ];
 }
 """
@@ -2640,6 +2643,8 @@ async def test_a_recursive_nix_build_builds_what_the_daemon_builds(tmp_path: Pat
     assert int(count) > 2, first
     # `Store::unsupported` names the restricted store.
     assert "operation 'addSignatures' is not supported by store" in here["contents"], here["contents"]
+    # `AddToStoreScanning` (`add-scanning.sh` of Nix 2.36): the daemon finds the references by itself.
+    assert foobar in here["contents"].partition("scanned: ")[2], here["contents"]
     assert {foobar, inner1} <= set(here["info"][here["top"]]["references"]), here["info"]
 
 
