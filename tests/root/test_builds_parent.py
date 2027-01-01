@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import pytest
 
 from pynixd.config import PressureSettings
@@ -31,8 +32,15 @@ WORK = (
 
 
 @pytest.fixture
-def parent(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """What a systemd service with ``Delegate=`` and ``DelegateSubgroup=holder`` has."""
+def parent(service: tuple[Path, subprocess.Popen[bytes]]) -> Iterator[Path]:
+    path, holder = service
+    yield path
+    assert holder.poll() is None, "pynixd ended a process that is not its own"
+
+
+@pytest.fixture
+def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, subprocess.Popen[bytes]]]:
+    """What a systemd service with ``Delegate=`` and ``DelegateSubgroup=holder`` has, and its process."""
     rmtree_robust(HERE)
     monkeypatch.setattr(cgroup, "_placed", None)
     monkeypatch.setattr(cgroup, "_lock", None)
@@ -42,8 +50,7 @@ def parent(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     (path / "holder").mkdir(parents=True)
     with subprocess.Popen(["sleep", "600"]) as holder:
         (path / "holder/cgroup.procs").write_text(str(holder.pid))
-        yield path
-        assert holder.poll() is None, "pynixd ended a process that is not its own"
+        yield path, holder
         (path / "cgroup.kill").write_text("1")
     if (lock := cgroup._lock) is not None:
         os.close(lock)
@@ -51,8 +58,10 @@ def parent(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 
 async def _build(url: str, name: str) -> tuple[int, str]:
+    """Build :data:`WORK`; one whose *name* starts with ``ENDLESS`` never ends by itself."""
+    work = (WORK % name).replace("$i -lt 100000", "1") if name.startswith("ENDLESS") else WORK % name
     rc, _out, err, _both = await run_subproc(
-        [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", WORK % name], expected_retcode=None
+        [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", work], expected_retcode=None
     )
     return rc, err
 
@@ -83,6 +92,54 @@ async def test_builds_run_below_the_named_cgroup_and_pynixd_does_not(
         rc, err = await _build(url, "without")
         assert rc != 0
         assert "no cgroup for the build" in err
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["cgroup-left", "cgroup-gone"])
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGKILL])
+async def test_a_build_that_the_stop_of_the_service_killed_is_the_machines_fault(
+    tmp_path: Path, service: tuple[Path, subprocess.Popen[bytes]], sent: signal.Signals, removed: bool
+) -> None:
+    """`builder failed due to signal 15 (Terminated)` is a failure of the derivation, and no other builder gets it.
+    systemd removes the cgroup at once, and the read of what the build used then failed. nixidae/nixidae#2361."""
+    parent, holder = service
+    spec = make_test_spec(store_path=HERE / "store", no_probe=True, pressure=PressureSettings(builds_parent=parent))
+    answers: list[tuple[int, str]] = []
+    async with serve(Side.pynixd, spec, tmp_path / "pynixd.sock"):
+        url = f"unix://{tmp_path}/pynixd.sock?root={HERE}/store"
+        placed = cgroup.placed()
+        assert placed is not None
+
+        async def builds(name: str) -> None:
+            answers.append(await _build(url, name))
+
+        async def running() -> list[int]:
+            with anyio.fail_after(30):
+                while True:
+                    files = [*placed.glob("build-*/cgroup.procs")]
+                    if pids := [int(pid) for file in files for pid in file.read_text().split()]:
+                        return pids
+                    await anyio.sleep(0.01)
+
+        # The control: the service lives, so a kill is the build's own matter.
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(builds, f"ENDLESS-alone-{sent}-{removed}")
+            for pid in await running():
+                os.kill(pid, sent)
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(builds, f"ENDLESS-stopped-{sent}-{removed}")
+            # As systemd does: each process of the service, in no order.
+            for pid in [*await running(), holder.pid]:
+                os.kill(pid, sent)
+            holder.wait(10)
+            if removed:
+                with anyio.fail_after(10):
+                    while not cgroup._remove_tree(placed):
+                        await anyio.sleep(0.001)
+    (alone, alone_said), (stopped, said) = answers
+    assert alone != 0 and stopped != 0
+    assert "failed due to signal" in alone_said and "service" not in alone_said
+    assert "the service that holds the builds of this machine stopped" in said
+    assert "signal" not in said
 
 
 async def test_the_store_does_not_start_without_the_named_cgroup(tmp_path: Path) -> None:

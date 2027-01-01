@@ -51,6 +51,9 @@ SETTLE_SECONDS = 2.0
 """How long :func:`_base` keeps moving processes into the leaf. The functional suite's workers fork at once at its start,
 and a fixed ten tries with no pause lose that race: every build of the process then runs without a cgroup."""
 SETTLE_PAUSE = 0.005
+STOP_SEEN_SECONDS = 0.1
+"""How long :func:`stopped_service` looks after each failed build."""
+STOP_SEEN_PAUSE = 0.005
 
 _log = structlog.get_logger(__name__)
 _serial = itertools.count()
@@ -62,6 +65,8 @@ PLACED_PREFIX = "pynixd-"
 _placed: Path | None = None
 _lock: int | None = None
 """The open directory of :data:`_placed`, locked for the life of this process."""
+_had_others = False
+"""Whether the parent of :data:`_placed` had a process of its own when the newest build started."""
 
 GUEST = Path(ROOT, "build")
 """The build's cgroup in the build VM. ``nix/krun/init.c`` makes it and gives it to the build's uid."""
@@ -248,6 +253,39 @@ def placed() -> Path | None:
     return _placed
 
 
+def _has_others(parent: Path) -> bool:
+    """Whether a process that no pynixd put there runs below *parent*, as the one of a systemd service does."""
+    for path in parent.iterdir():
+        if path.is_dir() and not path.name.startswith(PLACED_PREFIX):
+            # ENODEV too: the cgroup can go between the open and the read.
+            with contextlib.suppress(OSError):
+                if fields((path / "cgroup.events").read_text()).get("populated"):
+                    return True
+    return False
+
+
+def stopped_service() -> Path | None:
+    """The cgroup that :func:`place_below` took, when the service that owned it stopped, else ``None``. Blocking.
+
+    systemd ends the processes of a service in no order, its own among them, and then removes the cgroups. In 25 stops
+    the service's process was gone at most 5 ms after the end of a build was seen, so this looks for
+    :data:`STOP_SEEN_SECONDS`. Nothing tells of it: the cgroup goes away with its files.
+    """
+    if _placed is None:
+        return None
+    parent = _placed.parent
+    deadline = time.monotonic() + STOP_SEEN_SECONDS
+    while True:
+        try:
+            if not _placed.is_dir() or (_had_others and not _has_others(parent)):
+                return parent
+        except FileNotFoundError:
+            return parent
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(STOP_SEEN_PAUSE)
+
+
 def daemon(builds: Path) -> Path:
     """The cgroup that holds pynixd itself, for *builds*. Below pynixd's own cgroup, it holds the builds too."""
     if _placed is None:
@@ -317,11 +355,15 @@ def _limit_memory(path: Path, most_bytes: int) -> None:
 
 
 def _make(most_bytes: int | None = None) -> Path | None:
+    global _had_others  # noqa: PLW0603 -- one per process, as `_placed`
     parent = builds()
     if parent is None:
         return None
     path = parent / f"build-{os.getpid()}-{next(_serial)}"
     try:
+        if _placed is not None:
+            # At each build: a pynixd may start before the service's process, and another process there may end for good.
+            _had_others = _has_others(_placed.parent)
         path.mkdir()
     except OSError as e:
         _log.warning("build_cgroup_failed", cgroup=str(path), error=str(e))
@@ -422,9 +464,20 @@ async def sample_every(path: Path, seconds: float, into: list[UsageSample], *, i
 
 def _sample_populated(path: Path, at_ms: int) -> UsageSample | None:
     """A :func:`sample`, or ``None`` while the cgroup holds no process: before the helper joins and after the build ends."""
-    if "populated 1" not in (path / "cgroup.events").read_text():
+    try:
+        if "populated 1" not in (path / "cgroup.events").read_text():
+            return None
+        return sample(path, at_ms)
+    except OSError as e:
+        if not gone(e):
+            raise
         return None
-    return sample(path, at_ms)
+
+
+def gone(error: OSError) -> bool:
+    """Whether *error* says that the cgroup went away, before the open or after it: systemd removes those of a service
+    that stopped."""
+    return error.errno in (errno.ENOENT, errno.ENODEV)
 
 
 def read(path: Path) -> BuildUsage:

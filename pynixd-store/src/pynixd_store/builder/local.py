@@ -1369,7 +1369,14 @@ async def build(
             )
             # Not `sampler.cancel_scope.cancel()` here: this body runs in that scope, and the read below would be
             # cancelled too. The stack's callback stops the sampler on the way out.
-            usage = await site.usage(paths, cgroup, tuple(samples))
+            try:
+                usage = await site.usage(paths, cgroup, tuple(samples))
+            except OSError as e:
+                # The end of the build is known, and says more than this error: the service stopped (`stopped_service`).
+                if cgroup is None or not build_cgroup.gone(e):
+                    raise
+                _log.warning("build_usage_gone", drv=str(drv_path), cgroup=str(cgroup))
+                usage = None
         if on_usage is not None and usage is not None:
             on_usage(replace(usage, cores=settings.build_cores))
         if restriction is not None:
@@ -1986,6 +1993,17 @@ async def _run(
         # `derivation-builder.cc:723` adds a trace, and the message is `Error::msg`, the error rendered with it.
         return BuildFailure(
             BuildResultStatus.MISC_FAILURE, show_error(setup_error, ("while setting up the build environment",))
+        )
+    if (
+        process.returncode != 0
+        and spec["cgroup"] is not None
+        and (service := await anyio.to_thread.run_sync(build_cgroup.stopped_service)) is not None
+    ):
+        # Not the builder's own end, and no word of a signal: a kill reads as the OOM killer's, whose build waits for no
+        # builder that may come. nixidae/nixidae#2361.
+        return BuildFailure(
+            BuildResultStatus.MISC_FAILURE,
+            f"the service that holds the builds of this machine stopped, and '{magenta(drv_path)}' with it ('{service}')",
         )
     if setup is not None and not setup.done:
         ended = builder_ended(process.returncode)

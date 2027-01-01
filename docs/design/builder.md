@@ -357,7 +357,8 @@ build's observation, and a pynixd peer gets it in `BuildResult.resources`.
   Every `usage_sample_seconds` (5 by default) pynixd also samples the
   cgroup's CPU time, current memory and IO. The samples travel in
   `BuildResources.samples`, and the observation keeps them in its own table.
-- **Below another cgroup**, with `pressure.builds_parent`. A cgroup's weight counts
+- **Below another cgroup**, with `pressure.builds_parent`. When the service that owns it stops, the builds end, and
+  each answers a fault of the machine (`cgroup.stopped_service`), so another builder that is there builds it. A cgroup's weight counts
   against its siblings alone, so builds below pynixd's own cannot come after the
   machine's other work. `place_below` makes one cgroup for this pynixd in the
   named one, in place of `builds`. pynixd itself stays where it is. It keeps

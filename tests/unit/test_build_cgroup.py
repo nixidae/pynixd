@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 from typing import TYPE_CHECKING
 
 import anyio
@@ -143,6 +144,51 @@ def test_only_what_no_pynixd_holds_is_removed(parent: Path, monkeypatch: pytest.
     finally:
         os.close(lives)
     assert removed == ["pynixd-left"]
+
+
+def _populated(path: Path, count: int) -> None:
+    path.mkdir(exist_ok=True)
+    (path / "cgroup.events").write_text(f"populated {count}\nfrozen 0\n")
+
+
+def test_a_service_whose_process_is_gone_has_stopped(parent: Path) -> None:
+    placed = cgroup.place_below(parent)
+    _populated(parent / "holder", 1)
+    _populated(placed, 1)
+    assert cgroup._make() is not None, "the service's process may come after pynixd"
+    assert cgroup.stopped_service() is None, "the service runs, so the build failed by itself"
+    _populated(parent / "holder", 0)
+    assert cgroup.stopped_service() == parent, "another pynixd's builds are no process of the service"
+
+
+def test_a_service_that_came_back_had_stopped(parent: Path) -> None:
+    """`Restart=always`: the service runs again before pynixd looks, in a new cgroup without pynixd's."""
+    _populated(parent / "holder", 1)
+    shutil.rmtree(cgroup.place_below(parent))
+    assert cgroup.stopped_service() == parent
+
+
+def test_a_cgroup_that_never_had_a_process_has_not_stopped(parent: Path) -> None:
+    """One that an administrator made by hand: nothing in it tells of a stop but its end. Or a process beside the builds
+    that ended long ago, which says nothing of a later build."""
+    _populated(parent / "other", 1)
+    cgroup.place_below(parent)
+    cgroup._make()
+    _populated(parent / "other", 0)
+    cgroup._make()
+    assert cgroup.stopped_service() is None
+
+
+async def test_a_sample_of_a_cgroup_that_went_away_ends_nothing(tmp_path: Path) -> None:
+    samples: list[UsageSample] = []
+    with anyio.move_on_after(0.05):
+        await sample_every(tmp_path / "gone", 0.01, samples, in_thread=False)
+    assert samples == []
+
+
+def test_builds_below_pynixd_itself_have_no_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cgroup, "_placed", None)
+    assert cgroup.stopped_service() is None
 
 
 @pytest.mark.parametrize(("populated", "sampled"), [(0, False), (1, True)])
