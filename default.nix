@@ -93,6 +93,17 @@ let
   # metadata check refuses the difference.
   seccompFor = python: python.pkgs.seccomp.overridePythonAttrs { pname = "seccomp"; };
 
+  # On darwin without its manual, whose build takes shapely and geos. A test of geos 3.14.1 fails there, so no cache
+  # has it, and the macOS installer did not build (nixidae/nixidae#2472). Linux takes nixpkgs' own from the cache.
+  psycopg =
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      pkgs.python3Packages.psycopg.overridePythonAttrs {
+        outputs = [ "out" ];
+        nativeBuildInputs = [ ];
+      }
+    else
+      pkgs.python3Packages.psycopg;
+
   # nixpkgs has 2.24.2. In 2.25.0 and older, a client that did not log in can block the server's event loop
   # (GHSA-q6mf-qv34-2qvr, nixidae/nixidae#2483). Goes when nixpkgs has it.
   asyncsshFor =
@@ -125,7 +136,7 @@ let
     nix-daemon-protocol = daemon-protocol;
     pynixd-native = native;
     seccomp = seccompFor pkgs.python3;
-    inherit anyio;
+    inherit anyio psycopg;
   };
 
   # Not pkgsCross.musl64: that is x86_64 on every host, and the agent is
