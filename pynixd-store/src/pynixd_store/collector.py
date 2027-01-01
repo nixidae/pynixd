@@ -230,11 +230,10 @@ class Collection:
         for name in names:
             await checkpoint()
             path = f"{store_dir}/{name}"
+            # NIX-DEFECT (#23): the read-only walk of Nix up to 2.35 deletes an entry that is no store path (`gc.cc:821`).
+            # Nix 2.36 leaves it (`gc.cc:847`), and so does pynixd.
             if collect.store_base_name(path, store_dir) is not None:
                 entries.add(path)
-            else:
-                # `deleteFromStore` runs for every action (`gc.cc:821`): Nix's read-only walk deletes these too.
-                await self._delete_from_store(name, known=False)
         seeds = set(self.roots)
         if not self.ignores_temp_roots:
             held = self.server.temp_roots

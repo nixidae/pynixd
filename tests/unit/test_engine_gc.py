@@ -561,10 +561,13 @@ async def test_live_and_dead_are_answered_and_nothing_goes(tmp_path: Path) -> No
     store.add(A, refs=(B,))
     store.add(C)
     store.root(A)
+    stray = store.layout.real_store_dir / "not-a-store-path"
+    stray.touch()
 
     live, _ = await _collect(store, GCOptions(GCAction.RETURN_LIVE), _Lines())
     dead, _ = await _collect(store, GCOptions(GCAction.RETURN_DEAD), _Lines())
 
+    assert stray.exists(), "`gc.sh:29` of Nix 2.36: a question deletes nothing, and no name that is no store path"
     assert {A, B} <= live
     assert C not in live
     assert dead == {C}
