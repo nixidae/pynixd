@@ -10,6 +10,8 @@ import contextlib
 import ctypes
 import os
 import secrets
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -179,38 +181,43 @@ def _set_attributes(detached: int, owner: Owner | None, *, read_only: bool) -> N
             os.close(userns)
 
 
+_IN_A_NAMESPACE: Final = """
+import os, sys
+try:
+    os.unshare(os.CLONE_NEWUSER)
+except OSError as e:
+    sys.exit(f'unshare: {e}')
+os.write(1, b'x')
+os.read(0, 1)
+"""
+"""It says that it is there, and waits until its input ends."""
+
+
 def _userns(owner: Owner) -> int:
     """An fd of a user namespace that maps the ids from 0 to those of *owner*. `mount_setattr` reads the mapping
     as disk id (inside) to shown id (outside).
 
     The group is a number of its own: the users of a build group share one. A process whose group has no mapping changes files and
     makes none (``EOVERFLOW``).
+
+    A program, not :func:`os.fork`: a library can start a thread in each fork of the daemon, as OpenTelemetry does, and the kernel
+    refuses ``CLONE_NEWUSER`` to a process with two (``EINVAL``).
     """
-    ready_r, ready_w = os.pipe()
-    go_r, go_w = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        try:
-            os.close(ready_r)
-            os.close(go_w)
-            os.unshare(os.CLONE_NEWUSER)
-            os.write(ready_w, b"x")
-            os.read(go_r, 1)
-        finally:
-            os._exit(0)
-    os.close(ready_w)
-    os.close(go_r)
-    try:
-        if os.read(ready_r, 1) != b"x":
-            raise OSError("the id-map process died before its unshare")
+    with subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", _IN_A_NAMESPACE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        if process.stdout is None or process.stderr is None:
+            raise RuntimeError("the id-map process has no pipes")
+        if process.stdout.read(1) != b"x":
+            said = process.stderr.read().decode(errors="replace").strip()
+            raise OSError(f"no user namespace for the owners of a mount: {said or process.wait()}")
         for name, first in (("uid_map", owner.uid), ("gid_map", owner.gid)):
-            Path(f"/proc/{pid}/{name}").write_text(f"0 {first} {owner.count}\n")
-        return os.open(f"/proc/{pid}/ns/user", os.O_RDONLY | os.O_CLOEXEC)
-    finally:
-        os.close(ready_r)
-        os.write(go_w, b"x")
-        os.close(go_w)
-        os.waitpid(pid, 0)
+            Path(f"/proc/{process.pid}/{name}").write_text(f"0 {first} {owner.count}\n")
+        # The end of this block closes its input, and it ends.
+        return os.open(f"/proc/{process.pid}/ns/user", os.O_RDONLY | os.O_CLOEXEC)
 
 
 def _check(rc: int, what: str) -> int:
