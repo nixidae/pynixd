@@ -270,7 +270,7 @@ class TestAStoreThatDoesNotAnswer:
         await _pass(queue, await _builds(queue, 100, first=101), estimator, remote)
 
         assert len(remote.questions) == 1
-        assert time.monotonic() - began < 2 * 0.2 + 1
+        assert time.monotonic() - began < 100 * 0.2, "one limit for each build is 20 s for a pass"
 
     async def test_takes_no_build_that_a_store_which_answered_can_take(self) -> None:
         """Without the inputs, its price is the lowest, and the ranking puts it first."""

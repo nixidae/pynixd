@@ -90,6 +90,8 @@ def test_one_empty_look_at_the_builders_group_does_not_end_the_helper(monkeypatc
     looks = iter([True, False, True, False, False])
     monkeypatch.setattr(child, "_others_in_group", lambda _leader: next(looks))
     monkeypatch.setattr(child, "GROUP_POLL_SECONDS", 0.001)
+    # The group is this worker's own: a SIGTERM that waits here would end the worker, and no report would say why.
+    monkeypatch.setattr(child, "_kill_group", lambda _leader: pytest.fail("a SIGTERM was waiting for this process"))
     before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
         child._end_group(os.getpid())
