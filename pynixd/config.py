@@ -3121,14 +3121,16 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     ranges_in_flight: int = Field(default=32, ge=1)
     """Ranges of 8 MiB at once, shared by the NARs over 8 MiB that the store reads: S3 gives one request about 85 MB/s. Each holds its
     bytes in memory, and each NAR has at least two. ``1``: a NAR is one request."""
-    key_write_interval: float = Field(default=1.0, ge=0)
-    """Seconds from the start of one write to an object to the start of the next; writes to one object never overlap.
+    key_write_interval: float | None = Field(default=None, ge=0)
+    """Seconds from the start of one write to an object to the start of the next. ``None``: 1 for a host of Cloudflare R2
+    (``*.r2.cloudflarestorage.com``), 0 for any other.
 
-    R2 allows one write a second to a key, an ``UploadPart`` included, and answers more with 429 "Reduce your
-    concurrent request rate for the same object" (its limits page). Parallel parts of one NAR broke that: on sg1
-    one NAR was refused 106 times on 2026-12-02, and the cold tier's backoff stalled every upload behind it. Writes
-    to different objects still go at once, up to :attr:`parts_in_flight`. ``0``, for S3 itself: the parts of one object
-    go at once too."""
+    R2 allows one write a second to a key, and answers more with 429 "Reduce your concurrent request rate for the same
+    object" (its limits page). The page does not name ``UploadPart``, but it counted: on sg1 one NAR with parallel parts was
+    refused 106 times on 2026-12-02, and the cold tier's backoff stalled every upload behind it. So above ``0`` the parts of
+    one NAR go one after another too: parts of 5 MiB at 1 s are 5 MiB/s for each NAR. With ``0`` they go at once, up to
+    :attr:`parts_in_flight`. Other writes to one object never overlap, and writes to different objects do.
+    ``docs/design/object-write-gate.md``."""
     gc_cold: bool = False
     """The collector's cold tier: a path leaves the local store once its closure is here or in a :attr:`gc_stable` store.
 
@@ -3221,7 +3223,7 @@ class PoolResultsSpec(S3BinaryCacheSpec):
     """
 
     trusted: bool = True
-    key_write_interval: float = 0
+    key_write_interval: float | None = 0
     multipart_chunk_size: int = 16 * 1024 * 1024
     parts_in_flight: int = Field(default=32, ge=1)
     compression_threads: int = Field(default=8, ge=0)

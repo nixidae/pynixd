@@ -528,8 +528,14 @@ async def test_one_failure_closes_the_cache_for_a_while(
                     await anyio.sleep(0.02)
 
 
-@pytest.mark.parametrize(("interval", "together"), [(0.0, True), (0.001, False)])
-async def test_the_parts_of_one_object_overlap_only_without_an_interval(interval: float, together: bool) -> None:
+@pytest.mark.parametrize(
+    ("interval", "part", "together"),
+    [(0.0, True, True), (0.0, False, False), (0.001, True, False), (0.001, False, False)],
+    ids=["parts", "whole objects", "parts with an interval", "whole objects with an interval"],
+)
+async def test_the_parts_of_one_object_overlap_only_without_an_interval(
+    interval: float, part: bool, together: bool
+) -> None:
     bucket = S3Bucket(
         "http://127.0.0.1/cache/", key="", region="r", profile=None, label="b", session=cast("Any", None),
         chunk_size=0, parts_in_flight=2, key_write_interval=interval,
@@ -537,10 +543,10 @@ async def test_the_parts_of_one_object_overlap_only_without_an_interval(interval
     second = anyio.Event()
 
     async def write() -> None:
-        async with bucket.writing("one"):
+        async with bucket.writing("one", part=part):
             second.set()
 
-    async with anyio.create_task_group() as tg, bucket.writing("one"):
+    async with anyio.create_task_group() as tg, bucket.writing("one", part=part):
         tg.start_soon(write)
         await anyio.wait_all_tasks_blocked()
         assert second.is_set() is together

@@ -117,6 +117,7 @@ design/build-terms
 design/cache-in-a-bucket
 design/inputs-in-the-bucket
 design/fast-uploads
+design/object-write-gate
 design/native-unpack
 design/named-trees
 design/store-by-machine

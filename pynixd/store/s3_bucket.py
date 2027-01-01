@@ -104,10 +104,29 @@ class Version(NamedTuple):
 
 @dataclass
 class _KeyGate:
-    """The writes to one object: one at a time, each starting an interval after the last one started."""
+    """The writes to one object, one at a time."""
 
     lock: anyio.Lock = field(default_factory=anyio.Lock)
-    started: float = -math.inf
+    ready: float = -math.inf
+    """The monotonic time from which the next write may start."""
+    doubted: bool = False
+    """The write that holds :attr:`lock` was answered, and an earlier request of it was not: that one can still arrive."""
+
+
+R2_HOSTS: Final = ".r2.cloudflarestorage.com"
+"""The end of every host name of R2's S3 API: the account is in front, maybe with a jurisdiction and the bucket."""
+
+R2_WRITE_INTERVAL_S: Final = 1.0
+"""R2 takes one write a second to an object (its limits page)."""
+
+LATE_WRITE_S: Final = 1.0
+"""From the start of a write that got no answer to the next write to its object. The server may still apply the first one, and
+the last write applied stays."""
+
+
+def write_interval(url: str) -> float:
+    """The ``key_write_interval`` of a bucket at *url* whose configuration gives none."""
+    return R2_WRITE_INTERVAL_S if (urlsplit(url).hostname or "").endswith(R2_HOSTS) else 0.0
 
 
 def _canonical(url: str) -> str:
@@ -252,9 +271,22 @@ class S3Bucket:
         content_type: str | None = None,
         condition: Mapping[str, str] | None = None,
         timeout: aiohttp.ClientTimeout = _UPLOAD_TIMEOUT,  # noqa: ASYNC109 -- aiohttp's own, for one request
-        middlewares: Sequence[aiohttp.ClientMiddlewareType] | None = None,
     ) -> _Answer:
-        """*query* is already encoded; yarl keeps a valid ``%XX`` as it is, so the signature covers the sent string."""
+        """*query* is already encoded; yarl keeps a valid ``%XX`` as it is, so the signature covers the sent string.
+
+        aiohttp sends a PUT or a DELETE again when a connection ends with no answer. The first one can then still arrive, which
+        :attr:`_KeyGate.doubted` says to whoever holds the object.
+        """
+        gate = self._gates.get(url.removeprefix(self.url)) if method in _WRITES else None
+        sent = 0
+
+        async def count(request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType) -> aiohttp.ClientResponse:
+            nonlocal sent
+            sent += 1
+            if gate is not None and sent > 1:
+                gate.doubted = True
+            return await handler(request)
+
         url += f"?{query}" if query else ""
         headers = dict(condition or {})
         if content_type is not None:
@@ -269,7 +301,7 @@ class S3Bucket:
                 skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
                 raise_for_status=False,
                 timeout=timeout,
-                middlewares=middlewares,
+                middlewares=(count,),
                 ssl=await ca_trust.context(),
             ) as response:
                 return _Answer(response.status, await response.read(), response.headers.get("ETag"))
@@ -277,24 +309,33 @@ class S3Bucket:
             raise CacheFault(f"{method} {display_url(url)}: {e!r}") from e
 
     @contextlib.asynccontextmanager
-    async def writing(self, name: str) -> AsyncIterator[None]:
+    async def writing(self, name: str, *, part: bool = False) -> AsyncIterator[_KeyGate]:
         """Hold object *name* for one write: no other write to it until this one ends, and none starting within
-        :attr:`key_write_interval` of this one's start (:attr:`S3BinaryCacheSpec.key_write_interval`). With an interval of 0
-        writes overlap: S3 has no such limit, and one connection to it is slower than the disk."""
-        if not self.key_write_interval:
-            yield
+        :attr:`key_write_interval` of this one's start, or within :data:`LATE_WRITE_S` when it got no answer.
+
+        A *part* of an upload holds nothing when the interval is 0: S3 takes parts in any order, and one connection to it is
+        slower than the disk. Writes of a whole object stay in order with any interval. A build log and a realisation have no
+        other lock.
+        """
+        if part and not self.key_write_interval:
+            yield _KeyGate()
             return
         if len(self._gates) > _GATES_KEPT:
             now = time.monotonic()
             for key, idle in list(self._gates.items()):
-                if not idle.lock.locked() and now - idle.started >= self.key_write_interval:
+                if not idle.lock.locked() and idle.ready <= now:
                     del self._gates[key]
         gate = self._gates.setdefault(name, _KeyGate())
         async with gate.lock:
-            # R2's limit is a rate, so there is nothing to wait on but time.
-            await anyio.sleep(max(0.0, gate.started + self.key_write_interval - time.monotonic()))
-            gate.started = time.monotonic()
-            yield
+            # R2's limit is a rate, and nothing tells when a late write arrives: there is nothing to wait on but time.
+            await anyio.sleep(max(0.0, gate.ready - time.monotonic()))
+            started = time.monotonic()
+            # For a body that raises or is cancelled: the request has no answer.
+            gate.ready = started + max(self.key_write_interval, LATE_WRITE_S)
+            gate.doubted = False
+            yield gate
+            if not gate.doubted:
+                gate.ready = started + self.key_write_interval
 
     async def expect(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
@@ -344,20 +385,13 @@ class S3Bucket:
     async def delete(self, name: str) -> bool:
         """Remove object *name*. S3 answers 204 whether or not it was there; :exc:`CacheFault` when it refuses.
 
-        aiohttp sends a DELETE again when the connection ends with no answer. Then this answers ``False``: the bucket did
-        the second one, and the first can still arrive.
+        ``False`` when it went twice (:meth:`_request`): the bucket did the second one, and the first can still arrive.
         """
-        sent = 0
-
-        async def count(request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType) -> aiohttp.ClientResponse:
-            nonlocal sent
-            sent += 1
-            return await handler(request)
-
-        async with self.writing(name):
-            answer = await self._request("DELETE", urljoin(self.url, name), middlewares=(count,))
+        async with self.writing(name) as gate:
+            answer = await self._request("DELETE", urljoin(self.url, name))
+            twice = gate.doubted
         self._checked("DELETE", name, answer.status, answer.body)
-        return sent == 1
+        return not twice
 
     async def _small(
         self,
@@ -508,7 +542,7 @@ class S3Bucket:
                 # `PathGone` by class.
                 async def put(upload: str, number: int, part: bytes, slot: object) -> None:
                     async def ask() -> str:
-                        async with self.writing(name):
+                        async with self.writing(name, part=True):
                             return await self.put_part(name, upload, number, part)
 
                     try:

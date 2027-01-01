@@ -24,7 +24,7 @@ from pynixd_store.url import display_url
 from ..exceptions import CacheFault, CacheUnopened, NarGone
 from .binary_cache import CacheWrites, parse_cache_info
 from .http_binary_cache import HTTPBinaryCacheStore
-from .s3_bucket import S3Bucket, sent_url
+from .s3_bucket import S3Bucket, sent_url, write_interval
 from .s3_upload import CACHE_INFO_TYPE, cache_info_text
 
 if TYPE_CHECKING:
@@ -88,7 +88,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             chunk_size=spec.multipart_chunk_size,
             parts_in_flight=spec.parts_in_flight,
             compression_threads=spec.compression_threads,
-            key_write_interval=spec.key_write_interval,
+            key_write_interval=write_interval(self.url) if spec.key_write_interval is None else spec.key_write_interval,
         )
         self.ranges_in_flight = spec.ranges_in_flight
         self.secret_key_file = spec.secret_key
