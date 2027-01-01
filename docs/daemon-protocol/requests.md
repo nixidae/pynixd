@@ -506,6 +506,16 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ---
 
+### Op 122 — PynixdSignBuildTrace
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_sign_build_trace
+   :members:
+   :no-index:
+```
+
+---
+
 ### Ops 116 to 119 — QueryDeltaMissing, AddDeltaFiles, QueryDeltaManifest, ReadDeltaFiles (framed bodies)
 
 ```{eval-rst}

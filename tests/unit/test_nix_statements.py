@@ -126,13 +126,14 @@ async def test_no_other_statement_reads_a_whole_table(tmp_path: Path) -> None:
             named = dict.fromkeys(re.findall(r":(\w+)", statement))
             rows = await db.fetchall(f"EXPLAIN QUERY PLAN {statement}", named or (None,) * statement.count("?"))
             planned += 1
-            # `c` and `closure` are the recursive tables, and a virtual table is `json_each` over the arguments.
+            # `c` and `closure` are the recursive tables, and a virtual table is `json_each` over the arguments. The
+            # subquery is one page of the build trace: how it reads the table is a step of its own.
             found = [
                 step
                 for step in (str(row[3]) for row in rows)
                 if step.startswith("SCAN ")
                 and "VIRTUAL TABLE" not in step
-                and step not in {"SCAN c", "SCAN closure", "SCAN CONSTANT ROW"}
+                and step not in {"SCAN c", "SCAN closure", "SCAN CONSTANT ROW", "SCAN (subquery-1)"}
             ]
             if found:
                 scans[name] = found

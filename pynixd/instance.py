@@ -278,6 +278,7 @@ def _signer(local_store: Store) -> Signer | None:
         key_files,
         sign_added_paths=local_store.host.settings.sign_added_paths,
         unvouched=UnvouchedPaths(local_store),
+        build_trace=engine,
     )
 
 

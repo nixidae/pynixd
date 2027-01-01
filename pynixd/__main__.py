@@ -20,6 +20,7 @@ COMMANDS: Final = {
     "machine-memory": ".cli.machine_memory",
     "reapi-runner": ".cli.reapi_runner",
     "roots": ".cli.roots",
+    "sign-build-trace": ".cli.sign_build_trace",
     "state": ".cli.state",
     "store": ".cli.store",
     "build-pod": ".pod_build",

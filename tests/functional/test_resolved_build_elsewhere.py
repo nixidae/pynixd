@@ -9,7 +9,9 @@ client's read failed with "cannot operate on output 'out' of the unbuilt derivat
 from __future__ import annotations
 
 import contextlib
+import json
 import re
+import sys
 from typing import TYPE_CHECKING, NoReturn
 
 import aiosqlite
@@ -35,6 +37,9 @@ from tests.functional.test_reverse_store import _keypair, _wait_for_builder
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from pynixd.nix_config import NixConfig
+    from pynixd.store import Store
 
 CA_NIX_CONFIG = for_ca_derivations(substituters=host_daemon_substituters())
 ATTRS = ["ca.non_ca_depends_on_ca", "ca.depends_on_ca"]
@@ -84,6 +89,60 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
         ):
             await _build_then_read(f"unix://{socket}?root={local_path}", attr, "builder")
         await _each_entry_is_signed(local_path / "nix/var/nix/db/db.sqlite", key)
+    finally:
+        rmtree_robust(local_path)
+        rmtree_robust(builder_path)
+
+
+@pytest.mark.ca_derivations
+async def test_a_store_that_gets_a_key_signs_the_entries_it_has(tmp_path: Path) -> None:
+    """The paths with ``nix store sign``, which no entry gets anything from, and then the entries with the command."""
+    local_path, builder_path = STORE_PREFIX / "later-local", STORE_PREFIX / "later-builder"
+    rmtree_robust(local_path)
+    rmtree_robust(builder_path)
+    key, key_file = SecretKey.generate("pynixd-a"), tmp_path / "key"
+    key_file.write_text(key.to_string())
+    signing = SESSION_NIX_CONFIG.model_copy(update={"secret_key_files": [str(key_file)]})
+    socket = tmp_path / "pynixd.sock"
+    uri = f"unix://{socket}?root={local_path}"
+    database = local_path / "nix/var/nix/db/db.sqlite"
+    command = [sys.executable, "-m", "pynixd", "sign-build-trace", "--json", "--socket", str(socket)]
+
+    @contextlib.asynccontextmanager
+    async def serve(config: NixConfig) -> AsyncIterator[None]:
+        local = make_test_spec(
+            store_id="local", store_path=local_path, nix_config=config, no_probe=True, feature_matrix={}
+        )
+        builder = make_test_spec(
+            store_id="builder", store_path=builder_path, nix_config=SESSION_NIX_CONFIG, no_probe=True
+        )
+        stores: dict[StoreId, Store] = {
+            StoreId("local"): local_store_for(local),
+            StoreId("builder"): local_store_for(builder),
+        }
+        async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None):
+            yield
+
+    try:
+        async with serve(SESSION_NIX_CONFIG):
+            await _build_then_read(uri, ATTRS[0], "builder")
+            rc, _, refused, _ = await run_subproc(command, expected_retcode=None)
+            assert rc == 1 and "names no key" in refused
+        async with serve(signing):
+            sign = [str(CLIENT_BIN), "store", "sign", "--store", uri, "--all", "--key-file", str(key_file)]
+            await run_subproc(sign, nix_config=CA_NIX_CONFIG)
+            _, careful, _, _ = await run_subproc(command)
+            assert json.loads(careful)["unproven"] > 0, "every derivation names its output, so this proves nothing"
+            with pytest.raises(AssertionError):
+                await _each_entry_is_signed(database, key)
+            command.append("--unproven")
+            _, first, _, _ = await run_subproc(command)
+            _, second, _, _ = await run_subproc(command)
+            await _each_entry_is_signed(database, key)
+        counts = json.loads(first)
+        assert counts["signed"] == json.loads(careful)["unproven"]
+        every = counts["signed"] + counts["already_signed"]
+        assert json.loads(second) == counts | {"signed": 0, "already_signed": every}
     finally:
         rmtree_robust(local_path)
         rmtree_robust(builder_path)

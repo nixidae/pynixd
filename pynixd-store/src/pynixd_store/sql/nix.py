@@ -32,6 +32,15 @@ class NixSql:
     update_build_trace_by_path: str
     register_realisation_by_hash: str
     update_realisation_by_hash: str
+    traces_after_by_path: str
+    """One row, as :attr:`closure`: a JSON array of the next entries after an id, with their ids."""
+    traces_after_by_hash: str
+    trace_for_update_by_path: str
+    """The output path and the signatures of one entry by its id, which no other transaction changes until this one ends."""
+    trace_for_update_by_hash: str
+    sign_trace_by_path: str
+    sign_trace_by_hash: str
+    has_realisations: str
     valid_paths: str
     """One row, as :attr:`closure`."""
     path_from_hash_part: str
@@ -153,6 +162,23 @@ def sqlite(*, provenance: bool) -> NixSql:
             "values (?, ?, (select id from ValidPaths where path = ?), ?)"
         ),
         update_realisation_by_hash="update Realisations set signatures = ? where drvPath = ? and outputName = ?",
+        # pynixd's own, for `trace_signing`: a walk of the table by its key, and an update that never inserts.
+        traces_after_by_path=(
+            "select json_group_array(json_array(id, drvPath, outputName, outputPath, signatures)) from "
+            "(select id, drvPath, outputName, outputPath, signatures from BuildTraceV3 where id > ? order by id limit ?)"
+        ),
+        traces_after_by_hash=(
+            "select json_group_array(json_array(id, drvPath, outputName, path, signatures)) from "
+            "(select r.id, r.drvPath, r.outputName, o.path, r.signatures from Realisations r "
+            "join ValidPaths o on o.id = r.outputPath where r.id > ? order by r.id limit ?)"
+        ),
+        trace_for_update_by_path="select outputPath, signatures from BuildTraceV3 where id = ?",
+        trace_for_update_by_hash=(
+            "select o.path, r.signatures from Realisations r join ValidPaths o on o.id = r.outputPath where r.id = ?"
+        ),
+        sign_trace_by_path="update BuildTraceV3 set signatures = ? where id = ?",
+        sign_trace_by_hash="update Realisations set signatures = ? where id = ?",
+        has_realisations="select count(*) from sqlite_master where type = 'table' and name = 'Realisations'",
         valid_paths="""
 SELECT group_concat(path, ' ') FROM ValidPaths WHERE path IN (SELECT value FROM json_each(?))
 """,
@@ -269,7 +295,10 @@ WHERE v.path = %s
         "inner join ValidPaths as Output on Output.id = Realisations.outputPath "
         "where drvPath = %s and outputName = %s"
     ),
-    realisation_by_path="select outputPath, signatures from BuildTraceV3 where drvPath = %s and outputName = %s",
+    # Only a write reads it. Without the lock, a signature that another transaction adds in between is lost.
+    realisation_by_path=(
+        "select outputPath, signatures from BuildTraceV3 where drvPath = %s and outputName = %s for update"
+    ),
     realisations_by_hash=(
         "select json_agg(json_build_array(drvPath, outputName, Output.path, Realisations.signatures)) "
         "from Realisations inner join ValidPaths as Output on Output.id = Realisations.outputPath "
@@ -288,6 +317,23 @@ WHERE v.path = %s
         "values (%s, %s, (select id from ValidPaths where path = %s), %s)"
     ),
     update_realisation_by_hash="update Realisations set signatures = %s where drvPath = %s and outputName = %s",
+    traces_after_by_path=(
+        "select json_agg(json_build_array(id, drvPath, outputName, outputPath, signatures)) from "
+        "(select id, drvPath, outputName, outputPath, signatures from BuildTraceV3 where id > %s order by id limit %s) page"
+    ),
+    traces_after_by_hash=(
+        "select json_agg(json_build_array(id, drvPath, outputName, path, signatures)) from "
+        "(select r.id, r.drvPath, r.outputName, o.path, r.signatures from Realisations r "
+        "join ValidPaths o on o.id = r.outputPath where r.id > %s order by r.id limit %s) page"
+    ),
+    trace_for_update_by_path="select outputPath, signatures from BuildTraceV3 where id = %s for update",
+    trace_for_update_by_hash=(
+        "select o.path, r.signatures from Realisations r join ValidPaths o on o.id = r.outputPath where r.id = %s "
+        "for update of r"
+    ),
+    sign_trace_by_path="update BuildTraceV3 set signatures = %s where id = %s",
+    sign_trace_by_hash="update Realisations set signatures = %s where id = %s",
+    has_realisations="select case when to_regclass('realisations') is null then 0 else 1 end",
     valid_paths="""
 SELECT array_agg(path) FROM ValidPaths WHERE path = ANY(%s)
 """,

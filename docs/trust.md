@@ -114,6 +114,10 @@ Each of these is a decision with its reason. A report about one needs something 
   so a bad copy of a public path is taken only where no public cache answers. Do not share a store between pools whose machines may not trust each other.
   A machine puts in only what it built itself, what has a signature or a content address, and what the pool has with the same contents. It sees that a signature is there, and not
   that it is right. The role of the machines gets one more right, to log in to that database as one user. A build cannot get the credentials of the role.
+- *`pynixd sign-build-trace --unproven` signs an entry that nothing proves.* An entry of the build trace says which output a derivation has. The signature of the output
+  says that this store answers for the output, and not which derivation made it. Without the option, the command signs only an entry whose derivation names the output itself.
+  With it, whoever starts the command vouches for the rest. So only an administrator can start it, and pynixd never does it by itself. After `nix store sign --all`, or with
+  `sign_added_paths`, each output may have the signature, and `--unproven` then leaves almost nothing out.
 - *The binary cache over HTTP needs no login to read, by default.* The contents of a store are no secret. An upload needs a login.
 
 ## What is a finding

@@ -31,6 +31,10 @@ from .pynixd_roots_report import (
     PynixdRootsReportResponse as PynixdRootsReportResponse,
     RootsReportRow as RootsReportRow,
 )
+from .pynixd_sign_build_trace import (
+    PynixdSignBuildTraceRequest as PynixdSignBuildTraceRequest,
+    PynixdSignBuildTraceResponse as PynixdSignBuildTraceResponse,
+)
 from .query_closure import QueryClosureRequest as QueryClosureRequest, QueryClosureResponse as QueryClosureResponse
 from .query_closure_with_info import (
     QueryClosureWithInfoRequest as QueryClosureWithInfoRequest,

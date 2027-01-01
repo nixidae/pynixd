@@ -816,12 +816,7 @@ class StoreEngine:
         ``Realisations``. An id already present with another output path raises,
         as Nix does. A realisation carries no path info, so nothing is forgotten.
         """
-        if not self.writes:
-            raise RuntimeError(
-                f"store {self._name}: this engine only reads the store, so pynixd registers no realisation"
-            )
-        if not self.writable:
-            raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
+        self._require_trace_writes()
         if self.lower is not None and by_path in self.lower.realisations:
             # `LocalOverlayStore::registerDrvOutput` (`local-overlay-store.cc:82`): the lower realisation first.
             found = await self.lower.engine.query_realisation(drv, output_name, by_path=by_path)
@@ -829,6 +824,23 @@ class StoreEngine:
                 lower_path, lower_sigs = found
                 await self.db.nix.register_drv_output(drv, output_name, str(lower_path), lower_sigs, by_path=by_path)
         await self.db.nix.register_drv_output(drv, output_name, out_path, sigs, by_path=by_path)
+
+    def _require_trace_writes(self) -> None:
+        if not self.writes:
+            raise RuntimeError(
+                f"store {self._name}: this engine only reads the store, so pynixd registers no realisation"
+            )
+        if not self.writable:
+            raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
+
+    async def build_trace_after(self, row: int, limit: int, *, by_path: bool) -> list[register.TraceEntry]:
+        """The next *limit* entries of this store's own table after the id *row*, and none of :attr:`lower`'s."""
+        return await self.db.nix.traces_after(row, limit, by_path=by_path)
+
+    async def sign_build_trace(self, signed: Sequence[register.TraceEntry], *, by_path: bool) -> int:
+        """Merge the signatures of *signed* into their rows; how many were still there, with the same path."""
+        self._require_trace_writes()
+        return await self.db.nix.sign_traces(signed, by_path=by_path)
 
     async def add_build_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         """``LocalStore::addBuildLog`` (``local-store.cc:1645``): record *drv*'s build log under ``logDir``.

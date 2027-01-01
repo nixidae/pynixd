@@ -248,6 +248,24 @@ class NixTables:
             lambda session: register.register_drv_output(session, drv, output_name, out_path, sigs, by_path=by_path),
         )
 
+    async def traces_after(self, row: int, limit: int, *, by_path: bool) -> list[register.TraceEntry]:
+        """The next *limit* entries of the build trace after the id *row*; none when the store has no such table."""
+        sql, codec = self._db.sql, self._db.sql.codec
+        there = await self._db.fetchone(sql.liveness.has_build_trace if by_path else sql.nix.has_realisations)
+        if there is None or not there[0]:
+            return []
+        found = await self._db.fetchone(
+            sql.nix.traces_after_by_path if by_path else sql.nix.traces_after_by_hash, (row, limit)
+        )
+        return [
+            register.TraceEntry(at, drv, output, path, tuple(codec.strings(signatures)))
+            for at, drv, output, path, signatures in ([] if found is None else codec.json_rows(found[0]))
+        ]
+
+    async def sign_traces(self, signed: Sequence[register.TraceEntry], *, by_path: bool) -> int:
+        """Merge the signatures of *signed* into their rows; how many were still there, with the same path."""
+        return await self._write("sign_traces", lambda session: register.sign_traces(session, signed, by_path=by_path))
+
     async def invalidate_path(self, path: str, committed: Callable[[None], None] | None = None) -> None:
         async with self._deleting(path):
             await self._write("invalidate_path", lambda session: register.invalidate_path(session, path), committed)

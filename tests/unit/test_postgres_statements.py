@@ -67,6 +67,9 @@ REFUSED: dict[str, dict[str, str]] = {
         "realisations_by_hash": _NO_REALISATIONS,
         "register_realisation_by_hash": _NO_REALISATIONS,
         "update_realisation_by_hash": _NO_REALISATIONS,
+        "traces_after_by_hash": _NO_REALISATIONS,
+        "trace_for_update_by_hash": _NO_REALISATIONS,
+        "sign_trace_by_hash": _NO_REALISATIONS,
     },
 }
 """The statements the server refuses on purpose, and why."""

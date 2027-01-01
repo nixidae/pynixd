@@ -104,6 +104,14 @@ def _signatures(sigs: Iterable[Signature]) -> tuple[str, ...]:
     return tuple(sig.to_str() for sig in ordered)
 
 
+def _decodes(sig: Signature) -> bool:
+    try:
+        base64.b64decode(sig.signature)
+    except ValueError:
+        return False
+    return True
+
+
 type DrvReader = Callable[[str], Awaitable[Derivation | None]]
 """The derivation at a store path, or ``None`` when the store has no such path."""
 
@@ -541,6 +549,40 @@ async def _require_valid_output(session: Session, realisation: str, out_path: st
         raise RegistrationError(
             f"cannot register realisation '{magenta(realisation)}': path '{magenta(out_path)}' is not valid"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class TraceEntry:
+    """One recorded entry of the build trace."""
+
+    row: int
+    drv_key: str
+    """The derivation's base name in ``BuildTraceV3``, its hash (``sha256:<hex>``) in ``Realisations``."""
+    output_name: str
+    out_path: str
+    signatures: tuple[str, ...] = ()
+
+
+async def sign_traces(session: Session, signed: Sequence[TraceEntry], *, by_path: bool) -> int:
+    """Merge the signatures of each of *signed* into its row; how many rows took them.
+
+    Not :func:`register_drv_output`, which inserts: a collection can have deleted a row since the caller read it, and
+    another build can have recorded another path. The signature is not for such a row, so it stays as it is.
+
+    A signature in the row that is not base64 goes: Nix cannot read a row that has one, and one such row would stop each run.
+    """
+    sql, codec = session.sql.nix, session.sql.codec
+    select = sql.trace_for_update_by_path if by_path else sql.trace_for_update_by_hash
+    update = sql.sign_trace_by_path if by_path else sql.sign_trace_by_hash
+    written = 0
+    for entry in signed:
+        row = await session.fetchone(select, (entry.row,))
+        if row is None or row[0] != entry.out_path:
+            continue
+        merged = {Signature(sig) for sig in (*codec.strings(row[1]), *entry.signatures) if _decodes(Signature(sig))}
+        await session.execute(update, (codec.trace_signatures(_signatures(merged)), entry.row))
+        written += 1
+    return written
 
 
 async def register_drv_output(

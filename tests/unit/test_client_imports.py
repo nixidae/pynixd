@@ -56,6 +56,7 @@ COMMANDS = {
     ("state",): {"pynixd.cli.state", "pynixd.cli.render"},
     ("gc",): {"pynixd.cli.gc"},
     ("roots",): {"pynixd.cli.roots"},
+    ("sign-build-trace",): {"pynixd.cli.sign_build_trace"},
     ("gha-cache", "wait"): {"pynixd.cli.gha_cache"},
 }
 

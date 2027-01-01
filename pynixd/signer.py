@@ -13,20 +13,24 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.signing import (
     hash_keyed_realisation_fingerprint,
     read_secret_keys,
-    realisation_fingerprint,
     sign_path_info,
+    trace_fingerprint,
 )
 from pynixd_store.store_path import StorePath
 
 from .session import detached
+from .trace_signing import sign_the_build_trace
 
 if TYPE_CHECKING:
+    from collections import Counter
     from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
     from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.signing import SecretKey
 
+    from .trace_signing import TraceStore, Verdict
     from .unvouched import UnvouchedPaths
 
 log = structlog.get_logger(__name__)
@@ -56,12 +60,18 @@ class Signer:
         *,
         sign_added_paths: bool,
         unvouched: UnvouchedPaths | None = None,
+        build_trace: TraceStore | None = None,
     ) -> None:
         self.store = store
         self._key_files = key_files
         self.sign_added_paths = sign_added_paths
         """Whether what an admin adds is signed (:attr:`~PynixdSettings.sign_added_paths`)."""
         self._unvouched = unvouched
+        self._build_trace = build_trace
+
+    async def keys(self) -> list[SecretKey]:
+        """The keys as their files hold them now."""
+        return await anyio.to_thread.run_sync(read_secret_keys, await self._key_files())
 
     async def sign(
         self, paths: Iterable[StorePath | str], *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
@@ -70,7 +80,7 @@ class Signer:
 
         With *expected*, a path whose stored NAR hash or references differ stays unsigned.
         """
-        keys = await anyio.to_thread.run_sync(read_secret_keys, await self._key_files())
+        keys = await self.keys()
         if not keys:
             return
         for path in paths:
@@ -111,11 +121,41 @@ class Signer:
         by_path = FEATURE_REALISATION_WITH_PATH in self.store.features
 
         def fingerprint(realisation: Realisation, out_name: str) -> str:
-            if by_path:
-                return realisation_fingerprint(drv_path.name, realisation.id.output_name, out_name)
-            return hash_keyed_realisation_fingerprint(realisation.id.drv_hash, realisation.id.output_name, out_name)
+            drv_key = drv_path.name if by_path else realisation.id.drv_hash
+            return trace_fingerprint(drv_key, realisation.id.output_name, out_name, by_path=by_path)
 
         return await self._signed(realisations, await self._key_files(), fingerprint)
+
+    async def sign_recorded(
+        self, *, unproven: bool, dry_run: bool, progress: Callable[[int], Awaitable[None]]
+    ) -> Counter[Verdict]:
+        """Sign the build-trace entries that the store has already: :func:`~pynixd.trace_signing.sign_the_build_trace`."""
+        if self._build_trace is None or self._unvouched is None:
+            raise PynixdError("pynixd does not manage this store, so it has no build trace to sign")
+        try:
+            keys = await self.keys()
+        except (OSError, ValueError) as exc:
+            raise PynixdError(f"cannot read a key of 'secret-key-files': {exc}") from exc
+        if not keys:
+            raise PynixdError("'secret-key-files' names no key, so there is nothing to sign with")
+        names = [key.name for key in keys]
+        log.info("build_trace_signing", keys=names, unproven=unproven, dry_run=dry_run)
+        counts = await sign_the_build_trace(
+            self._build_trace,
+            keys,
+            self._unvouched.among,
+            by_path=FEATURE_REALISATION_WITH_PATH in self.store.features,
+            unproven=unproven,
+            dry_run=dry_run,
+            progress=progress,
+        )
+        log.info(
+            "build_trace_signed",
+            keys=names,
+            dry_run=dry_run,
+            **{verdict.value: count for verdict, count in counts.items()},
+        )
+        return counts
 
     async def _signed(
         self,

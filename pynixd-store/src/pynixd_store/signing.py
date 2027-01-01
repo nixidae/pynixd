@@ -179,6 +179,15 @@ def hash_keyed_realisation_fingerprint(drv_hash: str, output_name: str, out_name
     return f'{{"dependentRealisations":{{}},"id":{drv_output},"outPath":{json.dumps(out_name)}}}'
 
 
+def trace_fingerprint(drv_key: str, output_name: str, out_name: str, *, by_path: bool) -> str:
+    """What signs an entry of the build trace, in the shape of the store that keeps it.
+
+    *drv_key* is the key of its table: the derivation's base name, or its hash as ``sha256:<hex>``.
+    """
+    shape = realisation_fingerprint if by_path else hash_keyed_realisation_fingerprint
+    return shape(drv_key, output_name, out_name)
+
+
 def sign_path_info(
     key: SecretKey,
     info: ValidPathInfo,
