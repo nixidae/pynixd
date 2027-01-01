@@ -12,10 +12,15 @@ relocated ones. The scripts `unset NIX_STORE_DIR` for the same reason (`add-lowe
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import os
+import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import anyio
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
@@ -31,6 +36,7 @@ if TYPE_CHECKING:
 
 HERE = ROOT / "overlay"
 FEATURE = "local-overlay-store"
+_LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 @dataclass(frozen=True)
@@ -67,12 +73,27 @@ async def overlay_volume() -> AsyncIterator[Stores]:
             directory.mkdir(parents=True)
         yield stores
     finally:
-        rc, _out, _err, said = await run_subproc(["umount", volume], expected_retcode=None)
-        if rc:
-            # Before the second try: whoever held it can let go at any moment.
+        # Not the program `umount`: a holder can let go before the answer of a program is read.
+        if _umount(volume):
+            began = time.monotonic()
             holders = _holders(volume)
-            await run_subproc(["umount", "--lazy", volume])
-            raise RuntimeError(f"{said.strip()} Held by: {holders or 'nobody that /proc shows'}")
+            # Polled: the kernel does not say when a mount is free.
+            while (error := _umount(volume)) and time.monotonic() < began + 5:
+                await anyio.sleep(0.001)
+            busy = time.monotonic() - began
+            if error:
+                await run_subproc(["umount", "--lazy", volume])
+            raise RuntimeError(
+                f"{volume} was busy for {busy:.3f} s{' and still is' if error else ''}. "
+                f"Held by: {holders or 'nobody that /proc shows'}"
+            )
+
+
+def _umount(volume: Path) -> int:
+    """Unmount *volume*, and answer the ``errno``, or 0."""
+    if _LIBC.umount2(os.fsencode(volume), 0) == 0:
+        return 0
+    return ctypes.get_errno()
 
 
 def _holders(volume: Path) -> list[str]:
