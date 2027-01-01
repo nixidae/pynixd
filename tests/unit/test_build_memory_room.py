@@ -17,6 +17,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd.allocator import memory_room
 from pynixd.config import PressureSettings, PynixdSettings
 from pynixd.daemon_extensions.pynixd_host_health import HEALTH_JSON
+from pynixd.metrics import StorePressureCollector
 from pynixd.monitor import GenericResourcePoller, cgroup_memory
 from pynixd.pressure import BuildLimit, LimitReason
 from pynixd.psi import CgroupMemory, MemInfo, PsiMetric, PsiSnapshot, SystemHealth
@@ -261,6 +262,54 @@ def test_placement_sizes_builds_to_the_cap() -> None:
     store = SimpleNamespace(monitor=SimpleNamespace(health=_sg1(capped)))
 
     assert memory_room(store, reserved_bytes=1 * GIB) == 2 * GIB  # type: ignore[arg-type]  # reads the monitor alone
+
+
+class _SampledStore:
+    """What the collector reads of a store. A plain class, because the collector keeps weak references."""
+
+    store_id = "sg1"
+    build_slots = 1
+    build_limit = SimpleNamespace(reason="steady", sampled_at=0.0)
+
+    def __init__(self, health: SystemHealth) -> None:
+        self.monitor = SimpleNamespace(health=health)
+
+
+def _memory_series(health: SystemHealth) -> dict[str, float]:
+    collector = StorePressureCollector()
+    store = _SampledStore(health)
+    collector.register(store)
+    return {
+        sample.name: sample.value
+        for family in collector.collect()
+        for sample in family.samples
+        if "memory" in sample.name
+    }
+
+
+def test_the_metrics_tell_the_builds_memory_from_the_host_s() -> None:
+    """A build that starved under its cgroup's limit ran on a host with much free memory (nixidae/nixidae#2502)."""
+    capped = _sg1(CgroupMemory(limit_bytes=20 * GIB, available_bytes=3 * GIB))
+    host = capped.meminfo
+    assert host is not None
+
+    assert _memory_series(capped) == {
+        "pynixd_store_memory_available_bytes": host.mem_available * 1024,
+        "pynixd_store_build_memory_available_bytes": 3 * GIB,
+        "pynixd_store_build_memory_bytes": 20 * GIB,
+    }
+
+
+def test_without_a_cgroup_limit_the_metrics_give_the_host_s_memory_to_the_builds() -> None:
+    free = _sg1(None)
+    host = free.meminfo
+    assert host is not None
+
+    assert _memory_series(free) == {
+        "pynixd_store_memory_available_bytes": host.mem_available * 1024,
+        "pynixd_store_build_memory_available_bytes": host.mem_available * 1024,
+        "pynixd_store_build_memory_bytes": host.mem_total * 1024,
+    }
 
 
 def test_the_module_s_setting_reaches_the_local_store() -> None:

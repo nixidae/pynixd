@@ -61,6 +61,7 @@ Start with these:
 | `pynixd_builds_completed_total` | builds that worked and failed |
 | `pynixd_store_healthy` | 0 for a store that pynixd cannot use |
 | `pynixd_store_build_limit` | the build limit of each store |
+| `pynixd_store_build_memory_available_bytes` | the memory that the builds of each store may still use. `pynixd_store_build_memory_bytes` is the most they may use. Compare it with `pynixd_store_memory_available_bytes`, the free memory of the whole machine: if that is much higher, the limit of the builds' cgroup holds the builds back |
 | `pynixd_gc_last_success_timestamp_seconds` | when the collector last finished |
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
 | `pynixd_tracing_spans_dropped_total` | trace spans lost because the collector is slow, down or refuses them |

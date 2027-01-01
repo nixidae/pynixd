@@ -1177,6 +1177,16 @@ class StorePressureCollector:
         available = GaugeMetricFamily(
             "pynixd_store_memory_available_bytes", "MemAvailable of the store's host", labels=["store_id"]
         )
+        room = GaugeMetricFamily(
+            "pynixd_store_build_memory_available_bytes",
+            "Memory the store's builds may still use: the host's, bounded by the limit of their cgroup",
+            labels=["store_id"],
+        )
+        most_room = GaugeMetricFamily(
+            "pynixd_store_build_memory_bytes",
+            "Memory the store's builds may use in all: the host's, bounded by the limit of their cgroup",
+            labels=["store_id"],
+        )
         load = GaugeMetricFamily("pynixd_store_load1", "1-minute load average of the store's host", labels=["store_id"])
         age = GaugeMetricFamily(
             "pynixd_store_sample_age_seconds", "Seconds since the last host sample of the store", labels=["store_id"]
@@ -1200,12 +1210,17 @@ class StorePressureCollector:
                     pressure.add_metric([store_id, resource, "full"], metric.full_avg10)
             if health.meminfo is not None and health.meminfo.mem_total:
                 available.add_metric([store_id], health.meminfo.mem_available * 1024)
+            if (memory := health.room) is not None:
+                room.add_metric([store_id], memory.mem_available * 1024)
+                most_room.add_metric([store_id], memory.mem_total * 1024)
             if health.load1 is not None:
                 load.add_metric([store_id], health.load1)
         yield limit
         yield reason
         yield pressure
         yield available
+        yield room
+        yield most_room
         yield load
         yield age
 
