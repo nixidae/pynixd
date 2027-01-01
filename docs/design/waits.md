@@ -1,7 +1,7 @@
 # Waits: nobody can stop the others
 
-**Status:** proposed, 2026-12-28, version 4. Change 1 is built for builds, the metric of change 2, and of change 3 the threads that read a peer's
-bytes; nothing else is. The issues are named with each
+**Status:** proposed, 2026-12-28, version 4. Change 1 is built for builds, the metric of change 2, of change 3 the threads that read a peer's
+bytes, and change 6; nothing else is. The issues are named with each
 change. Those in nixidae/security are private until their fix is live, and this page then gets their measurements.
 
 One pynixd process serves every client of a machine. On 2026-12-28 two waits with no end stopped a whole machine. The way chosen
@@ -122,7 +122,7 @@ Each is safe alone. **1 and the page about builders are enough when it is urgent
 | 3 | no shared thread waits for a peer or a file lock, and a release cannot be lost | `pynixd_store/add.py`, `store/binary_cache.py`, the places under Threads | nixidae/security#107 |
 | 4 | a root during a collection: no shared thread waits for the collector, and pynixd's own collector is asked directly | `temp_roots.py`, `asked.py`, `collect.py` | nixidae/security#110 |
 | 5 | each step of an end runs, whatever the step before did | `impure_cache.py`, `containerfile.py`, `builder/local.py`, `deferred_optimise.py` | this page |
-| 6 | the start of a new substituter holds a lock for its own address only | `substituters.py` | this page |
+| 6 | the start of a substituter or a builder that a client names holds up only those who name it | `store_start.py`, `substituters.py`, `session_builders.py` | nixidae/nixidae#2386 |
 | 7 | a silent client loses a lock or place that somebody waits for | `engine.py`, `nar_from_path.py`, `http_server.py` | this page |
 | - | the limits for remote stores, a probe that always sets its answer, and a lock for each store when a connection closes | `store/`, `instance.py`, `output_holds.py` | nixidae/nixidae#2377, #2379, #2388, by their owner |
 
@@ -204,7 +204,9 @@ Only waits that changes 1 and 3 to 6 add or end in another way. Those of change 
 | a collection, for `gc.lock` | readers give it back | the same | the kernel frees it | no limit; the same line. A new root goes on beside it | it stops asking |
 | a question, for another collector's byte | the byte comes | another process: as for one that dies | the socket closes, and it asks again | 1 s, and no wait while an older root has none | it leaves. The byte still comes to the task, which drops it |
 | an add or a build, for the same byte | the same | the same | the same | no limit, see change 4; `wait_stuck` names it | the same |
-| a question to a new substituter, for its start | the start ends | the start is a task of the server | each one that waits gets "not available", and nobody dials again until the pause is over | 60 s | it leaves; the start goes on |
+| a question to a new substituter, for its start | the start ends | the start is a task of the server | each one that waits gets "not available", and nobody dials again until the pause is over | the start's limit, 120 s | it leaves; the start goes on |
+| a build, for the start of a builder that its client names | the start ends | the same | the build of each one that waits fails, and the next one dials again | the same | the same |
+| a build, for the close of a builder that its client names again | the close ends | the close is a task of the server | the server ends, as for each of its loops | 300 s, the drain's limit | it leaves; the close goes on |
 | a call for one of 8 places: a credential helper or a user's name | another such call ends | the place comes back | the same | each has its own limit, 60 s and 10 s. The thread stays until the call returns, so 8 that never return stop this kind of call, with an error for each caller | it leaves the line |
 | the end of a build, for the unmount of its cache | it is unmounted | cannot happen: shielded | logged, and the key is given back | 30 s, then the key is given back and a log line says that the mount is left | shielded |
 | a build's end, for its killed processes | they are gone | cannot happen: shielded | they are gone | 30 s, then the build fails and a log line names them | shielded |
@@ -238,6 +240,26 @@ cancels nothing, and it does not touch `/healthz`: in Kubernetes that would rest
 No change of the database, a file or the protocol. Path locks stay `flock` on the same files, so an old and a new pynixd,
 and Nix, can use one store. The way back is the older version.
 
+**The start of a store that a client names (6).** One lock covered every such start, for the substituters and again for the builders, so one
+silent machine held up each client that named another one. Now a start is a task of the server, one for each address at a time
+(`SharedStarts`). Those who name the address wait for its outcome and for nothing else.
+
+- **A client that leaves ends its own wait alone.** The start goes on, and a store that dials ends it at its limit. A failure then counts
+  for the pause of a substituter also when nobody is left. Otherwise a person who stops a slow command and runs it again waits each time.
+- **Everybody who waits gets the same outcome**, a failure too. With a lock for each address, ten clients of a dead machine would wait for ten
+  starts, one after the other. `Memo` and the `SingleFlight` of the FUSE store share an answer as well, but there the first caller runs the
+  work, and its end is the end of that run.
+- **The limit is that of a configured store**, `start_limit`: 120 s, more when the login may take longer, and none for a store that
+  does not dial.
+- **A builder is closed when nobody needs it** (`SessionBuilders.reap`). Its id is a digest of its machine, so a store that opened during the
+  close would be the one that the close removes. A client that names a closing machine waits for that close, up to 300 s, and then the
+  machine opens again. Closes run at once. A call that still collects its machines keeps those that are open: no session's value
+  and no build names them yet.
+- **A line that pynixd refuses** fails before any of its machines is dialled.
+
+A client that names a good and a silent substituter still waits for the silent one, up to the limit, as before. A client that names none
+names the configured ones: when the start of one failed, each of these clients waits for its next start, at the end of each pause.
+
 ## Tests
 
 | Fault | Test |
@@ -251,7 +273,8 @@ and Nix, can use one store. The way back is the older version.
 | 4: a collector of another process | functional, steps in the issue: 100 questions in 5 s in total. No added path is lost |
 | 4: pynixd's own collection runs | a benchmark with 40 sessions: the median of a root is at most twice the one without a collection. While one large path is deleted, another root does not wait |
 | 5: a step of the end raises or hangs | unit, one for each: the key, the lock and the slot are free |
-| 6: one substituter does not start | unit: a question to another one is answered; 10 that wait for the dead one dial it once |
+| 6: one substituter or builder does not start | unit: a question to another one is answered; 10 that wait for the dead one dial it once; the one who asked first leaves, and the others get their answer |
+| 6: a builder is named during its close | unit: it opens after the close, and another close and another client go on |
 | 7: a silent client | unit with a short limit: it is cut only while somebody waits, and the one who waits goes on |
 | 2: an operation waits for ever | unit: `wait_stuck` names the holder |
 

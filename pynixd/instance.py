@@ -56,7 +56,6 @@ from .config import (
     SuccessorStoreSpec,
     UndecidedStoreError,
 )
-from .constants import HANDSHAKE_TIMEOUT, SSH_NG_BUILDER_CONNECT_TIMEOUT, STORE_START_LIMIT
 from .context import PynixdContext, StoreStart
 from .end_notice import EndNotice
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
@@ -83,11 +82,11 @@ from .state import upstream_in_flight
 from .store import LocalStore, Store, is_build_pod_store, is_s3_binary_cache
 from .store.abilities import SignatureStore
 from .store.bucket_store import BucketStore
-from .store.daemon import DaemonStore
 from .store.engine_store import EngineStore
 from .store.http_binary_cache import configure_transfer
 from .store.served import ServedLocalStore
 from .store.successor import SuccessorStore
+from .store_start import start_limit
 from .store_url import reference_key, substituter_spec
 from .system_features import effective_required_features
 from .tcp_listen import adopt_tcp
@@ -188,20 +187,7 @@ _UNREACHABLE_ERRNOS: Final = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH, e
 
 
 class _StartTookTooLong(TimeoutError):
-    """A start that :data:`STORE_START_LIMIT` cut: unreachable, as :func:`failed_to_connect` reads a TimeoutError."""
-
-
-def _dials(store: Store) -> bool:
-    """Whether *store*'s start reaches another machine, so :data:`STORE_START_LIMIT` bounds it."""
-    return not isinstance(store, EngineStore)
-
-
-async def _start_limit(store: Store) -> float:
-    """:data:`STORE_START_LIMIT`, longer by what *store*'s login and handshake may take beyond the defaults it holds."""
-    if not isinstance(store, DaemonStore):
-        return STORE_START_LIMIT
-    beyond = await store.dial_limit() + store.handshake_limit - SSH_NG_BUILDER_CONNECT_TIMEOUT - HANDSHAKE_TIMEOUT
-    return STORE_START_LIMIT + max(0.0, beyond)
+    """A start that :func:`~pynixd.store_start.start_limit` cut: unreachable, as :func:`failed_to_connect` reads a TimeoutError."""
 
 
 def _start_of(store: Store) -> StoreStart:
@@ -426,7 +412,7 @@ class Server:
         self.ctx.session_builders = SessionBuilders(
             settings,
             self.ctx.local_store.nix_bin,
-            self.add_store,
+            self._add_session_store,
             self.remove_store,
             lambda: [
                 value
@@ -435,6 +421,7 @@ class Server:
                 and (value := proxy.client.options.overrides.get("builders")) is not None
             ],
             self._pending_builders,
+            spawn=self._spawn,
             enforce_sandbox=self.ctx.local_store.enforce_sandbox,
         )
         metrics.watch_client_ops(lambda: [p.current_op[1] for p in sessions.proxies() if p.current_op is not None])
@@ -562,7 +549,7 @@ class Server:
         store: Store,
         dynamic: bool = False,
         admit: Callable[[Store], Awaitable[bool]] | None = None,
-        start_limit: float | None = None,
+        limit_s: float | None = None,
     ) -> bool:
         """Start *store* and serve from it until :meth:`remove_store` or shutdown.
 
@@ -571,7 +558,7 @@ class Server:
         waits for it after it leaves.
 
         *admit* runs on the started store, before any build can reach it; a
-        store it refuses closes. A start that takes longer than *start_limit* seconds fails. Answers whether the
+        store it refuses closes. A start that takes longer than *limit_s* seconds fails. Answers whether the
         store was added.
         """
         # Wire reconnect callback before start so the loop is ready
@@ -594,9 +581,7 @@ class Server:
         # read as started, and placement would send it builds (nixidae/nixidae#1572). `_host_store` refuses the id.
         if held is None or held.store is store or self.ctx._stores.get(store.store_id) is not held.store:
             self.ctx.starting[store.store_id] = start
-        if not _dials(store):
-            start_limit = None
-        limit = anyio.CancelScope(deadline=math.inf if start_limit is None else anyio.current_time() + start_limit)
+        limit = anyio.CancelScope(deadline=math.inf if limit_s is None else anyio.current_time() + limit_s)
         try:
             with limit:
                 host = await self._background.start(self._host_store, store, dynamic, admit, False)
@@ -607,7 +592,7 @@ class Server:
             again = store.store_id in self.ctx.failed_starts
             # The limit's own scope, not any TimeoutError: asyncssh's connect limit raises one too, and names its cause.
             timed_out = isinstance(exc, _StartTookTooLong)
-            error = f"its start took longer than {start_limit:g} s" if timed_out else error_text(exc)
+            error = f"its start took longer than {limit_s:g} s" if timed_out else error_text(exc)
             log.warning(
                 "store_start_failed", store_id=store.store_id, error=error, exc_info=not again and not timed_out
             )
@@ -733,6 +718,9 @@ class Server:
         if host is not None:
             host.scope.cancel()
             await host.done.wait()
+
+    async def _add_session_store(self, store: Store) -> bool:
+        return await self.add_store(store, limit_s=await start_limit(store))
 
     async def _pending_builders(self) -> list[frozenset[StoreId] | None]:
         scheduler = self.ctx.scheduler
@@ -1221,7 +1209,7 @@ class Server:
         # Not in a draining process: the drain has cancelled the singletons already, so a loop spawned now would run
         # until the process ends. The successor opens its own stores.
         if (
-            not await self.add_store(store, False, None, await _start_limit(store))
+            not await self.add_store(store, False, None, await start_limit(store))
             and self._failed(store)
             and not self.draining
         ):
@@ -1249,7 +1237,7 @@ class Server:
             self._start_again.pop(store.store_id, None)
             delay = min(delay * 2, STORE_START_BACKOFF[1])
             store = store.spec.to_store(str(store.store_id))
-            if await self.add_store(store, False, None, await _start_limit(store)):
+            if await self.add_store(store, False, None, await start_limit(store)):
                 log.info("store_start_recovered", store_id=store.store_id)
                 self._start_cold_tier()
 

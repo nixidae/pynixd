@@ -88,7 +88,9 @@ class World:
         local = MockStore("local", feature_matrix={SYSTEM: set()})
         self.ctx = PynixdContext(settings=settings, _stores={LOCAL_STORE_ID: local})
         self.ctx.scheduler = self.scheduler = Scheduler(self.ctx)
-        self.ctx.session_builders = SessionBuilders(settings, "/bin/nix", _refuses, _nothing, list, _no_builders)
+        self.ctx.session_builders = SessionBuilders(
+            settings, "/bin/nix", _refuses, _nothing, list, _no_builders, spawn=_nothing
+        )
         self.scheduler.launchable = functools.partial(launchable, (BIG,))
         self.placed: list[StoreId] = []
         self.scheduler.placer.spawn = self._spawn

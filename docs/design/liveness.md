@@ -475,8 +475,8 @@ the dial and its backoff stay outside, so a caller that waited in line
 still gets its full 60 s. This is the same 60 s as gc's row in waits.md, "a new
 connection, 60 s". A store's start, limited to `STORE_START_LIMIT` (120 s),
 always holds one dial and one handshake: when `connect_timeout` is above
-60 s, the start's limit grows by the difference (`_start_limit`,
-`instance.py`).
+60 s, the start's limit grows by the difference (`start_limit`,
+`store_start.py`).
 
 The limit is a cancel, not `anyio.fail_after`: its `TimeoutError` is an
 `OSError`, and an SSH store closes the whole transport, with every build on

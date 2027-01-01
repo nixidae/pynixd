@@ -17,7 +17,7 @@ import pytest
 import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import Server, instance
+from pynixd import Server, instance, store_start
 from pynixd.cold_tier import ColdUploader, LossWatch
 from pynixd.config import LocalSocketStoreSpec, StoreSpecBase
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode
@@ -331,15 +331,15 @@ def test_an_engine_store_does_not_dial() -> None:
     """Its start migrates its database: seconds on dynhetz, 31 s for a VACUUM alone, unknown on PostgreSQL. A limit
     would cut it, and each restart would cut it again. nixidae/nixidae#2377."""
     spec = LocalSocketStoreSpec.model_validate({"store_id": "cell", "managed": True})
-    assert not instance._dials(spec.to_store("cell"))
-    assert instance._dials(MockStore("builder"))
+    assert not store_start.dials(spec.to_store("cell"))
+    assert store_start.dials(MockStore("builder"))
 
 
 @pytest.mark.anyio
 async def test_a_start_that_does_not_dial_outlasts_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A store whose start migrates its database takes as long as the migration does. nixidae/nixidae#2377."""
-    monkeypatch.setattr(instance, "STORE_START_LIMIT", 0.05)
-    monkeypatch.setattr(instance, "_dials", lambda store: store.store_id != StoreId("silent"))
+    monkeypatch.setattr(store_start, "STORE_START_LIMIT", 0.05)
+    monkeypatch.setattr(store_start, "dials", lambda store: store.store_id != StoreId("silent"))
     answers = anyio.Event()
     server = Server(
         stores={
@@ -390,7 +390,7 @@ class _SilentOnceSpec(StoreSpecBase):
 async def test_a_start_that_never_ends_fails_and_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
     """A builder that logged in and never answered its command held its start for good, so it never started again.
     nixidae/nixidae#2377."""
-    monkeypatch.setattr(instance, "STORE_START_LIMIT", 0.05)
+    monkeypatch.setattr(store_start, "STORE_START_LIMIT", 0.05)
     monkeypatch.setattr(instance, "STORE_START_BACKOFF", (0.01, 0.02))
     _SILENT_STARTS[:] = [False, True]
     server = Server(

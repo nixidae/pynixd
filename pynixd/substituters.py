@@ -8,6 +8,8 @@ has already kept only the trusted ones (:func:`trust.restrict_overrides`).
 
 from __future__ import annotations
 
+import functools
+import math
 import time
 from typing import TYPE_CHECKING
 
@@ -23,6 +25,7 @@ from pynixd_store.url import display_url
 from .config import BinaryCacheSpecBase
 from .cooldown import Cooldown
 from .exceptions import CacheUnopened, StoreDirMismatch
+from .store_start import SharedStarts, start_limit
 from .store_url import reference_key, substituter_spec
 
 if TYPE_CHECKING:
@@ -133,10 +136,6 @@ class CacheSubstituter(Substituter):
         return check_signatures(info, {key.name: key}, self._cache.store_dir) > 0
 
 
-class _StartFailed(Exception):
-    """A backend whose start failed on a store with no daemon: it is left out while it cools down."""
-
-
 class ClientSubstituters:
     """The backends for the substituters clients name, made on first use and kept.
 
@@ -158,8 +157,8 @@ class ClientSubstituters:
         self._dropped: set[object] = set()
         self._left_out: set[str] = set()
         self._unopened: dict[object, Cooldown] = {}
-        self._lock = anyio.Lock()
         self._held = Background("ClientSubstituters")
+        self._starts: SharedStarts[object, Substituter | None] = SharedStarts(self._held.spawn)
 
     def running(self) -> AbstractAsyncContextManager[None]:
         """Hold the backends open for the body of this block; outside it none is made."""
@@ -178,85 +177,98 @@ class ClientSubstituters:
                 continue
             if (cooldown := self._unopened.get(key)) is not None and cooldown.cooling:
                 continue
-            try:
-                store = await self._backend(url, backends)
-            except (StoreDirMismatch, CacheUnopened, _StartFailed):
-                continue
-            if store is None:
-                # Nix drops a substituter it cannot open, with a warning
-                # (`store-registration.cc:88`), and the op answers without it. Each op asks again, so it warns once.
-                if url not in self._left_out:
-                    self._left_out.add(url)
-                    log.warning("client_substituter_left_out", url=display_url(url))
-                continue
-            if not store.opened:
+            store = await self._backend(url, backends)
+            if store is None or not store.opened:
                 continue
             if store not in resolved:
                 resolved.append(store)
         return tuple(resolved)
 
     async def _backend(self, url: str, backends: dict[object, Substituter]) -> Substituter | None:
+        """The backend for *url*, or ``None`` when it has none now: it does not open, or its start failed."""
         key = reference_key(url)
         if key is None:
+            self._warn_left_out(url)
             return None
         if (known := backends.get(key) or self._made.get(key)) is not None:
             return known
-        # Only a new backend waits here: its `start` reads `nix-cache-info`, 30 s for a dead host.
-        async with self._lock:
-            if (known := self._made.get(key)) is not None:
-                return known
-            # `substituter_spec` asks whether a `file://` directory is readable.
-            spec = await anyio.to_thread.run_sync(lambda: substituter_spec(url, self._settings, prefix="client-"))
-            if spec is None:
-                return None
-            await anyio.to_thread.run_sync(spec.load_backend)
-            if isinstance(spec, BinaryCacheSpecBase):
-                spec = spec.model_copy(update={"drop_unopened": True})
-            store = spec.to_store(str(spec.store_id))
-            try:
+        return await self._starts.run(key, functools.partial(self._start, key, url))
+
+    def _warn_left_out(self, url: str) -> None:
+        """Nix drops a substituter it cannot open, with a warning (`store-registration.cc:88`), and the op answers
+        without it. Each op asks again, so pynixd warns once."""
+        if url not in self._left_out:
+            self._left_out.add(url)
+            log.warning("client_substituter_left_out", url=display_url(url))
+
+    async def _start(self, key: object, url: str) -> Substituter | None:
+        """Start a backend for *url*, within :func:`~pynixd.store_start.start_limit`; a failure is noted here, once."""
+        # `substituter_spec` asks whether a `file://` directory is readable.
+        spec = await anyio.to_thread.run_sync(lambda: substituter_spec(url, self._settings, prefix="client-"))
+        if spec is None:
+            self._warn_left_out(url)
+            return None
+        await anyio.to_thread.run_sync(spec.load_backend)
+        if isinstance(spec, BinaryCacheSpecBase):
+            spec = spec.model_copy(update={"drop_unopened": True})
+        store = spec.to_store(str(spec.store_id))
+        seconds = await start_limit(store)
+        limit = anyio.CancelScope(deadline=math.inf if seconds is None else anyio.current_time() + seconds)
+        try:
+            with limit:
                 await self._held.start(self._hold, key, store, url)
-            except StoreDirMismatch:
-                # Nix's own refusal (`binary-cache-store.cc:58`): `getDefaultSubstituters` drops the cache
-                # with a warning (`store-registration.cc:88`), so the daemon answers without it too.
-                # NIX-DEFECT (#23): `HttpBinaryCacheStore::init` (`http-binary-cache-store.cc:69`) skips that
-                # check on a hit in the narinfo disk cache, whose row holds the StoreDir unread, so Nix keeps
-                # the cache once any client of `/nix/store` has used it. pynixd checks every time; the
-                # cache's answers are for paths of another store. nixidae/nixidae#1241.
-                log.warning("client_substituter_dropped", url=display_url(url), exc_info=True)
-                self._dropped.add(key)
-                raise
-            except CacheUnopened:
-                # NIX-DEVIATION (#27): `init` throws (`binary-cache-store.cc:48`), and `getDefaultSubstituters`
-                # drops the cache with a warning (`store-registration.cc:88`). Nothing remembers that: each Nix
-                # daemon worker opens the cache again, 30 s for a dead host. pynixd leaves the cache out for
-                # every client while a `Cooldown` runs, and opens it again after. Measure how often a cache
-                # opens on the first try after its cooldown to reverse it. nixidae/nixidae#1257.
-                cooldown = self._unopened.setdefault(key, Cooldown(now=self._now))
-                log.warning(
-                    "client_substituter_unopened", url=display_url(url), retry_in=cooldown.failed(), exc_info=True
-                )
-                raise
-            except Exception as e:
-                # Another store opens without a connection: `RemoteStore`'s pool connects on first use
-                # (`remote-store.cc:35`), so Nix keeps a dead ssh-ng host.
-                # NIX-DEVIATION (#27): Nix keeps the dead store (`remote-store.cc:35`), and each op fails when it
-                # uses it. pynixd leaves the backend out for every client while a `Cooldown` runs, and
-                # starts it again after: the op answers without that substituter. Measure how often a start
-                # succeeds on the first try after its cooldown to reverse it. nixidae/nixidae#1665.
-                cooldown = self._unopened.setdefault(key, Cooldown(now=self._now))
-                log.warning(
-                    "client_substituter_start_failed", url=display_url(url), retry_in=cooldown.failed(), exc_info=True
-                )
-                raise _StartFailed(url) from e
-            self._unopened.pop(key, None)
-            substituter = spec.to_substituter(store)
-            self._made[key] = substituter
-            return substituter
+        except StoreDirMismatch:
+            # Nix's own refusal (`binary-cache-store.cc:58`): `getDefaultSubstituters` drops the cache
+            # with a warning (`store-registration.cc:88`), so the daemon answers without it too.
+            # NIX-DEFECT (#23): `HttpBinaryCacheStore::init` (`http-binary-cache-store.cc:69`) skips that
+            # check on a hit in the narinfo disk cache, whose row holds the StoreDir unread, so Nix keeps
+            # the cache once any client of `/nix/store` has used it. pynixd checks every time; the
+            # cache's answers are for paths of another store. nixidae/nixidae#1241.
+            log.warning("client_substituter_dropped", url=display_url(url), exc_info=True)
+            self._dropped.add(key)
+            return None
+        except CacheUnopened:
+            # NIX-DEVIATION (#27): `init` throws (`binary-cache-store.cc:48`), and `getDefaultSubstituters`
+            # drops the cache with a warning (`store-registration.cc:88`). Nothing remembers that: each Nix
+            # daemon worker opens the cache again, 30 s for a dead host. pynixd leaves the cache out for
+            # every client while a `Cooldown` runs, and opens it again after. Measure how often a cache
+            # opens on the first try after its cooldown to reverse it. nixidae/nixidae#1257.
+            log.warning(
+                "client_substituter_unopened", url=display_url(url), retry_in=self._cool_down(key), exc_info=True
+            )
+            return None
+        except Exception:
+            # Another store opens without a connection: `RemoteStore`'s pool connects on first use
+            # (`remote-store.cc:35`), so Nix keeps a dead ssh-ng host.
+            # NIX-DEVIATION (#27): Nix keeps the dead store (`remote-store.cc:35`), and each op fails when it
+            # uses it. pynixd leaves the backend out for every client while a `Cooldown` runs, and
+            # starts it again after: the op answers without that substituter. Measure how often a start
+            # succeeds on the first try after its cooldown to reverse it. nixidae/nixidae#1665.
+            log.warning(
+                "client_substituter_start_failed", url=display_url(url), retry_in=self._cool_down(key), exc_info=True
+            )
+            return None
+        if limit.cancelled_caught:
+            log.warning(
+                "client_substituter_start_failed",
+                url=display_url(url),
+                retry_in=self._cool_down(key),
+                error=f"its start took longer than {seconds:g} s",
+            )
+            return None
+        self._unopened.pop(key, None)
+        substituter = spec.to_substituter(store)
+        self._made[key] = substituter
+        return substituter
+
+    def _cool_down(self, key: object) -> float:
+        """Count a failed start of *key*, and return the wait before the next one."""
+        return self._unopened.setdefault(key, Cooldown(now=self._now)).failed()
 
     async def _hold(self, key: object, store: Store, url: str, *, task_status: TaskStatus[None]) -> None:
         """Keep *store* open, its loops in its own ``async with``, as :meth:`Server._host_store` does.
 
-        A failure before the start raises to :meth:`_backend`. One after it drops
+        A failure before the start raises to :meth:`_start`. One after it drops
         this backend alone: a group would cancel every other one.
         """
         started = False
@@ -275,7 +287,7 @@ class ClientSubstituters:
 
     def start_failed(self, url: str) -> float:
         """Count a failed start of a backend for *url* made elsewhere, and return the wait before one starts here."""
-        return self._unopened.setdefault(reference_key(url), Cooldown(now=self._now)).failed()
+        return self._cool_down(reference_key(url))
 
     def substituters(self) -> tuple[Substituter, ...]:
         return tuple(self._made.values())

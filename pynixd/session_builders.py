@@ -18,8 +18,11 @@ on the local store, as in Nix (``Scheduler.reach``).
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -33,10 +36,11 @@ from nix_daemon_protocol.ids import StoreId
 from .config import LocalSocketStoreSpec, SSHSubprocessStoreSpec
 from .machines import Machine, MachinesError, parse_config
 from .store.base import get_current_system
+from .store_start import SharedStarts
 from .store_url import SSH_NG_BUILDER_CONNECT_TIMEOUT, StoreReference, spec_for
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Iterator
 
     from .config import PynixdSettings, StoreSpecBase
     from .store.base import Store
@@ -174,8 +178,10 @@ class SessionBuilders:
         live_values: Callable[[], Iterable[str]],
         pending_builders: Callable[[], Awaitable[Iterable[frozenset[StoreId] | None]]],
         *,
+        spawn: Callable[..., object],
         enforce_sandbox: bool = False,
     ) -> None:
+        """*spawn* starts a task that outlives the client whose build asked for it."""
         self.settings = settings
         self.nix_bin = nix_bin
         self._add_store = add_store
@@ -186,9 +192,12 @@ class SessionBuilders:
         self._by_value: dict[str, SessionTarget] = {}
         self._open: dict[StoreId, Store] = {}
         self._last_needed: dict[StoreId, float] = {}
-        # Held across a close too: a store id is a digest of its machine, so a
-        # reopen during the close registers a store that the close then forgets.
-        self._lock = anyio.Lock()
+        self._starts: SharedStarts[StoreId, bool] = SharedStarts(spawn)
+        self._wanted: Counter[StoreId] = Counter()
+        """How many :meth:`stores_for` calls still collect each store: no session and no build names it yet."""
+        self._closing: dict[StoreId, anyio.Event] = {}
+        """The end of each close that runs. A store id is a digest of its machine, so a store that opened during the
+        close of its own id would be the one that the close forgets."""
 
     def named_pools(self, names: Iterable[str]) -> tuple[str, ...]:
         """*names* as provisioning pools, in the order of the settings; raises :exc:`SessionBuilderError` for a name no
@@ -200,48 +209,87 @@ class SessionBuilders:
         return tuple(name for name in known if name in wanted)
 
     async def stores_for(self, builders: str) -> SessionTarget | None:
-        """The stores and pools of *builders*, or ``None`` when it names neither; raises :exc:`MachinesError`."""
-        async with self._lock:
-            known = self._by_value.get(builders)
-            if known is not None:
-                now = time.monotonic()
-                for store_id in known.stores:
-                    self._last_needed[store_id] = now
-                return known
-            # `Machine::parseConfig({settings.thisSystem}, ...)`, `worker.cc:352`. In a thread: an `@<file>` line reads
-            # a file.
-            machines = await anyio.to_thread.run_sync(parse_config, {get_current_system()}, builders)
-            if not machines:
-                return None
-            ids: set[StoreId] = set()
-            pools: tuple[str, ...] = ()
-            for machine in machines:
-                if machine.reference.scheme == POOL_SCHEME:
-                    pools = self.named_pools([*pools, machine.reference.authority])
-                    continue
-                if self._enforce_sandbox:
-                    # Whichever machine it names: an SSH address may lead back to this one, and the client chooses
-                    # the program that runs there (`remote-program`).
-                    raise SessionBuilderError(
-                        f"pynixd does not build on '{machine.store_uri}': its store builds only in the sandbox "
-                        "('enforce_sandbox'), so a client names no builder but this pynixd's own pools"
-                    )
-                spec = builder_spec(machine, self.settings, self.nix_bin)
-                if spec.store_id is None:
-                    raise SessionBuilderError(f"no store id for '{machine.store_uri}'")
-                if spec.store_id not in self._open:
-                    await anyio.to_thread.run_sync(spec.load_backend)
-                    store = spec.to_store(spec.store_id)
-                    store.session_only = True
-                    if not await self._add_store(store):
-                        raise SessionBuilderError(f"pynixd cannot open the builder '{machine.store_uri}'")
-                    log.info("session_builder_opened", store_id=spec.store_id, uri=machine.store_uri)
-                    self._open[spec.store_id] = store
-                self._last_needed[spec.store_id] = time.monotonic()
-                ids.add(spec.store_id)
-            result = SessionTarget(frozenset(ids), pools)
+        """The stores and pools of *builders*, or ``None`` when it names neither; raises :exc:`MachinesError`.
+
+        It waits for the machines of *builders* alone: one that says nothing holds up no client that names another.
+        """
+        known = self._by_value.get(builders)
+        if known is not None:
+            self._needed_now(known.stores)
+            return known
+        # `Machine::parseConfig({settings.thisSystem}, ...)`, `worker.cc:352`. In a thread: an `@<file>` line reads
+        # a file.
+        machines = await anyio.to_thread.run_sync(parse_config, {get_current_system()}, builders)
+        if not machines:
+            return None
+        specs, pools = self._read(machines)
+        with self._collecting(frozenset(specs)):
+            for store_id, (machine, spec) in specs.items():
+                await self._opened(store_id, machine, spec)
+            # No `await` from here to the end of the block: until `_by_value` names the stores, only `_wanted` keeps them.
+            self._needed_now(specs)
+            result = SessionTarget(frozenset(specs), pools)
             self._by_value[builders] = result
-            return result
+        return result
+
+    def _read(
+        self, machines: Iterable[Machine]
+    ) -> tuple[dict[StoreId, tuple[Machine, StoreSpecBase]], tuple[str, ...]]:
+        """The stores and the pools that *machines* name; raises for one that pynixd refuses, before any of them opens."""
+        specs: dict[StoreId, tuple[Machine, StoreSpecBase]] = {}
+        pools: tuple[str, ...] = ()
+        for machine in machines:
+            if machine.reference.scheme == POOL_SCHEME:
+                pools = self.named_pools([*pools, machine.reference.authority])
+                continue
+            if self._enforce_sandbox:
+                # Whichever machine it names: an SSH address may lead back to this one, and the client chooses
+                # the program that runs there (`remote-program`).
+                raise SessionBuilderError(
+                    f"pynixd does not build on '{machine.store_uri}': its store builds only in the sandbox "
+                    "('enforce_sandbox'), so a client names no builder but this pynixd's own pools"
+                )
+            spec = builder_spec(machine, self.settings, self.nix_bin)
+            if spec.store_id is None:
+                raise SessionBuilderError(f"no store id for '{machine.store_uri}'")
+            specs.setdefault(spec.store_id, (machine, spec))
+        return specs, pools
+
+    @contextlib.contextmanager
+    def _collecting(self, store_ids: frozenset[StoreId]) -> Iterator[None]:
+        """Keep *store_ids* from :meth:`reap` for the body of this block."""
+        self._wanted.update(store_ids)
+        try:
+            yield
+        finally:
+            self._wanted.subtract(store_ids)
+            # Nothing else drops a count of zero: a counter keeps each key it ever had.
+            self._wanted = +self._wanted
+
+    async def _opened(self, store_id: StoreId, machine: Machine, spec: StoreSpecBase) -> None:
+        """Wait until the store of *machine* is open, in the block of :meth:`_collecting`."""
+        while store_id not in self._open:
+            if (closing := self._closing.get(store_id)) is not None:
+                await closing.wait()
+            elif not await self._starts.run(store_id, functools.partial(self._start, store_id, machine, spec)):
+                raise SessionBuilderError(f"pynixd cannot open the builder '{machine.store_uri}'")
+
+    async def _start(self, store_id: StoreId, machine: Machine, spec: StoreSpecBase) -> bool:
+        await anyio.to_thread.run_sync(spec.load_backend)
+        store = spec.to_store(store_id)
+        store.session_only = True
+        if not await self._add_store(store):
+            return False
+        log.info("session_builder_opened", store_id=store_id, uri=machine.store_uri)
+        self._open[store_id] = store
+        # Every client may have left: the linger of a store that nobody uses starts here.
+        self._needed_now([store_id])
+        return True
+
+    def _needed_now(self, store_ids: Iterable[StoreId]) -> None:
+        now = time.monotonic()
+        for store_id in store_ids:
+            self._last_needed[store_id] = now
 
     async def run(self) -> None:
         """Reap every half linger, so a store closes within one and a half lingers of its last need."""
@@ -251,24 +299,36 @@ class SessionBuilders:
 
     async def reap(self, now: float) -> list[StoreId]:
         """Close each store unneeded for the linger, and answer which ones it closed."""
+        pending = await self._pending_builders()
+        # No `await` from here until each store to close is out of `_open` and in `_closing`: a client that asks for one
+        # then waits for its close, and a client that asked before is in `_wanted`, `_by_value` or `_last_needed`.
+        needed = set(self._wanted)
+        for value in self._live_values():
+            target = self._by_value.get(value)
+            needed |= target.stores if target is not None else frozenset()
+        for builders in pending:
+            needed |= builders or frozenset()
         linger = self.settings.session_builder_linger
-        async with self._lock:
-            needed: set[StoreId] = set()
-            for value in self._live_values():
-                target = self._by_value.get(value)
-                needed |= target.stores if target is not None else frozenset()
-            for builders in await self._pending_builders():
-                needed |= builders or frozenset()
-            closed: list[StoreId] = []
-            for store_id in list(self._open):
-                if store_id in needed:
-                    self._last_needed[store_id] = now
-                elif now - self._last_needed.get(store_id, now) >= linger:
-                    closed.append(store_id)
+        closed: list[StoreId] = []
+        for store_id in list(self._open):
+            if store_id in needed:
+                self._last_needed[store_id] = now
+            elif now - self._last_needed.get(store_id, now) >= linger:
+                closed.append(store_id)
+        for store_id in closed:
+            del self._open[store_id]
+            self._last_needed.pop(store_id, None)
+            self._closing[store_id] = anyio.Event()
+        self._by_value = {v: t for v, t in self._by_value.items() if t.stores.isdisjoint(closed)}
+        # At once: a close drains its store, and may take minutes.
+        async with anyio.create_task_group() as tg:
             for store_id in closed:
-                del self._open[store_id]
-                self._last_needed.pop(store_id, None)
-                self._by_value = {v: t for v, t in self._by_value.items() if store_id not in t.stores}
-                await self._remove_store(store_id)
-                log.info("session_builder_closed", store_id=store_id)
-            return closed
+                tg.start_soon(self._close, store_id)
+        return closed
+
+    async def _close(self, store_id: StoreId) -> None:
+        try:
+            await self._remove_store(store_id)
+            log.info("session_builder_closed", store_id=store_id)
+        finally:
+            self._closing.pop(store_id).set()

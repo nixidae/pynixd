@@ -251,7 +251,9 @@ class World:
         local = MockStore("local", feature_matrix={"x86_64-linux": set()})
         self.ctx = PynixdContext(settings=settings, _stores={LOCAL_STORE_ID: local})
         self.ctx.scheduler = self.scheduler = Scheduler(self.ctx)
-        self.ctx.session_builders = SessionBuilders(settings, "/bin/nix", _refuses, _nothing, list, _no_builders)
+        self.ctx.session_builders = SessionBuilders(
+            settings, "/bin/nix", _refuses, _nothing, list, _no_builders, spawn=_nothing
+        )
         self.provisioner = Provisioner(
             provisioning,
             [self.clouds],

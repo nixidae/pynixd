@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import anyio
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
@@ -27,7 +28,11 @@ from pynixd.machines import parse_config
 from pynixd.psi import DiskSpace, SystemHealth
 from pynixd.session_builders import SessionBuilderError, SessionBuilders, SessionTarget, builder_spec
 from pynixd.store.local_daemon import LocalStore
+from pynixd_store.background import Background
 from tests._conftest.placement import FakeBuild, FakeMonitor, FakeStore
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 SYSTEM = "x86_64-linux"
 GIB = 1024**3
@@ -154,11 +159,25 @@ def test_outside_the_session_names_why() -> None:
     assert outside_the_session(_store(THEIRS, session_only=True), FakeBuild()) == "another client's builder"
 
 
+@pytest.fixture
+async def background() -> AsyncIterator[Background]:
+    """The server's own tasks: a start outlives the client that asked for it."""
+    tasks = Background("test")
+    async with tasks.running():
+        yield tasks
+
+
 class Server:
     """What `SessionBuilders` reads of the server: the stores it opened and closed, the sessions and the queue."""
 
     def __init__(
-        self, tmp_path: Path, *, linger: float = 60.0, pools: tuple[str, ...] = (), enforce_sandbox: bool = False
+        self,
+        background: Background,
+        tmp_path: Path,
+        *,
+        linger: float = 60.0,
+        pools: tuple[str, ...] = (),
+        enforce_sandbox: bool = False,
     ) -> None:
         self.added: list[Any] = []
         self.removed: list[StoreId] = []
@@ -176,6 +195,7 @@ class Server:
             self.remove_store,
             lambda: self.values,
             self.pending_builders,
+            spawn=background.spawn,
             enforce_sandbox=enforce_sandbox,
         )
 
@@ -190,8 +210,8 @@ class Server:
         return self.pending
 
 
-async def test_one_store_per_machine_for_every_session(tmp_path: Path) -> None:
-    server = Server(tmp_path)
+async def test_one_store_per_machine_for_every_session(background: Background, tmp_path: Path) -> None:
+    server = Server(background, tmp_path)
     builders = server.builders
     line = f"{tmp_path}/m2 - - 1 1 bar"
     first = await builders.stores_for(line)
@@ -206,9 +226,9 @@ async def test_one_store_per_machine_for_every_session(tmp_path: Path) -> None:
     assert len(server.added) == 1
 
 
-async def test_a_value_with_no_machine_keeps_pynixds_placement(tmp_path: Path) -> None:
+async def test_a_value_with_no_machine_keeps_pynixds_placement(background: Background, tmp_path: Path) -> None:
     """A value that names no machine opens no store. `Scheduler.reach` then keeps the build on the local store."""
-    server = Server(tmp_path)
+    server = Server(background, tmp_path)
     builders = server.builders
     assert await builders.stores_for(f"@{tmp_path}/no-such-file") is None
     assert await builders.stores_for("# only a comment") is None
@@ -222,9 +242,9 @@ async def _opened(server: Server, line: str) -> StoreId:
     return store_id
 
 
-async def test_an_unneeded_store_closes_after_the_linger(tmp_path: Path) -> None:
+async def test_an_unneeded_store_closes_after_the_linger(background: Background, tmp_path: Path) -> None:
     """nixidae/nixidae#1243: a store no session names and no build needs closes, and the next build reopens it."""
-    server = Server(tmp_path, linger=10.0)
+    server = Server(background, tmp_path, linger=10.0)
     line = f"{tmp_path}/m - - 1 1"
     store_id = await _opened(server, line)
     assert await _opened(server, f"{line} ; ") == store_id
@@ -239,8 +259,8 @@ async def test_an_unneeded_store_closes_after_the_linger(tmp_path: Path) -> None
     assert len(server.added) == 2
 
 
-async def test_an_open_session_keeps_its_store(tmp_path: Path) -> None:
-    server = Server(tmp_path, linger=10.0)
+async def test_an_open_session_keeps_its_store(background: Background, tmp_path: Path) -> None:
+    server = Server(background, tmp_path, linger=10.0)
     line = f"{tmp_path}/m - - 1 1"
     store_id = await _opened(server, line)
     server.values = [line]
@@ -251,9 +271,9 @@ async def test_an_open_session_keeps_its_store(tmp_path: Path) -> None:
     assert await server.builders.reap(now + 111) == [store_id]
 
 
-async def test_an_unfinished_build_keeps_its_store(tmp_path: Path) -> None:
+async def test_an_unfinished_build_keeps_its_store(background: Background, tmp_path: Path) -> None:
     """A build outlives the session that asked for it, and it may still be placed on the store."""
-    server = Server(tmp_path, linger=10.0)
+    server = Server(background, tmp_path, linger=10.0)
     store_id = await _opened(server, f"{tmp_path}/m - - 1 1")
     server.pending = [None, frozenset({store_id})]
     assert await server.builders.reap(time.monotonic() + 100) == []
@@ -288,8 +308,8 @@ def test_a_build_that_names_no_pool_stays_off_its_builders() -> None:
     assert _rank_pools(FakeBuild.on(SYSTEM)) == {LOCAL_STORE_ID, FLEET}
 
 
-async def test_a_pool_line_opens_no_store(tmp_path: Path) -> None:
-    server = Server(tmp_path, pools=("spot",))
+async def test_a_pool_line_opens_no_store(background: Background, tmp_path: Path) -> None:
+    server = Server(background, tmp_path, pools=("spot",))
     target = await server.builders.stores_for("pynixd-pool://spot")
     assert target == SessionTarget(frozenset(), ("spot",))
     assert server.added == []
@@ -313,27 +333,29 @@ async def test_a_pool_line_opens_no_store(tmp_path: Path) -> None:
         "ssh-ng://builder",
     ],
 )
-async def test_under_enforce_sandbox_a_client_names_no_machine(uri: str, tmp_path: Path) -> None:
+async def test_under_enforce_sandbox_a_client_names_no_machine(
+    background: Background, uri: str, tmp_path: Path
+) -> None:
     """No list of names tells which SSH address leads back to this machine, so a foreign builder is refused too."""
-    server = Server(tmp_path, pools=("spot",), enforce_sandbox=True)
+    server = Server(background, tmp_path, pools=("spot",), enforce_sandbox=True)
     for line in (f"{uri} - - 1 1", f"pynixd-pool://spot ; {uri} - - 1 1"):
         with pytest.raises(SessionBuilderError, match="enforce_sandbox"):
             await server.builders.stores_for(line)
     assert server.added == []
     # The control: without the setting pynixd opens a store for it.
-    control = Server(tmp_path)
+    control = Server(background, tmp_path)
     assert await control.builders.stores_for(f"{uri} - - 1 1") is not None
     assert len(control.added) == 1
 
 
-async def test_under_enforce_sandbox_a_client_still_names_a_pool(tmp_path: Path) -> None:
-    server = Server(tmp_path, pools=("spot",), enforce_sandbox=True)
+async def test_under_enforce_sandbox_a_client_still_names_a_pool(background: Background, tmp_path: Path) -> None:
+    server = Server(background, tmp_path, pools=("spot",), enforce_sandbox=True)
     assert await server.builders.stores_for("pynixd-pool://spot") == SessionTarget(frozenset(), ("spot",))
 
 
-async def test_an_unknown_pool_is_refused(tmp_path: Path) -> None:
+async def test_an_unknown_pool_is_refused(background: Background, tmp_path: Path) -> None:
     """A misspelt pool fails the build at once; it would otherwise wait for a pool that never launches."""
-    server = Server(tmp_path, pools=("spot",))
+    server = Server(background, tmp_path, pools=("spot",))
     with pytest.raises(SessionBuilderError, match="no provisioning pool 'spto'"):
         await server.builders.stores_for("pynixd-pool://spto")
 
@@ -346,3 +368,139 @@ def test_a_builder_takes_the_settings_that_only_tune_a_client(tmp_path: Path) ->
     assert (spec.host, spec.max_connections) == ("b", 4)
     with pytest.raises(SessionBuilderError, match="cannot open the builder"):
         _spec("ssh-ng://b?no-such-setting=1 - - 1 1", tmp_path)
+
+
+class SilentMachines(Server):
+    """A server on which the start of the machines in *silent* ends only when the test says so, and so does a close."""
+
+    def __init__(self, background: Background, tmp_path: Path, *, linger: float = 60.0) -> None:
+        super().__init__(background, tmp_path, linger=linger)
+        self.silent: dict[str, anyio.Event] = {}
+        self.refuses: set[str] = set()
+        self.closing: dict[StoreId, anyio.Event] = {}
+        self.reached = anyio.Event()
+
+    async def add_store(self, store: Any) -> bool:
+        name = store.spec.store_path.name
+        self.added.append(store)
+        if name in self.silent:
+            self.reached.set()
+            await self.silent[name].wait()
+        return name not in self.refuses
+
+    async def remove_store(self, store_id: StoreId) -> None:
+        if store_id in self.closing:
+            self.reached.set()
+            await self.closing[store_id].wait()
+        self.removed.append(store_id)
+
+
+async def _asks(server: Server, line: str, into: list[object], scope: anyio.CancelScope | None = None) -> None:
+    with scope or anyio.CancelScope():
+        try:
+            into.append(await server.builders.stores_for(line))
+        except SessionBuilderError as e:
+            into.append(e)
+
+
+async def test_a_silent_machine_holds_up_no_client_that_names_another(background: Background, tmp_path: Path) -> None:
+    """nixidae/nixidae#2386: one lock covered every start, so each client with `builders` waited for it."""
+    server = SilentMachines(background, tmp_path)
+    good, silent = f"{tmp_path}/good - - 1 1", f"{tmp_path}/silent - - 1 1"
+    open_already = await _opened(server, good)
+    server.silent["silent"] = anyio.Event()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_asks, server, silent, [])
+        await server.reached.wait()
+        with anyio.fail_after(5):
+            assert await _opened(server, good) == open_already
+            await _opened(server, f"{tmp_path}/other - - 1 1")
+            await server.builders.reap(time.monotonic())
+        tg.cancel_scope.cancel()
+
+
+async def test_a_client_that_leaves_ends_its_own_wait_for_a_machine(background: Background, tmp_path: Path) -> None:
+    server = SilentMachines(background, tmp_path)
+    line = f"{tmp_path}/silent - - 1 1"
+    speaks = server.silent["silent"] = anyio.Event()
+    left: list[object] = []
+    stayed: list[object] = []
+    leaves = anyio.CancelScope()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_asks, server, line, left, leaves)
+        await server.reached.wait()
+        tg.start_soon(_asks, server, line, stayed)
+        await anyio.wait_all_tasks_blocked()
+        leaves.cancel()
+        await anyio.wait_all_tasks_blocked()
+        speaks.set()
+    assert left == []
+    assert [type(answer) for answer in stayed] == [SessionTarget]
+    assert len(server.added) == 1
+
+
+async def test_clients_of_a_dead_machine_wait_for_one_start(background: Background, tmp_path: Path) -> None:
+    server = SilentMachines(background, tmp_path)
+    speaks = server.silent["dead"] = anyio.Event()
+    server.refuses.add("dead")
+    answers: list[object] = []
+    async with anyio.create_task_group() as tg:
+        for _ in range(5):
+            tg.start_soon(_asks, server, f"{tmp_path}/dead - - 1 1", answers)
+        await server.reached.wait()
+        await anyio.wait_all_tasks_blocked()
+        speaks.set()
+    assert [type(answer) for answer in answers] == [SessionBuilderError] * 5
+    assert len(server.added) == 1
+    # A failure is not remembered: the next client tries again.
+    with pytest.raises(SessionBuilderError):
+        await server.builders.stores_for(f"{tmp_path}/dead - - 1 1")
+    assert len(server.added) == 2
+
+
+async def test_a_store_stays_while_its_client_waits_for_another_machine(background: Background, tmp_path: Path) -> None:
+    """No session's value and no build names the first machine until the second one is open."""
+    server = SilentMachines(background, tmp_path, linger=10.0)
+    speaks = server.silent["silent"] = anyio.Event()
+    answers: list[Any] = []
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_asks, server, f"{tmp_path}/good - - 1 1 ; {tmp_path}/silent - - 1 1", answers)
+        await server.reached.wait()
+        assert len(server.added) == 2
+        assert await server.builders.reap(time.monotonic() + 100) == []
+        speaks.set()
+    [target] = answers
+    assert target.stores == set(server.builders._open)
+    assert server.builders._wanted == {}
+    assert len(await server.builders.reap(time.monotonic() + 200)) == 2
+
+
+async def test_a_machine_named_during_its_close_opens_after_it(background: Background, tmp_path: Path) -> None:
+    """Its id is the same, so a store that opened during the close is the one that the close would remove. The close
+    drains the store, which takes up to 300 s: it holds up no other client and no other close."""
+    server = SilentMachines(background, tmp_path, linger=10.0)
+    line = f"{tmp_path}/m - - 1 1"
+    store_id, other = await _opened(server, line), await _opened(server, f"{tmp_path}/n - - 1 1")
+    closed = server.closing[store_id] = anyio.Event()
+    answers: list[object] = []
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server.builders.reap, time.monotonic() + 11)
+        await server.reached.wait()
+        tg.start_soon(_asks, server, line, answers)
+        with anyio.fail_after(5):
+            await _opened(server, f"{tmp_path}/k - - 1 1")
+        await anyio.wait_all_tasks_blocked()
+        assert server.removed == [other]
+        assert (len(server.added), answers) == (3, []), "the machine opened during its own close"
+        closed.set()
+    assert server.removed == [other, store_id]
+    assert [type(answer) for answer in answers] == [SessionTarget]
+    assert store_id in server.builders._open
+    assert len(server.added) == 4
+
+
+async def test_a_refused_line_opens_no_machine_before_it(background: Background, tmp_path: Path) -> None:
+    server = Server(background, tmp_path)
+    with pytest.raises(SessionBuilderError, match="no provisioning pool"):
+        await server.builders.stores_for(f"{tmp_path}/m - - 1 1 ; pynixd-pool://none")
+    assert server.added == []

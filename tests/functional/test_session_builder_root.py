@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING
 
+import anyio
+
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store import get_current_system, local_store_for
@@ -22,6 +24,22 @@ derivation {{
   args = [ "-c" "echo {nonce} > $out" ];
 }}
 """
+
+
+async def test_two_names_of_one_new_root_open_at_once(tmp_path: Path) -> None:
+    """Two lines that differ in a feature are two stores on one root, and their starts run at once
+    (nixidae/nixidae#2386). Both make the root's database."""
+    local = local_store_for(make_test_spec(store_id="local", store_path=tmp_path / "local", no_probe=True))
+    async with Server(
+        stores={StoreId("local"): local}, unix_path=tmp_path / "pynixd.sock", ssh_port=None, http_port=None
+    ) as server:
+        builders = server.ctx.session_builders
+        assert builders is not None
+        async with anyio.create_task_group() as tg:
+            for root in range(4):
+                for feature in ("foo", "bar"):
+                    tg.start_soon(builders.stores_for, f"{tmp_path / str(root)} {get_current_system()} - 1 1 {feature}")
+        assert len(builders._open) == 8
 
 
 async def test_a_client_s_store_root_builds_its_build(tmp_path: Path) -> None:

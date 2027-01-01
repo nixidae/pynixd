@@ -242,7 +242,7 @@ class SubstitutionQueue:
     def note_failed_start(self, store: Store) -> None:
         """*store*, a configured backend, failed its start: its URLs start again after a cooldown.
 
-        The deviation of :meth:`ClientSubstituters._backend`: the queries answer
+        The deviation of :meth:`ClientSubstituters._start`: the queries answer
         without it until it starts.
         """
         if not store.no_schedule or store.reference_key is None:

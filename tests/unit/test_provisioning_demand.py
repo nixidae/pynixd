@@ -138,7 +138,9 @@ def _steering_scheduler() -> Scheduler:
     store = MockStore("local", feature_matrix={"x86_64-linux": set()})
     ctx = PynixdContext(settings=settings, _stores={LOCAL_STORE_ID: store})
     ctx.scheduler = scheduler = Scheduler(ctx)
-    ctx.session_builders = SessionBuilders(settings, "/bin/nix", _no_store, _no_removal, list, _no_pending)
+    ctx.session_builders = SessionBuilders(
+        settings, "/bin/nix", _no_store, _no_removal, list, _no_pending, spawn=_no_removal
+    )
     scheduler.launchable = functools.partial(launchable, (SPOT,))
     return scheduler
 

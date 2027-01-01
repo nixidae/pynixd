@@ -131,9 +131,9 @@ NEW_SESSION_LIMIT: Final = SSH_NG_BUILDER_CONNECT_TIMEOUT + HANDSHAKE_TIMEOUT + 
 the wait for another caller's dial too."""
 
 STORE_START_LIMIT: Final = 120.0
-"""How long the start of a configured store that dials may take: connect, login, the remote command and Nix's
+"""How long the start of a store that dials, configured or named by a client, may take: connect, login, the remote command and Nix's
 handshake. It holds one login (:data:`SSH_NG_BUILDER_CONNECT_TIMEOUT`) and one handshake (:data:`HANDSHAKE_TIMEOUT`);
-a store with a longer login gets more (:func:`~pynixd.instance._start_limit`). A builder that logged in and never
+a store with a longer login gets more (:func:`~pynixd.store_start.start_limit`). A builder that logged in and never
 answered its command held its start for good (nixidae/nixidae#2377); over the limit, the start counts as failed and
 :meth:`Server._restart <pynixd.instance.Server._restart>` tries again. Not an
 :class:`~pynixd.store.engine_store.EngineStore`: its start migrates its database, which may take minutes, and a cut

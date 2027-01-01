@@ -15,12 +15,12 @@ import asyncssh
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import instance
 from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec
 from pynixd.constants import STORE_START_LIMIT
 from pynixd.exceptions import StoreUnreachable
 from pynixd.store.external_unix import ExternalUnixStore
 from pynixd.store.ssh import SSHSubprocessStore
+from pynixd.store_start import start_limit
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -36,7 +36,7 @@ class _Open(asyncssh.SSHServer):
 
 
 @contextlib.asynccontextmanager
-async def _silent_builder(closed: anyio.Event) -> AsyncIterator[int]:
+async def _silent_builder(closed: anyio.Event, host_key: asyncssh.SSHKey | None = None) -> AsyncIterator[int]:
     """A builder that logs in, starts the command, and answers nothing; *closed* is set when the client ends it."""
 
     async def never_answers(process: asyncssh.SSHServerProcess[bytes]) -> None:
@@ -50,7 +50,7 @@ async def _silent_builder(closed: anyio.Event) -> AsyncIterator[int]:
         server_factory=_Open,
         process_factory=never_answers,
         encoding=None,
-        server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+        server_host_keys=[host_key or asyncssh.generate_private_key("ssh-ed25519")],
     )
     try:
         yield server.sockets[0].getsockname()[1]
@@ -185,14 +185,14 @@ async def test_a_store_start_holds_one_login_and_one_handshake(tmp_path: Path) -
     config = tmp_path / "ssh_config"
     await anyio.Path(config).write_text("Host mac\n  ConnectTimeout 90\n")
 
-    assert await instance._start_limit(builder()) == STORE_START_LIMIT
-    assert await instance._start_limit(builder(connect_timeout=100)) == STORE_START_LIMIT + 40
-    assert await instance._start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT + 30
-    assert await instance._start_limit(builder(ssh_options=["ConnectTimeout 80"])) == STORE_START_LIMIT + 20
+    assert await start_limit(builder()) == STORE_START_LIMIT
+    assert await start_limit(builder(connect_timeout=100)) == STORE_START_LIMIT + 40
+    assert await start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT + 30
+    assert await start_limit(builder(ssh_options=["ConnectTimeout 80"])) == STORE_START_LIMIT + 20
 
     # The dial reports a file that cannot be read, and its start is tried again; here it would end pynixd.
     await anyio.Path(config).write_text("Host mac\n  Port notanumber\n")
-    assert await instance._start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT
+    assert await start_limit(builder(ssh_config=[str(config)])) == STORE_START_LIMIT
 
 
 async def test_a_store_that_closes_while_a_channel_opens_does_not_dial_again(monkeypatch: pytest.MonkeyPatch) -> None:
