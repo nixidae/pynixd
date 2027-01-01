@@ -106,8 +106,8 @@ A machine that pynixd [rents](cloud-builders.md) has no collector. With `tracing
 spans every 5 seconds and sends them too. They show what the machine did in each part of a build: the downloads, the
 import, the build. Their `service.name` has `-builders` after your `tracing.service_name`, and `pynixd.pool` and
 `pynixd.machine` name the machine. A build on such a machine can invent spans, so do not make an alert from them.
-All these machines together send at most 500 MB a day. After that, pynixd drops their spans until the next day (UTC) and
-logs `builder_spans_day_is_full`.
+All these machines together may send 100 MB at once and 500 MB a day. pynixd drops what is over that, and logs
+`builder_spans_over_the_limit`.
 
 (why-a-build-went-there)=
 ### Why a build went there

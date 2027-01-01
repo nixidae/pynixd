@@ -65,7 +65,9 @@ BEHIND_NS: Final = 86_400 * 10**9
 """The collector keeps its data by day, and a wrong clock would open days."""
 DAY_NS: Final = 86_400 * 10**9
 MOST_A_DAY: Final = 500 * 10**6
-"""Bytes of all machines together, in a day of UTC. 38 machines that each send what they may make 170 GB."""
+"""Bytes of all machines together. 38 machines that each send what they may make 170 GB."""
+MOST_AT_ONCE: Final = 100 * 10**6
+"""What a pynixd may send as soon as it starts: a host that restarts often does not get a new day each time."""
 
 _SCALARS: Final = frozenset({"string_value", "bool_value", "int_value", "double_value"})
 
@@ -187,19 +189,24 @@ class BuilderSpans:
         self._send, self._receive = anyio.create_memory_object_stream[tuple[Machine, bytes]](WAITING_ANSWERS)
         self._paused = False
         """The collector does not answer: no machine that ends waits for it."""
-        self._day = 0
-        self._sent_today = 0
+        self._may_send: float = MOST_AT_ONCE
+        self._filled_at = clock_ns()
+        self._over = False
 
-    def _fits_today(self, size: int) -> bool:
-        day = self._clock_ns() // DAY_NS
-        if day != self._day:
-            self._day, self._sent_today = day, 0
-        if self._sent_today >= MOST_A_DAY:
-            return False
-        self._sent_today += size
-        if self._sent_today >= MOST_A_DAY:
-            log.warning("builder_spans_day_is_full", most_bytes=MOST_A_DAY)
-        return True
+    def _fits(self, size: int) -> bool:
+        """Take *size* bytes from what may be sent now, which grows by :data:`MOST_A_DAY` in a day."""
+        now = self._clock_ns()
+        # A clock that goes back gives nothing, and takes nothing.
+        grown = max(0, now - self._filled_at) * MOST_A_DAY / DAY_NS
+        self._may_send, self._filled_at = min(MOST_AT_ONCE, self._may_send + grown), now
+        if self._may_send >= size:
+            self._may_send -= size
+            self._over = self._over and self._may_send < MOST_AT_ONCE / 2
+            return True
+        if not self._over:
+            self._over = True
+            log.warning("builder_spans_over_the_limit", most_a_day=MOST_A_DAY)
+        return False
 
     async def run(self) -> None:
         """Send what the loops bring. What the collector does not take is lost, and nobody is asked for a while."""
@@ -209,7 +216,7 @@ class BuilderSpans:
                 metrics.BUILDER_SPANS_DROPPED.inc(lost)
                 if not body:
                     continue
-                if not self._fits_today(len(body)):
+                if not self._fits(len(body)):
                     metrics.BUILDER_SPANS_DROPPED.inc(await anyio.to_thread.run_sync(_count, body))
                     continue
                 try:

@@ -316,16 +316,17 @@ async def test_a_collector_that_refuses_costs_the_spans_and_a_pause() -> None:
         assert machine.asked == asked, "nobody waits for a collector that does not answer"
 
 
-async def test_all_machines_together_have_a_limit_for_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two machines share it, what comes after it is counted, and the next day starts anew."""
+async def test_all_machines_together_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two machines share it, what comes after it is counted, and time gives more."""
     monkeypatch.setattr(builder_spans, "ASK_SECONDS", 0.01)
-    # One answer is under it, and the second reaches it.
-    monkeypatch.setattr(builder_spans, "MOST_A_DAY", 300)
+    # Two answers fit, and not a third.
+    monkeypatch.setattr(builder_spans, "MOST_AT_ONCE", 500)
+    monkeypatch.setattr(builder_spans, "MOST_A_DAY", 500)
     got: list[str] = []
 
     async def take(request: web.Request) -> web.Response:
         body = await request.read()
-        assert 150 < len(body) < 300
+        assert 167 < len(body) <= 250
         got.extend(span.name for span in _spans(body))
         return web.Response()
 
@@ -347,7 +348,7 @@ async def test_all_machines_together_have_a_limit_for_a_day(monkeypatch: pytest.
                 to.answers.append(_request("too", "much").SerializeToString())
             while dropped() - before < 4:
                 await anyio.sleep(0.01)
-            now += builder_spans.DAY_NS
+            now += builder_spans.DAY_NS // 2
             machine.answers.append(
                 _request("tomorrow", start_time_unix_nano=now, end_time_unix_nano=now).SerializeToString()
             )
@@ -355,7 +356,23 @@ async def test_all_machines_together_have_a_limit_for_a_day(monkeypatch: pytest.
                 await anyio.sleep(0.01)
     assert got == ["first", "second", "tomorrow"]
     assert dropped() - before == 4
-    assert [line["event"] for line in lines] == ["builder_spans_day_is_full"], "one line for a day"
+    assert [line["event"] for line in lines] == ["builder_spans_over_the_limit"], "told once"
+
+
+def test_what_may_be_sent_grows_with_time_and_has_a_top(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = NOW
+    spans = BuilderSpans(TracingSettings(endpoint="http://x/"), {}, lambda: now)
+    most, day = builder_spans.MOST_AT_ONCE, builder_spans.MOST_A_DAY
+    assert spans._fits(most)
+    assert not spans._fits(1)
+    now += builder_spans.DAY_NS // 10
+    assert spans._fits(day // 10)
+    assert not spans._fits(1)
+    now += 100 * builder_spans.DAY_NS
+    assert spans._fits(0)
+    now -= 3600 * SECOND
+    assert spans._fits(most), "a clock that goes back takes nothing"
+    assert not spans._fits(1), "a long pause gives no more than a start"
 
 
 async def test_an_answer_that_is_too_long_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
