@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 from typing import TYPE_CHECKING
 
 import anyio
@@ -20,21 +21,37 @@ from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
     from pynixd.build_queue import QueuedBuild
     from pynixd.store import Store
 
 
-FIVE_SECONDS = "(while [ ! -e $out ]; do :; done) | (read -t 5 x; echo made > $out)"
-"""The sandbox has no `sleep`: the read waits for a line that never comes, and its writer ends with the output."""
+WAITS = "read line < /gate; echo $line > $out"
+"""It ends when the test lets it, and never by a clock: a process that stood still for 6.6 s let a build of 5 s end
+before the time limit of 3 s was looked at."""
+
+
+@contextlib.contextmanager
+def _gate(tmp_path: Path) -> Iterator[int]:
+    """A pipe that each build reads one line of, and its end for the test, which keeps a line until a build reads it."""
+    os.mkfifo(tmp_path / "gate")
+    (tmp_path / "gate").chmod(0o666)
+    end = os.open(tmp_path / "gate", os.O_RDWR | os.O_NONBLOCK)
+    try:
+        yield end
+    finally:
+        os.close(end)
 
 
 @contextlib.asynccontextmanager
 async def _serve(tmp_path: Path, builds_on: str) -> AsyncIterator[tuple[Server, str, Path]]:
     """A pynixd whose builds run in its own sandbox, or on a builder that is a Nix daemon: its URL and its socket."""
-    config = for_test_store(substituters=())
+    _, default, _, _ = await run_subproc([NIX_BIN, "config", "show", "sandbox-paths"])
+    config = for_test_store(substituters=()).model_copy(
+        update={"sandbox_paths": [*default.split(), f"/gate={tmp_path / 'gate'}"]}
+    )
     here = make_test_spec(store_id="local", store_path=tmp_path / "local", no_probe=True, nix_config=config)
     socket = tmp_path / "s"
     async with contextlib.AsyncExitStack() as stack:
@@ -71,7 +88,7 @@ async def test_the_second_client_builds_again_after_the_first_ones_timeout(
     """A Nix daemon writes the seconds in colour."""
     expr = (
         'derivation { name = "shared"; system = builtins.currentSystem; builder = "/bin/sh"; '
-        f'args = [ "-c" "{FIVE_SECONDS}" ]; }}'
+        f'args = [ "-c" "{WAITS}" ]; }}'
     )
     ended: dict[str, tuple[int | None, str]] = {}
 
@@ -90,9 +107,14 @@ async def test_the_second_client_builds_again_after_the_first_ones_timeout(
             await conn.close()
         ended["second"] = (0 if result.status == BuildResultStatus.BUILT else 1, str(result.error_msg))
 
-    with anyio.fail_after(60):
+    with _gate(tmp_path) as gate, anyio.fail_after(60):
         async with _serve(tmp_path, builds_on) as (server, url, socket), anyio.create_task_group() as tg:
-            tg.start_soon(nix_build, "first", url, "--timeout", "3")
+
+            async def first() -> None:
+                await nix_build("first", url, "--timeout", "3")
+                os.write(gate, b"made\n")
+
+            tg.start_soon(first)
             build = await _shared_by(server, 1)
             if second == "nix build":
                 tg.start_soon(nix_build, "second", url)
