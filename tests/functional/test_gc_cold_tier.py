@@ -23,7 +23,7 @@ from nix_daemon_protocol.logs import LogNext
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server, cold_tier, gc as gc_module, metrics
 from pynixd.cold_tier import ColdTier, ColdUploader
-from pynixd.config import S3BinaryCacheSpec
+from pynixd.config import LocalBinaryCacheSpec, S3BinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.exceptions import BackendError, CacheFault, NarGone
@@ -75,8 +75,27 @@ async def _pynixd(
     poll: float = 60.0,
 ) -> AsyncIterator[tuple[Server, ColdTier]]:
     """A pynixd over the lab and a bucket. With no *workers* nothing uploads unless the test does."""
-    key = tmp_path / "cold.sec"
     await _key(tmp_path)
+    async with _server(lab, tmp_path, endpoint, target, nix_config, verify, workers, watermark, poll) as server:
+        tier = ColdTier.of(server.ctx)
+        assert tier is not None
+        yield server, tier
+
+
+@asynccontextmanager
+async def _server(
+    lab: _Lab,
+    tmp_path: Path,
+    endpoint: str,
+    target: float | None = None,
+    nix_config: NixConfig | None = None,
+    verify: bool = True,
+    workers: int = 0,
+    watermark: float | None = None,
+    poll: float = 60.0,
+) -> AsyncIterator[Server]:
+    """:func:`_pynixd`'s server. The cold store's start fails while `cold.sec` is not there."""
+    key = tmp_path / "cold.sec"
     spec = make_test_spec(
         store_id="local",
         store_path=lab.store_path,
@@ -105,11 +124,22 @@ async def _pynixd(
         assert scheduler is not None
         assert scheduler.stores_opened is not None
         await scheduler.stores_opened.wait()
-        tier = ColdTier.of(server.ctx)
-        assert tier is not None
         await _backdate(lab.store_path, {lab.stale, lab.parent, lab.child, lab.rooted}, STALE_AGE)
         await _backdate(lab.store_path, {lab.fresh}, 0)
-        yield server, tier
+        yield server
+
+
+async def _start_the_cold_store_again(server: Server, tmp_path: Path) -> ColdTier:
+    """Give the cold store its key, and wait until it serves."""
+    await _key(tmp_path)
+    failed = server.ctx.failed_starts[StoreId("cold")]
+    failed.again()
+    with anyio.fail_after(30):
+        while server.ctx.stores.get(StoreId("cold")) is None:  # noqa: ASYNC110 -- no event says a store came
+            await anyio.sleep(0.01)
+    tier = ColdTier.of(server.ctx)
+    assert tier is not None
+    return tier
 
 
 def _socket(tmp_path: Path) -> Path:
@@ -705,3 +735,111 @@ async def test_a_lost_path_goes_up_again(tmp_path: Path, monkeypatch: pytest.Mon
                 while not await tier.cold.holds(StorePath(lab.stale)):
                     await anyio.sleep(0.05)  # a bucket sends no event
             await _until_covered(tier, dead, dead)
+
+
+@pytest.mark.parametrize("verify", [True, False])
+async def test_a_cold_store_whose_start_failed_still_keeps_what_it_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verify: bool
+) -> None:
+    """A failed start takes the cold store out of the stores. A collector that saw no tier there deleted the only copy
+    of each dead path. nixidae/nixidae#2481."""
+    lab = await _lab(tmp_path)
+    dead = {lab.stale, lab.parent, lab.child}
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _server(lab, tmp_path, bucket.endpoint, verify=verify) as server:
+            assert StoreId("cold") not in server.ctx.stores
+            assert await _plan(server) == set()
+            assert (await Collector(server.ctx).run(PynixdGCAction.EXECUTE)).store_paths == set()
+            assert dead <= await _valid(lab.store_path)
+            tier = await _start_the_cold_store_again(server, tmp_path)
+            await tier.upload_closure({StorePath(lab.stale)})
+            deleted = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+    assert {str(path) for path in deleted.store_paths} == {lab.stale}
+
+
+async def test_a_cold_store_that_starts_late_takes_the_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first start fails and the second works. The uploader that the server runs then uploads, and what the bucket
+    loses goes up again. nixidae/nixidae#2481."""
+    lab = await _lab(tmp_path)
+    dead = {lab.stale, lab.parent, lab.child}
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _server(lab, tmp_path, bucket.endpoint, workers=2) as server:
+            tier = await _start_the_cold_store_again(server, tmp_path)
+            await _until_covered(tier, dead, dead)
+            assert server.cold_uploader is not None
+            assert not server.cold_uploader.stopped
+            await _age_record(tier, dead)
+            s3 = botocore.session.get_session().create_client(
+                "s3", endpoint_url=bucket.endpoint, region_name="us-east-1"
+            )
+            s3.delete_object(Bucket="cache", Key=f"{StorePath(lab.stale).hash_part()}.narinfo")
+            assert await tier.cold.get_narinfo(StorePath(lab.stale)) is None
+            with anyio.fail_after(60):
+                while not await tier.cold.holds(StorePath(lab.stale)):
+                    await anyio.sleep(0.05)  # a bucket sends no event
+
+
+async def test_a_draining_server_uploads_to_no_late_cold_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The successor uploads. A drain with a pass in progress lets the restart loop go on. nixidae/nixidae#2481."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _server(lab, tmp_path, bucket.endpoint, workers=2) as server:
+            before = server.cold_uploader
+            assert before is not None
+            server.draining = True
+            tier = await _start_the_cold_store_again(server, tmp_path)
+            await anyio.wait_all_tasks_blocked()
+            assert server.cold_uploader is before
+            assert tier.cold.losses is None
+            server.draining = False
+
+
+async def test_with_no_uploader_a_late_cold_store_still_corrects_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`gc_cold_workers = 0`: the watch for lost paths follows the store that serves. nixidae/nixidae#2481."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _server(lab, tmp_path, bucket.endpoint) as server:
+            tier = await _start_the_cold_store_again(server, tmp_path)
+            await tier.upload_closure({StorePath(lab.stale)})
+            await _age_record(tier, {lab.stale})
+            s3 = botocore.session.get_session().create_client(
+                "s3", endpoint_url=bucket.endpoint, region_name="us-east-1"
+            )
+            s3.delete_object(Bucket="cache", Key=f"{StorePath(lab.stale).hash_part()}.narinfo")
+            assert await tier.cold.get_narinfo(StorePath(lab.stale)) is None
+            await _until_covered(tier, {lab.stale}, set())
+
+
+@pytest.mark.parametrize("verify", [True, False])
+async def test_a_cold_store_that_stops_still_keeps_what_it_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verify: bool
+) -> None:
+    """A store that stops, as after an error of its background loop, leaves the stores. The record still says what the
+    bucket has, and without an answer from the bucket `gc_cold_verify` lets nothing go. nixidae/nixidae#2481."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, verify=verify) as (server, tier):
+            await tier.upload_closure({StorePath(lab.stale)})
+            await server.remove_store(StoreId("cold"), drain_timeout=0)
+            deleted = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+    assert {str(path) for path in deleted.store_paths} == (set() if verify else {lab.stale})
+
+
+async def test_another_store_that_comes_back_keeps_the_uploader_and_renews_the_stable_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One uploader for one cold store. It asks the stable stores that serve, and not the object that failed."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, workers=2) as (server, tier):
+            uploader, losses = server.cold_uploader, tier.cold.losses
+            assert uploader is not None
+            await _cover(uploader, {lab.stale})
+            stable = LocalBinaryCacheSpec(path=tmp_path / "stable", gc_stable=True).to_store("stable")
+            assert await server.add_store(stable)
+            server._start_cold_tier()
+            assert server.cold_uploader is uploader
+            assert tier.cold.losses is losses
+            assert uploader.tier.stable == [stable]

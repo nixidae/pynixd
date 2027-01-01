@@ -16,7 +16,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 import structlog
@@ -216,6 +216,8 @@ class FakeContext:
     @property
     def stores(self) -> dict[str, Any]:
         return {"local": self.local, "upstream": FakeCache()}
+
+    cold_store: ClassVar[None] = None
 
     failed_starts: dict[str, Any] = field(default_factory=dict)
 

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .signer import Signer
     from .store.base import Store
     from .store.local_daemon import LocalStore
+    from .store.s3_binary_cache import S3BinaryCacheStore
     from .store.served import ServedLocalStore
 
 
@@ -93,6 +94,10 @@ class PynixdContext:
     failed_starts: dict[StoreId, StartFailure[Store]] = field(default_factory=dict)
     """Configured stores whose start failed, out of :attr:`_stores`; a build that only one of them could take names its
     error (nixidae/nixidae#1572)."""
+    cold_store: S3BinaryCacheStore | None = None
+    """The collector's cold tier (:attr:`gc_cold`): the one that serves, else the last one. :class:`Server` sets it. A store
+    that fails or stops leaves :attr:`_stores`, and a collector that saw no cold tier then would delete the only copy of a
+    path (nixidae/nixidae#2481)."""
     starting: dict[StoreId, StoreStart] = field(default_factory=dict)
     """Stores whose start runs now. The constructor puts every configured store here, so no pass counts one as
     started before :meth:`Server.add_store <pynixd.instance.Server.add_store>` runs; ``pynixd state`` shows them, so

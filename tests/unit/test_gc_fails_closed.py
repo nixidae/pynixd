@@ -152,7 +152,7 @@ class _Tier:
     def __init__(self, held: set[str], gone: set[str] | CacheFault) -> None:
         self.held = held
         self.gone = gone
-        self.cold = SimpleNamespace(store_id="cold", gc_cold_verify=True)
+        self.cold = SimpleNamespace(store_id="cold", gc_cold_verify=True, gc_defer=False)
 
     async def covered(self, paths: set[str]) -> set[str]:
         return self.held & set(paths)
@@ -175,7 +175,9 @@ async def test_a_bucket_that_may_have_lost_the_last_copy_stops_the_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Any, said: str | None
 ) -> None:
     collector, local, _state_dir = _collector(tmp_path)
-    monkeypatch.setattr(gc, "cold_tier_of", lambda _ctx: _Tier({A, B}, gone))
+    tier = _Tier({A, B}, gone)
+    monkeypatch.setattr(gc, "cold_tier_of", lambda _ctx: tier)
+    monkeypatch.setattr(type(collector.ctx), "stores", {"local": local, "cold": tier.cold})
 
     resp = await collector.run(EXECUTE)
 

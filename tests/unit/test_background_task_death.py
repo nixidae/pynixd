@@ -18,7 +18,7 @@ import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server, instance
-from pynixd.cold_tier import ColdUploader
+from pynixd.cold_tier import ColdUploader, LossWatch
 from pynixd.config import LocalSocketStoreSpec, StoreSpecBase
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode
 from pynixd_store.store_path import StorePath
@@ -296,7 +296,7 @@ async def test_a_cold_store_that_failed_its_start_holds_no_collection(monkeypatc
         async with server, anyio.create_task_group() as tg:
             tg.start_soon(uploader.progress)
             await anyio.wait_all_tasks_blocked()
-            await server._cold_upload(uploader)
+            await server._run_cold_tier(LossWatch(uploader.tier, uploader))
     assert uploader.stopped
 
 

@@ -111,7 +111,7 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from .build_queue import QueuedBuild
-    from .cold_tier import ColdTier, ColdUploader
+    from .cold_tier import ColdTier, ColdUploader, LossWatch
     from .daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
     from .handover import Inherited, Offer, SessionState
     from .holder_route import HolderRoute
@@ -414,6 +414,10 @@ class Server:
             _stores=stores,
         )
         self._mark_starting(stores)
+        cold = [store for store in stores.values() if is_s3_binary_cache(store) and store.gc_cold]
+        if len(cold) > 1:
+            raise ValueError(f"one gc_cold store at most, and {', '.join(sorted(s.store_id for s in cold))} set it")
+        self.ctx.cold_store = next(iter(cold), None)
 
         self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
         if chosen is not None:
@@ -492,6 +496,8 @@ class Server:
         """Loops one process runs for the whole machine. A drain stops them; the successor runs its own."""
         self._passes = 0
         self.cold_uploader: ColdUploader | None = None
+        self._cold_tier: ColdTier | None = None
+        """The tier whose uploader and watch run, or ended because its store did not start."""
         self._tcp: dict[ListenerName, list[socket.socket]] = {}
         """The TCP listening sockets, by listener, for a hand-over."""
         self._more_acceptors: list[asyncssh.SSHAcceptor] = []
@@ -688,6 +694,8 @@ class Server:
     def _register_store(self, store: Store, dynamic: bool) -> None:
         # Server is the primary owner and mutator of the stores collection
         self.ctx._stores[store.store_id] = store
+        if is_s3_binary_cache(store) and store.gc_cold:
+            self.ctx.cold_store = store
         self.ctx.failed_starts.pop(store.store_id, None)
         # Before the pass `on_store_added` asks for: a pass that ran first would find the store still starting.
         if (start := self.ctx.starting.get(store.store_id)) is not None and start.store is store:
@@ -1243,6 +1251,7 @@ class Server:
             store = store.spec.to_store(str(store.store_id))
             if await self.add_store(store, False, None, await _start_limit(store)):
                 log.info("store_start_recovered", store_id=store.store_id)
+                self._start_cold_tier()
 
     async def _sweep_memos(self) -> None:
         """Free memo entries idle past their lifetime: with no request, nothing else would, and memory would stay held."""
@@ -1378,13 +1387,41 @@ class Server:
         if self.ctx.scheduler is not None and self.ctx.scheduler.stores_opened is not None:
             await self.ctx.scheduler.stores_opened.wait()
 
-    async def _cold_upload(self, uploader: ColdUploader) -> None:
-        """Run the cold tier's uploader. A drain cancels it anywhere: a cut NAR has no narinfo, so no client sees it."""
+    def _start_cold_tier(self) -> None:
+        """Run the uploader and the watch for lost paths of the cold store, when it is another object than before.
+
+        A store whose start failed comes back as a new one (:meth:`_restart`). What runs for a cold store that failed has
+        ended. What runs for one that serves gets the stable stores of now.
+        """
+        settings = self.ctx.settings
+        # Not in a draining process: a loop spawned after the drain cancelled the others would run until the process ends.
+        if self.draining or self.ctx.db is None or not settings.gc_enabled:
+            return
+        tier = cold_tier_of(self.ctx)
+        if tier is None:
+            return
+        if self._cold_tier is not None and self._cold_tier.cold is tier.cold:
+            self._cold_tier.stable = tier.stable
+            return
+        self._cold_tier = tier
+        if settings.gc_cold_workers:
+            self.cold_uploader = _optional.cold_tier.ColdUploader(
+                tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval
+            )
+        self._spawn_singleton(self._run_cold_tier, _optional.cold_tier.LossWatch(tier, self.cold_uploader))
+
+    async def _run_cold_tier(self, watch: LossWatch) -> None:
+        """Run *watch* and its uploader. A drain cancels them anywhere: a cut NAR has no narinfo, so no client sees it."""
+        uploader = watch.uploader
         await self._stores_opened()
-        if await self._cold_store_started(uploader.tier):
-            await uploader.run()
-        else:
-            uploader.stop()
+        if not await self._cold_store_started(watch.tier):
+            if uploader is not None:
+                uploader.stop()
+            return
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(watch.run)
+            if uploader is not None:
+                tg.start_soon(uploader.run)
 
     async def _cold_store_started(self, tier: ColdTier) -> bool:
         """Wait for the cold store's start to end; whether it serves. The open limit can pass while it starts, and its
@@ -1953,15 +1990,7 @@ class Server:
             self._spawn_singleton(self._gc_tick)
             if isinstance(self.ctx.local_store, BucketStore):
                 self._watch_bucket(self.ctx.local_store)
-            settings = self.ctx.settings
-            if (tier := cold_tier_of(self.ctx)) is not None:
-                if settings.gc_cold_workers:
-                    uploader = _optional.cold_tier.ColdUploader(
-                        tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval
-                    )
-                    self.cold_uploader = uploader
-                    self._spawn_singleton(self._cold_upload, uploader)
-                self._spawn_singleton(_optional.cold_tier.LossWatch(tier, self.cold_uploader).run)
+            self._start_cold_tier()
             liveness_interval = self.ctx.settings.gc_liveness_interval
             if liveness_interval is not None:
                 served = self.ctx.local_store

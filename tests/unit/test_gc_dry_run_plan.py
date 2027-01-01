@@ -10,7 +10,7 @@ whole plan, and the execute test below locks the bound in place.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -119,6 +119,8 @@ class FakeContext:
     @property
     def stores(self) -> dict[str, Any]:
         return {"local": self.local, "upstream": FakeCache()}
+
+    cold_store: ClassVar[None] = None
 
 
 def _collector(**kwargs: Any) -> tuple[Collector, FakeLocal]:

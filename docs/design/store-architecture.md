@@ -460,6 +460,18 @@ keeps its records.
   After a failed start they do nothing, so the sweep deletes no log without
   its cold copy.
 
+  GC after the cold store's start failed (nixidae/nixidae#2481): the store is
+  out of `ctx.stores`, as is one whose background loop raised, and one that
+  another store took the id of. `PynixdContext.cold_store` keeps the last
+  object, and the collector, the sweep and the uploader take it from there.
+  So a configured cold tier never reads as none: the collector deletes only
+  what the record shows in the bucket, and nothing with `gc_cold_verify`.
+  `_restart` makes a new store object, so `Server._start_cold_tier` runs
+  again when it starts: a new `ColdUploader` and a new `LossWatch`. Those of
+  the failed object have ended, and a drive that waits on that uploader ends
+  with it (`ColdUploader.stop`). A drain starts neither. When a `gc_stable`
+  store comes back, the uploader that runs gets the new object.
+
   What ends each wait:
   - `stores_opened` (the first scheduling pass, substitution, the `.narinfo`
     server, a build pod): set when every configured store has started or

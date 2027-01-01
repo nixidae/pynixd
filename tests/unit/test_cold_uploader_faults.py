@@ -138,26 +138,26 @@ async def test_only_a_path_that_no_stable_store_holds_is_asked_for(monkeypatch: 
     assert rows["cold"] == set(OTHERS[:2])
 
 
-@pytest.mark.parametrize(("started", "failed"), [(False, False), (True, True), (True, False)])
+@pytest.mark.parametrize(("started", "gone"), [(False, False), (True, True), (True, False)])
 async def test_a_pass_deletes_nothing_while_the_cold_store_has_not_started(
-    monkeypatch: pytest.MonkeyPatch, started: bool, failed: bool
+    monkeypatch: pytest.MonkeyPatch, started: bool, gone: bool
 ) -> None:
-    """A configured store is in the stores before its start ends. A cold store that still starts, or whose start
-    failed, cannot answer for its paths, so the pass that would ask it deletes nothing. The control asks the bucket.
+    """A configured store is in the stores before its start ends. A cold store that still starts, or that
+    failed or stopped, cannot answer for its paths, so the pass that would ask it deletes nothing. The control asks the bucket.
     nixidae/nixidae#2377."""
     bucket = _Bucket({PATH})
     tier = _tier(bucket, {"cold": {PATH}}, monkeypatch)
     ctx = SimpleNamespace(
         started=lambda store: started,
-        failed_starts={"cold": SimpleNamespace(store=bucket)} if failed else {},
+        stores={} if gone else {"cold": bucket},
     )
     collector = Collector(cast("Any", ctx))
     job = _Job(GCRun("execute"))
-    serves = started and not failed
+    serves = started and not gone
 
     assert await collector._cold_still_holds(tier, [PATH], job) is serves
 
     assert bucket.asked == ([PATH] if serves else [])
     assert [line.text for line in job.lines] == (
-        [] if serves else ["the cold tier has not started and cannot answer for its paths: this pass deletes nothing"]
+        [] if serves else ["the cold tier does not serve and cannot answer for its paths: this pass deletes nothing"]
     )

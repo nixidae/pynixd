@@ -81,14 +81,12 @@ class ColdTier:
 
     @classmethod
     def of(cls, ctx: PynixdContext) -> ColdTier | None:
-        """The configured cold tier, or ``None``; :exc:`ValueError` for more than one."""
-        cold = [store for store in ctx.stores.values() if isinstance(store, S3BinaryCacheStore) and store.gc_cold]
-        if not cold:
+        """The configured cold tier, also while its store does not serve; ``None`` when the configuration has none."""
+        cold = ctx.cold_store
+        if cold is None:
             return None
-        if len(cold) > 1:
-            raise ValueError(f"one gc_cold store at most, and {', '.join(sorted(s.store_id for s in cold))} set it")
-        stable = [store for store in ctx.stores.values() if store.gc_stable and store is not cold[0]]
-        return cls(cold[0], stable, require(ctx.local_store, PolicyGcStore))
+        stable = [store for store in ctx.stores.values() if store.gc_stable and store is not cold]
+        return cls(cold, stable, require(ctx.local_store, PolicyGcStore))
 
     @property
     def keys(self) -> set[str]:

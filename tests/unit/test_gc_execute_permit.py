@@ -10,7 +10,7 @@ of it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -155,6 +155,8 @@ class FakeContext:
     @property
     def stores(self) -> dict[str, Any]:
         return {"local": self.local, "upstream": FakeCache()}
+
+    cold_store: ClassVar[None] = None
 
 
 @pytest.mark.anyio
