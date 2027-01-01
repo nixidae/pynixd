@@ -104,6 +104,7 @@ build that fails is often a normal answer, which holds the result of each build.
 | The client asks for the files of a path that is not valid | `path '…' is not valid` | closes |
 | pynixd does not know the operation | `error: Unsupported operation` with the number | closes |
 | A managed store gets a question that only `nix-daemon` can answer | `error:` with `runs no Nix daemon` | stays open |
+| The store is not open, because pynixd starts or stops | `error:` with `is not open` | stays open |
 | `nix-daemon` behind a relay does not answer | `error:` with the reason. pynixd gives a simple question a time limit, and a build none. | stays open |
 
 pynixd closes the connection when it cannot be sure where the next message starts.

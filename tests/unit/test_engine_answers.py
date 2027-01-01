@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from prometheus_client import REGISTRY
 
+from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from pynixd.config import LocalSocketStoreSpec
-from pynixd.exceptions import NoDaemonError
+from pynixd.exceptions import NoDaemonError, StoreClosed
 from pynixd.serde import (
     IsValidPathRequest,
     IsValidPathResponse,
@@ -98,7 +100,7 @@ class TestTheAnswers:
         assert asked == []
 
     async def test_an_inactive_database_falls_through_and_counts_it(self, tmp_path: Path) -> None:
-        """A store that has not opened its database has no answer, and its host has no daemon to ask.
+        """A store that has not opened its database has no answer, its host has no daemon, and the client reads which.
 
         `QueryPathInfo` raised "Database not active" here: only `IsValidPath`
         checked the database before it read.
@@ -106,6 +108,29 @@ class TestTheAnswers:
         store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, managed=True))
         assert not store.db.active
         before = _count("pynixd_op_fallthrough_total", op="QueryPathInfo")
-        with pytest.raises(NoDaemonError, match="QueryPathInfo"):
+        with pytest.raises(StoreClosed, match="store local is not open, so it does not answer QueryPathInfo"):
             await store.execute(QueryPathInfoRequest(path=StorePath(path=HELLO)), skip_probe=True)
         assert _count("pynixd_op_fallthrough_total", op="QueryPathInfo") == before + 1
+
+    async def test_a_store_that_closed_says_so(self, tmp_path: Path) -> None:
+        """pynixd closes its database before its last sessions end (nixidae/nixidae#2508).
+
+        The batch operations of pynixd reach the host on a way of their own, so one of them is here too.
+        """
+        _store_db(tmp_path)
+        store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, managed=True))
+        store.engine.db = await LocalStoreDB.open(StoreLayout.chroot(tmp_path))
+        hello = StorePath(path=HELLO)
+        assert (await store.execute(QueryValidPathsRequest(paths={hello}), skip_probe=True)).paths == {hello}
+        await store.engine.db.close()
+        for request in (QueryValidPathsRequest(paths={hello}), QueryPathInfosRequest(paths={hello})):
+            with pytest.raises(StoreClosed, match="pynixd starts or stops"):
+                await store.execute(request, skip_probe=True)
+
+    async def test_an_open_store_still_names_the_missing_daemon(self, tmp_path: Path) -> None:
+        """An operation nobody answers on an open store is a question for a Nix daemon, not a closed store."""
+        _store_db(tmp_path)
+        store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, managed=True))
+        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
+            with pytest.raises(NoDaemonError, match="EnsurePath"):
+                await store.execute(EnsurePathRequest(path=StorePath(path=HELLO)), skip_probe=True)

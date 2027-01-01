@@ -144,6 +144,16 @@ class NoDaemonError(PynixdError):
         super().__init__(f"pynixd: store {store_id} runs no Nix daemon, and pynixd has no answer of its own to {what}")
 
 
+class StoreClosed(PynixdError):
+    """A request to a store pynixd manages, while its database is not open: pynixd starts, stops, or refused it."""
+
+    def __init__(self, store_id: str, what: str) -> None:
+        super().__init__(
+            f"pynixd: store {store_id} is not open, so it does not answer {what}:"
+            " pynixd starts or stops, or its log says why it refused the store database"
+        )
+
+
 class ClosingError(PynixdError):
     """An error that ends the session after the client reads it.
 

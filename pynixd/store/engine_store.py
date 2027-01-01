@@ -48,6 +48,7 @@ from pynixd_store.sqlite_db import SQLITE_DEFAULTS, SqliteConnections
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
 from ..daemon_extensions import BuildWithTermsRequest
+from ..exceptions import NoDaemonError, StoreClosed
 from ..serde import DrvOutput, StorePath
 from ..session import detached
 from ..write_router import (
@@ -1115,6 +1116,15 @@ class EngineStore(Store):
         self.engine.asked.release(holder)
 
     async def _execute(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
+        """The engine's answer, else the host's. With a closed database both refuse, and the client reads why."""
+        try:
+            return await self._answer(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        except (NoDaemonError, DatabaseError) as exc:
+            if self.db.active:
+                raise
+            raise StoreClosed(str(self.store_id), request.name) from exc
+
+    async def _answer(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
         host = self.host
         if (extended := self.EXTENDED.get(request.op)) is not None:
             if not skip_probe:

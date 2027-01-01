@@ -15,7 +15,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 
 from ._lazy import ssh_errors
 from .build_grant import Grants
-from .exceptions import BackendError, InfrastructureError, NoDaemonError
+from .exceptions import BackendError, InfrastructureError, NoDaemonError, StoreClosed
 from .gc_activity import GCActivity
 from .session_options import DaemonHeader
 from .sessions import ClientSessions
@@ -203,6 +203,7 @@ class PynixdContext:
                 BackendError,
                 InfrastructureError,
                 NoDaemonError,
+                StoreClosed,
                 OSError,
                 EOFError,
                 *ssh_errors(),

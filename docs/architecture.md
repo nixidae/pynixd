@@ -45,7 +45,8 @@ runs Nix's own client code: it is the oracle of `tests/differential/` and the cl
    operation over the wire with `Store.call`.
 
 An operation that the engine of a managed store does not answer fails with `NoDaemonError`
-(`pynixd/exceptions.py`), which names the operation.
+(`pynixd/exceptions.py`), which names the operation. While the store database is not open, each operation
+fails with `StoreClosed`.
 
 ## Stores
 
