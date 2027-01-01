@@ -7,15 +7,21 @@ from typing import TYPE_CHECKING, Protocol
 import anyio.to_thread
 import structlog
 
+from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.signature import Signature
 from pynixd_store.errors import PynixdError
-from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, sign_path_info
+from pynixd_store.signing import (
+    hash_keyed_realisation_fingerprint,
+    read_secret_keys,
+    realisation_fingerprint,
+    sign_path_info,
+)
 from pynixd_store.store_path import StorePath
 
 from .session import detached
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
     from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
     from nix_daemon_protocol.realisation import Realisation
@@ -29,6 +35,8 @@ log = structlog.get_logger(__name__)
 class SignedStore(Protocol):
     """The store the signer signs for: it reads a path's info and takes signatures for it."""
 
+    @property
+    def features(self) -> Collection[str]: ...
     async def query_path_info(self, path: StorePath) -> ValidPathInfo | None: ...
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None: ...
 
@@ -86,8 +94,36 @@ class Signer:
         It signs with the worker's ``secret-key-files``, which a trusted client's override replaces: *key_files*. Not one
         whose path pynixd does not answer for: the request that asks may have joined the build of another one, which had a plugin.
         """
-        files = await self._key_files() if key_files is None else key_files
-        keys = await anyio.to_thread.run_sync(read_secret_keys, files)
+
+        def fingerprint(realisation: Realisation, out_name: str) -> str:
+            return hash_keyed_realisation_fingerprint(realisation.id.drv_hash, realisation.id.output_name, out_name)
+
+        return await self._signed(
+            realisations, await self._key_files() if key_files is None else key_files, fingerprint
+        )
+
+    async def sign_built(self, realisations: Iterable[Realisation], drv_path: StorePath) -> list[Realisation]:
+        """Each output of *drv_path* that another store built for pynixd, signed in the shape that this store keeps.
+
+        Nix signs the realisations of its own builds (``derivation-builder-impl.cc:706`` of 2.36), and here the builders are
+        pynixd's. Not with a client's keys: clients share a build.
+        """
+        by_path = FEATURE_REALISATION_WITH_PATH in self.store.features
+
+        def fingerprint(realisation: Realisation, out_name: str) -> str:
+            if by_path:
+                return realisation_fingerprint(drv_path.name, realisation.id.output_name, out_name)
+            return hash_keyed_realisation_fingerprint(realisation.id.drv_hash, realisation.id.output_name, out_name)
+
+        return await self._signed(realisations, await self._key_files(), fingerprint)
+
+    async def _signed(
+        self,
+        realisations: Iterable[Realisation],
+        key_files: Iterable[str],
+        fingerprint: Callable[[Realisation, str], str],
+    ) -> list[Realisation]:
+        keys = await anyio.to_thread.run_sync(read_secret_keys, key_files)
         signed = []
         realisations = list(realisations)
         paths = {
@@ -98,10 +134,8 @@ class Signer:
             if realisation.out_path is None or StorePath(str(realisation.out_path)).with_store_prefix() in unvouched:
                 signed.append(realisation)
                 continue
-            fingerprint = hash_keyed_realisation_fingerprint(
-                realisation.id.drv_hash, realisation.id.output_name, StorePath(str(realisation.out_path)).name
-            )
-            signatures = [*realisation.signatures, *(Signature(key.sign_fingerprint(fingerprint)) for key in keys)]
+            text = fingerprint(realisation, StorePath(str(realisation.out_path)).name)
+            signatures = [*realisation.signatures, *(Signature(key.sign_fingerprint(text)) for key in keys)]
             signed.append(realisation.model_copy(update={"signatures": signatures}))
         return signed
 

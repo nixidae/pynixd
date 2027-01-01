@@ -7,7 +7,7 @@ Nix 2.36 asks for the signature (``local-store.cc:671``), and 2.34 and 2.35 do n
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -19,6 +19,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.exceptions import BackendError, PynixdError
+from pynixd.signer import Signer
 from pynixd.store import local_store_for
 from pynixd_store.signing import SecretKey, hash_keyed_realisation_fingerprint, realisation_fingerprint
 from tests._conftest.nix_config import for_ca_derivations
@@ -124,3 +125,26 @@ async def test_a_relay_signs_its_own_entries_alone(tmp_path: Path) -> None:
         with pytest.raises(BackendError, match=REFUSED):
             await relay.register_drv_output(Realisation(id=heard, out_path=out, signatures=[signature]), DRV)
         assert await relay.find_realisation(heard, DRV, by_path=True) is None
+
+
+async def test_a_nix_daemon_takes_what_pynixd_signs_for_its_builders(tmp_path: Path) -> None:
+    """Who trusts the key of a pynixd takes the entry of a build on one of its builders, as Nix 2.36 checks it."""
+    config = for_ca_derivations(substituters=(), require_sigs=True).model_copy(
+        update={"trusted_users": ["*"], "trusted_public_keys": [KEY.public_key_string()]}
+    )
+    key = tmp_path / "key"
+    key.write_text(KEY.to_string())
+
+    async def key_files() -> list[str]:
+        return [str(key)]
+
+    spec = make_test_spec(store_id="local", store_path=tmp_path / "store", no_probe=True, nix_config=config)
+    async with daemon_client(spec) as daemon:
+        out = StorePath(await daemon.add_text_to_store("made", b"made elsewhere\n", set()))
+        unsigned = Realisation(id=DrvOutput(f"{HASH}!out"), out_path=out)
+        with pytest.raises(BackendError, match=REFUSED):
+            await daemon.register_drv_output(unsigned, DRV)
+        [signed] = await Signer(cast("Any", daemon), key_files, sign_added_paths=False).sign_built([unsigned], DRV)
+        await daemon.register_drv_output(signed, DRV)
+        found = await daemon.find_realisation(unsigned.id, DRV, by_path=True)
+        assert found is not None and found.out_path == out

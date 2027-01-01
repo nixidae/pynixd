@@ -553,9 +553,16 @@ async def test_who_joined_the_build_of_another_does_not_sign_its_realisation(tmp
         return [str(key)]
 
     rows = Rows(OUT) if held else Rows()
-    signer = Signer(cast("Any", None), key_files, sign_added_paths=False, unvouched=cast("Any", rows))
+    signer = Signer(
+        cast("Any", SimpleNamespace(features=frozenset())),
+        key_files,
+        sign_added_paths=False,
+        unvouched=cast("Any", rows),
+    )
     made = Realisation(id=DrvOutput(f"sha256:{'0' * 64}!out"), out_path=StorePath(OUT))
 
     [signed] = await signer.sign_realisations([made])
+    assert bool(signed.signatures) is not held
 
+    [signed] = await signer.sign_built([made], StorePath(DRV))
     assert bool(signed.signatures) is not held

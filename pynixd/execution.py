@@ -286,6 +286,7 @@ class OutputSigner(Protocol):
     """The instance :class:`Signer`: what signs the outputs pulled from a builder."""
 
     async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None: ...
+    async def sign_built(self, realisations: Iterable[Realisation], drv_path: StorePath, /) -> list[Realisation]: ...
 
 
 class Roots(Protocol):
@@ -372,6 +373,10 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
     return static_paths | ca_paths
 
 
+def _names(realisation: Realisation, path: StorePath) -> bool:
+    return realisation.out_path is not None and StorePath(str(realisation.out_path)).with_store_prefix() == path
+
+
 def unvouched(build: QueuedBuild) -> bool:
     """Whether pynixd does not answer for what *build* made (:func:`~pynixd.system_features.vouched_for`)."""
     return not answers_for(build.request)
@@ -380,6 +385,18 @@ def unvouched(build: QueuedBuild) -> bool:
 def vouched_outputs(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePathSet:
     """The outputs of *build* for which pynixd answers: those that it signs, and gives to a hook and to other stores."""
     return set[StorePath]() if unvouched(build) else output_paths(build, resp) - build.left_unvouched
+
+
+def signable_entries(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePathSet:
+    """The outputs of *build* for which pynixd can sign that this derivation made them.
+
+    The builder may not have built: a substituter of its own can name a floating output. The path of any other output
+    follows from the derivation.
+    """
+    vouched = vouched_outputs(build, resp)
+    if resp.result.status == BuildResultStatus.BUILT:
+        return vouched
+    return vouched & set(build.request.derivation.output_paths().values())
 
 
 def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
@@ -1054,7 +1071,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             self.trigger()
             return None, False
         resp = await self.post_build_hook_here(build, charged, resp)
-        await self.record_the_build_trace(build, resp)
+        await self.record_the_build_trace(build, resp, ours=not charged.session_only)
         if before_complete is not None:
             await before_complete()
         await self.queue.complete(build.build_id, resp)
@@ -1180,7 +1197,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             await self._record_observation(build, resp)
             for path in output_paths(build, resp):
                 self.output_locations[str(path)] = store.store_id
-            await self.record_the_build_trace(build, resp)
+            # Into the local store itself, the sandbox signed what it built.
+            ours = store is not self.local_builder and not store.session_only
+            await self.record_the_build_trace(build, resp, ours=ours)
         elif await self._queued_again(build, store, resp):
             return
         if store is not self.local_builder:
@@ -1328,7 +1347,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             # `LogFile` failing ends Nix's goal; pynixd keeps the build, which has its outputs.
             log.warning("build_log_not_kept", build_id=build.build_id, exc_info=True)
 
-    async def record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
+    async def record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse, *, ours: bool) -> None:
         """Register each output of the derivation it built in the local store, wherever it built.
 
         ``DerivationBuildingGoal::checkPathValidity`` (``derivation-building-goal.cc:1329``) does this after every
@@ -1337,17 +1356,20 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         built it held that realisation, and the local store did not: "cannot operate on output 'out' of the unbuilt
         derivation". nixidae/nixidae#1719.
 
-        No signatures: a builder signed under its own key shape, which may not be this store's. And no check of them, as
-        in Nix: this pynixd had it built.
+        The builder's signatures stay behind: it signed under its own key shape, which may not be this store's. pynixd
+        signs with its own keys what it answers for (:func:`signable_entries`) when *ours* says that the builder is its
+        own and not a client's. No check of signatures, as in Nix: this pynixd had it built.
 
         The outputs are here, so no fault of the record costs the build: the client then lacks the record and not the work.
         """
         try:
-            await self._record_the_build_trace(build, resp)
+            await self._record_the_build_trace(build, resp, signable_entries(build, resp) if ours else set())
         except Exception:
             log.warning("build_trace_not_recorded", build_id=build.build_id, exc_info=True)
 
-    async def _record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
+    async def _record_the_build_trace(
+        self, build: QueuedBuild, resp: BuildDerivationResponse, signable: StorePathSet
+    ) -> None:
         derivation = build.request.derivation
         if not result_succeeded(resp.result) or derivation.has_impure or not self.ca_derivations():
             return
@@ -1358,17 +1380,35 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         paths = {name: path for name, path in paths.items() if path}
         valid = await self.local.query_valid_paths(paths.values())
         hashes = await basic_output_hashes(derivation)
-        drv_path = build.request.drv_path
+        drv_path = StorePath(str(build.request.drv_path))
         for name, path in paths.items():
+            if path not in valid:
+                continue
             key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
-            if path not in valid or await self.local.find_realisation(key, drv_path, by_path=False) is not None:
+            known = await self.local.find_realisation(key, drv_path, by_path=False)
+            if known is not None and not _names(known, path):
+                continue
+            entry = Realisation(id=key, out_path=path)
+            if path in signable:
+                entry = await self._signed_entry(build, entry, drv_path)
+            if known is not None and set(entry.signatures) <= set(known.signatures):
                 continue
             try:
-                await self.local.register_drv_output(
-                    Realisation(id=key, out_path=path), StorePath(str(drv_path)), check_sigs=False
-                )
+                await self.local.register_drv_output(entry, drv_path, check_sigs=False)
             except BackendError as e:
                 log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
+
+    async def _signed_entry(self, build: QueuedBuild, entry: Realisation, drv_path: StorePath) -> Realisation:
+        """*entry* with the signatures of pynixd's keys; as it is when they cannot sign, for a client needs the entry more."""
+        signer = self._signer()
+        if signer is None:
+            return entry
+        try:
+            [signed] = await signer.sign_built([entry], drv_path)
+        except Exception:
+            log.warning("build_trace_not_signed", build_id=build.build_id, exc_info=True)
+            return entry
+        return signed
 
     async def pull_held(self, store_id: StoreId, paths: Collection[StorePath]) -> set[StorePath]:
         """Pull *paths* that a build left on *store_id* into the local store; answer the ones the local store holds.
@@ -1387,7 +1427,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         # The realisation the build's own pull would have written (nixidae/nixidae#1719).
         for build in self.queue.queue:
             if build.held_outputs.keys() & built and build.answer.done():
-                await self.record_the_build_trace(build, build.answer.result())
+                # No output stays on a client's own builder (`_build_remote`).
+                await self.record_the_build_trace(build, build.answer.result(), ours=True)
         return await self.local.query_valid_paths(paths)
 
     async def keep_outputs(

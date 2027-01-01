@@ -81,8 +81,9 @@ disk, and red is a failure. A dashed arrow is data that moves.
    has the conditions.
 7. **pynixd signs the outputs** with its own keys, if it has any. The signature
    says that the files come from this pynixd, so a client that trusts its key
-   trusts what its builders made. pynixd does not sign the work of a machine that a
-   client brought.
+   trusts what its builders made. When the store records which derivation made
+   which output, pynixd signs that record too. pynixd does not sign the work of a
+   machine that a client brought.
 8. **Every client gets the answer.** This is last on purpose: a client that reads
    "built" can ask pynixd for the files at once.
 

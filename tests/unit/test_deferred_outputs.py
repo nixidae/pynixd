@@ -33,6 +33,7 @@ from pynixd.serde import (
 )
 from pynixd.staging import InputsUnavailable
 from tests._conftest.execution import (
+    SIGNATURE,
     FakeConn,
     FakeLocal,
     FakeSandbox,
@@ -613,7 +614,7 @@ async def test_a_late_pull_signs_locates_and_records_what_the_build_made() -> No
     assert here == {StorePath(OUT)}
     assert world.here.signed == [{StorePath(OUT)}]
     assert world.executor.output_locations[OUT] == BUILDER
-    assert [str(r.out_path) for r in world.local.realisations.values()] == [OUT]
+    assert [(str(r.out_path), r.signatures) for r in world.local.realisations.values()] == [(OUT, [SIGNATURE])]
 
 
 @pytest.mark.anyio

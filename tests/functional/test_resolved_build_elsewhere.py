@@ -12,16 +12,20 @@ import contextlib
 import re
 from typing import TYPE_CHECKING, NoReturn
 
+import aiosqlite
 import anyio
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.signature import Signature
+from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings, StoreRankingSettings
 from pynixd.exceptions import StoreUnreachable
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.local_engine_store import LocalEngineStore
+from pynixd_store.signing import PublicKey, SecretKey, realisation_fingerprint, verified
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
 from tests._conftest.reference_daemon import relayed_daemon
@@ -61,10 +65,11 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
     rmtree_robust(local_path)
     rmtree_robust(builder_path)
     # No system for the local store, so the builder store builds every derivation.
+    key, key_file = SecretKey.generate("pynixd-a"), tmp_path / "key"
+    key_file.write_text(key.to_string())
+    signing = SESSION_NIX_CONFIG.model_copy(update={"secret_key_files": [str(key_file)]})
     local = local_store_for(
-        make_test_spec(
-            store_id="local", store_path=local_path, nix_config=SESSION_NIX_CONFIG, no_probe=True, feature_matrix={}
-        )
+        make_test_spec(store_id="local", store_path=local_path, nix_config=signing, no_probe=True, feature_matrix={})
     )
     builder = local_store_for(
         make_test_spec(store_id="builder", store_path=builder_path, nix_config=SESSION_NIX_CONFIG, no_probe=True)
@@ -78,9 +83,22 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
             http_port=None,
         ):
             await _build_then_read(f"unix://{socket}?root={local_path}", attr, "builder")
+        await _each_entry_is_signed(local_path / "nix/var/nix/db/db.sqlite", key)
     finally:
         rmtree_robust(local_path)
         rmtree_robust(builder_path)
+
+
+async def _each_entry_is_signed(database: Path, key: SecretKey) -> None:
+    """Every build-trace entry in *database* has a signature of *key* in the shape of Nix 2.36."""
+    async with aiosqlite.connect(database) as db:
+        rows = list(await db.execute_fetchall("select drvPath, outputName, outputPath, signatures from BuildTraceV3"))
+    assert rows, "no entry, so this proves nothing"
+    public = {key.name: PublicKey.parse(key.public_key_string())}
+    for drv, name, out, signatures in rows:
+        fingerprint = realisation_fingerprint(drv, name, StorePath(out).name)
+        listed = [Signature(each) for each in (signatures or "").split()]
+        assert verified(fingerprint.encode(), listed, public), (drv, name, out, signatures)
 
 
 @contextlib.asynccontextmanager

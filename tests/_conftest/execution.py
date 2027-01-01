@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from nix_daemon_protocol.signature import Signature
 from pynixd.builders import RemoteBuild
 from pynixd.config import StoreRankingSettings
 from pynixd.execution import Executor
@@ -94,7 +95,10 @@ class FakeLocal:
         self, realisation: Realisation, drv_path: StorePath, *, check_sigs: bool = True
     ) -> None:
         del drv_path, check_sigs
-        self.realisations[realisation.id] = realisation
+        known = self.realisations.get(realisation.id)
+        before = [] if known is None else known.signatures  # as `registerDrvOutput` merges them
+        merged = list(dict.fromkeys([*before, *realisation.signatures]))
+        self.realisations[realisation.id] = realisation.model_copy(update={"signatures": merged})
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         del drv_path, by_path
@@ -137,6 +141,10 @@ class FakeRecords:
         return len(self.observations)
 
 
+SIGNATURE: Final = Signature("fake:AAAA")
+"""What a :class:`FakeSandbox` signs each realisation with."""
+
+
 @dataclass
 class FakeSandbox:
     """A local store pynixd's builder builds into, and that builder (`target` is itself); *build* answers each build."""
@@ -153,6 +161,7 @@ class FakeSandbox:
     roots: FakeRoots = field(default_factory=FakeRoots)
     hooks: list[set[StorePath]] = field(default_factory=list)
     signed: list[set[StorePath]] = field(default_factory=list)
+    cannot_sign: bool = False
     services: list[StoreService | None] = field(default_factory=list)
     """The service each build went with."""
 
@@ -226,6 +235,12 @@ class FakeSandbox:
 
     async def sign_pulled(self, out_paths: Iterable[StorePath]) -> None:
         self.signed.append(set(out_paths))
+
+    async def sign_built(self, realisations: Iterable[Realisation], drv_path: StorePath) -> list[Realisation]:
+        del drv_path
+        if self.cannot_sign:
+            raise OSError("no key file")
+        return [each.model_copy(update={"signatures": [SIGNATURE]}) for each in realisations]
 
     async def configured(self, options: SetOptionsRequest | None) -> bool:
         del options

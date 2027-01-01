@@ -167,6 +167,8 @@ def _info(path: str) -> ValidPathInfo:
 class _Store:
     """A store that answers from a dict and records signatures, and the instance `Signer` over it."""
 
+    features: frozenset[str] = frozenset()
+
     def __init__(self, key_files: Iterable[Path], valid: Iterable[str]) -> None:
         self.infos = {path: _info(path) for path in valid}
         self.added: dict[str, set[Signature]] = {}
