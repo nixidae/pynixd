@@ -481,6 +481,7 @@ async def test_a_refused_upload_larger_than_a_socket_buffer_says_why(
     NIX-DEFECT (#23): that read does not block (`serialise.hh:752`). When the daemon closes between the read and
     the next frame, the write throws, and `withFramedSink` (`remote-store.cc:854`) never reads the error waiting
     in the socket. A plain Nix daemon lost it in 2 of 4 runs (Lillecarl/nix#449). pynixd's must say why every time.
+    The write ends with `ECONNRESET` or with `EPIPE`; both were seen.
     """
     # Not `tmp_path`: the parameter puts a `[` in its name, and Nix cannot parse that in a `unix://` URL.
     tmp_path = tmp_path_factory.mktemp("refused")
@@ -497,6 +498,6 @@ async def test_a_refused_upload_larger_than_a_socket_buffer_says_why(
         )
     stderr = result.stderr.decode()
     assert result.returncode == 1
-    if route == "daemon" and "Connection reset by peer" in stderr:
+    if route == "daemon" and ("Connection reset by peer" in stderr or "Broken pipe" in stderr):
         return
     assert "experimental Nix feature 'git-hashing' is disabled" in stderr

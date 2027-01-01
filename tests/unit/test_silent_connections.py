@@ -472,7 +472,12 @@ async def test_a_busy_link_is_not_a_silent_store(daemon: _Daemon, monkeypatch: p
             transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
             conn.w.write(bytes(LARGE))
             await checkpoint()
-            assert conn.w.link_backlog() > 0, "what the network has not taken yet"
+            channel = cast("wire.SSHNixWriter", conn.w).writer.channel
+            # nixidae/nixidae#2496: a closed channel has no backlog either, so a failure must tell the two apart.
+            assert conn.w.link_backlog() > 0, (
+                f"what the network has not taken yet: closing={channel.is_closing()} cut={conn.w.cut_reason!r} "
+                f"unsent={conn.w.unsent()} link={transport._transport!r}"
+            )
             conn.cut("done")
 
 
