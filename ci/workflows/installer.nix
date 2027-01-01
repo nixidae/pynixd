@@ -137,7 +137,7 @@ let
   /*
     The release `nix.install.pynixdTarball` names, its tarballs replaced from
     main once their systems' `runner` passed. One tag, moved to the commit each
-    time, so the release names the commit that built what it holds. `pynixd-`
+    time where GitHub allows it. The notes name the commit that built what it holds. `pynixd-`
     names the source: every source shares one tag namespace.
   */
   publishJob = needs: pattern: {
@@ -182,8 +182,10 @@ let
           ''echo "publish: release" >&2''
           ''(gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "pynixd installer" --notes "pynixd as the only Nix daemon of a machine: nixidae/nixidae#1365")''
           ''echo "publish: move the tag" >&2''
-          # A refusal prints GitHub's answer: `X-Accepted-GitHub-Permissions` names what the token lacks.
-          ''(gh api -i -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true > "$RUNNER_TEMP/tag-move" || { grep -iE "^(HTTP/|x-accepted-github-permissions|x-github-request-id)|message" "$RUNNER_TEMP/tag-move" >&2; false; })''
+          # GitHub refuses the move when a workflow file changed on main during the run: a job's token never has
+          # `workflows=write` (nixidae/nixidae#2474). Only a reader of the tag sees that, and the files are what
+          # machines fetch, so the job goes on. A refusal prints GitHub's answer: `X-Accepted-GitHub-Permissions` names what the token lacks.
+          ''(gh api -i -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true > "$RUNNER_TEMP/tag-move" || { grep -iE "^(HTTP/|x-accepted-github-permissions|x-github-request-id)|message" "$RUNNER_TEMP/tag-move" >&2; echo "::warning title=The tag stays where it was::The notes of the release name the commit."; })''
           ''echo "publish: upload" >&2''
           # `--clobber` deletes the old files first. An upload that fails after that leaves the pools with no installer.
           ''(gh release upload "$TAG" pynixd-*.tar.* --clobber || { sleep 15; gh release upload "$TAG" pynixd-*.tar.* --clobber; } || { sleep 60; gh release upload "$TAG" pynixd-*.tar.* --clobber; })''
