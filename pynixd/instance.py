@@ -1308,6 +1308,11 @@ class Server:
             await anyio.sleep(settings.gc_poll_interval)
             if checkpoint_due:
                 checkpoint_due = not await self._checkpoint_wal()
+            # Before the store's state is read: a drive that is refused leaves that state as one that it tried, and a
+            # full store does not change, so the next drive would wait for the interval.
+            if self.ctx.local_store.gc_waits_for is not None:
+                metrics.GC_TRIGGER_SKIPPED.labels(reason="roots").inc()
+                continue
             if await self._over_watermark():
                 collector = Collector(self.ctx)
                 state = await collector.store_state()

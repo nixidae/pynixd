@@ -40,6 +40,7 @@ from nix_daemon_protocol import (
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from pynixd_store.collect import GCSettings
 from pynixd_store.db_migrations import HELD_BY_TABLE
+from pynixd_store.errors import CollectionsWait
 from pynixd_store.gc import (
     SPACE_TIME,
     DeleteOrder,
@@ -252,7 +253,7 @@ class Collector:
         EXECUTE stays refused until the operator permits it, because a delete
         is irreversible: :attr:`gc_allow_execute` on the local store is the
         permit, off by default, and EXECUTE without it raises
-        :exc:`GCNotPermittedError`.
+        :exc:`GCNotPermittedError`. While the store's roots are not all known, EXECUTE raises :exc:`CollectionsWait`.
 
         A session's client gets each line as it happens: the plan, how far
         the deletes are, the outcome. With no client, the response carries
@@ -272,6 +273,9 @@ class Collector:
                 "pynixd then also deletes by itself, each gc_interval and over gc_high_watermark"
             )
         execute = action == PynixdGCAction.EXECUTE
+        # Here too: the engine's refusal comes after the plan, as a failed delete of a pass that then counts as a success.
+        if execute and (waits_for := self.ctx.local_store.gc_waits_for) is not None:
+            raise CollectionsWait(str(self.ctx.local_store.store_id), waits_for)
         with self.ctx.gc_activity.run(action.name.lower(), deletes=execute) as run:
             job = _Job(run)
             response = await self._run(action, limit, target_usage, job)

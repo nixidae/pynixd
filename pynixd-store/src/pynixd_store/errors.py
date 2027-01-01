@@ -36,6 +36,13 @@ class CollectedElsewhere(PynixdError):
         )
 
 
+class CollectionsWait(PynixdError):
+    """A collection that deletes was asked of a store whose roots are not all known yet (:attr:`StoreEngine.gc_waits_for`)."""
+
+    def __init__(self, store: str, waits_for: str) -> None:
+        super().__init__(f"pynixd deletes no garbage from the store '{magenta(store)}' yet: it waits for {waits_for}")
+
+
 class NotARegularFile(PynixdError):
     """A read of a file met another kind of store object (Nix's ``NotARegularFile``)."""
 

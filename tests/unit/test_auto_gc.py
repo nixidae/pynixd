@@ -270,7 +270,7 @@ async def _no_config() -> dict[str, object]:
 GC_AUTO_FLAGS = {"min-free": "1024", "max-free": "2048", "min-free-check-interval": "1"}
 
 
-async def _imports(*sessions: ClientConn) -> list[int]:
+async def _imports(*sessions: ClientConn, waits: bool = False) -> list[int]:
     collected: list[int] = []
 
     async def collect(max_freed: int, overrides: Mapping[str, str]) -> None:
@@ -284,6 +284,7 @@ async def _imports(*sessions: ClientConn) -> list[int]:
         service = AutoGcService(
             _no_config,
             lambda: _auto_gc([100], collect, spawn, _Clock()),
+            waits=lambda: waits,
         )
         with anyio.fail_after(10):
             for client in sessions:
@@ -296,6 +297,11 @@ async def _imports(*sessions: ClientConn) -> list[int]:
 async def test_each_session_collects_once_as_each_nix_worker_does() -> None:
     """`gc-auto.sh:70-77`: two clients, so two collections, and one of three dead paths is left."""
     assert await _imports(_session(GC_AUTO_FLAGS), _session(GC_AUTO_FLAGS)) == [1948, 1948]
+
+
+async def test_no_auto_gc_while_the_roots_are_not_all_known() -> None:
+    """Each try would be refused, and log a traceback every ``min-free-check-interval``."""
+    assert await _imports(_session(GC_AUTO_FLAGS), waits=True) == []
 
 
 async def test_no_auto_gc_while_min_free_is_unset() -> None:

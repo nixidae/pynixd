@@ -37,6 +37,7 @@ from pynixd.gc import Collector
 from pynixd.gc_activity import GCActivity
 from pynixd.serde import ValidPathInfo
 from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
+from pynixd_store.errors import CollectionsWait
 from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -72,6 +73,7 @@ class FakeLocal(NotAStore):
     query_all_valid_paths = all_valid_over_execute
     garbage_planner = planner_over_layout
 
+    store_id: str = "local"
     layout: Any = None
     gc_max_age: int | None = None
     gc_target_usage: float | None = None
@@ -169,6 +171,24 @@ async def test_execute_without_permit_raises_before_any_store_traffic() -> None:
 
     assert local.calls == []
     assert local.deleted == []
+
+
+@pytest.mark.anyio
+async def test_execute_waits_for_the_roots_before_any_store_traffic() -> None:
+    local = FakeLocal(gc_allow_execute=True)
+    local.gc_waits_for = "the objects of the cluster"
+    collector = Collector(FakeContext(local=local))  # type: ignore[arg-type]  # a fake context
+
+    with pytest.raises(CollectionsWait, match="the objects of the cluster"):
+        await collector.run(PynixdGCAction.EXECUTE)
+    assert local.calls == []
+    assert local.deleted == []
+
+    await collector.run(PynixdGCAction.DRY_RUN)
+    assert local.deleted == []
+    local.gc_waits_for = None
+    await collector.run(PynixdGCAction.EXECUTE)
+    assert local.deleted == [A]
 
 
 @pytest.mark.anyio

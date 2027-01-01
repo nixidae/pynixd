@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio.to_thread
 import structlog
@@ -30,7 +30,7 @@ from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
 from .database import DatabaseError
 from .drv_hash import Known
-from .errors import BucketObjectDamaged, BucketObjectGone, CollectedElsewhere, NoFiles
+from .errors import BucketObjectDamaged, BucketObjectGone, CollectedElsewhere, CollectionsWait, NoFiles
 from .framed_dump import add_framed_dump
 from .gc import sync_filesystem
 from .hintfmt import WARNING_PREFIX, magenta, show_error
@@ -65,6 +65,8 @@ if TYPE_CHECKING:
     type Repair = Callable[[str], Awaitable[None]]
 
 log = structlog.get_logger(__name__)
+
+_DELETES: Final = frozenset({GCAction.DELETE_DEAD, GCAction.DELETE_SPECIFIC})
 
 
 def hashes_self_reference_positions(nix_version: str) -> bool:
@@ -105,6 +107,9 @@ class StoreEngine:
         #: Another process collects this store. This one may not see what its roots name, so it deletes no path and
         #: no root, whoever asks.
         self.gc_elsewhere = gc_elsewhere
+        #: What a collection that deletes waits for, in words for the client; ``None``: nothing. Its owner sets it before
+        #: the store serves, and clears it: roots that come from outside the store are not all known at the start.
+        self.gc_waits_for: str | None = None
         #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
         self.content: Content = content if content is not None else DiskContent(layout)
         self.content.attach(self)
@@ -939,6 +944,8 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         if self.gc_elsewhere:
             raise CollectedElsewhere(self._name)
+        if self.gc_waits_for is not None and options.action in _DELETES:
+            raise CollectionsWait(self._name, self.gc_waits_for)
         results = await self._collect(options, settings=settings, report=report)
         await self.content.collected(report)
         return results
@@ -949,7 +956,7 @@ class StoreEngine:
         if options.paths is not None and not options.paths:
             return collect.GCResults()
         state_dir = self.layout.state_dir
-        if options.action in {GCAction.DELETE_DEAD, GCAction.DELETE_SPECIFIC}:
+        if options.action in _DELETES:
             await anyio.to_thread.run_sync(collect.delete_path, state_dir / "db" / "reserved", None)
         gc_lock = await anyio.to_thread.run_sync(verify.open_gc_lock, state_dir)
         try:

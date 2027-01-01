@@ -258,7 +258,7 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(
                 settings=SimpleNamespace(
                     gc_interval=10**9, gc_poll_interval=0, gc_high_watermark=0.75, gc_drive_max_runs=20
                 ),
-                local_store=SimpleNamespace(gc_target_usage=target, gc_min_life=None),
+                local_store=SimpleNamespace(gc_target_usage=target, gc_min_life=None, gc_waits_for=None),
                 gc_activity=GCActivity(),
             )
             self.polls = 5
@@ -290,6 +290,46 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(
     assert sum(entry["event"] == "gc_target_over_watermark" for entry in logs) == int(target >= 0.75)
     # Polls 1 and 5 drive; 2-4 read the state drive 1 left. Poll 5 reads a new path.
     assert watch.drives == 2
+
+
+async def test_a_full_store_that_does_not_change_is_collected_once_its_roots_are_known() -> None:
+    """A drive refused meanwhile would leave the store's state as one that it tried, and no drive would follow."""
+    local = SimpleNamespace(gc_target_usage=0.5, gc_min_life=None, gc_waits_for="the objects")
+
+    class Watch:
+        def __init__(self) -> None:
+            self.ctx = SimpleNamespace(
+                settings=SimpleNamespace(gc_interval=0, gc_poll_interval=0, gc_high_watermark=0.75),
+                local_store=local,
+                gc_activity=GCActivity(),
+            )
+            self.polls = 0
+            self.passes: list[str] = []
+
+        async def _checkpoint_wal(self) -> bool:
+            self.polls += 1
+            if self.polls == 4:
+                local.gc_waits_for = None
+            return False
+
+        async def _over_watermark(self) -> bool:
+            assert local.gc_waits_for is None, "the watch looked at the store while its roots were not known"
+            if self.polls == 5:
+                raise _Polled
+            return False
+
+        @asynccontextmanager
+        async def _singleton_pass(self) -> AsyncIterator[None]:
+            yield
+
+        async def _gc_pass(self, reason: str) -> None:
+            self.passes.append(reason)
+
+    watch = Watch()
+    with pytest.raises(_Polled):
+        await Server._gc_tick(cast(Server, watch))
+    assert watch.polls == 5
+    assert watch.passes == ["scheduled"]
 
 
 @pytest.mark.parametrize(

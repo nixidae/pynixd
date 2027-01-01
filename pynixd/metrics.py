@@ -744,8 +744,9 @@ GC_STOPPED_SHORT = Counter(
 
 GC_TRIGGER_SKIPPED = Counter(
     "pynixd_gc_trigger_skipped_total",
-    "Watermark triggers stood down because the store is unchanged since a drive freed nothing",
-    ["reason"],  # unchanged
+    "Collections that the watch of the disk did not start: the store is unchanged since a drive freed nothing, or its "
+    "roots are not all known yet",
+    ["reason"],  # unchanged, roots
 )
 
 # --- The cold tier's upload queue (nixidae/nixidae#1600) ---

@@ -184,6 +184,11 @@ class Store(ABC):
     auto_gc: AutoGcService | None = None
     """``min-free`` collection (``auto_gc.py``), for a store whose paths are on this machine's disk."""
 
+    @property
+    def gc_waits_for(self) -> str | None:
+        """What each collection that deletes waits for (:attr:`StoreEngine.gc_waits_for <engine.StoreEngine.gc_waits_for>`)."""
+        return None
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         for name, method in cls.__dict__.items():

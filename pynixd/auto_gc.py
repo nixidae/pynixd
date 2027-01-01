@@ -45,6 +45,8 @@ class AutoGcService:
     config: Callable[[], Awaitable[Mapping[str, Any]]]  # Any: `nix config show --json` values have no fixed type
     #: The state of a new session.
     new_session: Callable[[], AutoGC]
+    #: Whether a collection would be refused now (:attr:`StoreEngine.gc_waits_for <engine.StoreEngine.gc_waits_for>`).
+    waits: Callable[[], bool] = lambda: False
     _sessions: weakref.WeakKeyDictionary[ClientConn, AutoGC] = field(
         default_factory=weakref.WeakKeyDictionary, init=False, repr=False
     )
@@ -72,12 +74,14 @@ class AutoGcService:
         return cls(
             engine.nix_config,
             lambda: AutoGC(free=free, collect=collect_dead, spawn=spawn),
+            waits=lambda: engine.gc_waits_for is not None,
         )
 
     async def _session(self) -> tuple[AutoGC, AutoGCSettings, Mapping[str, str]] | None:
-        """The session's AutoGC and its ``min-free`` settings; ``None`` with no client, or when ``min-free`` is 0."""
+        """The session's AutoGC and its ``min-free`` settings; ``None`` with no client, when ``min-free`` is 0, or while
+        collections wait."""
         conn = current().client
-        if conn is None:
+        if conn is None or self.waits():
             return None
         overrides = conn.options.overrides if conn.options is not None else {}
         settings = AutoGCSettings.from_nix_config(await self.config(), overrides)

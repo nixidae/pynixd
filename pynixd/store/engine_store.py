@@ -237,6 +237,11 @@ class EngineStore(Store):
         #: The store whose paths this one takes in when a read names one (``docs/design/store-seed.md``).
         self.seed = None if spec.seed is None else Seed.from_url(spec.seed, str(self.store_id), spec.settings)
 
+    @property
+    def gc_waits_for(self) -> str | None:
+        """The engine's."""
+        return self.engine.gc_waits_for
+
     # ── The host ───────────────────────────────────────────────────
 
     @property

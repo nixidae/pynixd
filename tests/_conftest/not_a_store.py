@@ -14,3 +14,4 @@ class NotAStore:
 
     auto_gc: AutoGcService | None = None
     sandbox_builder: SandboxBuilder | None = None
+    gc_waits_for: str | None = None
