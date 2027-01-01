@@ -114,7 +114,8 @@ def expression(settings: Mapping[str, str], nonce: str, closure: str) -> str:
 
 async def closure_bytes(cp: Machine, path: str) -> int:
     out = (await cp.succeed(f"nix-store -q --requisites {path} | xargs du -sb --apparent-size | cut -f1")).stdout
-    return sum(int(n) for n in out.split())
+    total: int = sum(int(n) for n in out.split())
+    return total
 
 
 def parts(log: str) -> dict[str, float]:

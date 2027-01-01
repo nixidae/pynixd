@@ -40,7 +40,8 @@ async def closure(cp: Machine, path: str) -> list[str]:
 
 async def closure_bytes(cp: Machine, path: str) -> int:
     sizes = (await cp.succeed(f"nix-store --query --requisites {path} | xargs du -sb --apparent-size | cut -f1")).stdout
-    return sum(int(n) for n in sizes.split())
+    total: int = sum(int(n) for n in sizes.split())
+    return total
 
 
 async def on_node(cp: Machine, command: str) -> Seconds | str:
