@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.logs import LogMessage
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.build_stats import BuildObservation, StoreEstimate
     from pynixd_store.memory_model import MemoryModel
 
@@ -210,6 +211,9 @@ class QueuedBuild:
         self.held_outputs: dict[StorePath, DeferredPath] = {}
         """The outputs a remote build left on its builder, and each path of their closure the local store lacks,
         with the builder's info: :attr:`DeferredPath.held_by` names it."""
+        self.sent_on: dict[StorePath, ValidPathInfo] = {}
+        """The inputs that went straight from the builder that made them to this build's builder, with the info of the
+        first one. One that comes here with the outputs gets pynixd's signature then."""
         self._sender: anyio.CancelScope | None = None
         """The worker that has only outputs left to pull (:attr:`only_sends`)."""
         self.wanted_with: dict[RequestId, SetOptionsRequest | None] = {}

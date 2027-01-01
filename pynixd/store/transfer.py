@@ -159,7 +159,7 @@ async def stream_paths_store_to_store(
     cancel_event: anyio.Event | None = None,
     *,
     peer_store_id: str | None = None,
-    direction: Literal["in", "out"] | None = None,
+    direction: Literal["in", "out", "through"] | None = None,
     substitute: bool = False,
     flights: Flights | None = None,
     admit: Callable[[ValidPathInfo], bool] | None = None,
@@ -176,7 +176,9 @@ async def stream_paths_store_to_store(
     *peer_store_id* names the non-local side of this transfer and
     *direction* says which way it flows relative to the local store
     ("in" is into it, "out" is out of it), so the movement is counted
-    per store. Both come together or neither does: the function cannot
+    per store. "through" is a copy between two other stores, *src* being the
+    peer: it counts as "in" from *src* and "out" to *dst*. Both come together
+    or neither does: the function cannot
     tell which side is local on its own. The count sums the NAR sizes
     of the infos already walked, after the already-valid filter, so
     only moved bytes count and no byte loop is touched.
@@ -276,7 +278,7 @@ async def _stream_checked(
     to_transfer: list[ValidPathInfo],
     cancel_event: anyio.Event | None,
     peer_store_id: str | None,
-    direction: Literal["in", "out"] | None,
+    direction: Literal["in", "out", "through"] | None,
     delta_min_nar_size: int,
     times: CopyTimes,
 ) -> int:
@@ -303,7 +305,9 @@ async def _stream_checked(
     # 3. Stream the missing paths. A run of paths goes as one AddMultipleToStore: each NAR is the source's `read_nar`,
     # on the route the source picks, and *dst* adds them on the route it picks. The source's pool gives each read the
     # connection that the read before it gave back. A large path goes alone as a delta when both ends can.
-    route = delta_route(src, dst, min_nar_size=delta_min_nar_size)
+    way = None if direction == "through" else direction
+    # A delta reads or writes the files of this host, so a copy between two other stores has no route for one.
+    route = None if direction == "through" else delta_route(src, dst, min_nar_size=delta_min_nar_size)
     sent: list[ValidPathInfo] = []
     deltas = False
     started = time.monotonic()
@@ -314,7 +318,7 @@ async def _stream_checked(
                 break
             if by_delta and route is not None:
                 deltas = True
-                await _send_delta(route, src, dst, run[0], cancel_event, peer_store_id, direction)
+                await _send_delta(route, src, dst, run[0], cancel_event, peer_store_id, way)
             else:
                 await _send_nars(src, dst, run, cancel_event)
             sent += run
@@ -323,7 +327,9 @@ async def _stream_checked(
 
     moved = sum(info.info.nar_size for info in sent)
     if peer_store_id is not None and direction is not None:
-        metrics.record_store_transfer(peer_store_id, direction, moved, len(sent))
+        metrics.record_store_transfer(peer_store_id, way or "in", moved, len(sent))
+        if direction == "through":
+            metrics.record_store_transfer(dst.store_id, "out", moved, len(sent))
 
     # 4. Update destination store's knowledge.
     dst.remember_copied(sent)

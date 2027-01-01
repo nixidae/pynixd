@@ -115,6 +115,18 @@ class Staged:
         self._pull = puller
         self.view = InputView(local, absent)
 
+    async def held_elsewhere(self, paths: Iterable[StorePath]) -> dict[StoreId, set[StorePath]]:
+        """The paths of *paths* that a build left on its builder and the local store still lacks, by that builder."""
+        held = {p: d.held_by for p in paths if (d := self.absent.get(p)) is not None and d.held_by is not None}
+        if not held:
+            return {}
+        here = await self.local.query_valid_paths(set(held))
+        by_store: dict[StoreId, set[StorePath]] = {}
+        for path, store_id in held.items():
+            if path not in here:
+                by_store.setdefault(store_id, set()).add(path)
+        return by_store
+
     async def into_local(self, paths: Iterable[StorePath], target: Closures | None = None) -> set[StorePath]:
         """Import the deferred paths of the closure of *paths* that the local store lacks; answer what it imported.
 

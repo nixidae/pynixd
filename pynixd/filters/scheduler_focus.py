@@ -20,6 +20,7 @@ KEEP_EVENTS = frozenset(
         "build_executed",
         "build_observed",
         "pulling_paths",
+        "held_outputs_sent_on",
         "pulled_paths_into_local_store",
         "scheduler_started",
         "scheduler_request_resolved",

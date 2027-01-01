@@ -62,7 +62,8 @@ disk, and red is a failure. A dashed arrow is data that moves.
    When pynixd's machine can never do this build, for example because it has
    another system, an input can still be in a cache or on the builder that made
    it. pynixd then gets the input now, and only if this builder lacks it. So an
-   input that nobody needs here is not copied here. A setting also lets a builder
+   input that nobody needs here is not copied here. An output that another
+   builder holds goes straight from there to this one. A setting also lets a builder
    download large sources itself ([design](../design/fixed-input-fetch.md)).
 
    A large path can cross as only the files that the other side lacks, here and in

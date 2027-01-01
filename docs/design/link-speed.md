@@ -41,7 +41,7 @@ One build's inputs have these parts. Each one gets its own clock:
 | part | what it is | clock |
 | --- | --- | --- |
 | fetch | the machine substitutes | the two questions with `substitute`: in `prepare_build` and in the copy |
-| import | the local store gets what it must send | `Staged.into_local` |
+| import | the local store gets what it must send, or an output that another builder holds goes [straight to the machine](deferred-outputs.md) | `_send_held` and `Staged.into_local` |
 | wait | another copy sends the same path to this machine | `Flights.others_land` |
 | send | the bytes cross the link | `_stream_checked` |
 

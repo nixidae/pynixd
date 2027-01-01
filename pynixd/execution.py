@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
+    from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.build_stats import DerivationIdentity
@@ -285,7 +286,9 @@ class Records(Protocol):
 class OutputSigner(Protocol):
     """The instance :class:`Signer`: what signs the outputs pulled from a builder."""
 
-    async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None: ...
+    async def sign_pulled(
+        self, out_paths: Iterable[StorePath], /, *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
+    ) -> None: ...
     async def sign_built(self, realisations: Iterable[Realisation], drv_path: StorePath, /) -> list[Realisation]: ...
 
 
@@ -348,7 +351,7 @@ class Pods(Named, Protocol):
 
 
 class Streams[E](Protocol):
-    """:func:`stream_paths_store_to_store`, between the local store and a store that builds."""
+    """:func:`stream_paths_store_to_store`, between the local store and a store that builds, or two that build."""
 
     def __call__(
         self,
@@ -358,7 +361,7 @@ class Streams[E](Protocol):
         cancel_event: anyio.Event | None = None,
         *,
         peer_store_id: str | None = None,
-        direction: Literal["in", "out"] | None = None,
+        direction: Literal["in", "out", "through"] | None = None,
         substitute: bool = False,
         admit: Callable[[ValidPathInfo], bool] | None = None,
         times: CopyTimes | None = None,
@@ -1457,6 +1460,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         signer = self._signer()
         if signer is not None and not charged.builds_here and not charged.session_only and not unvouched(build):
             await signer.sign_pulled(vouched_outputs(build, resp))
+            # An input that went from one builder to this one came back with the outputs that refer to it.
+            if build.sent_on and (came := await self.local.query_valid_paths(build.sent_on.keys())):
+                await signer.sign_pulled(came, expected={str(path): build.sent_on[path].info for path in came})
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.
         for path in all_output_paths:

@@ -184,14 +184,16 @@ class Signer:
         with detached():
             return await self.store.query_path_info(StorePath(str(path)))
 
-    async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None:
-        """Sign the outputs of a build on another store.
+    async def sign_pulled(
+        self, out_paths: Iterable[StorePath], /, *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
+    ) -> None:
+        """Sign the outputs of a build on another store; *expected* as in :meth:`sign`.
 
         NIX-DIVERGENCE: Nix copies a hook build's outputs back unsigned
         (``build-remote.cc:432``). pynixd fronts its builders, so a client that
         trusts pynixd's key trusts what they built too.
         """
-        await self.sign(out_paths)
+        await self.sign(out_paths, expected=expected)
 
     async def sign_added(self, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> None:
         """Sign what an admin added, when :attr:`~Signer.sign_added_paths` is on.

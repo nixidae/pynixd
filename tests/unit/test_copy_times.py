@@ -189,6 +189,10 @@ class SlowImport:
         self.view = view
         self.clock = clock
 
+    async def held_elsewhere(self, paths: Iterable[StorePath]) -> dict[StoreId, set[StorePath]]:
+        del paths
+        return {}
+
     async def into_local(self, paths: Iterable[StorePath], target: object = None) -> set[StorePath]:
         del paths, target
         self.clock.now += IMPORT

@@ -16,6 +16,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
+from pynixd.builders import RemoteBuild
 from pynixd.config import (
     LocalSocketStoreSpec,
     PynixdSettings,
@@ -26,6 +27,7 @@ from pynixd.config import (
 from pynixd.scheduler import Scheduler
 from pynixd.store import DaemonStore
 from pynixd.store.local_engine_store import LocalEngineStore
+from pynixd_store.store_path import StorePath
 from tests._conftest import planner
 from tests._conftest.invariants import Invariant
 from tests._conftest.nix_config import for_test_store
@@ -36,7 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection
 
     from pynixd.staging import Hold
-    from pynixd_store.store_path import StorePath
 
 log = structlog.get_logger(__name__)
 
@@ -568,6 +569,40 @@ async def _one_builder(
         rmtree_robust(STORE_PREFIX / store_id)
 
 
+async def test_an_output_that_another_builder_needs_goes_straight_to_it(tmp_path: Path) -> None:
+    """Test 3: A refers to a source that the controller holds. B's builder gets both, and the controller never holds A."""
+    priv, pub = _keypair(tmp_path, "builder")
+    settings, local = _controller_without_local_builds(tmp_path, pub)
+    uri = f"unix://{settings.unix_path}?root={_CONTROLLER_STORE}"
+    expr = """rec {
+      run = name: feature: script: derivation {
+        inherit name; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" script ];
+        requiredSystemFeatures = [ feature ];
+      };
+      source = builtins.toFile "straight-source" "from the controller";
+      a = run "straight-a" "stage-a" "echo ${source} > $out";
+      b = run "straight-b" "stage-b" "read -r s < ${a}; read -r x < $s || true; echo $x > $out";
+    }"""
+    try:
+        async with (
+            Server(stores={StoreId("local"): local}, settings=settings) as controller,
+            _one_builder(tmp_path, controller, priv, "straight-builder-a", "stage-a"),
+            _one_builder(tmp_path, controller, priv, "straight-builder-b", "stage-b") as second,
+        ):
+            b = await _build(uri, f"({expr}).b")
+            a = await _out_path(uri, expr, "a")
+
+            assert await second.is_valid_path(StorePath(a))
+            assert not await _valid_on(uri, a), "A came through the controller's store"
+            assert await _valid_on(uri, b)
+            rc, text, stderr, _both = await run_subproc(
+                [str(NIX_BIN), "store", "cat", "--store", uri, b], expected_retcode=None
+            )
+            assert (rc, text.strip()) == (0, "from the controller"), stderr
+    finally:
+        rmtree_robust(_CONTROLLER_STORE)
+
+
 @pytest.mark.allows(
     Invariant.DIRTY_CONNECTION, reason="the attempt that lost its input is cut while it roots the others on B's builder"
 )
@@ -589,17 +624,21 @@ async def test_an_output_that_goes_with_its_builder_is_built_again(
     """
     gone = anyio.Event()
     replaced = anyio.Event()
+    send_held = RemoteBuild._send_held
     pull_held = Scheduler._pull_held
     asked: list[StoreId] = []
 
-    async def pull_after_the_loss(self: Scheduler, hold: Hold, store_id: StoreId, paths: Collection[StorePath]) -> Any:
+    async def send_after_the_loss(self: RemoteBuild[Any, Any], *args: Any, **kwargs: Any) -> Any:
+        gone.set()
+        await replaced.wait()
+        return await send_held(self, *args, **kwargs)
+
+    async def noted_pull(self: Scheduler, hold: Hold, store_id: StoreId, paths: Collection[StorePath]) -> Any:
         asked.append(store_id)
-        if store_id == "lost-builder-1":
-            gone.set()
-            await replaced.wait()
         return await pull_held(self, hold, store_id, paths)
 
-    monkeypatch.setattr(Scheduler, "_pull_held", pull_after_the_loss)
+    monkeypatch.setattr(RemoteBuild, "_send_held", send_after_the_loss)
+    monkeypatch.setattr(Scheduler, "_pull_held", noted_pull)
     try:
         async with (
             Server(stores={StoreId("local"): local}, settings=settings) as controller,

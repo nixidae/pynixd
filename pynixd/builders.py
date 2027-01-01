@@ -68,7 +68,7 @@ from .store.transfer import CopyTimes
 from .tracing import Phase
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
@@ -538,7 +538,17 @@ class InputTimes:
 
     copy: CopyTimes = field(default_factory=CopyTimes)
     imported: float = 0.0
-    """The seconds in which the local store got what it had to send."""
+    """The seconds in which the local store got what it had to send, and builders sent what they hold."""
+
+    @contextlib.contextmanager
+    def importing(self, copy: CopyTimes | None = None) -> Iterator[None]:
+        """Counts the block, without the parts that *copy* counts for itself."""
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            own = 0.0 if copy is None else copy.fetch + copy.wait
+            self.imported += time.monotonic() - started - own
 
     def note_on(self, observation: BuildObservation) -> None:
         observation.send_ms = in_ms(self.copy.send)
@@ -567,8 +577,11 @@ class RemoteBuild[T: Talks, L: Answers]:
         beat_silence: float = BEAT_SILENCE,
         handshake_timeout: float = SILENT_BUILD_ANSWER,
         holds: OutputHolds | None = None,
+        by_delta: Callable[[T, ValidPathInfo], bool] = lambda _store, _info: False,
     ) -> None:
         self.local = local
+        self._by_delta = by_delta
+        """Whether a path may go from the local store to this store as a delta."""
         self.stream = stream
         self.holds = holds
         """Where a build whose outputs no goal needs here leaves them (``docs/design/deferred-outputs.md``);
@@ -619,7 +632,9 @@ class RemoteBuild[T: Talks, L: Answers]:
                 inputs_started = time.monotonic()
                 times = InputTimes()
                 with build.trace.phase(Phase.INPUTS):
-                    observation.inputs_bytes = await self.prepare_build(build, target, conn, staged, times)
+                    observation.inputs_bytes = await self.prepare_build(
+                        build, target, conn, staged, times, into_served=charged.builds_here
+                    )
                 observation.inputs_ms = ms_since(inputs_started)
                 times.note_on(observation)
                 await say_where_it_builds(build, charged)
@@ -697,13 +712,16 @@ class RemoteBuild[T: Talks, L: Answers]:
         conn: BuildConn,
         staged: Staged | None = None,
         times: InputTimes | None = None,
+        *,
+        into_served: bool = False,
     ) -> int:
         """Hold the inputs on the builder and send what it lacks; answer the NAR bytes sent, and add to *times*.
 
         All operations that must happen before the build request is sent
         to the backend daemon. *staged* knows the build's deferred inputs: their closure comes from its view, and
         the local store imports only the ones the builder still lacks before the push
-        (``docs/design/deferred-inputs.md``).
+        (``docs/design/deferred-inputs.md``). An output that another builder holds goes straight from there
+        (``docs/design/deferred-outputs.md``), but not when the builder builds into the served store: *into_served*.
         """
         self.strip_handled_features(build)
         if await self.has_the_result(build, store, conn):
@@ -745,20 +763,118 @@ class RemoteBuild[T: Talks, L: Answers]:
                         f"{fetched.nar_bytes / 1e9:.1f} GB\n"
                     )
                 )
-        if staged is not None:
-            importing = time.monotonic()
-            await staged.into_local(missing_paths, target=store)
-            times.imported = time.monotonic() - importing
         log.debug("build_sending_inputs", build_id=build.build_id, store_id=store.store_id, count=len(missing_paths))
-        return await self.stream(
-            self.local,
-            store,
-            missing_paths,
-            peer_store_id=store.store_id,
-            direction="out",
-            substitute=substitute,
-            times=times.copy,
+
+        async def push(paths: StorePathSet, into: CopyTimes) -> int:
+            return await self.stream(
+                self.local,
+                store,
+                paths,
+                peer_store_id=store.store_id,
+                direction="out",
+                substitute=substitute,
+                times=into,
+            )
+
+        if staged is None:
+            return await push(missing_paths, times.copy)
+        # A target that builds into the served store needs the whole closure there, and pynixd's signature on it.
+        direct = {} if into_served else await self._direct(staged, store, missing_paths)
+        held = {path for paths in direct.values() for path in paths}
+        with times.importing():
+            await staged.into_local(missing_paths - held, target=store)
+        # What is here of their closure goes from here: the link to the other builder may be slow.
+        near = (
+            {info.path for info in await staged.view.query_closure_with_info(held)} - staged.absent.keys()
+            if held
+            else set()
         )
+        moved = await push((missing_paths - held) | near, times.copy)
+        for holder, paths in direct.items():
+            held -= await self._send_held(build, staged, holder, store, paths, times, substitute=substitute)
+        if held:
+            with times.importing():
+                await staged.into_local(held, target=store)
+            # Not in the figures: two sends have no one speed.
+            await push(held, CopyTimes())
+        return moved
+
+    async def _direct(self, staged: Staged, store: T, paths: StorePathSet) -> dict[T, set[StorePath]]:
+        """The paths of *paths* that go to *store* straight from the builder that holds them.
+
+        Not one that *store* may take as a delta from here: then only the files that changed cross.
+        """
+        direct: dict[T, set[StorePath]] = {}
+        for store_id, held in (await staged.held_elsewhere(paths)).items():
+            holder = self._current(store_id)
+            small = {path for path in held if not self._by_delta(store, staged.absent[path].info)}
+            if small and holder is not None and store_id != store.store_id:
+                direct[holder] = small
+        return direct
+
+    async def _send_held(
+        self,
+        build: QueuedBuild,
+        staged: Staged,
+        holder: T,
+        store: T,
+        paths: set[StorePath],
+        times: InputTimes,
+        *,
+        substitute: bool,
+    ) -> set[StorePath]:
+        """Send *paths*, which builds left on *holder*, straight to *store*; answer the ones that *store* then has.
+
+        Not through the local store: that takes a path only with its whole closure, also the part that *store* holds. A
+        script of 0.1 MB brought a source tree of 719 MB with it, in 40 s (nixidae/nixidae#2493).
+
+        The caller brings the others through the local store, with the retries and the errors of that way.
+        """
+
+        def as_recorded(info: ValidPathInfo) -> bool:
+            # No other path: the local store may hold that one, and *store* takes what comes here unchecked.
+            known = staged.absent.get(info.path)
+            return (
+                known is not None
+                and known.info.info.nar_hash == info.info.nar_hash
+                and set(map(str, known.info.info.references)) == set(map(str, info.info.references))
+            )
+
+        copy = CopyTimes()
+        try:
+            with times.importing(copy):
+                moved = await self.stream(
+                    holder,
+                    store,
+                    paths,
+                    peer_store_id=holder.store_id,
+                    direction="through",
+                    substitute=substitute,
+                    admit=as_recorded,
+                    times=copy,
+                )
+                # A holder that lost a path names no closure for it, and the copy succeeds without it.
+                there = paths & await store.query_valid_paths(paths)
+        except Exception as e:  # noqa: BLE001 -- the way through the local store follows, and its error counts
+            log.warning(
+                "held_outputs_not_sent_on", store_id=store.store_id, holder=holder.store_id, error=error_text(e)
+            )
+            return set()
+        finally:
+            times.copy.fetch += copy.fetch
+            times.copy.wait += copy.wait
+        if self.holds is not None:
+            built = self.holds.outputs(holder.store_id)
+            build.sent_on |= {path: staged.absent[path].info for path in there & built}
+        log.info(
+            "held_outputs_sent_on",
+            store_id=store.store_id,
+            holder=holder.store_id,
+            paths=len(there),
+            lost=len(paths - there),
+            nar_bytes=moved,
+        )
+        return there
 
     async def has_the_result(self, build: QueuedBuild, store: T, conn: BuildConn) -> bool:
         """Whether a pool's machine holds every output of *build*; it then holds them for the build connection's life.

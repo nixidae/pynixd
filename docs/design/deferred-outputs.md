@@ -99,8 +99,34 @@ substituter paths today.
   makes S win.
 - **Staging on S**: `prepare_build` asks S, which holds the path: nothing
   moves.
-- **Staging elsewhere**: the stager pulls the path from S into the local
-  store first, then the push sends it on.
+- **Staging elsewhere**: pynixd reads the path from S and sends it to the
+  other store at once (`RemoteBuild._send_held`). The bytes cross pynixd's
+  process, not its disk, and nothing becomes valid here. What the local store
+  holds of the closure goes from there first, with the push.
+
+  The other store gets only paths that the local store lacks, each with the
+  NAR hash and the references that S named when its build ended. When S names
+  another one, when the copy fails, or when the other store does not hold the
+  path after it, the old way follows: the stager pulls the path from S into the
+  local store, and a push sends it on. An output that S lost is then built
+  again, as in section 4.
+
+  Two cases always take the old way. A path of 64 MiB or more, where the other
+  store takes deltas: then only changed files cross. And a target that builds
+  into the local store, as the successor of a hand-over does.
+
+  The local store takes a path only with its whole closure, also the part
+  that the other store holds. So the way through it costs far more than the
+  path. On dynhetz a script of 0.1 MB, built on sg1, refers to a source tree
+  of 719 MB that the rented machine holds. With no tree here, the script's way
+  through the local store took 40 s (nixidae/nixidae#2493).
+
+  The path reaches the other store without pynixd's signature, which a pull
+  adds. A store that does not trust pynixd refuses it, and the old way follows.
+  When the path comes here later, with an output that refers to it, pynixd
+  signs it then (`QueuedBuild.sent_on`).
+  The bytes from S are not in `inputsBytes`, and their time is in `importMs`:
+  neither says how fast the link to the other store is.
 - **Before the parent's pull**: `Staged.before_pull` pulls the `HeldBy` paths
   that the parent's outputs refer to from S, as it imports substituter paths
   now. `domicile` refers to `domicile-engine-native`, so that one comes;
@@ -163,8 +189,8 @@ User, 2026-12-22: no handicap on the usual paths.
    only: stage A's output never reaches the local store; stage B's does,
    and so does each stage A path that stage B's output refers to.
 2. The same build, the client asks for stage A too: stage A is pulled.
-3. Stage B is placed on another store: stage A goes from S through the local
-   store to it, and the build succeeds.
+3. Stage B is placed on another store: stage A goes from S straight to it,
+   the local store never holds it, and the build succeeds.
 4. S ends between the two stages: the request builds stage A again on another
    store, and stage B passes.
 5. A single remote build that a client asks for: pulled as today, and no

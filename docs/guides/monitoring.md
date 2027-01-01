@@ -147,7 +147,7 @@ _time:1d "resource_attr:service.name":="pynixd" name:="placement"
 `pynixd.inputs_ms`, `pynixd.pull_ms`, `pynixd.peak_memory_bytes`, the processor time, the bytes read and written, and
 how long it waited for processor, memory and disk (`pynixd.cpu_stall_ms`, `pynixd.memory_stall_ms`,
 `pynixd.io_stall_ms`). `inputs_ms` has parts: the machine downloads from its own caches (`pynixd.fetch_ms`), this
-store gets what it must send (`pynixd.import_ms`), another build sends the same path (`pynixd.wait_ms`), and the bytes
+store gets what it must send, or an output goes from one builder to another (`pynixd.import_ms`), another build sends the same path (`pynixd.wait_ms`), and the bytes
 cross the network (`pynixd.send_ms`). `pynixd.receive_ms` is that last part of `pull_ms`. An attempt that failed or ran out of memory has what its builder measured. A build pod that ran out
 of memory has none.
 

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.logs import LogMessage
+    from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -161,6 +162,8 @@ class FakeSandbox:
     roots: FakeRoots = field(default_factory=FakeRoots)
     hooks: list[set[StorePath]] = field(default_factory=list)
     signed: list[set[StorePath]] = field(default_factory=list)
+    expected: list[dict[str, UnkeyedValidPathInfo | None]] = field(default_factory=list)
+    """The infos that each of :attr:`signed` had to match."""
     cannot_sign: bool = False
     services: list[StoreService | None] = field(default_factory=list)
     """The service each build went with."""
@@ -233,8 +236,11 @@ class FakeSandbox:
         self.hooks.append(set(out_paths))
         return self.hook_failure
 
-    async def sign_pulled(self, out_paths: Iterable[StorePath]) -> None:
+    async def sign_pulled(
+        self, out_paths: Iterable[StorePath], /, *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
+    ) -> None:
         self.signed.append(set(out_paths))
+        self.expected.append(dict(expected or {}))
 
     async def sign_built(self, realisations: Iterable[Realisation], drv_path: StorePath) -> list[Realisation]:
         del drv_path
@@ -312,7 +318,7 @@ class Streamed:
         cancel_event: anyio.Event | None = None,
         *,
         peer_store_id: str | None = None,
-        direction: Literal["in", "out"] | None = None,
+        direction: Literal["in", "out", "through"] | None = None,
         substitute: bool = False,
         admit: Callable[[ValidPathInfo], bool] | None = None,
         times: CopyTimes | None = None,

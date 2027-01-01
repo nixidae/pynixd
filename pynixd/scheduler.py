@@ -72,6 +72,7 @@ from .session_builders import SessionBuilderError
 from .small_lane import in_the_lane
 from .staging import Stager
 from .store import DaemonStore, ScheduledStore, is_build_pod_store
+from .store.delta_route import delta_route
 from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
@@ -313,6 +314,7 @@ class Scheduler:
                 current=self._current,
                 strip_handled_features=self.allocator.strip_handled_features,
                 holds=self.queue.holds,
+                by_delta=lambda store, info: (route := delta_route(local, store)) is not None and route.takes(info),
             ),
             marks=lambda: local.db,
             records=lambda: ctx.instance_state,
