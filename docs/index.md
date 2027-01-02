@@ -113,6 +113,7 @@ design/liveness
 design/placement-spans
 design/writer-cache
 design/plugins
+design/ssh-key-sources
 design/rules
 design/build-terms
 design/cache-in-a-bucket
