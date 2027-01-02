@@ -70,6 +70,8 @@ async def _ctx(local: Any, client: Client, interval_ms: int) -> Any:
     return SimpleNamespace(proxy=proxy, role=Role.ADMIN)
 
 
+FRESH_MS = 60_000
+"""For a test that waits for the first sample: an older one is never sent, and a busy host can stop a test for 2 s."""
 FLOOR = 16 * 1024**3
 """The peer's `min-free`, as sg1's nodes set it."""
 CAPPED = CgroupMemory(limit_bytes=20 * 1024**3, available_bytes=0, pressure=PsiMetric(full_avg10=59.85))
@@ -106,7 +108,7 @@ def _local(monitor: Any, tmp_path: Path) -> Any:
 async def test_the_peer_forwards_each_sample_of_its_monitor(tmp_path: Path) -> None:
     local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
     client = Client(wanted=2)
-    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx = await _ctx(local, client, interval_ms=FRESH_MS)
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
@@ -150,7 +152,7 @@ async def test_a_builder_that_leaves_says_so(tmp_path: Path) -> None:
     """Its controller then gives it no new build (`reverse_server.py`), so a pod that is replaced ends its builds."""
     local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
     client = Client(wanted=1)
-    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx = await _ctx(local, client, interval_ms=FRESH_MS)
     ctx.proxy.ctx.leaving.set()
     async with anyio.create_task_group() as tg:
         tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
@@ -166,7 +168,7 @@ async def test_a_machine_says_what_it_does_after_its_builds(tmp_path: Path) -> N
     """When the sample goes, not when it was taken: the machine has to say it before it answers a build."""
     local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
     client = Client(wanted=2)
-    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx = await _ctx(local, client, interval_ms=FRESH_MS)
     work = ctx.proxy.ctx.housekeeping = SimpleNamespace(state=HousekeepingState.WORKING, said="")
     async with anyio.create_task_group() as tg:
         tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
@@ -188,7 +190,7 @@ async def test_a_machine_says_what_it_does_after_its_builds(tmp_path: Path) -> N
 async def test_a_machine_says_when_its_provider_ends_it(tmp_path: Path, ends_in: float | None) -> None:
     local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
     client = Client(wanted=1)
-    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx = await _ctx(local, client, interval_ms=FRESH_MS)
     ctx.proxy.ctx.end_notice = SimpleNamespace(ends_in=ends_in)
     async with anyio.create_task_group() as tg:
         tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
