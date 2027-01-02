@@ -1515,6 +1515,16 @@ let
       pkgs.callPackage ./tests/derivations/memory-floor { inherit vivariumLib; }
     );
 
+    # Whether page cache gives way in time for a build that grows fast, in a QEMU guest: nixidae/nixidae#2522.
+    # `nix run --file . internal.tests.free-ahead.driver -- --out <abs>`.
+    free-ahead = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/free-ahead {
+        src = testSrc;
+        inherit vivariumLib;
+        devEnv = guestEnv;
+      }
+    );
+
     # What builds take from work outside their pod, with and without the limits that make them give way, in a
     # QEMU guest: nixidae/nixidae#2208.
     # `nix run --file . internal.tests.best-effort.driver -- --out <abs>`.

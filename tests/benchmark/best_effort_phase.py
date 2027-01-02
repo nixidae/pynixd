@@ -20,6 +20,8 @@ HURTS_MIB: Final = 50
 """Swapped out without a limit, or the case proves nothing."""
 READS_AGAIN_MIB: Final = 200
 """Of a file of 300 MiB, which the service reads all the time."""
+READS_MUCH_AGAIN_MIB: Final = 5000
+"""Of 1000 MiB, all in use, in 25 s. Without a pause it is 7 GB in a minute (nixidae/nixidae#2408)."""
 FLOOR_MIB: Final = 1024
 CACHE_RUNS: Final = 3
 CACHE_RUNS_MOST: Final = 8
@@ -140,6 +142,9 @@ async def _memory(vm: Machine, case: Case) -> None:
     pods = await case("unused", "build", "/mnt/data", name="outside")
     _require(pods["short_mib"] > pods["cache_mib"], "the pods could free the floor", pods)
     _require(pods["swapped_out_mib"] == 0, "idle work was swapped out in place of page cache", pods)
+    # Of page cache that the pods use, a build gets what it grows by, and not the same again and again.
+    pods = await case("much", "build", "/mnt/data", name="outside")
+    _require(pods["read_again_mib"] < READS_MUCH_AGAIN_MIB, "pods read their files again and again", pods)
     # The hold must not have the kernel kill what could swap, as `vm.swappiness` at 0 does.
     for options, name in ((("400",), "crowded"), (("2000",), "crowded"), ((), "limited")):
         on = await case("on", *options, name=name)
