@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from itertools import batched
 from typing import TYPE_CHECKING, Final
@@ -79,8 +80,9 @@ class AskedPaths:
     hold_seconds: float = HOLD_SECONDS
     #: Makes the roots file of one session, or ``None`` for a store that no other process collects.
     new_file: Callable[[], TempRoots | None] | None = None
-    #: The last answer of each path, the oldest first: a path asked about again moves to the end.
-    _at: dict[str, float] = field(default_factory=dict)
+    #: The last answer of each path, the oldest first: a path asked about again moves to the end. Not a plain dict: to
+    #: take 100,000 old paths from the front of one took 2.5 s, as each look for the first one passes all that went.
+    _at: OrderedDict[str, float] = field(default_factory=OrderedDict)
     #: What each session holds, and how many sessions hold each path.
     _of: dict[Hashable, set[str]] = field(default_factory=dict)
     _holders: dict[str, int] = field(default_factory=dict)
@@ -95,8 +97,8 @@ class AskedPaths:
         """
         now = time.monotonic()
         for path in paths:
-            self._at.pop(path, None)
             self._at[path] = now
+            self._at.move_to_end(path)
         self._drop_old(now)
         new: frozenset[str] = frozenset()
         if holder is not None and paths:
@@ -200,7 +202,8 @@ class AskedPaths:
 
     def _drop_old(self, now: float) -> None:
         while self._at:
-            path = next(iter(self._at))
-            if now - self._at[path] < self.hold_seconds:
+            path, at = self._at.popitem(last=False)
+            if now - at < self.hold_seconds:
+                self._at[path] = at
+                self._at.move_to_end(path, last=False)
                 return
-            del self._at[path]

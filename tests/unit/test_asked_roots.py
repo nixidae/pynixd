@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Final
@@ -185,3 +186,25 @@ async def test_a_close_that_nobody_waits_for_logs_its_failure(tmp_path: Path, mo
             with pytest.raises(temp_roots.RootWriteError):
                 await _settled(writer)
     assert "temp_roots_not_closed" in [line["event"] for line in logs]
+
+
+async def test_many_old_answers_go_at_once_with_no_long_pause() -> None:
+    """A client that copies a large closure names every path at one time, so they also get old at one time. Taken one by
+    one from the front of a plain dict, these held up every client for 2.5 s."""
+    asked = AskedPaths(hold_seconds=3600)
+    paths = [f"/nix/store/{number:032}-x" for number in range(100_000)]
+    await asked.note(paths)
+    await asked.note(paths[:1])
+    asked.hold_seconds = 0
+    began = time.monotonic()
+    assert asked.held() == set()
+    assert time.monotonic() - began < 1
+
+
+async def test_a_question_makes_an_answer_the_newest() -> None:
+    asked = AskedPaths(hold_seconds=3600)
+    await asked.note(["a", "b"])
+    await asked.note(["a"])
+    assert list(asked._at) == ["b", "a"]
+    assert asked.held() == {"a", "b"}
+    assert list(asked._at) == ["b", "a"]
