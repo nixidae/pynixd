@@ -14,6 +14,7 @@ import fcntl
 import grp
 import os
 import sqlite3
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Final
 
@@ -416,10 +417,21 @@ def check_read_only_store(layout: StoreLayout) -> None:
 
 
 def _write_synced(path: Path, data: bytes) -> None:
-    """``writeFile(path, data, 0666, FsSync::Yes)``: the umask applies, as it does to Nix's ``open``."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o666)
+    """``writeFile(path, data, 0666, FsSync::Yes)``: the umask applies, as it does to Nix's ``open``.
+
+    NIX-DEFECT (#23): Nix empties the file and then writes it (``local-store.cc:269``), so a second process that opens
+    the new store at that moment reads an empty ``schema`` and says "is corrupt". Here the whole file appears at once.
+    Lillecarl/nix#458.
+    """
+    temporary = path.with_name(f".{path.name}-{os.getpid()}-{threading.get_ident()}")
     try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o666)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise

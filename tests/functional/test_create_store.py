@@ -12,7 +12,7 @@ import os
 import sqlite3
 import threading
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.from_thread
@@ -26,6 +26,7 @@ from tests._conftest.config import NIX_FLOOR_BIN
 from tests.conftest import NIX_BIN, run_subproc
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -100,6 +101,31 @@ async def test_two_that_make_one_new_store_at_once_both_open_it(tmp_path: Path) 
         for lock in opened:
             os.close(lock)
     assert len(opened) == 40
+
+
+async def test_the_schema_file_is_never_seen_half_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second open that read the file between its creation and its content said that it is corrupt."""
+    layout = StoreLayout.chroot(tmp_path)
+    schema = layout.db_path.parent / "schema"
+    seen: list[str | None] = []
+
+    def look(call: Callable[..., Any]) -> Callable[..., Any]:
+        def looks(*args: Any) -> Any:
+            result = call(*args)
+            seen.append(schema.read_text() if schema.exists() else None)
+            return result
+
+        return looks
+
+    for name in ("open", "write", "fsync"):
+        monkeypatch.setattr(os, name, look(getattr(os, name)))
+    lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.35.0")
+    os.close(lock)
+
+    assert None in seen
+    assert set(seen) <= {None, "10"}
+    assert schema.read_text() == "10"
+    assert [path.name for path in schema.parent.iterdir() if path.name.startswith(".schema")] == []
 
 
 async def _old_store_held_open(layout: StoreLayout) -> int:
