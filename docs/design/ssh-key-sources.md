@@ -1,8 +1,7 @@
 # SSH keys from a plugin
 
 Status: built. nixidae/nixidae#2509. The maintainer decided (2027-01-02) that pynixd gets a hook for a source of SSH keys, and that the first
-source is a plugin outside of this repository. GC roots from Kubernetes objects ([Kubernetes GC roots](kubernetes-gc-roots.md)) move to a hook
-of their own after it.
+source is a plugin outside of this repository. [GC roots](gc-root-sources.md) have a hook of their own.
 
 ## Problem
 
@@ -53,7 +52,7 @@ options = { url = "https://...", token_file = "/run/secrets/token" }
   start never depends on what a plugin asks.
 - `run` starts after the lease and the store are open, and before the SSH listener. It ends after the last build and before the database closes. So a standby runs
   nothing, and a key that is removed during a drain still ends its sessions.
-- There is no hook that nobody uses. The one for GC roots comes with its user.
+- There is no hook that nobody uses.
 
 **A plugin that fails takes nothing else with it.** pynixd's builds and the keys of its files work without it, and a cluster can need them to repair the
 source.
@@ -131,11 +130,6 @@ A plugin runs in pynixd's process and has all its rights. The rules below protec
 | Functional, loading | an import, a constructor and an `attach` that fail: pynixd serves. `run` that raises and that returns starts again and keeps the list. A source that never answers: a file's key logs in at once |
 | nixkube | a package from outside is in central's environment, and the plugin of the guide runs there against a server |
 | Planted faults | a role from outside, no end of sessions, an empty set after a failed call, a wait between look and note, a note that stays |
-
-## Later: GC roots
-
-The same base serves `PynixdGCRoot`, with a handle whose `replace` takes store paths. Two things differ. No collection may start before the first complete answer, with no limit in
-time. And `engine.gc_waits_for` is one text, so two sources would overwrite each other's.
 
 ## Not in this version
 

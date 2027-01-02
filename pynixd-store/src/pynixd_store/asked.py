@@ -100,6 +100,14 @@ class AskedPaths:
             self._at[path] = now
             self._at.move_to_end(path)
         self._drop_old(now)
+        return Noted(now, holder, await self._hold(paths, holder))
+
+    async def hold(self, paths: Collection[str], holder: Hashable) -> None:
+        """Hold *paths* for *holder* until its :meth:`release`, and not longer: nobody asked about them."""
+        await self._hold(paths, holder)
+
+    async def _hold(self, paths: Collection[str], holder: Hashable | None) -> frozenset[str]:
+        """The paths that *holder* did not hold before."""
         new: frozenset[str] = frozenset()
         if holder is not None and paths:
             held = self._of.setdefault(holder, set())
@@ -112,7 +120,7 @@ class AskedPaths:
             await self._deleting[1].wait()
         if holder is not None:
             await self._write(holder, paths)
-        return Noted(now, holder, new)
+        return new
 
     async def _write(self, holder: Hashable, paths: Collection[str]) -> None:
         """Name *paths* in *holder*'s roots file. A state directory that refuses leaves the hold in memory alone."""

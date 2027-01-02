@@ -178,6 +178,13 @@ number there is a group of roots to delete, not a job for the collector.
   `--without GLOB` says the same for the roots that a pattern matches. Neither
   deletes a root.
 
+## Roots that another program names
+
+A program can name more roots: a class that `server_plugins` loads, with a name for its roots in
+`gc_roots` ([the design](../design/gc-root-sources.md)). After each start, pynixd deletes nothing until
+that class has named them all. When it does not, `nix store gc` says which one is
+missing. So does the line `gc_waits` in the log, when `gc_enabled` is on.
+
 ## When another process collects the store
 
 A pynixd in a container can share the store of its host. It then does not see where most roots

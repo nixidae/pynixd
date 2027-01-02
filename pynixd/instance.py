@@ -61,6 +61,7 @@ from .end_notice import EndNotice
 from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import vouched_outputs
 from .gc import Collector, cold_tier_of, store_usage
+from .gc_root_sources import RootSet, keep_links, make_root_sets, tell_others
 from .goals import GoalEngine
 from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
@@ -76,7 +77,7 @@ from .rule_plugin import rule_plugin
 from .scheduler import Scheduler
 from .serde.auth import Role
 from .serde.protocol import PynixdGCAction
-from .server_plugins import END_TIMEOUT, load_server_plugins
+from .server_plugins import END_TIMEOUT, load_server_plugins, named
 from .session_builders import SessionBuilders
 from .signer import Signer
 from .state import upstream_in_flight
@@ -477,6 +478,8 @@ class Server:
         in :attr:`_background` close after it. nixidae/nixidae#1859."""
         self._server_plugins = Background("Server plugins")
         """The plugins of :attr:`server_plugins`: the outermost group, as one that does not end must hold up nothing."""
+        self._root_sets: Mapping[str, RootSet] = {}
+        """The GC roots of each plugin that names some, by the plugin's name."""
         self._running: contextlib.AbstractAsyncContextManager[Server] | None = None
         self._store_hosts: dict[StoreId, _StoreHost] = {}
         self._start_again: dict[StoreId, anyio.Event] = {}
@@ -1307,6 +1310,7 @@ class Server:
         last_full = time.monotonic()
         idle_at: tuple[int, ...] | None = None
         recent_until = 0.0
+        said_waits = -math.inf
         # The store opens its database in `start`, after this loop begins, so
         # the first checkpoint retries each poll until it finds the database.
         checkpoint_due = True
@@ -1318,8 +1322,11 @@ class Server:
                 checkpoint_due = not await self._checkpoint_wal()
             # Before the store's state is read: a drive that is refused leaves that state as one that it tried, and a
             # full store does not change, so the next drive would wait for the interval.
-            if self.ctx.local_store.gc_waits_for is not None:
+            if (waits_for := self.ctx.local_store.gc_waits_for) is not None:
                 metrics.GC_TRIGGER_SKIPPED.labels(reason="roots").inc()
+                if time.monotonic() - said_waits >= settings.gc_interval:
+                    said_waits = time.monotonic()
+                    log.warning("gc_waits", waits_for=waits_for)
                 continue
             if await self._over_watermark():
                 collector = Collector(self.ctx)
@@ -1844,6 +1851,13 @@ class Server:
         """Open stores, start tasks, and bind every listener."""
         local_store = self.ctx.local_store
         s = self.settings
+        # From the settings, before anything can collect: a plugin that does not load cannot say that it has roots.
+        self._root_sets = make_root_sets(
+            [(name, spec.gc_roots) for name, spec in named(s.server_plugins) if spec.gc_roots is not None],
+            local_store,
+            # The links belong to the process that took over.
+            writes_links=lambda: not self.draining,
+        )
         if self.ctx.rule_plugin is not None:
             # First: a start that fails for a file has touched nothing.
             try:
@@ -2037,7 +2051,12 @@ class Server:
         if self.ctx.session_builders is not None:
             self._spawn(self.ctx.session_builders.run)
 
-        for plugin in await load_server_plugins(s.server_plugins, self.ctx.key_sources):
+        if isinstance(local_store, EngineStore) and not local_store.engine.gc_elsewhere:
+            names = {roots.name for roots in self._root_sets.values()}
+            await anyio.to_thread.run_sync(tell_others, local_store.layout.state_dir, names)
+        if self._root_sets:
+            self._spawn_singleton(keep_links, tuple(self._root_sets.values()))
+        for plugin in await load_server_plugins(s.server_plugins, self.ctx.key_sources, self._root_sets):
             # Through a drain, so that a removed key still ends its sessions here.
             self._server_plugins.spawn(plugin.keep_running)
 
@@ -2247,6 +2266,9 @@ class Server:
             log.error("server_plugin_does_not_end", waited_seconds=END_TIMEOUT)
         # Then GC, the cold tier and liveness, which read the database and the stores.
         await self._singleton_loops.aclose()
+        # After the last collection, which a path with no link needs.
+        for roots in self._root_sets.values():
+            await roots.let_go()
 
         # Nothing writes the store from here on, and its last sync step needs the database.
         if isinstance(local_store := self.ctx.local_store, EngineStore):

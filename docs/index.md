@@ -96,6 +96,9 @@ design/ranged-downloads
 design/compressed-cache
 design/impure-cache
 design/remembered-store
+design/ssh-key-sources
+design/gc-root-sources
+design/kubernetes-gc-roots
 ```
 
 Designs that no code follows yet.
@@ -106,14 +109,12 @@ Designs that no code follows yet.
 
 design/database-access
 design/build-routes
-design/kubernetes-gc-roots
 design/builder-version
 design/derivation-hash-table
 design/liveness
 design/placement-spans
 design/writer-cache
 design/plugins
-design/ssh-key-sources
 design/rules
 design/build-terms
 design/cache-in-a-bucket

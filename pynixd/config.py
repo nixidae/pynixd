@@ -1005,6 +1005,9 @@ class ServerPluginSpec(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     """Given to the class as they are: the plugin owns their shape. Name the file of a secret here, and not the secret:
     the settings are easy to read."""
+    gc_roots: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    """The plugin names GC roots, and they have this name (``docs/design/gc-root-sources.md``). No collection deletes
+    before the plugin has given them, also when it does not load. It needs a store that pynixd collects."""
 
 
 class RulesSettings(BaseModel):
@@ -3781,8 +3784,8 @@ class PynixdSettings(BaseSettings):
     """
 
     server_plugins: tuple[ServerPluginSpec, ...] = ()
-    """Classes that feed pynixd from outside. Today they can name SSH keys, which the SSH listener admits as untrusted
-    users (``docs/design/ssh-key-sources.md``).
+    """Classes that feed pynixd from outside. They can name SSH keys, which the SSH listener admits as untrusted
+    users (``docs/design/ssh-key-sources.md``), and GC roots (:attr:`ServerPluginSpec.gc_roots`).
 
     A plugin that does not load, or that fails later, is an error in the log, and pynixd works without it.
     """

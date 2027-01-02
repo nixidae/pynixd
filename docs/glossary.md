@@ -100,6 +100,9 @@ A class from outside that feeds the whole server (`ServerPlugin`, `pynixd/server
 ### Key Source
 A server plugin that names SSH keys with a `KeySet` (`pynixd/ssh_key_sources.py`). Each `replace` gives all its keys. They are those of untrusted users, a key file goes before them, and pynixd ends the connections of a key that no source names any more. The design: `docs/design/ssh-key-sources.md`.
 
+### GC Root Source
+A server plugin that names store paths with a `RootSet` (`pynixd/gc_root_sources.py`), and whose setting has `gc_roots`. Each `replace` gives all its roots. No collection deletes before the first one, also when the plugin does not load. pynixd links them under `gcroots/pynixd-plugins`. The design: `docs/design/gc-root-sources.md`.
+
 ### Plugin State
 What a derivation plugin keeps between builds, such as an engine's layer cache (nixidae/nixidae#1946). A `ReclaimingPlugin` lists it in pieces, each with the time a build last used it and its file system. The collector deletes pieces after the store paths in the same pass, by the same rules (`plan_plugin_state`): `gc_max_age` without a target, oldest first under pressure with one. A piece that a build uses stays.
 

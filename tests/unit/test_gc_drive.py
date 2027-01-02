@@ -308,6 +308,9 @@ async def test_a_full_store_that_does_not_change_is_collected_once_its_roots_are
 
         async def _checkpoint_wal(self) -> bool:
             self.polls += 1
+            assert sum(one["event"] == "gc_waits" and one["waits_for"] == "the objects" for one in logs) == min(
+                self.polls - 1, 3
+            )
             if self.polls == 4:
                 local.gc_waits_for = None
             return False
@@ -326,7 +329,7 @@ async def test_a_full_store_that_does_not_change_is_collected_once_its_roots_are
             self.passes.append(reason)
 
     watch = Watch()
-    with pytest.raises(_Polled):
+    with pytest.raises(_Polled), structlog.testing.capture_logs() as logs:
         await Server._gc_tick(cast(Server, watch))
     assert watch.polls == 5
     assert watch.passes == ["scheduled"]

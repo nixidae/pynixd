@@ -65,6 +65,7 @@ Start with these:
 | `pynixd_store_build_memory_available_bytes` | the memory that the builds of each store may still use. `pynixd_store_build_memory_bytes` is the most they may use. Compare it with `pynixd_store_memory_available_bytes`, the free memory of the whole machine: if that is much higher, the limit of the builds' cgroup holds the builds back |
 | `pynixd_gc_last_success_timestamp_seconds` | when the collector last finished |
 | `pynixd_server_plugin_runs` | 0 for a plugin of `server_plugins` that failed or did not load. `pynixd_ssh_source_keys` and `pynixd_ssh_source_replaced_timestamp_seconds` say how many SSH keys it names, and since when |
+| `pynixd_gc_roots_waiting` | 1 for a plugin whose GC roots pynixd does not know yet. No collection deletes meanwhile, so the disk can fill up. `pynixd_gc_roots_paths` and `pynixd_gc_roots_replaced_timestamp_seconds` say how many store paths it names, and since when |
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
 | `pynixd_tracing_spans_dropped_total` | trace spans lost because the collector is slow, down or refuses them |
 | `pynixd_tracing_builder_spans_dropped_total` | the same for the spans of rented machines, with those that a machine dropped and those that pynixd refused |

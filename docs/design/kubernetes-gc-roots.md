@@ -1,8 +1,9 @@
 # GC roots from Kubernetes objects
 
-Status: design, reviewed two times, nixidae/nixidae#1223. Not built. A Kubernetes object of the kind `PynixdGCRoot` names store paths,
+Status: built, nixidae/nixidae#1223. The holds, the links and the wait are those of [GC roots from a plugin](gc-root-sources.md), and this page says
+what a source of Kubernetes objects adds. A Kubernetes object of the kind `PynixdGCRoot` names store paths,
 and pynixd's central in a cluster keeps them and their closures. The maintainer decided the start (2027-01-01), and that the program
-which builds a system writes its root itself. The group, the version and the fields are a proposal.
+which builds a system writes its root itself.
 
 ## Problem
 
@@ -19,7 +20,6 @@ tells pynixd that somebody needs it. A collection deletes it, and the next pod c
 | The refusal of a collection without a permit | `Collector.run`, `GCNotPermittedError` | the pattern of the wait below |
 | Work that central runs beside pynixd | `BuilderManager` in `central_main.py` | the pattern |
 | A cluster-wide watch of an object type | `bundle_controller.py`, `ClusterRole.nixkube-bundles` | the pattern |
-| Holds that a plugin adds (`GcHolds`) | [Plugins](plugins.md), not built | not needed: a link is a root already |
 
 Searched for: root, hold, pin, keep, lease, in the code, the settings, the design pages and the issues.
 
@@ -75,11 +75,10 @@ also gave the output of each build the 900 s that other answers have. That is he
 
 ## Design
 
-**Where.** `pynixd_nixkube/gc_roots.py`, started in `central_main.py` beside `BuilderManager`. pynixd gets one new thing: a collection can be told to
-wait. It learns nothing of this kind.
+**Where.** `pynixd_nixkube/gc_roots.py`, a server plugin that `central_main.py` adds to pynixd's settings. pynixd learns nothing of this kind.
 
-**The links.** `<state>/gcroots/kubernetes/<namespace>/<name>/<hash part>` links to the store path. The hash part and not the whole name: a
-name of 244 characters plus the suffix of the temporary link is over the limit of 255. This tree belongs to this code alone.
+**The links.** `<state>/gcroots/pynixd-plugins/kubernetes/<namespace>/<name>/=<hash part>` links to the store path. The hash part and not the whole name: a
+name of 244 characters plus the suffix of the temporary link is over the limit of 255.
 
 **One pass** reads everything and makes the store equal to it.
 
@@ -93,8 +92,8 @@ name of 244 characters plus the suffix of the temporary link is over the limit o
    changed since gets its status from the next pass.
 
 Each call to the API server has 30 s, and each page of the list. The statuses of objects in namespaces that do not count come last,
-and have 5 s in each pass. An error in step 4 or 5 is logged, and the next pass tries again. It never ends the loop, because the failure
-of a task ends central. A metric has the time of the last complete pass.
+and have 5 s in each pass. An error in step 4 or 5 is logged, and the next pass tries again. It never ends the loop, because pynixd
+starts a plugin that failed again only after a pause. A metric has the time of the last complete pass.
 
 The hold is why step 3 does not wait for the links. A disk with no free byte refuses them, and a collection is what makes space. pynixd's own collections
 respect the memory. `Rooted` needs the link too, as only that survives a restart.
@@ -113,7 +112,7 @@ collection of pynixd deletes before step 3 of the first pass, in each process, a
 - `_gc_tick` skips each poll before it reads the state of the store. A tick that ran and was refused would remember the full disk as a
   state that it tried already, and stay silent until the next scheduled pass.
 - `min-free` does nothing meanwhile, and logs nothing.
-- Central sets the wait on the engine before the server starts, so no client comes first.
+- pynixd sets the wait from its settings before it opens the store, so no client comes first.
 - Each failed pass logs a warning, which says that collections wait. A metric says so too.
 
 | The API server | Then |
@@ -130,7 +129,7 @@ and after the next restart no collection runs. A cluster-wide list has one way t
 names of store paths and no secret.
 
 The kind is installed whenever central is, also with an empty list, and a prune never takes it. Kubernetes deletes all objects of a kind that goes. With an
-empty list central asks nothing, removes the tree of links and starts its collections.
+empty list the plugin asks the API server nothing, removes the links and lets collections start.
 
 A root holds disk space that no collection frees, so the right to write one is a right to fill the disk. A quota on
 `count/pynixdgcroots.nixkube.nixidae.org` bounds the objects, and the schema bounds the paths of each. Each client of central can read the names of the objects, in

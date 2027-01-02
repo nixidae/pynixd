@@ -41,7 +41,7 @@ async def test_no_client_deletes_before_the_roots_are_known(tmp_path: Path, comm
     text.write_text("named by an object that pynixd has not read")
     local = local_store_for(make_test_spec(store_path=root, no_probe=True, gc_allow_execute=True))
     assert isinstance(local, LocalEngineStore)
-    local.engine.gc_waits_for = WAITS_FOR
+    local.engine.gc_waits.add(WAITS_FOR)
     async with Server(stores={StoreId("local"): local}, unix_path=socket, ssh_port=None, http_port=None):
         store = ["--store", f"unix://{socket}?root={root}"]
         _rc, out, _err, _both = await run_subproc([str(NIX_BIN), "store", "add-path", *store, str(text)])
@@ -61,7 +61,7 @@ async def test_no_client_deletes_before_the_roots_are_known(tmp_path: Path, comm
         assert (rc == 0) is not deletes, both
         assert (WAITS_FOR in both) is deletes, both
 
-        local.engine.gc_waits_for = None
+        local.engine.gc_waits.discard(WAITS_FOR)
         rc, _out, _err, both = await run_subproc(words, expected_retcode=None)
         assert rc == 0, both
         # pynixd's own pass keeps a path that a client asked for a short time ago.

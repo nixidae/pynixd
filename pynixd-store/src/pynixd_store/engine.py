@@ -107,9 +107,9 @@ class StoreEngine:
         #: Another process collects this store. This one may not see what its roots name, so it deletes no path and
         #: no root, whoever asks.
         self.gc_elsewhere = gc_elsewhere
-        #: What a collection that deletes waits for, in words for the client; ``None``: nothing. Its owner sets it before
-        #: the store serves, and clears it: roots that come from outside the store are not all known at the start.
-        self.gc_waits_for: str | None = None
+        #: What a collection that deletes waits for, each in words for the client. Who knows roots from outside the store
+        #: adds its own text before the store serves, and discards it once it has given them all.
+        self.gc_waits: set[str] = set()
         #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
         self.content: Content = content if content is not None else DiskContent(layout)
         self.content.attach(self)
@@ -928,6 +928,11 @@ class StoreEngine:
             return errors
         finally:
             await _release_gc_lock(gc_lock)
+
+    @property
+    def gc_waits_for(self) -> str | None:
+        """All of :attr:`gc_waits`, or ``None`` when a collection may delete."""
+        return " and ".join(sorted(self.gc_waits)) or None
 
     async def collect_garbage(
         self, options: collect.GCOptions, *, settings: collect.GCSettings, report: Report

@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import anyio
 import asyncssh
 import pytest
+import structlog
 from pydantic import ValidationError
 
 from pynixd import metrics
 from pynixd.config import PynixdSettings, ServerPluginSpec
+from pynixd.gc_root_sources import RootSet
 from pynixd.server_plugins import LoadedPlugin, ServerHooks, ServerPlugin, load_server_plugins
 from pynixd.ssh_key_sources import KeySources
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
     from pynixd.server_plugins import KeySet
 
@@ -89,12 +92,35 @@ async def test_those_that_do_not_load_leave_the_others() -> None:
             _spec("_Keys"),
         ],
         sources,
+        {},
     )
     assert [one.name for one in loaded] == [f"{MODULE}:_Keys", f"{MODULE}:_Keys#2"]
     first = loaded[0].plugin
     assert isinstance(first, _Keys)
     assert first.options == {"url": "u"}
     assert [one.name for one in sources._sets] == [one.name for one in loaded], "a plugin that failed left its keys"
+
+
+class _Roots(_Keys):
+    def attach(self, hooks: ServerHooks) -> None:
+        hooks.gc_roots()
+
+
+async def test_the_setting_and_the_plugin_agree_on_gc_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys.modules[MODULE], "_Roots", _Roots, raising=False)
+    engine = SimpleNamespace(layout=SimpleNamespace(store_dir=tmp_path, state_dir=tmp_path), gc_waits=set())
+    roots = RootSet(engine, "outside", "p", writes_links=bool)  # type: ignore[arg-type]  # what the constructor reads
+    keys, feeds = f"{MODULE}:_Keys", f"{MODULE}:_Roots"
+    cases: list[tuple[dict[str, RootSet], list[str], list[bool]]] = [
+        ({feeds: roots}, [keys, feeds], []),
+        ({}, [keys], [False]),
+        ({keys: roots, feeds: roots}, [feeds], [True]),
+    ]
+    for given, loads, waits in cases:
+        with structlog.testing.capture_logs() as logs:
+            loaded = await load_server_plugins([_spec("_Keys"), _spec("_Roots")], KeySources(), given)
+        assert [one.name for one in loaded] == loads
+        assert [one["collections_wait"] for one in logs if one["event"] == "server_plugin_not_loaded"] == waits
 
 
 @pytest.mark.parametrize("value", [{"use": "module"}, {"use": ":Keys"}, {"use": "a:b", "unknown": 1}, {}])

@@ -225,6 +225,21 @@ SSH_SOURCE_REPLACED = Gauge(
     "Unix time at which a plugin last gave its complete list of SSH keys",
     ["plugin"],
 )
+GC_ROOTS_WAITING = Gauge(
+    "pynixd_gc_roots_waiting",
+    "1 while no collection deletes, because a plugin has not given its GC roots since pynixd started",
+    ["plugin"],
+)
+GC_ROOTS_PATHS = Gauge(
+    "pynixd_gc_roots_paths",
+    "Store paths that a plugin names as GC roots now",
+    ["plugin"],
+)
+GC_ROOTS_REPLACED = Gauge(
+    "pynixd_gc_roots_replaced_timestamp_seconds",
+    "Unix time at which a plugin last gave its complete list of GC roots",
+    ["plugin"],
+)
 
 # --- Event loop metrics ---
 

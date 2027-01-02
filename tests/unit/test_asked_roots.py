@@ -208,3 +208,11 @@ async def test_a_question_makes_an_answer_the_newest() -> None:
     assert list(asked._at) == ["b", "a"]
     assert asked.held() == {"a", "b"}
     assert list(asked._at) == ["b", "a"]
+
+
+async def test_a_hold_that_nobody_asked_for_ends_with_its_holder() -> None:
+    asked = AskedPaths(hold_seconds=3600)
+    await asked.hold(["a"], "source")
+    assert asked.holds("a")
+    asked.release("source")
+    assert not asked.holds("a")
