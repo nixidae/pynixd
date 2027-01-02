@@ -53,7 +53,10 @@ async def test_its_monitor_asks_for_the_builds_that_run_on_the_host(
                 await anyio.sleep(0.05)
         assert client.monitor is not None
         assert client.monitor.builds_fn is not None
-        sample = await client.monitor.builds_fn(2**30)
+        with anyio.fail_after(60):
+            # The kernel counts memory in batches: a cgroup whose process has just begun can say 0.
+            while not any((sample := await client.monitor.builds_fn(2**30)).held.values()):
+                await anyio.sleep(0.05)
         assert sample.stuck == {}
         assert len(client.read_watch._watches) == (0 if in_vm else 1)
         [running] = client.active_builds.snapshot()
