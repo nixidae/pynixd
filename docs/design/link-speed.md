@@ -112,10 +112,9 @@ A builder without cache.nixos.org gets one price that is too low, and its answer
 
 ## What has no price
 
-- **The fetch.** A machine that must download 4 GB first still looks free for that part, as today. The part is real, but
-  its size is not known. 827 builds on sg1 were sent less than 1 MB and still took more than 10 s for their inputs, 30,884 s in all.
-  63 % of that time overlaps a large send to sg1, so much of it can be a wait and not a download. `fetchMs` and `waitMs`
-  will say. Then the fetch gets a price, or a reason why not.
+- **The fetch**, on purpose. A machine that must download first looks free for that part. 893 of 1,007 builds fetched for
+  less than 2 s, and 15 for more than 30 s. Most of those 15 were builds of 40 minutes, or one burst on a new machine. Only 13 builds
+  had a fetch that was longer than the lead over the next machine, and they lost 16 s together at the most.
 - **The import.** It was hidden in the learned speed. It has a clock now and no price.
 
 Without them the speed to sg1 goes from about 11 to perhaps 15 MB/s, which makes 295 MB there 6 s cheaper.
@@ -135,7 +134,16 @@ Without them the speed to sg1 goes from about 11 to perhaps 15 MB/s, which makes
 
 ## After it runs
 
-After a day on dynhetz: predict each new row's send time from the rows before it, with the old calculation and with the
-new one, and compare both with `sendMs`. Then decide about the fetch.
+Measured on dynhetz, 2026-12-31 17:08 to 2027-01-02 03:00, 1,007 builds with a send and a price:
+
+| sends of 50 MB or more, with the bytes known | builds | predicted | measured | within a factor of 2 |
+| --- | --- | --- | --- | --- |
+| to sg1 | 38 | 1,814 s | 1,939 s | 32 |
+| to a rented machine | 25 | 131 s | 145 s | 22 |
+
+- **A price that is far too high** remains for Chromium's own build: about 6 GB, and 4 to 44 MB are sent, as a cache of the
+  machine holds the rest. It changes no choice, because only the pool can take that build.
+- **The numbers come from the spans** `placement` (`shipMs`) and `attempt` (`send_ms`, `fetch_ms`). The tables hold no decision of
+  this time.
 
 The price of the pull changes in a commit of its own, so that it can be taken back alone: it was 58 of the 154 s of sg1.
