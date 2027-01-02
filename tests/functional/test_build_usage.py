@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import asyncssh
@@ -160,4 +161,9 @@ async def test_a_running_build_is_sampled(tmp_path: Path) -> None:
     cpu = [used for _at, used, _memory in samples]
     assert cpu == sorted(cpu), "CPU time only grows"
     assert isinstance(peak, int)
-    assert all(0 < memory <= peak for _at, _cpu, memory in samples)
+    memory = [held for _at, _cpu, held in samples]
+    assert max(memory) > 0, samples
+    # The kernel counts pages in batches of 64 for each core, and moves `memory.peak` after `memory.current`. A cgroup
+    # whose process has touched nothing yet says 0. Of 838,743 reads, 121 gave 0 and 3 were 256 KiB over the peak.
+    batches = (os.cpu_count() or 1) * 64 * os.sysconf("SC_PAGE_SIZE")
+    assert max(memory) <= peak + batches, (samples, peak)
