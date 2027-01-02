@@ -33,7 +33,8 @@ program, and red is a refusal or an error. A dashed arrow is data that moves.
      list is refused. The default allows everybody, and trusts only root.
    - *On pynixd's own SSH port*, the key decides, and not the user name.
      `ssh_admin_keys` makes a client trusted, and `ssh_user_keys` makes it
-     untrusted. pynixd refuses a key that you did not list. The NixOS module leaves
+     untrusted. So does a plugin in `server_plugins` with a key that neither
+     list has. pynixd refuses each other key. The NixOS module leaves
      this port off.
    - *Through the SSH server of the machine*, pynixd sees a local client with the
      name of the login user. This needs the mode `replace`, and a user other than

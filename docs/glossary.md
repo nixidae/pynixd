@@ -94,6 +94,12 @@ Where the sandbox helper of a local build runs: `HostSite` on the host's kernel,
 ### Derivation Plugin
 Deployment code that owns one system feature and changes how pynixd's sandbox builds a derivation that requires it (`pynixd_store/builder/plugin.py`, nixidae/nixidae#1918). It can refuse the build, give the sandbox the network or drop the syscall filter (`SandboxShape`), and add binds and variables for the length of the build (`prepare`). The derivation does not change, so a store without the plugin refuses it as a missing system feature. The store's `derivation_plugins` setting loads them; one plugin owns a feature. A build has one of them, and any number of the kind **`extra`** beside it (`builder/extra.py`), which only adds directories and variables from the settings and has the feature `extra-NAME`.
 
+### Server Plugin
+A class from outside that feeds the whole server (`ServerPlugin`, `pynixd/server_plugins.py`, nixidae/nixidae#2509), which the setting `server_plugins` names. It gets `ServerHooks` at the start, and takes the hooks that it feeds. pynixd runs its `run` again when it ends, and works without it when it does not load. It has nothing to do with a derivation plugin.
+
+### Key Source
+A server plugin that names SSH keys with a `KeySet` (`pynixd/ssh_key_sources.py`). Each `replace` gives all its keys. They are those of untrusted users, a key file goes before them, and pynixd ends the connections of a key that no source names any more. The design: `docs/design/ssh-key-sources.md`.
+
 ### Plugin State
 What a derivation plugin keeps between builds, such as an engine's layer cache (nixidae/nixidae#1946). A `ReclaimingPlugin` lists it in pieces, each with the time a build last used it and its file system. The collector deletes pieces after the store paths in the same pass, by the same rules (`plan_plugin_state`): `gc_max_age` without a target, oldest first under pressure with one. A piece that a build uses stays.
 

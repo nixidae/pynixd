@@ -12,7 +12,7 @@ pynixd takes Nix's two roles, and Nix's meaning of them:
 | a user in `trusted-users` of `nix.conf`, on the Unix socket | trusted |
 | a key in `ssh_admin_keys`, over SSH | trusted |
 | the controller that a [reverse builder](guides/reverse-builder.md) dials | trusted by that builder |
-| every other user in `allowed-users`, and a key in `ssh_user_keys` | not trusted |
+| every other user in `allowed-users`, a key in `ssh_user_keys`, and a key that a plugin names | not trusted |
 | a build that talks to pynixd from inside its sandbox (`recursive-nix`) | not trusted |
 
 **A trusted client can become root.** That is Nix's own rule, and its manual says so for `trusted-users`. A trusted client can turn

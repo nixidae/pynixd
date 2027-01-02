@@ -19,6 +19,7 @@ from .exceptions import BackendError, InfrastructureError, NoDaemonError, StoreC
 from .gc_activity import GCActivity
 from .session_options import DaemonHeader
 from .sessions import ClientSessions
+from .ssh_key_sources import KeySources
 from .tracing import NO_TRACING, Tracing
 from .trust import TrustPolicy
 
@@ -154,6 +155,8 @@ class PynixdContext:
     """The event loop's stalls, for ``pynixd state``; :class:`Server` sets it."""
     grants: Grants = field(default_factory=Grants)
     """The SSH keys of central's build pods, each granted one derivation (nixidae/nixidae#1560, spike)."""
+    key_sources: KeySources = field(default_factory=KeySources)
+    """The SSH keys that plugins name (:attr:`server_plugins`)."""
     output_locations: dict[str, StoreId] = field(default_factory=OutputLocations)
     """The backend that built each output pynixd pulled.
 

@@ -44,6 +44,13 @@ The options in front of a key apply as in `sshd`:
 - With any other option, pynixd refuses the key and logs the reason. The other keys of
   the file still work.
 
+A program can give pynixd more keys, which are never trusted: a class that `server_plugins`
+names gets them from a service that knows your people.
+[The page about the design](../design/ssh-key-sources.md) has the interface. A key in one of
+the two lists gets what its line says, also when a plugin names it too. So a line with an
+`expiry-time` in the past bans a key from new logins. pynixd works without a plugin that fails, and
+`server_plugin_failed` or `server_plugin_not_loaded` in the log says why.
+
 ## Connect
 
 Get the host key of the server, over a way that you trust:
@@ -89,4 +96,5 @@ $ journalctl --unit pynixd --grep 'ssh_too_many_keys|ssh_startups_full'
 
 With neither event, look at [the keys](#who-may-connect). At `log_level = "INFO"`, the event
 `ssh_key_auth` names each key that a client offers, and its `role` is empty when pynixd does
-not take the key.
+not take the key. `labels` is there for a key from a plugin. When a plugin stops naming a
+key, `ssh_sessions_ended` counts the connections that pynixd closed for it.

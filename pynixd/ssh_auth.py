@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 import asyncssh
 import structlog
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -34,6 +35,15 @@ _NOTHING_TO_LIMIT: Final = frozenset(
     }
 )
 """Options about what a pynixd session never has, or that take a limit away: no effect here."""
+
+
+MIN_RSA_BITS: Final = 2048
+MAX_LINE: Final = 16 * 1024
+"""Characters of a key that a source names."""
+MAX_LABEL: Final = 200
+"""Characters of a label that pynixd keeps: each login of its key logs it."""
+CERTIFICATE: Final = "-cert-v"
+"""In the type of every OpenSSH certificate."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +80,66 @@ def listed_key(text: str, key: asyncssh.SSHKey, peer: str, path: Path) -> Listed
             continue
         return ListedKey(command=cast("str | None", options.get("command")))
     return None
+
+
+def names_key(text: str, key: asyncssh.SSHKey) -> bool:
+    """Whether a line of *text*, an ``authorized_keys`` file, holds *key*, also one that refuses it or does not parse."""
+    encoded = key.export_public_key().split()[1].decode()
+    return any(encoded in line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+@dataclass(frozen=True, slots=True)
+class SourceKeys:
+    """The keys of one list of a plugin (:mod:`pynixd.ssh_key_sources`)."""
+
+    keys: Mapping[bytes, tuple[str, ...]]
+    """The labels of each key, by its public part."""
+    left_out: tuple[str, ...]
+    """The label of each entry that is no good key, and why."""
+
+
+def read_source_keys(entries: Iterable[tuple[str, str]]) -> SourceKeys:
+    """Read *entries*, each ``"type base64"`` and a label.
+
+    One bad entry leaves the others, whatever is wrong with it. One person can often write one entry, and a list that
+    fails keeps the keys that somebody removed.
+    """
+    keys: dict[bytes, tuple[str, ...]] = {}
+    left_out: list[str] = []
+    for number, entry in enumerate(entries):
+        label = f"entry {number}"
+        try:
+            line, label = _texts(entry)
+            public_data = _source_key(line).public_data
+        except BaseException as error:  # noqa: BLE001 -- cryptography is Rust, whose panics are no `Exception`. No cancellation reaches this thread
+            left_out.append(f"{label}: {error}")
+            continue
+        labels = keys.get(public_data, ())
+        keys[public_data] = labels if label in labels else (*labels, label)
+    return SourceKeys(keys, tuple(left_out))
+
+
+def _texts(entry: object) -> tuple[str, str]:
+    """The key and the label, cut, of what a plugin gave: nothing checks its types before."""
+    match entry:
+        case (str(line), str(label)):
+            return line, label[:MAX_LABEL]
+        case _:
+            raise ValueError("not a pair of two texts")
+
+
+def _source_key(line: str) -> asyncssh.SSHKey:
+    if len(line) > MAX_LINE:
+        raise ValueError(f"longer than {MAX_LINE} characters")
+    if len(fields := line.split()) != 2:
+        raise ValueError("not a type and a base64 text alone")
+    if CERTIFICATE in fields[0]:
+        raise ValueError("a certificate")
+    key = asyncssh.import_public_key(" ".join(fields))
+    # asyncssh's own limit, `RequiredRSASize`, is 0.
+    if isinstance(key.pyca_key, RSAPublicKey) and key.pyca_key.key_size < MIN_RSA_BITS:
+        raise ValueError(f"RSA below {MIN_RSA_BITS} bits")
+    return key
 
 
 def write_private_key(path: Path, key: asyncssh.SSHKey) -> None:

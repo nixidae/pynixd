@@ -76,6 +76,7 @@ from .rule_plugin import rule_plugin
 from .scheduler import Scheduler
 from .serde.auth import Role
 from .serde.protocol import PynixdGCAction
+from .server_plugins import END_TIMEOUT, load_server_plugins
 from .session_builders import SessionBuilders
 from .signer import Signer
 from .state import upstream_in_flight
@@ -474,6 +475,8 @@ class Server:
         self._singleton_loops = Background("Server singletons")
         """The singleton loops' own group: :meth:`close` ends them before the database, which they read; the store hosts
         in :attr:`_background` close after it. nixidae/nixidae#1859."""
+        self._server_plugins = Background("Server plugins")
+        """The plugins of :attr:`server_plugins`: the outermost group, as one that does not end must hold up nothing."""
         self._running: contextlib.AbstractAsyncContextManager[Server] | None = None
         self._store_hosts: dict[StoreId, _StoreHost] = {}
         self._start_again: dict[StoreId, anyio.Event] = {}
@@ -1803,7 +1806,7 @@ class Server:
     @contextlib.asynccontextmanager
     async def _run(self) -> AsyncIterator[Server]:
         """The server's lifetime: its background loops live in this task group."""
-        async with self._background.running(), self._singleton_loops.running():
+        async with self._server_plugins.running(), self._background.running(), self._singleton_loops.running():
             try:
                 await self.start()
                 yield self
@@ -2034,6 +2037,10 @@ class Server:
         if self.ctx.session_builders is not None:
             self._spawn(self.ctx.session_builders.run)
 
+        for plugin in await load_server_plugins(s.server_plugins, self.ctx.key_sources):
+            # Through a drain, so that a removed key still ends its sessions here.
+            self._server_plugins.spawn(plugin.keep_running)
+
         if s.ssh_port is not None:
             ssh_key = _optional.ssh_server.load_host_key(s.ssh_host_key)
             acceptors = [
@@ -2233,6 +2240,11 @@ class Server:
         # The builds first: one that unwinds may still read its store or write its record.
         if self.ctx.scheduler:
             await self.ctx.scheduler.close()
+        with anyio.move_on_after(END_TIMEOUT) as waited:
+            await self._server_plugins.aclose()
+        if waited.cancelled_caught:
+            # The process stays until it ends, but the database closes and the lease goes to the next pynixd.
+            log.error("server_plugin_does_not_end", waited_seconds=END_TIMEOUT)
         # Then GC, the cold tier and liveness, which read the database and the stores.
         await self._singleton_loops.aclose()
 

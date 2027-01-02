@@ -208,6 +208,24 @@ STORE_HEALTHY = Gauge(
     ["store_id"],
 )
 
+# --- Server plugins ---
+
+SERVER_PLUGIN_RUNS = Gauge(
+    "pynixd_server_plugin_runs",
+    "Whether a plugin of server_plugins runs (1), or failed and waits or did not load (0)",
+    ["plugin"],
+)
+SSH_SOURCE_KEYS = Gauge(
+    "pynixd_ssh_source_keys",
+    "SSH keys that a plugin names now",
+    ["plugin"],
+)
+SSH_SOURCE_REPLACED = Gauge(
+    "pynixd_ssh_source_replaced_timestamp_seconds",
+    "Unix time at which a plugin last gave its complete list of SSH keys",
+    ["plugin"],
+)
+
 # --- Event loop metrics ---
 
 # How long the loop goes between running ready callbacks. Everything pynixd

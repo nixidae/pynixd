@@ -995,6 +995,18 @@ class RulePluginSpec(BaseModel):
     any unknown setting is."""
 
 
+class ServerPluginSpec(BaseModel):
+    """A plugin of the whole server (:mod:`pynixd.server_plugins`). It runs in pynixd's process, with all its rights."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    use: str = Field(pattern=r"^[^:\s]+:[^:\s]+$")
+    """``module:Class``, a :class:`~pynixd.server_plugins.ServerPlugin` on pynixd's path."""
+    options: dict[str, Any] = Field(default_factory=dict)
+    """Given to the class as they are: the plugin owns their shape. Name the file of a secret here, and not the secret:
+    the settings are easy to read."""
+
+
 class RulesSettings(BaseModel):
     """Rules: functions that decide about single builds (``docs/guides/build-routes.md``)."""
 
@@ -3766,6 +3778,13 @@ class PynixdSettings(BaseSettings):
     :attr:`log_level` lets through. *event* is a dictionary, with the name of the event in ``event``. Return the
     dictionary to keep the event, or ``None`` to drop it. The file runs in pynixd's process, so pynixd leaves it out when
     another user than root, or the one that pynixd runs as, can change it or put it in place, and logs a warning.
+    """
+
+    server_plugins: tuple[ServerPluginSpec, ...] = ()
+    """Classes that feed pynixd from outside. Today they can name SSH keys, which the SSH listener admits as untrusted
+    users (``docs/design/ssh-key-sources.md``).
+
+    A plugin that does not load, or that fails later, is an error in the log, and pynixd works without it.
     """
 
     # Logging (the log-level threshold; filtering is handled by plugins)

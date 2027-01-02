@@ -26,7 +26,8 @@ from .hangup import ssh_hangup
 from .proxy import DaemonProxy
 from .serde.auth import Role
 from .sftp_server import PSIMonitorSFTPServer
-from .ssh_auth import listed_key, write_private_key
+from .ssh_auth import listed_key, names_key, write_private_key
+from .ssh_key_sources import NAMED_IN_LOG, KeySources
 from .ssh_startups import Startups, StartupSlot, peer_address
 from .trust import warning_text
 from .wire import SSHNixReader, SSHNixWriter
@@ -60,6 +61,8 @@ class Login:
     role: Role
     command: str | None = None
     """The forced command of the key's line. The client's own does not run, as with ``sshd``."""
+    labels: tuple[str, ...] | None = None
+    """What the sources call the key that they admitted; ``None`` for a key of a file, or of a build pod."""
 
 
 class SSHKeyring:
@@ -75,6 +78,9 @@ class SSHKeyring:
     that pynixd cannot apply admits nobody. The SFTP subsystem reads monitoring files only, so a forced
     command leaves it. nixidae/security#94.
 
+    A key that no file names may come from a plugin's *sources*, as :attr:`Role.USER` whatever the username. A file goes
+    first, also where its line refuses the key: the configuration's limit stays (``docs/design/ssh-key-sources.md``).
+
     The files are read at each authentication, so an edit applies to the
     next connection with no watcher and no restart. They are a few lines
     each, and a client authenticates once per connection.
@@ -86,33 +92,44 @@ class SSHKeyring:
         admin_keys: list[Path],
         admin_users: set[str] | None = None,
         grants: Grants | None = None,
+        sources: KeySources | None = None,
     ) -> None:
         self._files = [(Role.ADMIN, path) for path in admin_keys] + [(Role.USER, path) for path in user_keys]
         self._admin_users = admin_users or set()
         self._grants = grants or Grants()
+        self.sources = KeySources() if sources is None else sources
 
     def grant_of(self, key: asyncssh.SSHKey) -> BuildGrant | None:
         return self._grants.of(key.export_public_key().decode())
 
     async def login_of(self, key: asyncssh.SSHKey, peer: str, username: str) -> Login | None:
+        """Nothing waits after the look into the sources, so that the caller can note the connection in the same step."""
         if self.grant_of(key) is not None:
             return Login(Role.USER)
-        login = await anyio.to_thread.run_sync(self._listed, key, peer)
+        login, named = await anyio.to_thread.run_sync(self._listed, key, peer)
+        if not named:
+            labels = self.sources.labels_of(key.public_data)
+            return None if labels is None else Login(Role.USER, labels=labels)
         if login is not None and login.role == Role.USER and username in self._admin_users:
             log.warning("ssh_admin_users_deprecated", username=username, fix="list the key in ssh_admin_keys")
             return replace(login, role=Role.ADMIN)
         return login
 
-    def _listed(self, key: asyncssh.SSHKey, peer: str) -> Login | None:
-        """Blocking: it reads the files, and asyncssh compiles type hints as it matches a key."""
+    def _listed(self, key: asyncssh.SSHKey, peer: str) -> tuple[Login | None, bool]:
+        """What the files give *key*, and whether one names it, also in a line that refuses it.
+
+        Blocking: it reads the files, and asyncssh compiles type hints as it matches a key.
+        """
+        named = False
         for role, path in self._files:
             try:
                 text = path.read_text()
             except FileNotFoundError:
                 continue
             if (listed := listed_key(text, key, peer, path)) is not None:
-                return Login(role, listed.command)
-        return None
+                return Login(role, listed.command), True
+            named = named or names_key(text, key)
+        return None, named
 
 
 class _NixSSHServer(asyncssh.SSHServer):
@@ -142,6 +159,9 @@ class _NixSSHServer(asyncssh.SSHServer):
 
     def connection_lost(self, exc: Exception | None) -> None:
         self._slot.release()
+        if self._conn is not None:
+            self._keyring.sources.forget(self._conn)
+            self._conn = None
 
     def password_auth_supported(self) -> bool:
         return False
@@ -155,11 +175,20 @@ class _NixSSHServer(asyncssh.SSHServer):
             return False
         peer = peer_address(conn.get_extra_info("peername"))
         login = await self._keyring.login_of(key, peer, username)
+        # No wait from here to the end: a source that removes the key before it is asked first, or ends this connection.
+        # A client may ask for one key and log in with another, so each answer writes the note again.
+        sources = self._keyring.sources
+        if login is None or login.labels is None or self._conn is None:
+            sources.forget(conn)
+        else:
+            sources.note(conn, key.public_data)
+        labels = None if login is None else login.labels
         log.info(
             "ssh_key_auth",
             username=username,
             key_fingerprint=key.get_fingerprint(),
             role=None if login is None else login.role.name,
+            **({} if labels is None else {"labels": labels[:NAMED_IN_LOG], "label_count": len(labels)}),
         )
         if login is None:
             self._refused += 1
@@ -229,12 +258,12 @@ async def start_ssh_server(
     Returns:
         The asyncssh acceptor instance.
     """
-    keyring = SSHKeyring(user_keys or [], admin_keys or [], admin_users, ctx.grants)
+    keyring = SSHKeyring(user_keys or [], admin_keys or [], admin_users, ctx.grants, ctx.key_sources)
     # One count per listening socket: an IPv4 and an IPv6 socket admit up to twice the limit.
     startups = Startups(max_startups)
     if admin_users:
         log.warning("ssh_admin_users_deprecated", admin_users=sorted(admin_users), fix="use ssh_admin_keys")
-    if not user_keys and not admin_keys:
+    if not user_keys and not admin_keys and not ctx.key_sources:
         log.warning("ssh_no_client_keys", reason="the SSH listener admits nobody")
 
     if host_key is None:

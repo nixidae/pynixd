@@ -1,6 +1,6 @@
 # SSH keys from a plugin
 
-Status: reviewed, not built. nixidae/nixidae#2509. The maintainer decided (2027-01-02) that pynixd gets a hook for a source of SSH keys, and that the first
+Status: built. nixidae/nixidae#2509. The maintainer decided (2027-01-02) that pynixd gets a hook for a source of SSH keys, and that the first
 source is a plugin outside of this repository. GC roots from Kubernetes objects ([Kubernetes GC roots](kubernetes-gc-roots.md)) move to a hook
 of their own after it.
 
@@ -18,7 +18,7 @@ service that already stores and checks people's keys shall say which ones count.
 | Limits on logins | `Startups`, `login_timeout`, `MAX_KEYS_REFUSED` | as they are |
 | The class and the hooks of a plugin | [Plugins](plugins.md), not built | the smallest part: below |
 | `module:callable` from a setting | `find_callable` in `pynixd/plugins.py` | yes |
-| Loops that live through a drain | `Server._singleton_loops`, as `housekeeping` uses it | yes |
+| A group of loops, which a drain leaves alone | `Background` in `pynixd_store/background.py` | yes, one for the plugins alone: the close does not wait for it without an end |
 
 Searched for: key source, keyring, authorized, revoke, disconnect, session registry, in the code, the design pages and the issues. Nothing ends the SSH
 sessions of one key today.
@@ -32,12 +32,14 @@ class ServerPlugin(ABC):
     async def run(self) -> None: ...  # its one long task
 
 
-class ServerHooks:
+class ServerHooks:  # all three from pynixd.server_plugins
     def ssh_keys(self) -> KeySet: ...
 
 
 class KeySet:
-    async def replace(self, keys: Iterable[tuple[str, str]]) -> None: ...  # all keys that count now: "type base64", label
+    async def replace(
+        self, keys: Iterable[tuple[str, str]]
+    ) -> None: ...  # all keys that count now: "type base64", label
 ```
 
 ```toml
@@ -61,6 +63,7 @@ source.
 | the setting has another shape | pynixd does not start, as for each other setting |
 | the import, the constructor or `attach` | an error in the log and a metric. pynixd goes on without the plugin, and forgets a `KeySet` that it took |
 | `run` raises, or returns | the same, and `run` starts again after a pause that doubles up to a minute. Its last list stays |
+| `run` does not end at the close | pynixd waits 5 seconds, and then closes the database and gives the lease back. The process stays until the plugin ends, or the service manager kills it |
 
 This is not `required = true` of [Plugins](plugins.md), nor a store's `derivation_plugins`, which stop the start. nixkube's image has an older environment to start
 from when nothing else can serve the new one. It has no plugin from outside, and must start.
@@ -72,7 +75,7 @@ A plugin runs in pynixd's process and has all its rights. The rules below protec
 - **Always `Role.USER`.** The hook has no role and no option. The deprecated `admin_users` does not raise such a key: a user name is no proof.
 - **The files come first.** A key that a file lists gets what the file says, also when its line refuses it: `from=`, an `expiry-time` in the past, or a line that does
   not parse. Listed means that a line which is no comment contains the key's base64. So a limit that the configuration sets stays. And a line with an `expiry-time` in the past
-  bans a key that a source still names. A line that admits wins over another one that refuses, as today.
+  bans a key that a source still names, from new logins: a file ends no session. A line that admits wins over another one that refuses, as today.
 - **A build pod's grant comes before both**, as today. It only narrows.
 - **`replace` ends sessions.** pynixd aborts each connection that logged in by a source with a key that no source names any more. It ends every channel, SFTP too. Builds
   of that client end as when a client leaves. A connection that logged in by a file is not touched.
@@ -86,9 +89,10 @@ A plugin runs in pynixd's process and has all its rights. The rules below protec
 
 **What `replace` checks.** It parses in a thread, and swaps the list in one step.
 
-- A line that is no key, a certificate, more than type and base64, or RSA below 2048 bits is left out, with a warning. To refuse the whole list would keep removed keys.
+- An entry that is no pair of texts, no key, a certificate, more than type and base64, longer than 16 KiB, or RSA below 2048 bits is left out, with a warning. To refuse the
+  whole list would keep removed keys, and one person can often write one entry.
 - One key two times is one key with two labels. Two keys are the same when their public parts are.
-- More than 10,000 keys, or a line above 16 KiB: an error, and the list before stays.
+- More than 10,000 entries: an error, and the list before stays. So the service limits how many keys one person has. A label is cut to 200 characters.
 - An empty list is good, and ends each session of that source. So a plugin passes on only an answer that is complete.
 - `ssh_key_auth` in the log names the first three labels and their number. A label decides nothing.
 
@@ -101,8 +105,10 @@ A plugin runs in pynixd's process and has all its rights. The rules below protec
 
 ## nixkube
 
-- `nixkube.pynixd.pythonPackages = ps: [ ... ]` adds packages to the environment of central. It is a function, as central has one environment for each system. Not `PYTHONPATH`:
-  each process that pynixd starts would inherit it.
+- `nixkube.pynixd.pythonProjects = [ ./plugin ]` adds Python projects to the environment of central. Each is a directory with a `pyproject.toml`, and nixkube builds
+  it in central's own set of packages, for each system. So it cannot bring a second pydantic, and a name that the set has is an error. Not `PYTHONPATH`: each process that pynixd starts would inherit it.
+- The image of nixkube has an environment of its own, without these projects, and it can be older. A pynixd from before this hook refuses the setting
+  `server_plugins`. So update nixkube first, and add a plugin after it.
 - `server_plugins` goes into `nixkube.pynixd.controller.settings`. The check of the settings at build time sees their shape only.
 - **The credential is a path in `options`.** nixkube writes the settings into an annotation of the pod, which each account that may read pods can read. A Secret comes in by
   `extraVolumes`. The plugin reads the file at each question, so a new one needs no restart.
@@ -123,7 +129,7 @@ A plugin runs in pynixd's process and has all its rights. The rules below protec
 | Unit, `replace` | bad keys beside a good one, one key two times, too many, too long, empty, a failed call keeps the list |
 | Functional, real SSH | a new key logs in. After its removal new logins fail, and an open session, an idle connection, an SFTP one and a build end; another key goes on. One key in two sources ends with the last. Removal between question and signature. Question for A and login with B. Two listening sockets. Removal during a drain |
 | Functional, loading | an import, a constructor and an `attach` that fail: pynixd serves. `run` that raises and that returns starts again and keeps the list. A source that never answers: a file's key logs in at once |
-| nixkube | a package from outside is in central's environment, its plugin runs, and the manifest and the log hold no credential |
+| nixkube | a package from outside is in central's environment, and the plugin of the guide runs there against a server |
 | Planted faults | a role from outside, no end of sessions, an empty set after a failed call, a wait between look and note, a note that stays |
 
 ## Later: GC roots

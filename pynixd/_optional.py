@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         reapi_runner as reapi_runner,
         reverse_client as reverse_client,
         reverse_server as reverse_server,
+        ssh_auth as ssh_auth,
         ssh_server as ssh_server,
         tracing_otel as tracing_otel,
     )
@@ -50,6 +51,7 @@ MODULES = frozenset(
         "reapi_runner",
         "reverse_client",
         "reverse_server",
+        "ssh_auth",
         "ssh_server",
         "tracing_otel",
     }
