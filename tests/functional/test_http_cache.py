@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -19,8 +20,6 @@ from tests.conftest import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pynixd import Server
 
 log = structlog.get_logger(__name__)
@@ -121,6 +120,34 @@ async def test_cache_as_substituter(pynixd_server: Server, tmp_path: Path) -> No
     ]
     rc, _stdout, stderr, _ = await run_subproc(cmd)
     assert rc == 0, f"path check failed:\n{stderr}"
+
+
+async def test_nix_reads_the_packed_address(pynixd_server: Server, tmp_path: Path) -> None:
+    """Nix takes a path from ``/zstd``, whose narinfo has no ``FileHash`` and no ``FileSize``, into a store of its own."""
+    tree = tmp_path / "packed"
+    (tree / "directory").mkdir(parents=True)
+    (tree / "large").write_bytes(b"compresses well " * 300_000)
+    (tree / "empty").touch()
+    (tree / "directory" / "link").symlink_to("../large")
+    _rc, out, _err, _ = await run_subproc(
+        [str(CLIENT_BIN), "store", "add-path", "--store", server_uri(pynixd_server), str(tree)]
+    )
+    path = StorePath(out.strip())
+    base_url = f"http://{SESSION_HTTP_USER}:{SESSION_HTTP_PASS}@127.0.0.1:{pynixd_server.http_bound_port}/zstd"
+    store = STORE_PREFIX / "http-packed-functional"
+    rmtree_robust(store)
+
+    copy = [str(CLIENT_BIN), "copy", "--no-check-sigs", "--from", base_url, "--to", str(store), str(path)]
+    rc, _out, stderr, _ = await run_subproc(copy)
+    assert rc == 0, f"the copy failed:\n{stderr}"
+    copied = store / str(path).removeprefix("/")
+    assert (copied / "large").read_bytes() == b"compresses well " * 300_000
+    assert (copied / "empty").read_bytes() == b""
+    assert (copied / "directory" / "link").readlink() == Path("../large")
+    rc, _out, stderr, _ = await run_subproc(
+        [str(CLIENT_BIN), "store", "verify", "--no-trust", "--store", str(store), str(path)]
+    )
+    assert rc == 0, f"the copied path is not the one that was sent:\n{stderr}"
 
 
 async def test_cache_not_found(pynixd_server: Server) -> None:

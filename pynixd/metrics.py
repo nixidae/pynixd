@@ -956,7 +956,7 @@ HTTP_REQUEST_DURATION = Histogram(
 
 HTTP_NAR_BYTES_SENT = Counter(
     "pynixd_http_nar_bytes_sent_total",
-    "NAR bytes written to binary cache clients",
+    "Bytes of NARs written to binary cache clients: the compressed ones under /zstd",
 )
 
 HTTP_NAR_BYTES_RECEIVED = Counter(

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
+import zstandard
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -28,6 +29,8 @@ from pynixd.substitution_queue import SubstitutionQueryResult, SubstitutionQueue
 from pynixd_store.store_path import StorePath
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from pynixd.context import PynixdContext
 
 _HASH = "a" * 32
@@ -441,3 +444,38 @@ async def test_upstream_race_disabled_keeps_misses_404() -> None:
     async with _nar_client(server) as client:
         assert (await client.get(f"/nar/{_HASH}.nar")).status == 404
     assert calls == 0
+
+
+async def test_an_upstream_nar_comes_packed_under_zstd() -> None:
+    """The upstream's file is unpacked and packed again, and its narinfo says so."""
+    raw = b"nix-archive-1 widget " * 200_000
+    store = _store("cache-a", "https://a.example/")
+
+    async def hit(hash_part: str) -> tuple[str, Any] | None:
+        return _fetched(_NARINFO.replace("NarSize: 456", f"NarSize: {len(raw)}"))
+
+    async def stream(narinfo: Any) -> AsyncGenerator[bytes]:
+        for start in range(0, len(raw), 65536):
+            yield raw[start : start + 65536]
+
+    store.fetch_narinfo = hit  # type: ignore[method-assign]
+    store.stream_nar = stream  # type: ignore[method-assign]
+    queue = _queue(store)
+    server = PynixdHttpServer(
+        SimpleNamespace(release_holds=lambda holder: None),  # type: ignore[arg-type]
+        substitution_queue=queue,
+    )
+
+    async def nowhere(hash_part: str) -> None:
+        return None
+
+    server.resolve_path = nowhere  # type: ignore[method-assign]
+    async with queue.running(), TestClient(TestServer(server.app)) as client:
+        plain = (await (await client.get(f"/{_HASH}.narinfo")).text()).splitlines()
+        packed = (await (await client.get(f"/zstd/{_HASH}.narinfo")).text()).splitlines()
+        assert packed == [*plain[:-2], f"URL: nar/{_HASH}.nar.zst", "Compression: zstd"]
+        response = await client.get(f"/zstd/nar/{_HASH}.nar.zst")
+        assert response.status == 200
+        body = await response.read()
+    assert len(body) < len(raw) / 100
+    assert zstandard.ZstdDecompressor().decompressobj().decompress(body) == raw

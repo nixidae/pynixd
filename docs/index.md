@@ -93,6 +93,7 @@ design/deferred-inputs
 design/deferred-outputs
 design/fixed-input-fetch
 design/ranged-downloads
+design/compressed-cache
 design/impure-cache
 design/remembered-store
 ```

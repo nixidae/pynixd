@@ -2132,6 +2132,7 @@ class Server:
                 upstream_race=s.http_upstream_race,
                 idle_timeout=s.http_idle_timeout,
             )
+            self.worker_thread_use.watch("nar", cache.pack_slots)
             if s.http_port is not None:
                 await self._stop_standby_probes()
                 runner, port = await cache.start(

@@ -191,7 +191,7 @@ mounted. Mount it, and restart pynixd: it then does the check.
 | The check at the start | `pynixd/store/engine_store.py` | `EngineStore._start_sync` |
 | Read the path info | `pynixd/store/engine_store.py` | `EngineStore.own_query_path_info` |
 | Read the files | `pynixd/handlers/nar_from_path.py` | `NarFromPathHandler` |
-| Read over HTTP | `pynixd/http_server.py` | `PynixdHttpServer.handle_narinfo`, `PynixdHttpServer.handle_nar` |
+| Read over HTTP | `pynixd/http_server.py` | `PynixdHttpServer.handle_narinfo`, `PynixdHttpServer.handle_nar`. Under `/zstd` [compressed](../design/compressed-cache.md) |
 | The outputs that a builder still has | `pynixd/context.py` | `PynixdContext.output_locations` |
 | Delete | `pynixd-store/src/pynixd_store/collector.py` | `Collection` |
 | Keep what a client was told of | `pynixd-store/src/pynixd_store/asked.py` | `AskedPaths` |

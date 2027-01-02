@@ -2,7 +2,7 @@
 
 Provides:
 
-- Nix binary cache protocol (narinfo, NAR streaming, uploads)
+- Nix binary cache protocol (narinfo, NAR streaming, uploads), and under ``/zstd`` the same paths compressed
 - Prometheus metrics endpoint (/metrics)
 - Kubernetes health check endpoint (/healthz)
 
@@ -16,8 +16,10 @@ import base64
 import binascii
 import bz2
 import contextlib
+import functools
 import gzip
 import lzma
+import os
 import re
 import socket
 import ssl
@@ -25,7 +27,7 @@ import tempfile
 import time
 from http import HTTPStatus
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import brotli
@@ -44,13 +46,14 @@ from pynixd_store.source import Pieces, on_a_thread
 from pynixd_store.store_path import StorePath
 
 from . import metrics
-from .exceptions import UpstreamsUnanswered
+from .exceptions import CacheFault, UpstreamsUnanswered
 from .store.abilities import NarHashIndex
 from .store.base import for_client
 from .store.engine_store import write_router
+from .store.s3_upload import EXTENSION, compressor
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Generator, Hashable, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Hashable, Sequence
     from typing import Any
 
     from .health import HealthReport
@@ -105,6 +108,70 @@ A request names one, and it reaches the store's lookup and each upstream's URL, 
 NARINFO_MAX_SIZE = 16 * 1024**2
 """The largest ``.narinfo`` an upload may send. A reference takes about 60 bytes, so this holds over
 250,000; the application's own limit, 1 TiB, is for NARs."""
+
+
+PACKED: Final = "/zstd"
+"""The cache's second address, where each NAR is compressed as it is sent (``docs/design/compressed-cache.md``)."""
+
+_PIECE: Final = 1024**2
+"""The least that one call of the compressor gets: 3 ms of work, so the hop to a thread costs nothing beside it."""
+
+
+def _pack_slots() -> int:
+    """The downloads that compress at one moment. Four give about 1.2 GiB/s of raw NAR, and builds want the other cores."""
+    return max(1, min(4, (os.process_cpu_count() or 1) // 2))
+
+
+def _packed_narinfo(narinfo: str) -> str:
+    """*narinfo*, which describes a raw NAR, for the same path under :data:`PACKED`.
+
+    With no ``FileHash`` and no ``FileSize``: nobody knows them before the NAR is sent, and Nix checks the NAR's own hash.
+    """
+    lines = []
+    for line in narinfo.splitlines():
+        if line.startswith("URL: "):
+            lines.append(line + EXTENSION["zstd"])
+        elif line.startswith("Compression: "):
+            lines.append("Compression: zstd")
+        else:
+            lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+async def _whole(chunks: AsyncGenerator[bytes], size: int) -> AsyncGenerator[bytes]:
+    """*chunks*, and an error unless they hold *size* bytes. A compressed body has no ``Content-Length`` to say so."""
+    sent = 0
+    async with contextlib.aclosing(chunks):
+        async for chunk in chunks:
+            sent += len(chunk)
+            if sent > size:
+                break
+            yield chunk
+    if sent != size:
+        raise CacheFault(f"the NAR gave {sent} bytes, and its size is {size}")
+
+
+async def _zstd(chunks: AsyncGenerator[bytes], slots: anyio.CapacityLimiter) -> AsyncGenerator[bytes]:
+    """*chunks* as one zstd frame, compressed on a worker thread in a place of *slots*.
+
+    Nothing may call the compressor after an error or a cancel, so there is no ``finally`` here: aiohttp stops a
+    handler with a plain ``Task.cancel()``, which leaves the thread running, and a second call beside it ends the process.
+    """
+    packer = compressor("zstd")
+
+    def last(data: bytes) -> bytes:
+        return packer.compress(data) + packer.flush()
+
+    held = bytearray()
+    async with contextlib.aclosing(chunks):
+        async for chunk in chunks:
+            held += chunk
+            if len(held) >= _PIECE:
+                piece = bytes(held)
+                held.clear()
+                if packed := await run_sync(packer.compress, piece, limiter=slots):
+                    yield packed
+    yield await run_sync(last, bytes(held), limiter=slots)
 
 
 class UploadNeedsCredentialsError(ValueError):
@@ -207,6 +274,8 @@ class PynixdHttpServer:
             middlewares=[self.metrics_middleware, self.auth_middleware],
             client_max_size=1024**4,  # 1 TiB
         )
+        self.pack_slots = anyio.CapacityLimiter(_pack_slots())
+        """The places of the compressor's calls, for all downloads under :data:`PACKED` together."""
         self.draining = False
         """Set by a hand-over: each response then closes its connection, and the client reconnects to the successor."""
         self.app.on_response_prepare.append(self._close_when_draining)
@@ -221,6 +290,9 @@ class PynixdHttpServer:
             self.app.router.add_get("/nix-cache-info", self.handle_cache_info)
             self.app.router.add_get("/{hash}.narinfo", self.handle_narinfo)
             self.app.router.add_get("/nar/{filename:.+}", self.handle_nar)
+            self.app.router.add_get(f"{PACKED}/nix-cache-info", self.handle_cache_info)
+            self.app.router.add_get(f"{PACKED}/{{hash}}.narinfo", functools.partial(self.handle_narinfo, packed=True))
+            self.app.router.add_get(f"{PACKED}/nar/{{filename:.+}}", functools.partial(self.handle_nar, packed=True))
 
             if self.upload_dir:
                 self.app.router.add_put("/nar/{filename:.+}", self.handle_put_nar)
@@ -349,7 +421,7 @@ class PynixdHttpServer:
         ]
         return web.Response(text="\n".join(lines) + "\n")
 
-    async def handle_narinfo(self, request: web.Request) -> web.Response:
+    async def handle_narinfo(self, request: web.Request, *, packed: bool = False) -> web.Response:
         """Serve a ``.narinfo`` file for a given store path hash."""
         hash_part = request.match_info["hash"]
         if not _STORE_HASH.fullmatch(hash_part):
@@ -358,20 +430,20 @@ class PynixdHttpServer:
         # Resolve hash → full path
         path = await self.resolve_path(hash_part)
         if path is None:
-            return await self.handle_upstream_narinfo(hash_part)
+            return await self.handle_upstream_narinfo(hash_part, packed=packed)
 
         # Get path info
         vinfo = await self.get_path_info(path)
         if vinfo is None:
-            return await self.handle_upstream_narinfo(hash_part)
+            return await self.handle_upstream_narinfo(hash_part, packed=packed)
 
         narinfo = vinfo.to_narinfo()
         return web.Response(
-            text=narinfo,
+            text=_packed_narinfo(narinfo) if packed else narinfo,
             content_type="text/x-nix-narinfo",
         )
 
-    async def handle_upstream_narinfo(self, hash_part: str) -> web.Response:
+    async def handle_upstream_narinfo(self, hash_part: str, *, packed: bool = False) -> web.Response:
         """Answer a local ``.narinfo`` miss from the fastest upstream.
 
         The winner's text goes out describing the raw NAR, so the client
@@ -395,22 +467,22 @@ class PynixdHttpServer:
             hash=hash_part,
             store_id=winner.store.store_id,
         )
+        narinfo = _uncompressed_narinfo(winner.raw, winner.info.path.hash_part())
         return web.Response(
-            text=_uncompressed_narinfo(winner.raw, winner.info.path.hash_part()),
+            text=_packed_narinfo(narinfo) if packed else narinfo,
             content_type="text/x-nix-narinfo",
         )
 
-    async def handle_nar(self, request: web.Request) -> web.StreamResponse:
-        """Stream raw NAR data for a given store path."""
+    async def handle_nar(self, request: web.Request, *, packed: bool = False) -> web.StreamResponse:
+        """Stream the NAR of a given store path: raw, or under :data:`PACKED` compressed."""
         filename = request.match_info["filename"]
         name = _NAR_FILE.fullmatch(filename)
         if name is None:
             return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
         hash_part = name["hash"]
 
-        if name["ext"]:
-            # We only serve raw NARs. If Nix asks for .xz or other, we return 404
-            # so it might fall back to .nar if it wants.
+        if (name["ext"] or "") != EXTENSION["zstd" if packed else "none"]:
+            # One URL, one kind of bytes: each address serves the one file that its narinfo names.
             return web.Response(
                 status=HTTPStatus.NOT_FOUND,
                 text="compression not supported\n",
@@ -418,7 +490,7 @@ class PynixdHttpServer:
 
         path = await self.resolve_path(hash_part)
         if path is None:
-            return await self.handle_upstream_nar(request, hash_part)
+            return await self.handle_upstream_nar(request, hash_part, packed=packed)
 
         # Get path info for NAR size (needed for Content-Length and streaming)
         # A large NAR on a slow line outlives the hold of an answer.
@@ -426,47 +498,48 @@ class PynixdHttpServer:
         try:
             vinfo = await self.get_path_info(path, transfer)
             if vinfo is None:
-                return await self.handle_upstream_nar(request, hash_part)
-            return await self._stream_nar(request, path, vinfo)
+                return await self.handle_upstream_nar(request, hash_part, packed=packed)
+            size = vinfo.info.nar_size
+            return await self._send_nar(request, self.store.read_nar(path, size), size, packed=packed, source=str(path))
         finally:
             self.store.release_holds(transfer)
 
-    async def _stream_nar(self, request: web.Request, path: StorePath, vinfo: ValidPathInfo) -> web.StreamResponse:
-        response = web.StreamResponse(
-            status=HTTPStatus.OK,
-            headers={
-                "Content-Type": "application/x-nix-nar",
-                "Content-Length": str(vinfo.info.nar_size),
-            },
-        )
-        await response.prepare(request)
-
+    async def _send_nar(
+        self, request: web.Request, chunks: AsyncGenerator[bytes], size: int, *, packed: bool, source: str
+    ) -> web.StreamResponse:
+        """Send the NAR that *chunks* gives, *size* bytes of it. *source* names it in the log."""
+        response = web.StreamResponse(status=HTTPStatus.OK, headers={"Content-Type": "application/x-nix-nar"})
+        if not packed:
+            response.content_length = size
         try:
-            async with contextlib.aclosing(
-                self.store.read_nar(StorePath(path=str(path)), vinfo.info.nar_size)
-            ) as chunks:
-                async for chunk in chunks:
-                    await response.write(chunk)
-                    # aiohttp's `write` awaits its payload writer, so this loop
-                    # has backpressure. It still needs a guaranteed suspension:
-                    # the daemon read is served from a buffer and the write
-                    # returns below the high-water mark, so neither reaches the
-                    # event loop. See `wire.forward_raw`.
-                    await checkpoint()
-                    metrics.HTTP_NAR_BYTES_SENT.inc(len(chunk))
-        except Exception:
-            log.exception("nar_from_path_streaming_failed", path=path)
-            # Response already started — can't change status code.
-            # We close the connection abruptly to signal failure.
-            # aiohttp: force-close the underlying transport.
-            if request.protocol and request.protocol.transport:
-                request.protocol.transport.close()
+            async with contextlib.aclosing(chunks):
+                await response.prepare(request)
+                if request.method == "HEAD":
+                    return response
+                raw = _whole(chunks, size)
+                async with contextlib.aclosing(_zstd(raw, self.pack_slots) if packed else raw) as body:
+                    async for chunk in body:
+                        await response.write(chunk)
+                        # aiohttp's `write` awaits its payload writer, so this loop
+                        # has backpressure. It still needs a guaranteed suspension:
+                        # the daemon read is served from a buffer and the write
+                        # returns below the high-water mark, so neither reaches the
+                        # event loop. See `wire.forward_raw`.
+                        await checkpoint()
+                        metrics.HTTP_NAR_BYTES_SENT.inc(len(chunk))
+                await response.write_eof()
+        except Exception as ex:
+            log.exception("http_cache_nar_not_sent", source=source, error=repr(ex))
+            # The response has started, so its status cannot change. A connection that ends before the body does tells
+            # the client.
+            if request.transport is not None:
+                request.transport.close()
             raise
-
-        await response.write_eof()
         return response
 
-    async def handle_upstream_nar(self, request: web.Request, hash_part: str) -> web.StreamResponse:
+    async def handle_upstream_nar(
+        self, request: web.Request, hash_part: str, *, packed: bool = False
+    ) -> web.StreamResponse:
         """Stream a NAR the local store does not hold, decompressed.
 
         The source is the highest-priority upstream that answered for the
@@ -490,27 +563,13 @@ class PynixdHttpServer:
         log.info("http_cache_nar_upstream", hash=hash_part, store_id=store.store_id, compression=narinfo.compression)
         metrics.HTTP_CACHE_UPSTREAM.labels(result="stream").inc()
 
-        response = web.StreamResponse(
-            status=HTTPStatus.OK,
-            headers={
-                "Content-Type": "application/x-nix-nar",
-                "Content-Length": str(narinfo.valid_path_info.info.nar_size),
-            },
+        return await self._send_nar(
+            request,
+            store.stream_nar(narinfo),
+            narinfo.valid_path_info.info.nar_size,
+            packed=packed,
+            source=f"{hash_part} from {store.store_id}",
         )
-        await response.prepare(request)
-        try:
-            async with contextlib.aclosing(store.stream_nar(narinfo)) as chunks:
-                async for chunk in chunks:
-                    await response.write(chunk)
-                    metrics.HTTP_NAR_BYTES_SENT.inc(len(chunk))
-        except Exception:
-            log.exception("upstream_nar_streaming_failed", hash=hash_part, store_id=store.store_id)
-            if request.protocol and request.protocol.transport:
-                request.protocol.transport.close()
-            raise
-
-        await response.write_eof()
-        return response
 
     async def handle_put_nar(self, request: web.Request) -> web.Response:
         """Receive NAR data and save it to a temporary file."""

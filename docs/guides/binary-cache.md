@@ -90,6 +90,27 @@ Store URL: https://cache.example.org
 
 A path with no trusted signature fails with `lacks a signature by a trusted key`.
 
+## A client behind a slow link
+
+The same cache has a second address, `/zstd`. There pynixd compresses each path as it sends it:
+
+```console
+$ nix copy --from https://cache.example.org/zstd /nix/store/...-nixos-system-phone
+```
+
+It works as a substituter too. Use the plain address on the same host and on a fast network: compression costs the
+server a core for each 300 MiB/s.
+
+A client that has no route to the cache can get one through ssh, from the host that runs pynixd:
+
+```console
+$ ssh -R 8080:127.0.0.1:8080 root@phone nix copy --from http://127.0.0.1:8080/zstd /nix/store/...-nixos-system-phone
+```
+
+`nix copy --to 'ssh-ng://phone?compress=true'` does much less. ssh made 60 MB of a browser 52 MB, and zstd makes it 27 MB.
+
+A download that breaks off ends the copy. Run the command again: it goes on with the paths that are not complete.
+
 ## Paths that the store does not hold
 
 pynixd also answers for the binary caches it knows itself. It asks all of them at

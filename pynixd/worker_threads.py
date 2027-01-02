@@ -90,6 +90,7 @@ _BY_MODULE: Final[tuple[tuple[str, Use], ...]] = (
     ("pynixd_store.framed_dump", "nar"),
     ("pynixd_store.open_delta", "nar"),
     ("pynixd.delta", "nar"),
+    ("pynixd.http_server", "nar"),
     ("pynixd.reapi", "nar"),
     ("pynixd.store.binary_cache", "nar"),
     ("pynixd.store.gha_cache", "nar"),
