@@ -127,7 +127,7 @@ class Server:
 
 def serve(path: Path, reclaim: Path, floor: int, swap: tuple[Path, Path, Path | None] | None) -> None:
     """Run a :class:`Server` for ever, at most one step each :data:`SAMPLE_SECONDS`, however many requests come."""
-    cache = Cache(reclaim)
+    cache = Cache(reclaim, floor)
     if (reason := swapless(reclaim)) is not None:
         _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
         cache = None

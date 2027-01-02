@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import math
 import mmap
 import time
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
 import anyio
 import anyio.to_thread
@@ -67,6 +68,9 @@ MOST_PAUSE: Final = 64.0
 FORGET_SECONDS: Final = 2 * MOST_PAUSE
 """After this long since the last pause began, the next one is short again: the longest pause, and as long again to watch the
 request after it. It counts time with no request too."""
+HALF_GONE_SECONDS: Final = 5.0
+MISSED_LOG_SECONDS: Final = 60.0
+"""At least this long between two lines about a floor that is half gone."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -189,6 +193,18 @@ class Frees(Protocol):
     def free(self, size: int, /) -> None: ...
 
 
+class _Seen(NamedTuple):
+    """What the machine has, in bytes."""
+
+    available: int
+    free: int
+
+
+def _seen() -> _Seen:
+    meminfo = MEMINFO.read_text()
+    return _Seen(available_bytes(meminfo), meminfo_bytes(meminfo, "MemFree"))
+
+
 class Cache:
     """Page cache that others use too, taken for as long as nobody misses it.
 
@@ -198,6 +214,10 @@ class Cache:
     time that pages come back, or a request fails, the pause is twice as long, until neither was seen for
     :data:`FORGET_SECONDS`: a program that reads its files every few seconds shows only after as many that they were in use.
 
+    In a pause it still takes as much as other memory of the machine grew by. Else a build that grows takes the floor, and
+    the kernel then frees the same page cache in the process that waits for memory (nixidae/nixidae#2522). ``MemAvailable``
+    tells how much: page cache that is read back does not lower it.
+
     It asks also when all that the cgroup has is not enough. Page cache that nobody uses keeps idle work out of swap all the
     same: with a rule against it, a build had 40 to 240 MiB of an idle service swapped out, and 0 without.
 
@@ -206,8 +226,12 @@ class Cache:
     turns that LRU off while builds run.
     """
 
-    def __init__(self, reclaim: Path) -> None:
+    def __init__(self, reclaim: Path, floor: int = 0) -> None:
+        """It logs when half of *floor* bytes stays gone; 0: never."""
         self._reclaim, self._stat = reclaim, reclaim.with_name("memory.stat")
+        self._floor, self._said_at = floor, -math.inf
+        self._asked_at = self._half_gone_at = -math.inf
+        """The last call, and since when each call found half of the floor gone."""
         self._last = self._next = self._missed_at = 0.0
         self._pause = 0.0
         self._tries = False
@@ -215,6 +239,10 @@ class Cache:
         self._taken = 0
         self._mark: tuple[float, int] | None = None
         """When the kept count of :attr:`_taken` began, and the bytes that had come back until then."""
+        self._start = _Seen(0, 0)
+        """What the machine had at the start of the pause. What was taken for growth since is off ``available``."""
+        self._again_at = 0.0
+        """When a pause takes something again after a request that failed."""
 
     @property
     def waits(self) -> bool:
@@ -223,7 +251,11 @@ class Cache:
     def free(self, size: int) -> None:
         """Ask for a part of the *size* bytes that are missing, unless it is no use now."""
         now = time.monotonic()
-        if size <= 0 or now < self._next:
+        if size <= 0:
+            return
+        self._watch_floor(now, size)
+        if now < self._next:
+            self._take_growth(now, size)
             return
         back = cgroup.fields(self._stat.read_text())["workingset_refault_file"] * mmap.PAGESIZE
         if now - self._last > MOST_PAUSE + (self._pause if self._tries else 0.0):
@@ -239,7 +271,8 @@ class Cache:
         if now - self._missed_at > FORGET_SECONDS:
             self._pause = 0.0
         if self._mark is None:
-            self._mark, self._taken = (now, back), 0
+            # What went in the pause may come back now.
+            self._mark, self._taken = (now, back), self._taken if self._tries else 0
         size = min(size, BITE)
         self._last = now
         self._taken += size
@@ -247,17 +280,66 @@ class Cache:
             self._wait(now, 0)
         elif self._tries:
             self._next = now + self._pause
+            self._begin_pause()
+
+    def _begin_pause(self) -> None:
+        self._start, self._again_at = _seen(), 0.0
+
+    def _take_growth(self, now: float, size: int) -> None:
+        """Take at most what ``MemAvailable`` fell by since the pause began, and no more than ``MemFree`` did.
+
+        A build that has memory in place of its page cache takes nothing from the floor. Nor does growth for which somebody
+        else made room. That part is off for good, or a later loss of free memory to page cache in use would be paid with it.
+        """
+        seen, start = _seen(), self._start
+        grown = start.available - seen.available
+        if grown <= 0:
+            return
+        lost = max(0, start.free - seen.free)
+        unpaid = min(grown, lost)
+        self._start = start = start._replace(available=seen.available + unpaid)
+        size = min(size, BITE, unpaid)
+        if size <= 0 or now < self._again_at:
+            return
+        if _asked(self._reclaim, size):
+            self._start = start._replace(available=start.available - size)
+            self._taken += size
+        else:
+            self._again_at = now + LEAST_PAUSE
+
+    def _watch_floor(self, now: float, short: int) -> None:
+        """Log that half of the floor stays gone. At the start of a build it often is, for a moment: without builds nothing
+        is asked.
+        """
+        if short <= self._floor / 2 or now - self._asked_at > HALF_GONE_SECONDS:
+            self._half_gone_at = now
+        self._asked_at = now
+        if not self._floor or now - self._half_gone_at < HALF_GONE_SECONDS or now - self._said_at < MISSED_LOG_SECONDS:
+            return
+        self._said_at = now
+        _log.warning(
+            "memory_floor_missed",
+            path=str(self._reclaim.parent),
+            short_mib=short // MIB,
+            floor_mib=self._floor // MIB,
+            available_mib=_seen().available // MIB,
+            taken_mib=self._taken // MIB,
+            pause_seconds=self._pause if now < self._next else 0.0,
+            pause_left=round(max(0.0, self._next - now), 1),
+        )
 
     def _wait(self, now: float, missed: int) -> None:
         self._pause = min(MOST_PAUSE, max(LEAST_PAUSE, self._pause * 2))
         self._next, self._missed_at = now + self._pause, now
         self._mark, self._tries = None, True
+        self._begin_pause()
+        taken, self._taken = self._taken, 0
         tell(
             Subsystem.YIELDING,
             "reclaim_pause",
             path=str(self._reclaim),
             seconds=self._pause,
-            taken_mib=self._taken // MIB,
+            taken_mib=taken // MIB,
             missed_mib=missed // MIB,
         )
 
@@ -335,7 +417,7 @@ async def keep(floor: int, others: Path | None, asked: Frees | None) -> None:
     if frees is None and others is not None:
         reclaim = others / "memory.reclaim"
         if (reason := await anyio.to_thread.run_sync(swapless, reclaim)) is None:
-            frees = Cache(reclaim)
+            frees = Cache(reclaim, floor)
         else:
             _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
     own = await anyio.to_thread.run_sync(cgroup.daemon, builds)

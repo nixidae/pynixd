@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from structlog.testing import capture_logs
 
 from pynixd.config import PressureSettings
-from pynixd_store.builder import cgroup, machine_memory
+from pynixd_store.builder import cgroup, machine_memory, memory_floor
 from pynixd_store.builder.machine_memory import WORKS, Request, Server
 from pynixd_store.builder.memory_floor import AFTER_SECONDS, Cache
 
@@ -41,8 +41,9 @@ def reclaim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mib: int) -> None:
     meminfo = tmp_path / "meminfo"
-    meminfo.write_text(f"MemTotal: 4194304 kB\nMemFree: {mib * 1024} kB\n")
+    meminfo.write_text(f"MemTotal: 4194304 kB\nMemFree: {mib * 1024} kB\nMemAvailable: 2097152 kB\n")
     monkeypatch.setattr(machine_memory, "MEMINFO", meminfo)
+    monkeypatch.setattr(memory_floor, "MEMINFO", meminfo)
 
 
 @pytest.fixture

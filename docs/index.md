@@ -119,6 +119,7 @@ design/cache-in-a-bucket
 design/inputs-in-the-bucket
 design/fast-uploads
 design/object-write-gate
+design/page-cache-ahead
 design/native-unpack
 design/named-trees
 design/store-by-machine

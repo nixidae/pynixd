@@ -10,10 +10,12 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
 from pynixd_store.builder import cgroup, memory_floor
 from pynixd_store.builder.memory_floor import (
     BITE,
+    MIB,
     OWN_CACHE,
     OWN_ROOM,
     Ahead,
@@ -166,8 +168,15 @@ def test_what_pynixd_read_goes_too(builds: Path, tmp_path: Path) -> None:
     assert own.exists(), "it asks nobody else for that"
 
 
+def _machine(available: int, free: int) -> None:
+    memory_floor.MEMINFO.write_text(f"MemAvailable: {available // 1024} kB\nMemFree: {free // 1024} kB\n")
+
+
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    """It moves the time of a machine whose memory does not change."""
+    monkeypatch.setattr(memory_floor, "MEMINFO", tmp_path / "steady-meminfo")
+    _machine(20 * GIB, 2 * GIB)
     now = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
@@ -177,12 +186,12 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     return tick
 
 
-def _requests(cache: Cache, reclaim: Path, clock: Callable[[float], None], seconds: float) -> int:
+def _requests(cache: Cache, reclaim: Path, clock: Callable[[float], None], seconds: float, size: int = GIB) -> int:
     """How many requests *cache* makes in *seconds*, asked ten times each second."""
     made = 0
     for _ in range(round(seconds * 10)):
         reclaim.unlink(missing_ok=True)
-        cache.free(GIB)
+        cache.free(size)
         made += reclaim.exists()
         clock(0.1)
     return made
@@ -288,6 +297,136 @@ def test_a_cgroup_with_nothing_to_give_is_left_alone(
         cache.free(GIB)
         clock(0.1)
     assert len(made) < 20, "in ten minutes"
+
+
+@pytest.fixture
+def paused(tmp_path: Path, clock: Callable[[float], None]) -> tuple[Cache, Path]:
+    """A cache in a long pause, on a machine with 20 GiB available and 2 GiB free."""
+    reclaim = _reclaim(tmp_path)
+    cache, back = Cache(reclaim), 0
+    for _ in range(6):
+        while not _requests(cache, reclaim, clock, 0.1):
+            pass
+        back += GIB
+        _stat(tmp_path, refaults=back // mmap.PAGESIZE)
+        while not cache.waits:
+            _requests(cache, reclaim, clock, 0.1)
+    reclaim.unlink(missing_ok=True)
+    return cache, reclaim
+
+
+def _took(cache: Cache, reclaim: Path, size: int = 4 * GIB) -> int:
+    reclaim.unlink(missing_ok=True)
+    cache.free(size)
+    return int(reclaim.read_text().split()[0]) if reclaim.exists() else 0
+
+
+def test_what_a_build_grew_by_goes_in_a_pause_too(paused: tuple[Cache, Path]) -> None:
+    """Else the build takes the floor while the cache waits (nixidae/nixidae#2522)."""
+    assert _took(*paused) == 0, "nothing grew"
+    _machine(20 * GIB - 300 * MIB, 2 * GIB - 300 * MIB)
+    assert _took(*paused) == 300 * MIB
+    _machine(20 * GIB - 300 * MIB, 2 * GIB)
+    assert _took(*paused) == 0, "the same growth is paid once"
+    _machine(18 * GIB, 1 * GIB)
+    assert _took(*paused) == BITE, "one request stays small"
+    assert _took(*paused, 10 * MIB) == 10 * MIB, "never more than is missing"
+
+
+def test_page_cache_that_goes_to_and_fro_gives_nothing_in_a_pause(paused: tuple[Cache, Path]) -> None:
+    """It lowers the free memory alone. Else pods in use read from the disk for an hour again (nixidae/nixidae#2276)."""
+    for _ in range(100):
+        _machine(20 * GIB, GIB)
+        assert _took(*paused) == 0
+        _machine(20 * GIB, 2 * GIB)
+        assert _took(*paused) == 0
+
+
+def test_growth_that_comes_and_goes_counts_once(paused: tuple[Cache, Path]) -> None:
+    taken = 0
+    for _ in range(50):
+        _machine(20 * GIB - 400 * MIB, 2 * GIB - 400 * MIB)
+        taken += _took(*paused)
+        _machine(20 * GIB, 2 * GIB)
+        taken += _took(*paused)
+    assert taken == 400 * MIB
+
+
+def test_memory_in_place_of_a_builds_own_page_cache_takes_nothing(paused: tuple[Cache, Path]) -> None:
+    _machine(18 * GIB, 2 * GIB)
+    assert _took(*paused) == 0
+
+
+def test_a_request_that_fails_in_a_pause_waits_a_second(
+    paused: tuple[Cache, Path], clock: Callable[[float], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache, _ = paused
+    made: list[int] = []
+
+    def fails(_reclaim: Path, size: int) -> bool:
+        made.append(size)
+        return False
+
+    monkeypatch.setattr(memory_floor, "_asked", fails)
+    _machine(10 * GIB, GIB)
+    for _ in range(20):
+        cache.free(GIB)
+        clock(0.1)
+    assert len(made) == 2
+
+
+def test_a_floor_that_is_half_gone_is_in_the_log(tmp_path: Path, clock: Callable[[float], None]) -> None:
+    cache = Cache(_reclaim(tmp_path), 4 * GIB)
+    with capture_logs() as logs:
+        for _ in range(20):  # a build starts on a machine full of page cache
+            for short in (3 * GIB, 2 * GIB):
+                cache.free(short)
+                clock(2)
+        for _ in range(5):  # the next ones, hours later
+            clock(7200)
+            cache.free(3 * GIB)
+        assert not logs
+        for _ in range(900):
+            cache.free(3 * GIB)
+            clock(0.1)
+    assert [one["event"] for one in logs] == ["memory_floor_missed"] * 2
+    assert logs[0]["short_mib"] == 3072
+    assert logs[0]["pause_seconds"] == 0, "it does not pause"
+
+
+def test_growth_while_a_request_is_watched_goes_too(clock: Callable[[float], None], paused: tuple[Cache, Path]) -> None:
+    cache, reclaim = paused
+    while not _took(cache, reclaim):
+        clock(0.1)
+    assert cache.waits, "it watches what comes back"
+    _machine(20 * GIB - 300 * MIB, 2 * GIB - 300 * MIB)
+    assert _took(cache, reclaim) == 300 * MIB
+
+
+def test_growth_that_took_nothing_is_not_paid_later(paused: tuple[Cache, Path]) -> None:
+    """A build has 2 GiB in place of its page cache. Then pods read 1 GiB of theirs back."""
+    _machine(18 * GIB, 2 * GIB)
+    assert _took(*paused) == 0
+    _machine(18 * GIB, GIB)
+    assert _took(*paused) == 0
+
+
+def test_what_went_in_a_pause_counts_after_it(tmp_path: Path, clock: Callable[[float], None]) -> None:
+    """A twentieth of it comes back, which is no sign that it was in use."""
+    reclaim = _reclaim(tmp_path)
+    cache = Cache(reclaim)
+    _requests(cache, reclaim, clock, 0.1)
+    _stat(tmp_path, refaults=GIB // mmap.PAGESIZE)
+    cache.free(GIB)
+    assert cache.waits
+    _machine(18 * GIB, 0)
+    for _ in range(4):
+        assert _took(cache, reclaim) == BITE
+    clock(memory_floor.LEAST_PAUSE)
+    assert _took(cache, reclaim, 10 * MIB) == 10 * MIB
+    _stat(tmp_path, refaults=(GIB + 200 * MIB) // mmap.PAGESIZE)
+    clock(memory_floor.LEAST_PAUSE)
+    assert _took(cache, reclaim, 10 * MIB) == 10 * MIB
 
 
 def _run(builds: Path, *, populated: int = 1) -> None:
